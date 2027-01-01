@@ -487,6 +487,109 @@ pub const CASES: &[Case] = &[
         assert_eq!(real.code, 3, "{}", real.err);
         has(&real.err, &["mios-dotfiles-render"])
     }),
+    (
+        "the theme script asks miosd first and does the work itself only without one",
+        || {
+            let off = "[migration]\nuse_native_sync_theme = false\n";
+            let bridge: &[&str] = &["--bridge-only"];
+            // (miosd's exit code, the switch, the user's settings, arguments) -> (exit code, what miosd got,
+            // whether the script wrote the theme)
+            for (miosd, switch, user, args, code, asked, wrote) in [
+                (Some(0), "", "", &[][..], 0, Some(""), false),
+                (
+                    Some(0),
+                    "",
+                    "",
+                    &["--check", "--apply-home", "--bogus"],
+                    0,
+                    Some(" --check --apply-home"),
+                    false,
+                ),
+                (Some(1), "", "", bridge, 1, Some(" --bridge-only"), false),
+                (Some(2), "", "", bridge, 0, Some(" --bridge-only"), true),
+                (Some(126), "", "", bridge, 0, Some(" --bridge-only"), true),
+                (Some(127), "", "", bridge, 0, Some(" --bridge-only"), true),
+                (None, "", "", bridge, 0, None, true),
+                (Some(0), "false", "", bridge, 0, None, true),
+                (Some(0), "", off, bridge, 0, None, true),
+                (
+                    Some(0),
+                    "true",
+                    off,
+                    bridge,
+                    0,
+                    Some(" --bridge-only"),
+                    false,
+                ),
+            ] {
+                let dir = tempfile::tempdir()?;
+                let at = |name: &str| dir.path().join(name);
+                // PATH holds the few commands the script needs, and miosd only where there is one.
+                for name in ["sed", "head", "dirname", "chmod", "mkdir"] {
+                    let found = run("sh").args(["-c", &format!("command -v {name}")]).ok()?;
+                    symlink(found.trim(), at(name))?;
+                }
+                if let Some(code) = miosd {
+                    logger(dir.path(), "miosd", code);
+                }
+                let script = "#!/bin/sh\nmkdir -p \"$MIOS_THEME_OUT_DIR\"\ncd \"$MIOS_THEME_OUT_DIR\"\n: >theme.json\n: >mios-theme.css\n";
+                let engine = stand_in(dir.path(), "engine", script);
+                write(&at("user.toml"), user);
+                let done = run("/bin/bash")
+                    .args(["usr/libexec/mios/mios-sync-theme"])
+                    .args(args)
+                    .env("PATH", dir.path())
+                    .env("MIOS_DOTFILES_RENDER", &engine)
+                    .env("MIOS_THEME_OUT_DIR", at("out"))
+                    .env("MIOS_NATIVE_SYNC_THEME", switch)
+                    .env("MIOS_VENDOR_TOML", repo().join("usr/share/mios/mios.toml"))
+                    .env("MIOS_HOST_TOML", at("none"))
+                    .env("MIOS_USER_TOML", at("user.toml"))
+                    .done()?;
+                let label = format!("miosd {miosd:?}, switch {switch:?}, {args:?}: {}", done.err);
+                let asked = asked.map_or(String::new(), |rest| {
+                    format!("miosd dotfiles sync --global{rest}\n")
+                });
+                assert_eq!((done.code, log(dir.path())), (code, asked), "{label}");
+                assert_eq!(at("out/theme.json").exists(), wrote, "{label}");
+                let said = done.err.contains("miosd unavailable");
+                assert_eq!(
+                    said,
+                    wrote && miosd.is_some() && log(dir.path()) != "",
+                    "{label}"
+                );
+            }
+            Ok(())
+        },
+    ),
+    ("a tree is checked against its own settings alone", || {
+        let theme = "etc/btop/themes/mios.theme";
+        let template = "usr/share/mios/theme/templates/btop-mios.theme.tmpl";
+        let dir = tree(&["usr/share/mios/mios.toml", template, theme]);
+        let user = dir.path().join("user.toml");
+        write(&user, "[colors]\nbg = \"#010203\"\nfg = \"#040506\"\n");
+        let check = |names: &[&str]| {
+            let run = native("miosd")
+                .args(["dotfiles", "--root"])
+                .args([dir.path()]);
+            run.args(["check"])
+                .args(names)
+                .env("MIOS_USER_TOML", &user)
+                .done()
+        };
+        let done = check(&["btop"])?;
+        assert_eq!(done.code, 0, "{}", done.err);
+        has(&done.out, &["match the SSOT projection"])?;
+        assert_eq!(check(&["nope-*"])?.code, 2);
+        let old = fs::read_to_string(dir.path().join(theme))?;
+        write(&dir.path().join(theme), &old.replacen('#', "x", 1));
+        let done = check(&["btop"])?;
+        assert_eq!(done.code, 1, "{}", done.err);
+        has(
+            &done.err,
+            &["btop: etc/btop/themes/mios.theme drifted from SSOT projection"],
+        )
+    }),
     ("a Windows theme switch reaches the WSL desktop", || {
         let key = |name: &str| value(&format!("theme/wsl_bridge/{name}"));
         assert!(key("poll_interval_s").is_integer());
@@ -568,12 +671,24 @@ reproject_cmd="{command}"
         let mut inputs = files(&format!("^{THEME}/"));
         inputs.extend([VSCODE, SERVER, KEYS]);
         inputs.extend(&containers);
+        // These run an image as it is; the others build on the same one.
+        let ready = words("dotfiles/devcontainer/image_surfaces");
+        inputs.extend(&ready);
+        let image = word(&word("dotfiles/devcontainer/image_key").replace('.', "/"));
         let mios = tree(&inputs);
         let at = |file: &str| mios.path().join(file);
         let read = |file: &str| fs::read_to_string(at(file)).unwrap();
         let json = |file: &str| serde_json::from_str::<Value>(&read(file)).unwrap();
         // The tables the projection reads: the whole file takes a debug build seconds to parse.
-        let used = ["dotfiles", "theme", "ports", "ai", "workspace", "identity"];
+        let used = [
+            "dotfiles",
+            "theme",
+            "ports",
+            "ai",
+            "workspace",
+            "identity",
+            "image",
+        ];
         let mut toml = settings().clone();
         toml.retain(|table, _| used.contains(&table));
         write(&at("usr/share/mios/mios.toml"), &toml::to_string(&toml)?);
@@ -601,6 +716,12 @@ reproject_cmd="{command}"
         for file in &containers {
             edit(file, "remoteUser", "mios-dev".into());
         }
+        for file in &ready {
+            edit(file, "image", "registry.example/other".into());
+        }
+        let mut build = json(DEV)["build"].clone();
+        build["args"]["MIOS_IMAGE_REF"] = "registry.example/other".into();
+        edit(DEV, "build", build);
         for (file, stale) in [
             (SKEL, "{}\n"),
             (CSS, "/* stale copy */\n"),
@@ -625,6 +746,8 @@ reproject_cmd="{command}"
             "etc/skel/.vscode/settings.json: byte copy differs",
             ".vscode/settings.json: byte copy is missing",
             workspace,
+            "build.args.MIOS_IMAGE_REF 'registry.example/other' differs from",
+            "image 'registry.example/other' differs from",
         ];
         has(&named, &stale)?;
         assert!(!at(workspace).exists(), "--check wrote a file");
@@ -657,6 +780,16 @@ reproject_cmd="{command}"
         for file in &containers {
             assert!(json(file).get("remoteUser").is_none(), "{file}");
         }
+        for file in [DEV, BOOT] {
+            assert_eq!(
+                json(file)["build"]["args"]["MIOS_IMAGE_REF"],
+                image,
+                "{file}"
+            );
+        }
+        for file in &ready {
+            assert_eq!(json(file)["image"], image, "{file}");
+        }
         let workspace = json(workspace);
         assert!(workspace["folders"].is_array() && workspace["settings"].is_object());
         assert!(!at(CSS).exists() && !at("home/.vscode-server/data").exists());
@@ -676,6 +809,13 @@ reproject_cmd="{command}"
         sync(&["--check", "--client-surfaces"]).ok()?;
         sync(&["--client-surfaces"]).ok()?;
         assert!(!at(".vscode/settings.json").exists());
+        edit(
+            ready[0],
+            "build",
+            serde_json::json!({"dockerfile": "Containerfile"}),
+        );
+        sync(&["--check"]).refused("an image surface runs the image unchanged")?;
+        edit(ready[0], "build", Value::Null);
         edit(DEV, "build", Value::Null);
         sync(&["--check"])
             .refused("needs a build object with an args object")

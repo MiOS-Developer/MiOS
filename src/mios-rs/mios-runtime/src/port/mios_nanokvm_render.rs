@@ -453,9 +453,12 @@ fn mcp_servers(merged: &Value, status: &Json) -> Outcome<Json> {
     Ok(Json::List(out))
 }
 
-/// The Portal's shared glass stylesheet as a URL the viewer page can load; None keeps the viewer's own glass.
+/// The Portal's shared glass stylesheet as a URL the viewer page can load; None ("off") keeps the viewer's own glass.
 fn portal_glass_url(merged: &Value, status: &Json) -> Outcome<Option<String>> {
-    let Some(address) = set(section(merged, "nanokvm.ai_mode"), "portal_glass").map(text) else {
+    let Some(address) = set(section(merged, "nanokvm.ai_mode"), "portal_glass")
+        .map(text)
+        .filter(|address| address != "off")
+    else {
         return Ok(None);
     };
     if let Some(service) = address.strip_prefix("svc:") {
@@ -467,7 +470,7 @@ fn portal_glass_url(merged: &Value, status: &Json) -> Outcome<Option<String>> {
     if address.starts_with("https://") {
         return Ok(Some(address));
     }
-    Err("[nanokvm.ai_mode].portal_glass must be svc:<label>/<path>, https://... or \"\"".into())
+    Err("[nanokvm.ai_mode].portal_glass must be svc:<label>/<path>, https://... or \"off\"".into())
 }
 
 /// The terminal panel's thin-client target. No secret: the key is made and kept on the KVM.
@@ -1204,10 +1207,9 @@ nanokvm.ai_mode.terminal.enabled = false
         assert!((ui["panel_glass"]["blur_px"].as_f64().unwrap() - blur).abs() < 1e-6);
         assert_eq!(ui["panel_glass"]["shadow_color"], "#11223344");
         assert!(changed.get("access").is_none());
-        let mut plain = shipped.clone();
-        plain["nanokvm"]["ai_mode"]["portal_glass"] = "".into();
-        let plain = render(&plain, &Json::parse(TAILNET).unwrap()).unwrap();
-        assert!(plain.get("ui").unwrap().get("portal_glass_css").is_none());
+        // "off", not "": a higher settings layer cannot clear a value.
+        let plain = rendered("nanokvm.ai_mode.portal_glass = 'off'", TAILNET).unwrap();
+        assert!(plain["ui"].get("portal_glass_css").is_none());
         assert_eq!(changed["terminal"], serde_json::json!({"enabled": false}));
         for (changes, why) in [
             ("terminal.host_key_policy = 'no'", "host_key_policy"),

@@ -4,10 +4,11 @@ use super::*;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-const HOST: &str = "[mcp.tmux.workspace]\nresource_command = \"exec sleep 3600\"\n";
+const HOST: &str = "[terminal.desktop.layout.workspace]\nresource_command = \"exec sleep 3600\"\n";
+/// Agents on one page; the shipped policy fits as many as the window holds.
+const MOST: usize = 12;
 fn workspace_setting(key: &str) -> i64 {
-    let value = setting(&["mcp", "tmux", "workspace", key]);
-    value.as_integer().unwrap()
+    workspace_policy()[key].as_integer().unwrap()
 }
 
 /// A private server without any configuration, holding one session called main.
@@ -22,13 +23,14 @@ fn plain(columns: u32, rows: u32) -> Out<Os> {
 }
 /// One request to the workspace program, with the shipped settings.
 fn request(os: &Os, action: &str, session: &str, more: Value) -> Run {
-    let mut policy = serde_json::to_value(setting(&["mcp", "tmux", "workspace"])).unwrap();
+    let mut policy = serde_json::to_value(workspace_policy()).unwrap();
+    policy["visible_workers"] = json!(MOST);
     policy["resource_command"] = json!("sleep 3600");
     let mut request = json!({
         "action": action, "session": session, "directory": "/tmp", "workspace": policy,
         "socket": os.t("display -p #{socket_path}").unwrap_or_else(|_| os.at("tmux-0/none")),
         "adapter": os.at("bin/mios-mcp-server"), "adapter_python": "/usr/bin/env",
-        "human_socket": setting(&["keybindings", "socket_name"]).as_str(),
+        "human_socket": setting(&["terminal", "desktop", "namespace"]).as_str(),
         "latch": format!("mios-latch-{session}"), "command": "sleep 3600",
         "observer_command": "sleep 3600",
     });
@@ -362,11 +364,10 @@ fn grid_fills() -> Check {
 fn grid_pages() -> Check {
     let mut grid = Grid::new()?;
     let before = grid.fixed()?;
-    let most = workspace_setting("visible_workers") as usize;
-    grid.add(most + 1)?;
+    grid.add(MOST + 1)?;
     let first = grid.shown_ids()?;
     assert!(
-        !first.is_empty() && first.len() <= most,
+        !first.is_empty() && first.len() <= MOST,
         "{} shown",
         first.len()
     );

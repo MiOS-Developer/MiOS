@@ -472,9 +472,9 @@ mod tests {
             ["a light style of its own", {
                 "/theme/mode": "light", "glass/presets/mios/specular_angle": 33.3, "glass/presets/mios/bevel_angle": 91.0,
                 "glass/presets/mios/bevel_size": 7.0, "glass/presets/mios/light": {"palette_tint": "fg", "tint_alpha": 0.125},
-                "/theme/portal_style/gap_px": 21.5, "/theme/portal_style/font_sans": "Inter,sans-serif",
+                "/theme/portal_style/gap_px": 21.5, "/theme/portal_style/font_sans": "Inter,sans-serif", "/theme/portal_style/rim_spread_pct": 41,
                 "/theme/portal_style/sp_px": [1, 3, 5]
-            }, ["--mh-gap:21.5px;", "radial-gradient(ellipse 66% 24px at 77% 8%", "--mh-font-sans:Inter,sans-serif;--mh-",
+            }, ["--mh-gap:21.5px;", "radial-gradient(ellipse var(--mh-rim-spread) 24px at 77% 8%", "--mh-rim-spread:41%;", "--mh-font-sans:Inter,sans-serif;--mh-",
                 "var(--fg,var(--bg)) 12.5%,transparent)"]],
             ["window corner and fill", {"/desktop/hyprland/config/decoration/rounding": 37, "/theme/portal_style/radius_px": 13,
                                         "/theme/shell/glass_states": {"focused_pct": 19}}, ["--mh-rad:37px", "--mh-fill:19%"]],
@@ -640,7 +640,8 @@ mod tests {
             "prefers-reduced-transparency:reduce",
             "prefers-reduced-motion:reduce",
             // The bar, the question and the cards share one material and corner.
-            ".mh-top,.mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}",
+            ".mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}",
+            ".mh-top{grid-area:top;background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad);",
             "min-height:max(var(--mh-hero),var(--mh-touch));border-radius:var(--mh-rad-in)",
             ".mh-ask-row:focus-within{border-color:var(--c-link)}",
             ".mh-drop{position:absolute",

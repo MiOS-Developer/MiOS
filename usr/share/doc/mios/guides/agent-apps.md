@@ -1,3 +1,5 @@
+<!-- AI-hint: The optional private image of graphical agent apps: selection, local build, dock catalog, storage, canaries and what is proven so far. -->
+<!-- AI-related: Justfile, src/mios-rs/miosd/src/agent_apps.rs, usr/share/mios/mios.toml [agent_cli.desktop_apps] -->
 # Optional graphical agent apps image (local private build)
 
 Explicit extra: `just agent-apps-plan all`, or a comma-separated ID list such
@@ -21,7 +23,7 @@ Only launch on explicit request, retain native app sandbox, never use
 `--no-sandbox`. Keep local vendor authentication isolated by app/account and
 never bake secrets. Do not advertise graphical or file/audio functionality
 until real canaries pass. The builder produces an immutable recipe-tagged
-candidate, not a running app. These developer-only build and canary helpers live under tools/, are not installed product scripts, and do not enlarge the MiOS shrink-only script register. A production launch verb requires native Rust integration. The host nested-compositor adapter remains canary-only until each real app and sandbox configuration is reviewed. Antigravity has passed the scoped no-network frame and renderer test below.
+candidate, not a running app. Every step is an action of `miosd agent-apps` (`--help` lists them); a checkout runs its own build of it through `tools/lib/native.sh miosd agent-apps ...`. `miosd agent-apps launch` refuses every app until its graphical canary was reviewed. The host nested-compositor adapter remains canary-only until each real app and sandbox configuration is reviewed. Antigravity has passed the scoped no-network frame and renderer test below.
 
 ## Vendor inventory and admission status (December 2026)
 
@@ -116,7 +118,7 @@ status through the existing MiOS resolver. `miosd agent-apps broker-plan
 connected-FD, cursor and sandbox contract; it never opens a compositor
 or executes an app. Native integration tests must pass when the compiler
 resource window permits, and actual production launch remains blocked.
-The native source also includes a disposable `miosd agent-apps canary` broker: it validates private rootless image membership/recipe labels, requires a direct Cage parent, passes a single connected FD, creates private temporary home/runtime/cursor assets, supports only exact reviewed chroot filter derivative, and bounds execution to 45 seconds. It is not built, installed or verified yet; developer-tool Antigravity frame proof is distinct.
+The native source also includes a disposable `miosd agent-apps canary` broker: it validates private rootless image membership/recipe labels, requires a direct Cage parent, passes a single connected FD, creates private temporary home/runtime/cursor assets, supports only exact reviewed chroot filter derivative, and bounds execution to 45 seconds. It is not built, installed or verified yet; the Antigravity frame proof came from its Python predecessor.
 
 ### Nine-app private candidate and no-copy canary
 
@@ -160,10 +162,13 @@ standalone setup as the graphical operator, using the exact configured relocated
 storage path:
 
 ```sh
-python3 tools/mios-agent-apps-storage-plan.py --initialize-runtime /srv/VAULT-0/.mios-agent-apps-store-1000/storage.conf
-# Equivalent native command once the native broker has been built and installed:
 miosd agent-apps init-runtime --storage-config /srv/VAULT-0/.mios-agent-apps-store-1000/storage.conf
 ```
+
+`miosd agent-apps storage-plan` prints how an existing store would move to such
+a mount; it creates and copies nothing. `miosd agent-apps dock-catalog
+--vendor-icons --write-runtime` writes the dock's catalog and the official
+icons of the apps to the session runtime.
 
 This setup retains the existing graphical operator UID1000 admission boundary;
 it does not provision stores for arbitrary accounts or imply fleet-wide
@@ -207,6 +212,8 @@ private synthetic endpoint. The transfer restores blocking mode after the
 bounded connect, preventing EAGAIN in the peer. No Waypipe executable,
 compositor, network, credentials or SELinux policy modification was involved.
 The proof establishes the channel mechanism, not full Waypipe integration.
+`miosd agent-apps transport-canary` repeats it with a static build of
+`tests/agent-apps-waypipe-fd-canary.c`.
 
 Additional nine-image offscreen canaries: Grok Bot and Antigravity App
 committed repeated buffers for the bounded test and each had confirmed nested

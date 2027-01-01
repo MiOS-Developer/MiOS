@@ -8,7 +8,7 @@ This document is derived directly from the systemd unit files in the repository.
 | Unit | Directory | Description |
 |---|---|---|
 | `hermes-dashboard.service` | `usr/lib/systemd/system` | MiOS' Hermes-Agent Dashboard (kanban board + chat + skills UI) |
-| `hermes-worker-firstboot.service` | `usr/lib/systemd/system` | MiOS' Hermes-Worker first-boot config seed (:8643 non-thin worker) |
+| `hermes-worker-firstboot.service` | `usr/lib/systemd/system` | MiOS Hermes-Worker first-boot config seed |
 | `hermes-worker.path` | `usr/lib/systemd/system` | MiOS' watch for the Hermes venv -> (re)start hermes-worker |
 | `hermes-worker.service` | `usr/lib/systemd/system` | MiOS' Hermes gateway (native tool loop, port key `hermes`) |
 | `k3s-agent.service` | `usr/lib/systemd/system` | Lightweight Kubernetes agent (K3s) |
@@ -41,7 +41,6 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-bootc-switch.path` | `usr/lib/systemd/system` | MiOS' watch for Forgejo Runner build output -> bootc switch |
 | `mios-bootc-switch.service` | `usr/lib/systemd/system` | MiOS' bootc-switch from local build sentinel |
 | `mios-bound-images-firstboot.service` | `usr/lib/systemd/system` | First-boot Bound Images Provisioner |
-| `mios-bound-images-firstboot.timer` | `usr/lib/systemd/system` | Retry first-boot bound-image provisioning |
 | `mios-cdi-detect.service` | `usr/lib/systemd/system` | MiOS' CDI spec detection (WSL vs bare metal vs VM) |
 | `mios-ceph-bootstrap.service` | `usr/lib/systemd/system` | MiOS' Ceph Cluster Bootstrap |
 | `mios-ceph-snap.service` | `usr/lib/systemd/system` | MiOS CephFS Subvolume Snapshot Service |
@@ -70,6 +69,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-desktop-session@.service` | `usr/lib/systemd/user` | MiOS desktop without a screen for remote connections (%i) |
 | `mios-desktop.target` | `usr/lib/systemd/system` | MiOS' Desktop Role |
 | `mios-desktop.target` | `usr/lib/systemd/user` | MiOS graphical user session |
+| `mios-diff-accrue.service` | `usr/lib/systemd/system` | MiOS' startup accrual and risk classification of boot-cycle diffs |
+| `mios-diff-bake.service` | `usr/lib/systemd/system` | MiOS' autonomous diff-bake and OCI image staging service |
 | `mios-diff-snapshot.service` | `usr/lib/systemd/system` | MiOS' pre-shutdown configuration and git diff snapshot hook |
 | `mios-displays-setup.service` | `usr/lib/systemd/user` | MiOS first-logon display setup (guided Displays app, once per user) |
 | `mios-doc-distill.service` | `usr/lib/systemd/system` | MiOS' daily comment-to-manual distillation |
@@ -116,16 +117,18 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-headscale-firstboot.service` | `usr/lib/systemd/system` | MiOS' Headscale mesh VPN coordinator first-boot config generator |
 | `mios-headscale.container` | `usr/share/containers/systemd` | MiOS' Headscale Mesh VPN Control Plane Coordinator |
 | `mios-heavy-engine.service` | `usr/lib/systemd/system` | MiOS' heavy engine image projection |
-| `mios-hermes-browser-worker.service` | `usr/lib/systemd/system` | MiOS' Hermes-Browser-Worker (ChromeDev CDP :${MIOS_PORTS_CHROME_CDP_WORKER} for the worker) |
+| `mios-hermes-browser-worker.service` | `usr/lib/systemd/system` | MiOS' Hermes-Browser-Worker (ChromeDev CDP :9223 for the worker) |
 | `mios-hermes-browser.service` | `usr/lib/systemd/system` | MiOS' Hermes-Browser (ChromeDev w/ CDP for Hermes-Agent) |
 | `mios-hermes-firstboot.service` | `usr/lib/systemd/system` | MiOS' Hermes-Agent first-boot config + key generation |
 | `mios-hermes-tail.service` | `usr/lib/systemd/system` | MiOS' Hermes journal tail (in-flight status -> OWUI emitter) |
+| `mios-hw-modules-load.service` | `usr/lib/systemd/system` | MiOS': load hardware kernel modules (not WSL) |
 | `mios-hybrid.target` | `usr/lib/systemd/system` | MiOS' Hybrid role (desktop + k3s-worker + ceph-osd) |
 | `mios-hyperv-enhanced.service` | `usr/lib/systemd/system` | MiOS' Hyper-V Enhanced Session Setup (gnome-remote-desktop) |
 | `mios-ibus.service` | `usr/lib/systemd/user` | MiOS input methods (IBus for Hyprland) |
 | `mios-ide-ssh.socket` | `usr/lib/systemd/user` | MiOS IDE container over ssh (keys only) |
 | `mios-ide-ssh@.service` | `usr/lib/systemd/user` | MiOS IDE container over ssh: one connection |
 | `mios-ide-web.socket` | `usr/lib/systemd/system` | MiOS' IDE address behind the MiOS sign-in |
+| `mios-inputd-broker.service` | `usr/lib/systemd/system` | MiOS physical controller input broker |
 | `mios-inputd.service` | `usr/lib/systemd/user` | MiOS native global input controller bridge |
 | `mios-k3s-cluster-config.service` | `usr/lib/systemd/system` | MiOS' K3s cluster role projection ([k3s.cluster]) |
 | `mios-k3s-master.target` | `usr/lib/systemd/system` | MiOS' K3s Master Role |
@@ -153,6 +156,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-luks-enroll.service` | `usr/lib/systemd/system` | Enroll LUKS keys automatically using TPM2 |
 | `mios-luks-rotate.service` | `usr/lib/systemd/system` | MiOS LUKS2 Drive Encryption Key Rotation Service |
 | `mios-luks-rotate.timer` | `usr/lib/systemd/system` | Monthly Automated LUKS2 Disk Encryption Key Rotation Timer |
+| `mios-matugen-render.service` | `usr/lib/systemd/user` | Render the MiOS Linux desktop palette with matugen |
 | `mios-mcp-gateway.service` | `usr/lib/systemd/system` | MiOS' MCP gateway behind the Portal's sign-in |
 | `mios-mcp.service` | `usr/lib/systemd/system` | MiOS' Agent Context Service (MCP) |
 | `mios-mdns-mesh.service` | `usr/lib/systemd/system` | MiOS Zero-Configuration mDNS Peer Discovery & WireGuard Peering Daemon |
@@ -211,9 +215,12 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-radosgw.container` | `usr/share/containers/systemd` | MiOS' Ceph RADOS Gateway (S3 Object Storage) |
 | `mios-ras-check.service` | `usr/lib/systemd/system` | MiOS' hardware error check |
 | `mios-ras-check.timer` | `usr/lib/systemd/system` | MiOS' hardware error check schedule |
+| `mios-rdp-access.service` | `usr/lib/systemd/system` | MiOS RDP sign-in group ([remote.rdp]) |
+| `mios-rdp-cert.service` | `usr/lib/systemd/system` | MiOS RDP certificate enrollment and renewal ([remote.rdp].cert_tailnet) |
+| `mios-rdp-cert.timer` | `usr/lib/systemd/system` | MiOS RDP certificate renewal schedule |
 | `mios-rdp-firewall.service` | `usr/lib/systemd/system` | MiOS RDP firewall: open [ports].rdp and [ports].rdp_gnome on the tailnet zone only ([remote.rdp], [remote.gnome]) |
 | `mios-rdp-gnome.service` | `usr/lib/systemd/system` | MiOS GNOME remote login over RDP ([remote.gnome]: GNOME Remote Desktop system daemon + GDM) |
-| `mios-rdp-native-failed.service` | `usr/lib/systemd/user` | MiOS native RDP server crash-looped: hand [ports].rdp back to xrdp (until reboot or mios-rdp switch native) |
+| `mios-rdp-native-failed.service` | `usr/lib/systemd/user` | MiOS native RDP failure (fail closed; no automatic fallback listener) |
 | `mios-rdp-native.service` | `usr/lib/systemd/user` | MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264) |
 | `mios-rdp-priv.socket` | `usr/lib/systemd/system` | MiOS RDP root helper socket (PAM mios-rdp + group check, TLS key hand-over, xrdp fallback) |
 | `mios-rdp-priv@.service` | `usr/lib/systemd/system` | MiOS RDP root helper (one request from the native RDP server) |
@@ -328,5 +335,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (320 unit(s)) -->
+<!-- derived from tracked unit files (327 unit(s)) -->
 <!-- /MIOS-GEN:units -->

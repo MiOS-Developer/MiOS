@@ -12,7 +12,7 @@ _miosd=""
 for _c in "${MIOS_MIOSD_BIN:-}" /usr/libexec/mios/miosd "$_here/../src/mios-rs/target/release/miosd" "$_here/../src/mios-rs/target/debug/miosd"; do
     if [ -n "$_c" ] && [ -x "$_c" ]; then _miosd="$_c"; break; fi
 done
-[ -n "$_miosd" ] || { mios_err "miosd not found -- cannot run sshd. Build it: cd src/mios-rs && cargo build --release -p miosd"; exit 2; }
+[ -n "$_miosd" ] || { mios_err "miosd not found -- cannot run sshd. Build it: cd src/mios-rs && cargo build --release --locked -p miosd"; exit 2; }
 source "$_here/lib/common.sh"
 _ssh_ports=("${MIOS_PORTS_SSH}")
 if [[ -n "${MIOS_PORTS_SSH_WSL:-}" && "${MIOS_PORTS_SSH_WSL}" != "${MIOS_PORTS_SSH}" ]]; then

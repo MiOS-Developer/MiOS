@@ -191,7 +191,7 @@ class TestAccessGates(unittest.TestCase):
         for mod, names in ((policy, ("_hitl_block_reason", "_dispatch_pdp_reason", "_dispatch_quota_reason",
                                      "needs_approval", "configure")),
                            (firewall, ("_classify_verb_taint", "_session_is_tainted", "_is_external_url")),
-                           (quarantine, ("evaluate", "QuarantineVerdict", "normalize_mode", "quarantined_extract"))):
+                           (quarantine, ("evaluate", "QuarantineVerdict", "normalize_mode"))):
             for n in names:
                 self.assertTrue(hasattr(mod, n), n)
 

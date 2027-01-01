@@ -359,30 +359,45 @@ def _tracked(root):
     return [p for p in out.stdout.decode("utf-8", "replace").split("\0") if p]
 
 
+_SIDECAR_CACHE: dict[str, tuple[tuple[int, int] | None, dict]] = {}
+
+
 def sidecar_registry(root):
     """Out-of-band hint registry for compiled ports: [aihints.<tool>] tables in
     <root>/usr/share/mios/mios.toml, each {path, hint, related, functions}. A
     binary has no header to carry AI-hint metadata, so this table is the SSOT
     for it. Returns {repo-relative path: entry}; entries lacking a path or a
     non-empty hint are ignored (a registration that says nothing is not a tag)."""
+    toml_path = os.path.join(root, "usr", "share", "mios", "mios.toml")
+    try:
+        st = os.stat(toml_path)
+        sig: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = None
+    cached = _SIDECAR_CACHE.get(toml_path)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    if sig is None:
+        _SIDECAR_CACHE[toml_path] = (None, {})
+        return {}
     try:
         import tomllib
-        with open(os.path.join(root, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+        with open(toml_path, "rb") as fh:
             rows = tomllib.load(fh).get("aihints", {})
     except Exception:
         return {}
     out = {}
-    if not isinstance(rows, dict):
-        return out
-    for name, row in rows.items():
-        if not isinstance(row, dict):
-            continue
-        rel = str(row.get("path") or "").strip().lstrip("/").replace("\\", "/")
-        hint = _clean(str(row.get("hint") or ""))
-        if rel and hint:
-            out[rel] = {"name": name, "hint": hint,
-                        "related": str(row.get("related") or ""),
-                        "functions": str(row.get("functions") or "")}
+    if isinstance(rows, dict):
+        for name, row in rows.items():
+            if not isinstance(row, dict):
+                continue
+            rel = str(row.get("path") or "").strip().lstrip("/").replace("\\", "/")
+            hint = _clean(str(row.get("hint") or ""))
+            if rel and hint:
+                out[rel] = {"name": name, "hint": hint,
+                            "related": str(row.get("related") or ""),
+                            "functions": str(row.get("functions") or "")}
+    _SIDECAR_CACHE[toml_path] = (sig, out)
     return out
 
 

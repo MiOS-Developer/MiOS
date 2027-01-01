@@ -198,8 +198,7 @@ fn consumer_keys(root: &Path) -> Result<Check, String> {
 
     let held = register.len();
     // A TOML boolean is an int to Python.
-    let ceiling = table
-        .get("max_unresolved")
+    let ceiling = at(&ssot, "ssot_consumers.max_unresolved")
         .and_then(|v| v.as_integer().or_else(|| v.as_bool().map(i64::from)));
     let Some(ceiling) = ceiling else {
         findings.push("[ssot_consumers].max_unresolved is unset -- without a ceiling the register absorbs new breakage as fast as it appears".into());

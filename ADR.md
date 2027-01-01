@@ -3,7 +3,7 @@
 
 # MiOS Architecture Decision Records
 
-**34 ADRs** (29 accepted). The records live at [`usr/share/doc/mios/adr/`](usr/share/doc/mios/adr/) and are **baked into the image** -- a running MiOS carries its own *why*. This file is the root breadcrumb so an agent starting at either repo root reaches any decision in two hops; the format and status lifecycle are described in [the ADR README](usr/share/doc/mios/adr/README.md).
+**35 ADRs** (30 accepted). The records live at [`usr/share/doc/mios/adr/`](usr/share/doc/mios/adr/) and are **baked into the image** -- a running MiOS carries its own *why*. This file is the root breadcrumb so an agent starting at either repo root reaches any decision in two hops; the format and status lifecycle are described in [the ADR README](usr/share/doc/mios/adr/README.md).
 
 | # | Decision | Status | Date | Laws | SSOT keys |
 |---|---|---|---|---|---|
@@ -39,7 +39,8 @@
 | 0030 | [500 tracked files per MiOS repo -- shrink-only domain budgets, projections as build outputs, folds into MiOS-MODULES](usr/share/doc/mios/adr/0030-source-file-budget.md) | proposed | 2026-10-09 | 8, 9, 12, 14, 16 | `legibility`, `legibility.file_budget`, `drift.generated_ceilings` |
 | 0031 | [Non-hardware services run on k3s across the Blades, named by Tailscale Services](usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md) | accepted | 2026-11-20 | 3, 6, 7, 8, 11, 12, 14, 16 | `blade.cluster`, `blade.placement`, `blade.planes`, `tailscale`, +1 |
 | 0032 | [The compiled resolver continues the lossless-gated GUP, and [migration] is its rollback contract](usr/share/doc/mios/adr/0032-compiled-resolver-continuation-and-rollback-contract.md) | accepted | 2026-12-18 | 7, 8, 13, 14 | `migration.use_rust_resolver_shell`, `migration.use_rust_resolver_powershell`, `migration.use_rust_resolver_python`, `migration.use_rust_resolver_install_env` |
+| 0032 | [Strangler-Fig Native Cutover Control Plane & Order](usr/share/doc/mios/adr/0032-strangler-fig-native-cutover-order.md) | accepted | 2026-12-25 | 14 | -- |
 | 0032 | [Strangler-fig cutover order and the per-phase MIOS_NATIVE toggle](usr/share/doc/mios/adr/0032-strangler-fig-native-cutover.md) | proposed | 2026-12-17 | 14, 15 | `migration.native` |
 | 0033 | ["One password with a second factor everywhere, trusted USB keys, and a 48-hour mesh rule that nobody can be locked out by"](usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md) | accepted | 2026-12-05 | 1, 7, 8, 11, 13 | `identity`, `auth`, `shared_login`, `security.sign_in`, +6 |
 
-<!-- derived from the front-matter of 34 file(s) under usr/share/doc/mios/adr/ -->
+<!-- derived from the front-matter of 35 file(s) under usr/share/doc/mios/adr/ -->

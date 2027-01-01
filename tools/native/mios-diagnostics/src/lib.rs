@@ -168,3 +168,46 @@ pub fn check(src: &str, name: &str) -> Result<(), SsotError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_bad_value_is_named_and_marked() {
+        // The document, the marked text, the key and its fault; no text means the document is good.
+        let rows = [
+            ("", "", ""),
+            ("[security.sigstore]\npolicy_mode = \"reject\"\ncosign_major = 2\n", "", ""),
+            ("[pods.ai]\nmembers = [\"a\"]\nnetwork = \"host\"\n", "", ""),
+            (
+                "# a note in \u{e9}\u{4e2d}\n[security.sigstore]\npolicy_mode = \"all # of it\"  # why\n",
+                "\"all # of it\"",
+                "[security.sigstore].policy_mode: `all # of it` is not one of insecureAcceptAnything, reject",
+            ),
+            (
+                "[security.sigstore]\ncosign_major = \"2\"\n",
+                "\"2\"",
+                "[security.sigstore].cosign_major: expected an integer",
+            ),
+            (
+                "[[security.sigstore.scopes]]\ntype = \"reject\"\n[[security.sigstore.scopes]]\ntype = \"x\"\n",
+                "\"x\"",
+                "[security.sigstore.scopes].type: `x` is not one of",
+            ),
+            ("[pods.ai]\nafter = [1]\n", "[1]", "[pods.ai].after: expected an array of strings"),
+            ("[pods.ai]\nnetwork = 1\n", "1", "[pods.ai].network: expected a string"),
+        ];
+        for (text, marked, fault) in rows {
+            match check(text, "mios.toml") {
+                Ok(()) => assert_eq!(fault, "", "{text}"),
+                Err(error) => {
+                    assert!(!fault.is_empty() && error.to_string().contains(fault), "{text}: {error}");
+                    let SsotError::InvalidValue { span, .. } = error else { panic!("{text}: {error}") };
+                    assert_eq!(&text[span.offset()..span.offset() + span.len()], marked, "{text}");
+                }
+            }
+        }
+        assert_eq!(check("[pods", "mios.toml").unwrap_err().code_name(), "parse");
+    }
+}

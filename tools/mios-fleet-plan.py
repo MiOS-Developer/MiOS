@@ -1,3 +1,4 @@
+# AI-hint: Resolve numbered task overrides to immutable task IDs before assigning workstreams to heads.
 """Project the MiOS task store into a deterministic rolling workspace queue."""
 import argparse
 from collections import Counter
@@ -49,8 +50,9 @@ def project(root, release, nodes, heads, parallelism):
     records = [json.loads(line) for line in raw.splitlines() if line.strip()]
     by_id = {row["id"]: row for row in records}
     by_number = {f'task_{row["number"]}': row for row in records}
-    if len(by_id) != len(records):
-        raise ValueError("duplicate task ID")
+    if len(by_id) != len(records) or len(by_number) != len(records) or by_id.keys() & by_number.keys():
+        raise ValueError("duplicate or ambiguous task ID or number")
+    lookup = by_id | by_number
     doc = (root / "TASKS.md").read_text()
     overrides = doc.split("<!-- overrides:begin -->", 1)[1].split("<!-- overrides:end -->", 1)[0]
     for line in overrides.splitlines():
@@ -58,12 +60,16 @@ def project(root, release, nodes, heads, parallelism):
         if line.startswith("{"):
             override = json.loads(line)
             key = override.pop("id")
-            row = by_id[key] if key in by_id else by_number[key]
+            row = lookup[key]
+            if override.keys() & {"object", "number", "provenance"}:
+                raise ValueError(f"{key}: cannot override task identity or history")
+            if "depends_on" in override:
+                override["depends_on"] = [lookup[dep]["id"] for dep in override["depends_on"]]
             if "status" in override:
                 override["status"] = {"done": "completed", "open": "pending", "blocked": "incomplete"}.get(
                     override["status"], override["status"])
             row.update(override)
-    ready = json.loads(run("mios-task", "next", "--json", "--limit", str(len(records))))
+    ready = json.loads(run("mios-task", "next", "--root", str(root), "--json", "--limit", str(len(records))))
     eligible = {r["id"]: i for i, r in enumerate(ready) if not r["owner"]}
     if not eligible.keys() <= by_id.keys():
         raise ValueError("task registry changed during projection")

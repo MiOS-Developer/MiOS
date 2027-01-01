@@ -18,7 +18,9 @@ Usage: $0 [SRC_TAR] [MIOS_DATA_ROOT]
                   labelled [field.data_partition].label is mounted at /mnt/mios-data)
 
 The archive lands at <MIOS_DATA_ROOT>/<[field.data_partition].image_archive>, read
-from the layered mios.toml SSOT (user > host > vendor).
+from the layered mios.toml SSOT (user > host > vendor). Restaging requires
+the published manifest.json and manifest.json.bundle on MiOS-Data. The
+signed manifest must pin release_commit and oci_archive.path and sha256.
 EOF
 }
 
@@ -67,8 +69,8 @@ if [[ -z "$DATA_MP" ]]; then
         echo "[mios-stage-oci-archive] Error: [field.data_partition].label is not set in mios.toml" >&2
         exit 1
     fi
-    DATA_DEV="$(blkid -L "$DATA_LABEL" 2>/dev/null || true)"
-    if [[ -z "$DATA_DEV" ]]; then
+    DATA_DEV="$(blkid -t "LABEL=$DATA_LABEL" -o device)" || exit 1
+    if [[ -z "$DATA_DEV" || "$DATA_DEV" == *$'\n'* ]]; then
         echo "[mios-stage-oci-archive] Error: no volume labelled $DATA_LABEL; pass MIOS_DATA_ROOT or set MIOS_DATA_MP" >&2
         exit 1
     fi
@@ -77,6 +79,8 @@ if [[ -z "$DATA_MP" ]]; then
     if ! mountpoint -q "$DATA_MP"; then
         mount "$DATA_DEV" "$DATA_MP"
     fi
+    findmnt -rn --mountpoint "$DATA_MP" --source "$DATA_DEV" >/dev/null ||
+        { echo "MiOS-Data mount does not match the selected volume" >&2; exit 1; }
 fi
 
 if [[ ! -d "$DATA_MP" ]]; then
@@ -85,7 +89,11 @@ if [[ ! -d "$DATA_MP" ]]; then
 fi
 
 DEST_TAR="$DATA_MP/$ARCHIVE_REL"
-mkdir -p "$(dirname "$DEST_TAR")"
-cp -f "$SRC_TAR" "$DEST_TAR.partial"
-mv -f "$DEST_TAR.partial" "$DEST_TAR"
+# This is a repair of a published pair, never a release signer. The publisher
+# binds the archive path, digest and release_commit in manifest.json. Verify
+# that exact snapshot using the live system's trust anchors, never media keys.
+step=("${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run)
+[[ ! -f "$ROOT/tools/lib/miosd.sh" ]] || step=(bash "$ROOT/tools/lib/miosd.sh")
+"${step[@]}" mios-build-step stage-archive "$SRC_TAR" "$DATA_MP" "$DEST_TAR" \
+    "$(ssot_field_data label)" "${MIOS_REPO_MP:-}"
 echo "[mios-stage-oci-archive] Staged $SRC_TAR -> $DEST_TAR"

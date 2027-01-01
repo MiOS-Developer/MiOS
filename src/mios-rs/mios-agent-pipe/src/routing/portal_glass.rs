@@ -349,9 +349,9 @@ fn glass_look(look: &Value, edge_pass: &Value, edge_width: &Value) -> String {
     let thousandths = |v: f64| round(v * 1e3) / 1e3;
     let rim_depth = js_num(thousandths(width * 3.0));
     let rim_axes = if light_y.abs() >= light_x.abs() {
-        format!("66% {rim_depth}px")
+        format!("var(--mh-rim-spread) {rim_depth}px")
     } else {
-        format!("{rim_depth}px 66%")
+        format!("{rim_depth}px var(--mh-rim-spread)")
     };
     let turn = real(&look["bevel_angle"], 0.0, 360.0, 0.0);
     let (turn_x, turn_y) = (turn * PI / 180.0).sin_cos();
@@ -695,7 +695,7 @@ made_up_px = 5
         for part in [
             "\n:root{color-scheme:dark;--mh-gap:21.5px;--mh-font-sans:Inter,\"Segoe UI\";--mh-sp-1:1px;--mh-sp-2:3px;--mh-sp-3:5px;--mh-line-height:1.5;--mh-side-width:16rem;--mh-fold-opacity:35%;--mh-rad:28px;",
             "--mh-corner-k:1.585;",
-            "--mh-g-spec:linear-gradient(213.3deg,color-mix(in srgb,var(--fg) 50%,transparent),transparent 8px),radial-gradient(ellipse 66% 24px at 77% 8%,",
+            "--mh-g-spec:linear-gradient(213.3deg,color-mix(in srgb,var(--fg) 50%,transparent),transparent 8px),radial-gradient(ellipse var(--mh-rim-spread) 24px at 77% 8%,",
             "--mh-g-edge:inset -1.75px -0.031px 3.5px color-mix(in srgb,var(--fg) 24%,transparent),inset 1.75px 0.031px 3.5px ",
             "--mh-g-tint:color-mix(in srgb,var(--fg,var(--bg)) 12.5%,transparent)",
         ] {
@@ -707,7 +707,7 @@ made_up_px = 5
         stand_in["fill_pct"] = json!(50);
         #[rustfmt::skip]
         let whole = [
-            ("the desktop's glass", &glass, &style, "3a57431a1f3e4ef9845a0cbbd681a00d36667e57707b808de30062659bda6e95"),
+            ("the desktop's glass", &glass, &style, "6329e11b514aa63ce7f61445d045e899cb93e47753c5a3448c81eb178dfe4dac"),
             ("out of range", &refused, &json!({}), "5bf9ddd25cd2e0767ca1676e5a2af7c9464bcaeca8fc8597e684e97b33ae4eb8"),
             ("only the style", &json!({}), &stand_in, "21a79c82158882141a9147d58f6753457645bd117e3bda8014caa0c4278698c6"),
         ];
@@ -873,7 +873,7 @@ const table = (id, width) => `<div style="width:${width}px"><div class="mh-wrap"
     #[tokio::test]
     async fn a_browser_gets_it_once_and_shows_what_the_person_asked_for() {
         let app = app();
-        let tag = "\"a3c30c67320bb40408a8b6199026a825\"";
+        let tag = "\"32ad688f98febb5e4b15ae8cfcdb4fc8\"";
         for (held, status) in [("\"other\"", 200), (tag, 304)] {
             let request = Request::get("/portal/glass.css").header("if-none-match", held);
             let request = request.body(Body::empty()).unwrap();

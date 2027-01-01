@@ -28,6 +28,48 @@ mon_address() {
     return 1
 }
 
+osd_device_state() { # <device> <volume group/volume> <GiB>
+    local device="$1" vol="$2" size="$3" pv vg mounted signatures bytes rows
+    [[ -n "$device" ]] || { volume_state "$vol" "$size"; return; }
+    [[ "$device" =~ ^/dev/[A-Za-z0-9_.-]+$ && -b "$device" ]] || die "configured OSD device is not a block device: $device"
+    [[ "$(lsblk -dnro TYPE -- "$device")" == disk ]] || die "$device is not a whole disk"
+    rows="$(lsblk -nr -o NAME -- "$device" | wc -l)"
+    [[ "$rows" -eq 1 ]] || die "$device has child partitions; refusing to use it for Ceph"
+    mounted="$(findmnt -rn -S "$device" || :)"
+    [[ -z "$mounted" ]] || die "$device is mounted; refusing to use it for Ceph"
+    vg="${vol%%/*}"
+    pv="$(pvs --noheadings -o pv_name -- "$device" 2>/dev/null | tr -d '[:space:]' || :)"
+    if [[ -n "$pv" ]]; then
+        [[ "$pv" == "$device" ]] || die "LVM reports an unexpected PV for $device"
+        vg_actual="$(pvs --noheadings -o vg_name -- "$device" 2>/dev/null | tr -d '[:space:]' || :)"
+        if [[ -n "$vg_actual" && "$vg_actual" != "$vg" ]]; then
+            die "$device already belongs to volume group $vg_actual, not $vg"
+        fi
+        [[ -n "$vg_actual" ]] || { echo create-vg; return 0; }
+        volume_state "$vol" "$size"
+        return
+    fi
+    signatures="$(wipefs --noheadings -- "$device" 2>/dev/null)" || die "cannot inspect $device signatures"
+    [[ -z "$signatures" ]] || die "$device has existing signatures; refusing to erase data"
+    bytes="$(blockdev --getsize64 "$device")" || die "cannot read $device size"
+    (( bytes >= size * 1073741824 )) || die "$device is smaller than the configured $size GiB OSD"
+    echo init
+}
+
+prepare_osd_device() {
+    local device="$1" vol="$2" vg state
+    [[ -n "$device" ]] || return 0
+    vg="${vol%%/*}"
+    state="$(osd_device_state "$device" "$vol" "$(cfg osd_size_gib)")"
+    [[ "$state" == init || "$state" == create-vg ]] || return 0
+    if [[ "$state" == init ]]; then pvcreate --yes -- "$device"; fi
+    if vgs "$vg" >/dev/null 2>&1; then
+        vgextend "$vg" "$device"
+    else
+        vgcreate "$vg" "$device"
+    fi
+}
+
 # create | prepare | ready. Ceph only gets a volume this script created, so a disk, a partition or
 # a volume that may hold data can never be chosen.
 volume_state() { # <volume group>/<volume> <GiB>
@@ -291,7 +333,14 @@ check() {
     done
     (( failed == 0 )) || return 1
     IMAGE="$(ceph_image)" && log "image: $IMAGE" || failed=1
-    state="$(volume_state "$(cfg osd_volume)" "$(cfg osd_size_gib)")" && log "data volume: $state $(cfg osd_volume)" || failed=1
+    local device vol
+    device="$(cfg osd_device)"; vol="$(cfg osd_volume)"
+    if [[ -n "$device" ]]; then
+        for tool in lsblk findmnt pvs vgs pvcreate vgcreate vgextend wipefs blockdev; do
+            command -v "$tool" >/dev/null || { log "$tool is not installed"; failed=1; }
+        done
+    fi
+    state="$(osd_device_state "$device" "$vol" "$(cfg osd_size_gib)")" && log "data volume: $state $vol${device:+ on $device}" || failed=1
     if cluster_exists; then
         log "cluster: exists"
     else
@@ -304,9 +353,12 @@ check() {
 }
 
 main() {
-    if [[ -z "$(cfg osd_volume)" ]]; then
-        log "[storage.cephfs].osd_volume is empty: this machine stores no CephFS data"
+    if [[ "$(cfg enable false)" != true ]]; then
+        log "disabled by [storage.cephfs].enable"
         return 0
+    fi
+    if [[ -z "$(cfg osd_volume)" ]]; then
+        die "[storage.cephfs].osd_volume is empty while CephFS is enabled"
     fi
     case "${1:-run}" in
         check) check ;;
@@ -315,6 +367,7 @@ main() {
         run)
             check || die "nothing was changed"
             cluster_exists || create_cluster
+            prepare_osd_device "$(cfg osd_device)" "$(cfg osd_volume)"
             FSID="$(sed -n 's/^[[:space:]]*fsid[[:space:]]*=[[:space:]]*//p' "$CONF")"
             limits
             wait_for "the monitor" timeout 20 ceph mon stat

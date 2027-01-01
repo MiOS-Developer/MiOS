@@ -334,7 +334,6 @@ const MANUAL: &[Case] = &[
         const TAGGER: &str = "import sys; sys.path.insert(0, 'usr/lib/mios')\nfrom mios_tools.ai_tag import existing_hint\nprint(bool(existing_hint(sys.stdin.read())))";
         for (path, line) in [
             ("tools/ps5-inventory.sh", 1),
-            ("usr/bin/mios-winapp", 1),
             ("usr/libexec/mios/mios-dev-agents", 1),
             ("usr/lib/mios/agent-pipe/test_mios_conductor.py", 0),
             ("usr/share/mios/ventoy/autorun/mios-stage-icons.ps1", 0),

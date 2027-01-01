@@ -835,6 +835,100 @@ ConvertTo-Json @(New-MiOSBrandingCommands -Toml $t)"#;
     Ok(())
 }
 
+/// What a script reads beside itself is there: a missing reader is skipped quietly, and [colors] with it.
+fn files_beside() -> Check {
+    let beside = regex::Regex::new(r"Join-Path \$PSScriptRoot '(\.\.[^']+)'")?;
+    let mut seen = 0;
+    for script in files(r"^(automation|installation|tools|usr)/.*\.psm?1$") {
+        let folder = Path::new(script).parent().unwrap();
+        for (_, [rel]) in beside.captures_iter(text(script)).map(|c| c.extract()) {
+            // A program is built, not tracked; a mios.toml is one of several places to look.
+            let elsewhere = rel.ends_with(".exe") || rel.ends_with("mios.toml");
+            let found = elsewhere || repo().join(folder).join(rel.replace('\\', "/")).exists();
+            assert!(found, "{script}: {rel} names nothing");
+            seen += 1;
+        }
+    }
+    assert!(seen > 7, "only {seen} paths found");
+    Ok(())
+}
+
+/// The iGPU server takes the Radeon, else an Intel or Qualcomm GPU, by name wherever Vulkan lists it, and starts on no other.
+fn igpu_device() -> Check {
+    let script = r#"
+$ast = [Management.Automation.Language.Parser]::ParseFile("$repo/usr/share/mios/windows/mios-igpu-server.ps1", [ref]$null, [ref]$null)
+$pick = $ast.Find({ param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith("if (`$Device -eq 'auto')") }, $true)
+$pick = [scriptblock]::Create($pick.Extent.Text)
+function Ok { }
+function List { $listed }
+$exe = $rpcExe = 'List'
+ConvertTo-Json @(foreach ($case in $in) {
+    $listed = $case[1]
+    foreach ($Mode in 'Server', 'Rpc') { $Device = $case[0]; try { . $pick; $Device } catch { "$_".Split(';')[0] } }
+})
+"#;
+    let none = "no AMD, Intel or Qualcomm Vulkan device found";
+    #[rustfmt::skip]
+    let cases = [
+        ("auto", "Available devices:\n  Vulkan0: AMD Radeon(TM) Graphics (32143 MiB)\n  Vulkan1: NVIDIA GeForce RTX 4090 (24138 MiB)\n", "Vulkan0"),
+        ("auto", "  Vulkan0: NVIDIA GeForce RTX 4090 (24138 MiB)\n  Vulkan1: AMD Radeon(TM) Graphics (32143 MiB)", "Vulkan1"),
+        ("auto", "Vulkan0: NVIDIA RTX 4090\nVulkan1: Intel Graphics\nVulkan2: Radeon RX 780M (Vulkan)", "Vulkan2"),
+        ("auto", "Vulkan0: NVIDIA RTX 4090\nVulkan1: Intel(R) UHD Graphics (16 MiB)", "Vulkan1"),
+        ("auto", "  Vulkan0: NVIDIA RTX for AMD hosts\n", none),
+        ("auto", "  Vulkan1: NVIDIA GeForce RTX 4090 (24138 MiB)\n", none),
+        ("auto", "  Vulkan0: Unknown Virtual Adapter (Virtual)\n", none),
+        ("auto", "", none),
+        ("Vulkan0", "  Vulkan0: NVIDIA RTX 4090", "Vulkan0"),
+    ];
+    let listed = cases.map(|(asked, devices, _)| json!([asked, devices]));
+    let got = answers(pwsh(tempdir()?.path(), &json!(listed), script)?)?;
+    let want: Vec<_> = cases
+        .iter()
+        .flat_map(|c| [json!(c.2), json!(c.2)])
+        .collect();
+    assert_eq!(got, want);
+    Ok(())
+}
+
+/// The wallpaper's address carries mios.toml [colors], and the shipped ones where nothing can be read.
+fn wallpaper_colours() -> Check {
+    let script = r#"
+function global:Test-Path {
+    if ("$args" -match 'HKLM|HKCU|Registry::') { return $false }
+    Microsoft.PowerShell.Management\Test-Path @args
+}
+foreach ($n in 'New-Item', 'Get-ItemProperty', 'New-ItemProperty', 'Write-Host') { Set-Item "function:global:$n" {} }
+function global:Set-ItemProperty { if ("$args" -match '^-Path:? HKLM:\S+ -Name:? WallpaperUrl') { $global:url = "$args" } }
+$env:USERPROFILE = $PSScriptRoot
+$script = "$repo/usr/share/mios/windows/Set-MiOSWallpaper.ps1"
+if ($in.alone) { Copy-Item $script $PSScriptRoot; $script = "$PSScriptRoot/Set-MiOSWallpaper.ps1" }
+& $script
+ConvertTo-Json @($global:url)
+"#;
+    let colours = setting(&["colors"]).as_table().unwrap();
+    let ansi = |i: usize| {
+        let name = format!("ansi_{i}_");
+        let (_, value) = colours.iter().find(|(k, _)| k.starts_with(&name)).unwrap();
+        value.as_str().unwrap().trim_start_matches('#')
+    };
+    let shipped: Vec<_> = (0..16).map(|i| format!("a{i}={}&", ansi(i))).collect();
+    for alone in [false, true] {
+        let dir = tempdir()?;
+        let own = "[colors]\nansi_3_yellow = \"#123456\"\n";
+        write(&dir.path().join(".config/mios/mios.toml"), own);
+        let url = answers(pwsh(dir.path(), &json!({"alone": alone}), script)?)?;
+        let url = url[0].as_str().ok_or("no address was written")?;
+        let mut want = shipped.clone();
+        if !alone {
+            want[3] = "a3=123456&".into();
+        }
+        has(url, &[&format!("living-wallpaper.html?{}", want.concat())])?;
+    }
+    let page = text("usr/share/mios/branding/living-wallpaper.html").replace(['\n', ' '], "");
+    let own: Vec<_> = (0..16).map(|i| format!("\"{}\"", ansi(i))).collect();
+    has(&page, &[&format!("varDEF=[{}];", own.join(","))])
+}
+
 /// A fetched installer has no folder of its own, so it fetches its settings reader too. It stops here once that is loaded.
 fn fetched_entries() -> Check {
     let script = r#"
@@ -890,6 +984,9 @@ const CASES: &[Case] = &[
     ("private provisioning files", private_render),
     ("a fetched installer fetches its reader", fetched_entries),
     ("web entry and failure trap", web_entry),
+    ("scripts find what they read", files_beside),
+    ("wallpaper colours", wallpaper_colours),
+    ("the iGPU server never takes an NVIDIA card", igpu_device),
 ];
 
 const SSOT: &str = "usr/share/mios/mios.toml";

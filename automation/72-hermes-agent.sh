@@ -150,7 +150,11 @@ else
     fi
 fi
 
-"${VENV_DIR}/bin/pip" install --no-input --disable-pip-version-check setuptools wheel 2>/dev/null || true
+if [[ -n "${PIP_OFFLINE_ARGS:-}" ]]; then
+    "${VENV_DIR}/bin/pip" install --no-input --disable-pip-version-check ${PIP_OFFLINE_ARGS} --only-binary=:all: setuptools wheel 2>/dev/null || true
+elif [[ "${MIOS_ONLINE_BUILD:-0}" == "1" ]]; then
+    "${VENV_DIR}/bin/pip" install --no-input --disable-pip-version-check setuptools wheel 2>/dev/null || true
+fi
 
 _REQ_ARGS=()
 _REQ_FILES="$(get_package_list_setting ai python_requirements)"
@@ -172,6 +176,10 @@ _PY_LOCK="${MIOS_HERMES_LOCK:-${_PY_LOCK_REL:+/${_PY_LOCK_REL#/}}}"
 SBOM_DIR="${MIOS_AGENT_SBOM_DIR:-/usr/share/mios/sbom}"
 _locked_install() {
     local wheels="${MIOS_VENDORED_WHEELS:-/usr/share/mios/vendored/wheels/}" pip="${VENV_DIR}/bin/pip"
+    [[ -f "$_PY_LOCK" && ! -L "$_PY_LOCK" && -r "$_PY_LOCK" ]] \
+        || { mios_err "Lock ${_PY_LOCK} must be a readable non-symlink regular file"; return 1; }
+    [[ -d "$wheels" && -r "$wheels" ]] && compgen -G "${wheels%/}/*.whl" >/dev/null \
+        || { mios_err "Vendored wheel directory ${wheels} is missing or contains no .whl files"; return 1; }
     grep -q -- '--hash=sha256:' "$_PY_LOCK" \
         || { mios_err "Lock ${_PY_LOCK} carries no --hash=sha256 entries"; return 1; }
     "$pip" install --no-input --disable-pip-version-check --no-index --find-links="$wheels" \
@@ -208,6 +216,9 @@ if [[ -n "$_PY_LOCK" ]]; then
     else
         mios_warn "Python lock ${_PY_LOCK} missing; online build falls back to unlocked resolve"
     fi
+elif [[ "${MIOS_ONLINE_BUILD:-0}" != "1" ]]; then
+    mios_err "[packages.ai].python_lock is unset; offline bakes require a hash-locked wheel set"
+    exit 1
 fi
 # Retries may fall back to the package index only on an explicitly online
 # build; an offline bake keeps --no-index on every attempt so it never

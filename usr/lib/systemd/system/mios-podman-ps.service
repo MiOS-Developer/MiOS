@@ -1,5 +1,5 @@
 # AI-hint: Root oneshot writing a world-readable JSON snapshot of all podman containers for non-root readers (agent-pipe, dashboard, SSH users), then, whatever podman returned, the Portal status view's deployed-spec snapshot.
-# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/portal_spec.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, mios-podman-ps.timer, mios.toml [portal.status]
+# AI-related: src/mios-rs/miosd/src/portal_spec.rs, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, mios-podman-ps.timer, mios.toml [portal.status]
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
 Description='MiOS' rootful podman snapshot for the agent-pipe portal/dashboard

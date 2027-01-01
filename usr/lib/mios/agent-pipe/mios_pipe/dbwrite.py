@@ -66,25 +66,55 @@ def redacted(table: str, fields: dict) -> dict:
     except Exception:  # noqa: BLE001 -- the write itself redacts again and refuses on failure
         return fields
 
+def _prepare_event(fields: dict, *, now_fields: tuple = (),
+                   passport_sign: bool = True) -> dict:
+    """Apply the ordinary event redaction, trace, audit and passport rules."""
+    fields = redacted("event", fields)
+    if _current_trace_id:
+        _tid = _current_trace_id()
+        if _tid:
+            fields = dict(fields)
+            fields.setdefault("trace_id", _tid)
+            _sid = _span_id_var.get() if _span_id_var else ""
+            if _sid:
+                fields.setdefault("span_id", _sid)
+    fields = mios_audit.stamp(fields)
+    if passport_sign and _passport_sign:
+        hash_fields = {k: "time::now()" for k in now_fields}
+        for k, v in fields.items():
+            if k in now_fields or v is None:
+                continue
+            hash_fields[k] = v
+        envelope = _passport_sign("event", hash_fields)
+        if envelope is not None:
+            fields = dict(fields)
+            fields["passport"] = envelope
+    return fields
+
+async def persist_event(fields: dict, *, now_fields: tuple = ("ts",)) -> bool:
+    """Durably append an event row to PostgreSQL and report whether it committed."""
+    if not _PG_ENABLED:
+        return False
+    prepared = _prepare_event(fields, now_fields=now_fields)
+    sql, params = mios_pg.build_insert("event", prepared)
+    rows = await mios_pg.execute(sql, params, fetch=True)
+    return bool(rows)
+
 def _db_create(table: str, fields: dict, *,
                now_fields: tuple = (),
                extra: str = "",
                passport_sign: bool = True,
                _mirror: bool = True) -> str:
     """Build `CREATE <table> SET ...` with time::now() for datetime fields."""
-    fields = redacted(table, fields)
     if table == "event":
-        if _current_trace_id:
-            _tid = _current_trace_id()
-            if _tid:
-                fields = dict(fields)
-                fields.setdefault("trace_id", _tid)
-                _sid = _span_id_var.get() if _span_id_var else ""
-                if _sid:
-                    fields.setdefault("span_id", _sid)
-        fields = mios_audit.stamp(fields)
+        fields = _prepare_event(fields, now_fields=now_fields,
+                                passport_sign=passport_sign)
+        passport_sign = False
     elif table == "session":
+        fields = redacted(table, fields)
         fields = mios_audit.stamp_session(fields)
+    else:
+        fields = redacted(table, fields)
     if passport_sign and _passport_sign:
         hash_fields = {k: "time::now()" for k in now_fields}
         for k, v in fields.items():

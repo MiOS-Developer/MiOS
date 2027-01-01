@@ -1,5 +1,5 @@
 // AI-hint: Tests: first-boot seeding, unit sandboxing and socket starts, as one table of cases.
-// AI-related: src/mios-rs/mios-tests/src/support.rs, usr/libexec/mios/mios-ai-firstboot, usr/libexec/mios/git-root-init.sh, usr/libexec/mios/forge-firstboot.sh
+// AI-related: src/mios-rs/mios-tests/src/support.rs, usr/libexec/mios/mios-ai-firstboot, usr/libexec/mios/forge-firstboot.sh
 use crate::support::*;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -8,12 +8,11 @@ use std::{
     error::Error,
     fs,
     os::unix::fs::{symlink, PermissionsExt},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 const UNITS: &str = "usr/lib/systemd/system";
 const AI: &str = "usr/libexec/mios/mios-ai-firstboot";
-const ROOT_GIT: &str = "usr/libexec/mios/git-root-init.sh";
 const DONE: &str = ".ai-firstboot-done";
 const CLOSED_PORT: &str = "1";
 
@@ -117,93 +116,6 @@ fn accounts_sent(owners: &str) -> Result<BTreeMap<String, String>, Box<dyn Error
         .collect())
 }
 
-/// An image's Git seed with its receipt, and a deployed root that has the image's Git pointer.
-struct Image {
-    dir: tempfile::TempDir,
-    commit: String,
-    receipt: Value,
-    forge: &'static str,
-}
-fn git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
-    Ok(run("git").dir(dir).args(args).ok()?.trim().into())
-}
-fn sha256(what: Run) -> Result<String, Box<dyn Error>> {
-    Ok(what.ok()?.split(' ').next().unwrap_or_default().into())
-}
-impl Image {
-    fn new() -> Result<Image, Box<dyn Error>> {
-        let dir = tempfile::tempdir()?;
-        let (repo, seed) = (dir.path().join("repo"), dir.path().join("source/git-seed"));
-        write(&repo.join("tracked"), "source\n");
-        let packs = seed.join("objects/pack");
-        fs::create_dir_all(&packs)?;
-        git(&repo, &["init", "-q", "--initial-branch=main"])?;
-        git(&repo, &["add", "tracked"])?;
-        let who = ["-c", "user.name=x", "-c", "user.email=x@example.invalid"];
-        git(&repo, &[&who[..], &["commit", "-qm", "seed"]].concat())?;
-        let commit = git(&repo, &["rev-parse", "HEAD"])?;
-        let pack = run("git")
-            .dir(&repo)
-            .args(["-c", "pack.writeReverseIndex=false", "pack-objects"])
-            .args([packs.join("pack").as_os_str(), "--revs".as_ref()])
-            .input(&format!("{commit}\n"))
-            .ok()?;
-        write(&seed.join("HEAD"), "ref: refs/heads/main\n");
-        for name in ["refs/heads/main", "shallow"] {
-            write(&seed.join(name), &format!("{commit}\n"));
-        }
-        let mut sums = BTreeMap::new();
-        for kind in ["pack", "idx"] {
-            let name = format!("pack-{}.{kind}", pack.trim());
-            let sum = sha256(run("sha256sum").args([packs.join(&name)]))?;
-            sums.insert(name, sum);
-        }
-        let store = dir.path().join("persistent/root-git");
-        let pointer = format!("gitdir: {}\n", store.display());
-        let receipt = json!({
-            "schema": 1, "commit": commit, "tree": git(&repo, &["rev-parse", "HEAD^{tree}"])?, "pack_sha256": sums,
-            "root_git": {"metadata_path": store, "gitfile_installed": true,
-                "gitfile_sha256": sha256(run("sha256sum").input(&pointer))?},
-        });
-        write(&dir.path().join("root/.git"), &pointer);
-        write(&dir.path().join("root/tracked"), "installed\n");
-        write(&dir.path().join("root/local"), "local\n");
-        let image = Image {
-            dir,
-            commit,
-            receipt,
-            forge: "http://127.0.0.1:8317",
-        };
-        image.save();
-        // Whatever the umask, only the owner may write.
-        run("chmod")
-            .args(["-R".as_ref(), "go-w".as_ref(), image.dir.path().as_os_str()])
-            .ok()?;
-        Ok(image)
-    }
-    fn save(&self) {
-        write(&self.at("source/revision.json"), &self.receipt.to_string());
-    }
-    fn at(&self, path: &str) -> PathBuf {
-        self.dir.path().join(path)
-    }
-    /// The part of git-root-init.sh that activates the seed.
-    fn start(&self) -> Run {
-        let program = part(ROOT_GIT, "import ctypes", "\nPYROOT");
-        let place = |name| self.at(name).to_string_lossy().into_owned();
-        run("python3")
-            .args(["-c", program])
-            .args([place("root"), place("persistent/root-git"), place("source")])
-            .args(["forge", "fixture", "mios", self.forge])
-    }
-    fn git(&self, args: &[&str]) -> Result<String, Box<dyn Error>> {
-        git(&self.at("root"), args)
-    }
-    fn bytes(&self, path: &str) -> Vec<u8> {
-        fs::read(self.at(path)).unwrap_or_default()
-    }
-}
-
 /// Runs forge-firstboot.sh with stand-ins for the credential tool, Podman and systemctl; `fault` is a variable to set.
 fn forge_firstboot(dir: &Path, token: &str, fault: &str) -> Result<Done, Box<dyn Error>> {
     let place = dir.display();
@@ -245,28 +157,6 @@ fn forge_firstboot(dir: &Path, token: &str, fault: &str) -> Result<Done, Box<dyn
         .env("MIOS_SHARED_DATA_BIN", bin.join("shared-data"))
         .env(fault, "1")
         .done()
-}
-
-/// Runs the part of git-root-init.sh that reads the forge's address, with no HOME as under systemd.
-fn forge_address(
-    dir: &Path,
-    script: &str,
-    own: &str,
-    env: &[(&str, &str)],
-) -> Result<Done, Box<dyn Error>> {
-    let script = format!("set -euo pipefail\n{script}\necho \"$forge_url\"");
-    let mut run = run("env")
-        .args(["-u", "HOME", "bash", "-c", &script, own])
-        .env("MIOS_TOML_ROOT", repo())
-        .env("MIOS_DB_AUTHORITATIVE", "0")
-        .env("XDG_CONFIG_HOME", "");
-    for name in ["HOST_TOML", "HOST_TOML_D", "USER_TOML", "USER_TOML_D"] {
-        run = run.env(&format!("MIOS_{name}"), dir.join("absent").join(name));
-    }
-    for (name, value) in env {
-        run = run.env(name, value);
-    }
-    run.done()
 }
 
 /// The state folders that the commands of a sandboxed unit name, and what is wrong with its access to them.
@@ -491,97 +381,6 @@ const CASES: &[Case] = &[
         assert_eq!(fs::read_to_string(&target)?, "untouched");
         Ok(())
     }),
-    ("the root's Git history comes from the image, without touching a file", || {
-        // A changeable root has no pointer yet and gets the same one.
-        for (forge, pointer) in [("http://127.0.0.1:8317", true), ("http://localhost:8317", false)] {
-            let mut image = Image::new()?;
-            image.forge = forge;
-            let before = image.bytes("root/.git");
-            if !pointer {
-                fs::remove_file(image.at("root/.git"))?;
-            }
-            image.start().ok()?;
-            assert_eq!(image.bytes("root/.git"), before);
-            assert_eq!(image.git(&["rev-parse", "HEAD"])?, image.commit);
-            assert_eq!(image.git(&["show", "HEAD:tracked"])?, "source");
-            assert_eq!(image.git(&["remote", "get-url", "forge"])?, format!("{forge}/fixture/mios.git"));
-            assert_eq!((image.bytes("root/tracked"), image.bytes("root/local")), (b"installed\n".into(), b"local\n".into()));
-            let state = |image: &Image| ["index", "config"].map(|name| image.bytes(&format!("persistent/root-git/{name}")));
-            let first = state(&image);
-            image.start().ok()?;
-            assert!(!first[0].is_empty() && state(&image) == first, "a second start changes nothing");
-        }
-        Ok(())
-    }),
-    ("a root that already has a Git repository keeps it", || {
-        let image = Image::new()?;
-        fs::remove_file(image.at("root/.git"))?;
-        fs::rename(image.at("repo/.git"), image.at("root/.git"))?;
-        let origin = "https://example.invalid/operator/original.git";
-        image.git(&["remote", "add", "origin", origin])?;
-        image.git(&["add", "tracked"])?;
-        let index = image.bytes("root/.git/index");
-        fs::remove_dir_all(image.at("source"))?;
-        image.start().ok()?;
-        assert_eq!(image.bytes("root/.git/index"), index);
-        assert_eq!(image.git(&["rev-parse", "HEAD"])?, image.commit);
-        assert_eq!(image.git(&["remote", "get-url", "origin"])?, origin);
-        assert!(!image.at("persistent").exists());
-        Ok(())
-    }),
-    ("another remote, push address or store is never replaced", || {
-        let image = Image::new()?;
-        write(&image.at("root/.git"), &format!("gitdir: {}\n", image.at("repo/.git").display()));
-        image.git(&["remote", "add", "forge", "https://example.invalid/existing.git"])?;
-        let config = image.bytes("repo/.git/config");
-        image.start().refused("Forge remote conflicts")?;
-        assert!(image.bytes("repo/.git/config") == config && !image.at("persistent").exists());
-
-        let image = Image::new()?;
-        image.start().ok()?;
-        image.git(&["config", "remote.forge.pushurl", "https://example.invalid/keep.git"])?;
-        let config = image.bytes("persistent/root-git/config");
-        image.start().refused("Forge push destination conflicts")?;
-        assert_eq!(image.bytes("persistent/root-git/config"), config);
-
-        let image = Image::new()?;
-        fs::remove_file(image.at("root/.git"))?;
-        write(&image.at("persistent/root-git/local"), "keep");
-        image.start().refused("no deployed image pointer")?;
-        assert!(!image.at("root/.git").exists() && image.bytes("persistent/root-git/local") == b"keep");
-        Ok(())
-    }),
-    ("a damaged or forged image source, or a forge elsewhere, changes nothing", || {
-        type Break = fn(&mut Image);
-        let defects: [(&str, Break); 13] = [
-            ("pack digest mismatch", |i| {
-                i.receipt["pack_sha256"].as_object_mut().unwrap().values_mut().for_each(|sum| *sum = json!("0".repeat(64)));
-            }),
-            ("references do not match", |i| i.receipt["commit"] = json!("0".repeat(40))),
-            ("tree differs", |i| i.receipt["tree"] = json!("0".repeat(40))),
-            ("lacks matching image provenance", |i| i.receipt["root_git"]["gitfile_sha256"] = json!("0".repeat(64))),
-            ("lacks matching image provenance", |i| i.receipt["root_git"]["gitfile_installed"] = json!(false)),
-            ("unexpected or linked directory", |i| fs::create_dir(i.at("source/git-seed/hooks")).unwrap()),
-            ("unexpected metadata", |i| symlink(i.at("repo/.git/config"), i.at("source/git-seed/config")).unwrap()),
-            ("not protected", |i| fs::set_permissions(i.dir.path(), fs::Permissions::from_mode(0o777)).unwrap()),
-            ("invalid Forge loopback", |i| i.forge = "http://192.0.2.1:8317"),
-            ("invalid Forge address", |i| i.forge = "https://127.0.0.1:8317"),
-            ("invalid Forge address", |i| i.forge = "http://127.0.0.1"),
-            ("invalid Forge address", |i| i.forge = "http://127.0.0.1:8317/sub"),
-            ("invalid Forge address", |i| i.forge = "http://u:p@127.0.0.1:8317"),
-        ];
-        for (why, damage) in defects {
-            let mut image = Image::new()?;
-            damage(&mut image);
-            image.save();
-            let files = |i: &Image| [".git", "tracked", "local"].map(|name| i.bytes(&format!("root/{name}")));
-            let before = files(&image);
-            image.start().refused(why)?;
-            assert!(files(&image) == before && fs::read_dir(image.at("root"))?.count() == 3, "{why}");
-            assert!(!image.at("persistent").exists(), "{why}");
-        }
-        Ok(())
-    }),
     ("the forge's first start registers its runner privately and waits for nothing", || {
         let dir = tempfile::tempdir()?;
         let token = "synthetic-registration-0123456789";
@@ -662,54 +461,6 @@ const CASES: &[Case] = &[
             lacks(&build(version, tag, digest).refused(why)?, &["BUILD"])?;
         }
         Ok(())
-    }),
-    ("the root's Git set-up reads the forge's address from the settings, or says why it cannot", || {
-        let dir = tempfile::tempdir()?;
-        let script = part(ROOT_GIT, "_mios_lib=", "\npython3 - \"$root\"");
-        let own = at(ROOT_GIT);
-        // A vendor file (with its own root) or a host file on top of the shipped settings.
-        let file = |name: &str, content: &str| {
-            let vendor = dir.path().join(name).join("usr/share/mios/mios.toml");
-            write(&vendor, content);
-            if name.starts_with("host") { vendor } else { dir.path().join(name) }.to_string_lossy().into_owned()
-        };
-        let ports = |base| format!("[ports.categories.forge]\nbase = {base}\nstride = 10\nmembers = ['forge_http']\n");
-        let url = "[urls]\nforge = 'http://localhost:${MIOS_PORTS_FORGE_HTTP}'\n";
-        let shipped = format!("http://localhost:{}", setting(&["ports", "categories", "forge", "base"]));
-        let unresolved = "MIOS_URLS_FORGE does not resolve from the layered mios.toml SSOT";
-        let library = dir.path().join("library");
-        write(&library.join("mios_toml.py"), "raise ImportError('shadowed mios_toml')\n");
-        let library = library.to_string_lossy();
-        let (root, host) = ("MIOS_TOML_ROOT", "MIOS_HOST_TOML");
-        type Expected<'a> = Result<&'a str, &'a str>;
-        let cases: [(&[(&str, &str)], Expected); 10] = [
-            (&[], Ok(&shipped)),
-            (&[(root, &file("vendor", &(ports(8410) + url)))], Ok("http://localhost:8410")),
-            (&[(host, &file("host-port", &ports(8500)))], Ok("http://localhost:8500")),
-            (&[(host, &file("host-url", "urls.forge = 'http://127.0.0.1:8600'"))], Ok("http://127.0.0.1:8600")),
-            (&[(root, &file("missing", "[ports]\nforge_http = 8400\n[urls]\n"))], Err(unresolved)),
-            (&[(root, &file("empty", "urls.forge = ''"))], Err(unresolved)),
-            (&[(root, &file("unset", "urls.forge = 'http://localhost:${MIOS_PORTS_UNSET}'"))], Err(unresolved)),
-            (&[("MIOS_PORT_FORGE_HTTP", "8401"), ("MIOS_FORGE_HTTP_PORT", "8402")], Err("conflicting legacy inputs")),
-            (&[(host, &file("host-env", "env = 'bad'")), ("MIOS_PORT_FORGE_HTTP", "8401")], Err("SSOT env must be a table")),
-            (&[("MIOS_LIB", &library)], Err("shadowed mios_toml")),
-        ];
-        let failed = |run: &Done, why: &str| {
-            assert!(run.code != 0 && run.err.contains(&format!("[git-root-init] FAILED: {why}")), "{why}: {}", both(run));
-            lacks(&both(run), &["Traceback"])
-        };
-        for native in ["0", ""] {
-            for (env, expected) in cases {
-                let run = forge_address(dir.path(), script, &own, &[env, &[("MIOS_RESOLVER_NATIVE", native)]].concat())?;
-                match expected {
-                    Ok(url) => assert_eq!(run.out.trim(), url, "{}", both(&run)),
-                    Err(why) => failed(&run, why)?,
-                }
-            }
-        }
-        // Without the library.
-        let alone = script.replace("/usr/lib/mios", "/nonexistent");
-        failed(&forge_address(dir.path(), &alone, "/nonexistent/x", &[])?, "mios_toml.py not found")
     }),
     ("the settings files are found by the caller's HOME, root and explicit paths", || {
         let program = "import sys; sys.path.insert(0, sys.argv[1]); import mios_toml\n\

@@ -548,60 +548,8 @@ def _run_extra_drift_monitor():
 
 
 
-# ==============================================================================
-# Consolidated from test_mios_health.py (task_1006)
-# ==============================================================================
-# AI-hint: Unit test suite for mios_pipe.health module.
-# AI-related: mios_pipe/health.py
-"""Unit tests for mios_pipe.health."""
-
-import os
-import sys
-import unittest
-
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from mios_pipe.health import build_health_response, get_system_version
-
-class TestHealth(unittest.TestCase):
-    """Test health response builder."""
-
-    def test_build_health_response_defaults(self):
-        resp = build_health_response()
-        self.assertEqual(resp["status"], "ok")
-        self.assertIsNotNone(resp["version"])
-        self.assertIsNotNone(resp["backend"])
-        self.assertIsInstance(resp["port"], int)
-
-    def test_build_health_response_overrides(self):
-        resp = build_health_response(status="healthy", version="0.3.0", backend="http://localhost:8642", port=8640)
-        self.assertEqual(resp["status"], "healthy")
-        self.assertEqual(resp["version"], "0.3.0")
-        self.assertEqual(resp["backend"], "http://localhost:8642")
-        self.assertEqual(resp["port"], 8640)
-
-    def test_get_system_version(self):
-        v = get_system_version()
-        self.assertIsInstance(v, str)
-
-
-def _run_extra_health():
-    try:
-        import unittest
-        suite = unittest.TestSuite()
-        suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(TestHealth))
-        res = unittest.TextTestRunner().run(suite)
-        return 0 if res.wasSuccessful() else 1
-    except SystemExit as _e:
-        return _e.code if _e.code is not None else 0
-
-
-
 def _run_all_folded_clusterhealth_suites():
     rc = _run_extra_drift_monitor()
-    if rc not in (None, 0):
-        import sys
-        sys.exit(f"Folded test suite failed: exit code {rc}")
-    rc = _run_extra_health()
     if rc not in (None, 0):
         import sys
         sys.exit(f"Folded test suite failed: exit code {rc}")

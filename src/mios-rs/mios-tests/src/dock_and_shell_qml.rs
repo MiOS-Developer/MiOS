@@ -8,16 +8,18 @@ mod dock;
 mod greeter_and_install;
 mod hud;
 mod islands;
+mod native_hdr;
 
 #[test]
 fn dock_and_shell_qml() {
-    let cases: [&[Case]; 6] = [
+    let cases: [&[Case]; 7] = [
         app_menus::CASES,
         design::CASES,
         dock::CASES,
         greeter_and_install::CASES,
         hud::CASES,
         islands::CASES,
+        native_hdr::CASES,
     ];
     table(&cases.concat());
 }

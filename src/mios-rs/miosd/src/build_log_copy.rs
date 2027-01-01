@@ -23,13 +23,21 @@ pub fn log_dir_from_env() -> PathBuf {
 pub fn run(log_dir: &Path, dest: &Path, out: &mut dyn Write) -> i32 {
     let _ = writeln!(out, "[copy-build-log] Starting log preservation");
     if !log_dir.is_dir() {
-        let _ = writeln!(out, "[copy-build-log] Log directory {} not found", log_dir.display());
+        let _ = writeln!(
+            out,
+            "[copy-build-log] Log directory {} not found",
+            log_dir.display()
+        );
         return 0;
     }
     if let Some(parent) = dest.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    match CANDIDATES.iter().map(|c| log_dir.join(c)).find(|p| p.is_file()) {
+    match CANDIDATES
+        .iter()
+        .map(|c| log_dir.join(c))
+        .find(|p| p.is_file())
+    {
         Some(src) => {
             let _ = std::fs::copy(&src, dest);
             let _ = writeln!(

@@ -171,7 +171,7 @@ hide_window_controls = true
 [theme.shell]
 edge_margin_px = 8
 dock_hide_delay_ms = 0
-[mcp.tmux.workspace.layout]
+[terminal.desktop.layout.workspace.layout]
 monitor_share = 0.236
 column_share = 0.382
 [browser.zen]

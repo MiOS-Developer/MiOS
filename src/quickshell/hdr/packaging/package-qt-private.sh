@@ -6,7 +6,7 @@ recipe="$(cd -- "$(dirname -- "$0")" && pwd)"
 test "$(uname -m)" = x86_64
 test "$(rpm -E '%{fedora}')" = 45
 test "$(rpm -q --qf '%{VERSION}-%{RELEASE}' qt6-qtbase-gui)" = 6.12.1-1.fc45
-python3 "$recipe/verify-private-canary.py" /receipts "$stage"
+"$recipe/../../../../tools/lib/miosd.sh" mios-hdr-probe canary /receipts "$stage" "$recipe/verified-receipt.json"
 sha256sum -c "$stage/sha256"
 base=/rpmbuild/BUILD/qt6-qtbase-6.12.1-build/qtbase-everywhere-src-6.12.1
 # Separate assembly artifacts from the exact completed native build.

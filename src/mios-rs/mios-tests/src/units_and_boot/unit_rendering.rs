@@ -90,7 +90,7 @@ fn user_scope_problems(unit: &str) -> Vec<&'static str> {
 
 /// Runs the image build's Quadlet step on one generated unit; the stand-in renderer rewrites it or not.
 fn render_step(mode: &str, host: &str, rewrite: bool) -> Result<Done, Box<dyn Error>> {
-    let mut shipped = files("^automation/lib/");
+    let mut shipped = files("^(automation|tools)/lib/");
     shipped.extend([
         "automation/34-render-quadlets.sh",
         "usr/lib/mios/log.sh",

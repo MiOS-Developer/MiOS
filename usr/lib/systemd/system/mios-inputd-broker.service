@@ -1,0 +1,31 @@
+# AI-hint: Minimal device-access identity for physical controller input. mios-inputd-broker validates the calling
+# session service and passes only an approved gamepad or same-device sibling event descriptor over local IPC.
+# AI-related: tools/native/mios-inputd/src/broker.rs, usr/lib/udev/rules.d/70-mios-input.rules,
+#             usr/lib/udev/rules.d/72-mios-input-hidraw.rules, usr/lib/systemd/user/mios-inputd.service
+[Unit]
+Description=MiOS physical controller input broker
+After=systemd-udevd.service
+Requires=systemd-udevd.service
+
+[Service]
+Type=simple
+User=mios-input
+Group=mios-input
+ExecStart=/usr/libexec/mios/mios-inputd broker-serve
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=mios-inputd-broker
+RuntimeDirectoryMode=0755
+UMask=0077
+UnsetEnvironment=MIOS_INPUTD_BROKER_SOCKET
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

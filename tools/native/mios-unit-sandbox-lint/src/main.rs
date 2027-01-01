@@ -162,3 +162,27 @@ pub fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_misses_exactly_these_rules_of_the_floor() {
+        let floor = ["NoNewPrivileges=true", "ProtectSystem=strict", "CapabilityBoundingSet=bounded"].map(String::from);
+        let good = "[Service]\nNoNewPrivileges=yes\nProtectSystem=strict\nCapabilityBoundingSet=CAP_KILL\n";
+        let rows: [(&str, String, &[&str]); 6] = [
+            ("a unit on the floor", good.into(), &[]),
+            ("a bare unit", "[Service]\nExecStart=/bin/true\n".into(), &["NoNewPrivileges=true", "ProtectSystem=strict", "CapabilityBoundingSet=bounded"]),
+            ("a rule switched off again", format!("{good}NoNewPrivileges=no\n"), &["NoNewPrivileges=true"]),
+            ("every capability", good.replace("CAP_KILL", "~"), &["CapabilityBoundingSet=bounded"]),
+            ("a comment and another section do not count", good.replace("NoNew", "#NoNew") + "[Unit]\nNoNewPrivileges=true\n", &["NoNewPrivileges=true"]),
+            ("an empty value resets nothing", format!("{good}ProtectSystem=\n"), &[]),
+        ];
+        for (name, unit, want) in rows {
+            let read = service_directives(&unit);
+            assert_eq!(read.map(|d| missing(&d, &floor)), Some(want.iter().map(|w| w.to_string()).collect()), "{name}");
+        }
+        assert!(service_directives("[Timer]\nOnCalendar=daily\n").is_none());
+    }
+}

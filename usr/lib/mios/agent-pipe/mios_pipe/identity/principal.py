@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -25,23 +26,56 @@ def text_digest(text: Any) -> str:
     return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
 
 def build_claims(agent: Any, principal: Any, peer_id: Any, context_id: Any,
-                 text: Any) -> dict[str, str]:
+                 text: Any, routing_attestation: Any = None) -> dict[str, Any]:
     """The signed-over claim set: who is acting (agent), on whose behalf
     (principal; "" = autonomous), to whom (peer), in which context, about what
     (text digest)."""
-    return {
+    claims: dict[str, Any] = {
         "agent": str(agent or ""),
         "principal": str(principal or ""),
         "peer": str(peer_id or ""),
         "context": str(context_id or ""),
         "text_sha256": text_digest(text),
     }
+    attestation = _routing_attestation_claim(
+        routing_attestation, claims["agent"], claims["peer"])
+    if attestation is not None:
+        claims["routing_attestation"] = attestation
+    return claims
+
+
+def _routing_attestation_claim(value: Any, agent: str, peer_id: str) -> Optional[dict[str, Any]]:
+    if not isinstance(value, dict):
+        return None
+    if any(isinstance(value.get(key), bool) for key in
+           ("version", "observed_successes", "observed_failures", "quality")):
+        return None
+    try:
+        successes = int(value.get("observed_successes"))
+        failures = int(value.get("observed_failures"))
+        quality = float(value.get("quality"))
+    except (TypeError, ValueError):
+        return None
+    if (value.get("version") != 1 or value.get("peer_id") != peer_id
+            or value.get("evaluator") != agent
+            or value.get("source") != "local_observed_delegation_outcomes"
+            or successes < 0 or failures < 0 or successes + failures < 1
+            or not math.isfinite(quality) or not 0.0 <= quality <= 1.0):
+        return None
+    return {
+        "version": 1, "peer_id": peer_id, "evaluator": agent,
+        "observed_successes": successes, "observed_failures": failures,
+        "quality": quality,
+        "source": "local_observed_delegation_outcomes",
+    }
 
 def build_metadata(agent: Any, principal: Any, peer_id: Any, context_id: Any,
-                   text: Any, sign_fn: PassportFn) -> dict[str, Any]:
+                   text: Any, sign_fn: PassportFn,
+                   routing_attestation: Any = None) -> dict[str, Any]:
     """{'claims':…, 'passport':envelope|None}. The passport is None when no key is
     provisioned -- intentional (unsigned but still attributable)."""
-    claims = build_claims(agent, principal, peer_id, context_id, text)
+    claims = build_claims(agent, principal, peer_id, context_id, text,
+                          routing_attestation)
     return {"claims": claims, "passport": sign_fn(TABLE, claims)}
 
 def verify(metadata: Optional[dict[str, Any]], delivered_text: Any,
@@ -54,6 +88,12 @@ def verify(metadata: Optional[dict[str, Any]], delivered_text: Any,
     passport = block.get("passport")
     if claims.get("text_sha256") != text_digest(delivered_text):
         return False, "text_digest_mismatch", claims
+    if "routing_attestation" in claims:
+        attestation = _routing_attestation_claim(
+            claims.get("routing_attestation"), str(claims.get("agent") or ""),
+            str(claims.get("peer") or ""))
+        if attestation is None or attestation != claims["routing_attestation"]:
+            return False, "invalid_routing_attestation", claims
     if not isinstance(passport, dict):
         return False, "unsigned", claims
     ok, reason = verify_fn(passport, (TABLE, claims))

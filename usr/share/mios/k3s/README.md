@@ -16,6 +16,29 @@ Files for K3s will be generated from `mios.toml` when the first service moves (A
 
 Keep this folder free of such files: `/usr/share/mios/k3s-manifests` points here, and an older `mios-k3s.container` in `/etc` still gives it to K3s.
 
+## Preview the shared service image
+
+From the repository root, inspect the build and the command for one service.
+
+```bash
+usr/libexec/mios/mios-venv-images check --root .
+usr/libexec/mios/mios-venv-images build --root . --dry-run
+usr/libexec/mios/mios-venv-images run --root . --service agent-pipe --dry-run
+```
+
+The build uses the local core image named by `[image].core_local_tag` and
+requires its installed runtimes. Run the build in MiOS-DEV. The shared image
+has no default command. Each service uses its own host unit's argument list,
+account and working directory. The historical `prefilter` key selects the
+model router, and `daemon-agent` runs inside the existing daemon.
+
+Even a single-service request checks the entire roster in
+`[k3s.venv_images].required_services`. Before switching a workload, compare
+the host and container on distinct, reachable endpoints with
+`verify-v1 --service NAME --host-url HOST --image-url IMAGE`. The default
+probe is `/v1/models`. The policy arbiter and MCP use their own health paths.
+Dry runs do not start services or establish runtime parity.
+
 ## Clean a machine that has the second copies
 
 They are the pods `mios-ai`, `mios-node` and `mios-system`. They ended and stay down. Keep this order:
@@ -74,4 +97,23 @@ To go back, move the file back and repeat the last line.
 mkdir -p -m 0700 /var/backups/mios-k3s; systemctl restart mios-secret-init
 mv /etc/containers/systemd/mios-k3s.container /var/backups/mios-k3s/local.container
 systemctl daemon-reload; systemctl restart mios-k3s
+```
+
+## Game-offload / RomM audit CLI (`mios-gen`)
+
+`mios-gen romm-preview` (alias: `mios-gen game-offload-audit`) provides a preview-only, fail-closed audit surface backed by `tools/native/mios-gen/src/k3s.rs`. It never emits K3s workloads, mutates runtime state, or exposes secrets.
+
+```bash
+# Validate [services.romm] policy from the layered SSOT root
+mios-gen game-offload-audit --root / --action validate
+
+# Verify fail-closed image digest guard
+mios-gen game-offload-audit --root / --action verify-digest
+
+# Preview per-account save-path isolation or launch descriptor
+mios-gen game-offload-audit --root / --action resolve-save --account-id <acct> --game-id <game> --kind save
+mios-gen game-offload-audit --root / --action descriptor --mode <mode> --account-id <acct> --game-id <game>
+
+# Validate a bounded JSON policy object from stdin (mutually exclusive with --root)
+mios-gen game-offload-audit --stdin-json --action validate < policy.json
 ```

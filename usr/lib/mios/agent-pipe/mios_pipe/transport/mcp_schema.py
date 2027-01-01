@@ -9,9 +9,11 @@ arguments, prompts, headers, credentials or tool results.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from dataclasses import dataclass
+from typing import Any, Dict, Optional, Tuple
 
 from collections import deque
+import copy
 import hashlib
 import json
 import logging
@@ -49,6 +51,54 @@ def _log_client_tool_inventory(names, tools, choice):
 # ---------------------------------------------------------------------------
 # Strict OpenAI Function Schema Conversion
 # ---------------------------------------------------------------------------
+
+_VALID_JSON_TYPES = frozenset({"object", "array", "string", "number", "integer", "boolean", "null"})
+_UNSUPPORTED_STRICT_KEYWORDS = frozenset({
+    "not", "if", "then", "else", "patternProperties", "dependentSchemas",
+    "dependentRequired", "dependencies", "prefixItems", "contains",
+    "unevaluatedProperties", "unevaluatedItems", "propertyNames", "additionalItems",
+})
+
+
+
+def _json_pointer(segments: Tuple[str, ...]) -> str:
+    if not segments:
+        return ""
+    return "/" + "/".join(seg.replace("~", "~0").replace("/", "~1") for seg in segments)
+
+
+def _append_null_type(prop_val: dict) -> None:
+    """Widen a strict property schema to accept null (type, enum, const, or anyOf)."""
+    if "anyOf" in prop_val and isinstance(prop_val["anyOf"], list):
+        if not any(isinstance(b, dict) and b.get("type") == "null" for b in prop_val["anyOf"]):
+            prop_val["anyOf"] = list(prop_val["anyOf"]) + [{"type": "null"}]
+        return
+    if "oneOf" in prop_val and isinstance(prop_val["oneOf"], list):
+        if not any(isinstance(b, dict) and b.get("type") == "null" for b in prop_val["oneOf"]):
+            prop_val["oneOf"] = list(prop_val["oneOf"]) + [{"type": "null"}]
+        return
+
+    if "const" in prop_val and "enum" not in prop_val:
+        const_val = prop_val.pop("const")
+        prop_val["enum"] = [const_val] if const_val is None else [const_val, None]
+    elif "enum" in prop_val and isinstance(prop_val["enum"], list):
+        enum_vals = list(prop_val["enum"])
+        if not any(v is None for v in enum_vals):
+            enum_vals.append(None)
+        prop_val["enum"] = enum_vals
+
+    t = prop_val.get("type")
+    if isinstance(t, str):
+        if t != "null":
+            prop_val["type"] = [t, "null"]
+    elif isinstance(t, list):
+        if "null" not in t:
+            prop_val["type"] = list(t) + ["null"]
+    elif "enum" not in prop_val:
+        prop_val["type"] = ["object", "null"]
+
+
+
 
 def make_schema_strict(schema: Optional[dict]) -> dict:
     """Convert an arbitrary JSON Schema (such as an MCP tool inputSchema) into
@@ -162,6 +212,682 @@ def canonical_mcp_arguments(schema, arguments, *, from_model=False):
 
 # Alias for backward compatibility
 _make_schema_strict = make_schema_strict
+
+class StrictSchemaProjectionError(ValueError):
+    """Raised when a canonical JSON Schema cannot be projected or validated fail-closed."""
+
+    def __init__(self, reason: str, pointer: str = "", *, status: str = "unsupported"):
+        self.reason = reason
+        self.pointer = pointer
+        self.status = status
+        super().__init__(f"{reason} (at {pointer or '/'})")
+
+
+def _value_matches_json_type(value: Any, json_type: str) -> bool:
+    if json_type == "null":
+        return value is None
+    if json_type == "boolean":
+        return isinstance(value, bool)
+    if json_type == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if json_type == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if json_type == "string":
+        return isinstance(value, str)
+    if json_type == "array":
+        return isinstance(value, list)
+    if json_type == "object":
+        return isinstance(value, dict)
+    return False
+
+
+def _json_equal(left: Any, right: Any) -> bool:
+    """JSON Schema equality where True != 1 and False != 0."""
+    if isinstance(left, bool) != isinstance(right, bool):
+        return False
+    if type(left) is not type(right) and not (
+        isinstance(left, (int, float)) and isinstance(right, (int, float))
+        and not isinstance(left, bool) and not isinstance(right, bool)
+    ):
+        return False
+    if isinstance(left, dict):
+        return (
+            set(left.keys()) == set(right.keys())
+            and all(_json_equal(left[k], right[k]) for k in left)
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_json_equal(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _is_canonically_nullable(schema: dict) -> bool:
+    """Return True iff JSON `null` is already accepted by this resolved canonical schema."""
+    if "anyOf" in schema and isinstance(schema["anyOf"], list):
+        return any(isinstance(b, dict) and _is_canonically_nullable(b) for b in schema["anyOf"])
+    if "oneOf" in schema and isinstance(schema["oneOf"], list):
+        return sum(1 for b in schema["oneOf"] if isinstance(b, dict) and _is_canonically_nullable(b)) == 1
+    if "const" in schema:
+        if schema["const"] is not None:
+            return False
+    if "enum" in schema and isinstance(schema["enum"], list):
+        if not any(v is None for v in schema["enum"]):
+            return False
+    stype = schema.get("type")
+    if stype is None:
+        return "enum" in schema or ("const" in schema and schema["const"] is None)
+    if isinstance(stype, str):
+        return stype == "null"
+    if isinstance(stype, list):
+        return "null" in stype
+    return False
+
+
+def _decode_local_ref(ref: str, root: dict, pointer: str) -> dict:
+    if not isinstance(ref, str) or not ref:
+        raise StrictSchemaProjectionError("malformed $ref: must be a non-empty string", pointer)
+    if ref == "#":
+        raise StrictSchemaProjectionError("cyclic $ref '#' references root", pointer)
+    if not ref.startswith("#/"):
+        raise StrictSchemaProjectionError(
+            "external or non-local $ref is not permitted (no network/file access)", pointer
+        )
+    raw_segments = ref[2:].split("/")
+    target: Any = root
+    for raw in raw_segments:
+        i = 0
+        decoded_chars = []
+        while i < len(raw):
+            ch = raw[i]
+            if ch == "~":
+                if i + 1 >= len(raw) or raw[i + 1] not in ("0", "1"):
+                    raise StrictSchemaProjectionError(f"malformed JSON Pointer escape in $ref '{ref}'", pointer)
+                decoded_chars.append("~" if raw[i + 1] == "0" else "/")
+                i += 2
+            else:
+                decoded_chars.append(ch)
+                i += 1
+        key = "".join(decoded_chars)
+        if isinstance(target, dict) and key in target:
+            target = target[key]
+        else:
+            raise StrictSchemaProjectionError(f"unresolved local $ref '{ref}'", pointer)
+    if not isinstance(target, dict):
+        raise StrictSchemaProjectionError(f"local $ref '{ref}' does not target a schema object", pointer)
+    return target
+
+
+def _normalize_by_adapter(value: Any, adapter: Any) -> Any:
+    if adapter is None:
+        return value
+    kind = adapter.get("kind")
+    if kind == "object" and isinstance(value, dict):
+        omitted = adapter["omitted_null_keys"]
+        children = adapter["children"]
+        out = {}
+        for k, v in value.items():
+            if v is None and k in omitted:
+                continue
+            out[k] = _normalize_by_adapter(v, children.get(k))
+        return out
+    if kind == "array" and isinstance(value, list):
+        item_adapter = adapter.get("items")
+        return [_normalize_by_adapter(el, item_adapter) for el in value]
+    if kind == "union":
+        for branch_schema, branch_adapter in adapter["branches"]:
+            if _matches_projected_branch(value, branch_schema):
+                return _normalize_by_adapter(value, branch_adapter)
+        return value
+    return value
+
+
+def _matches_projected_branch(value: Any, schema: dict) -> bool:
+    if not isinstance(schema, dict):
+        return False
+    stype = schema.get("type")
+    if isinstance(stype, str):
+        if not _value_matches_json_type(value, stype):
+            return False
+    elif isinstance(stype, list):
+        if not any(_value_matches_json_type(value, t) for t in stype):
+            return False
+    if "enum" in schema and not any(_json_equal(value, cand) for cand in schema["enum"]):
+        return False
+    if "const" in schema and not _json_equal(value, schema["const"]):
+        return False
+    if isinstance(value, dict) and schema.get("type") == "object":
+        props = schema.get("properties") or {}
+        req = schema.get("required") or []
+        if any(k not in value for k in req):
+            return False
+        if schema.get("additionalProperties") is False and any(k not in props for k in value):
+            return False
+    return True
+
+
+def _validate_canonical_fallback(value: Any, schema: dict, root: dict, path: Tuple[str, ...] = (),
+                                 active_refs: frozenset = frozenset()) -> None:
+    if "$ref" in schema:
+        ref = schema["$ref"]
+        if ref in active_refs:
+            raise StrictSchemaProjectionError(f"cyclic $ref '{ref}'", _json_pointer(path))
+        target = _decode_local_ref(ref, root, _json_pointer(path))
+        _validate_canonical_fallback(value, target, root, path, active_refs | {ref})
+        return
+    if "allOf" in schema:
+        for branch in schema["allOf"]:
+            _validate_canonical_fallback(value, branch, root, path, active_refs)
+    if "anyOf" in schema:
+        errors = []
+        for branch in schema["anyOf"]:
+            try:
+                _validate_canonical_fallback(value, branch, root, path, active_refs)
+                break
+            except StrictSchemaProjectionError as exc:
+                errors.append(exc)
+        else:
+            raise StrictSchemaProjectionError("value did not match any anyOf branch", _json_pointer(path))
+    if "oneOf" in schema:
+        matched = 0
+        for branch in schema["oneOf"]:
+            try:
+                _validate_canonical_fallback(value, branch, root, path, active_refs)
+                matched += 1
+            except StrictSchemaProjectionError:
+                pass
+        if matched != 1:
+            raise StrictSchemaProjectionError(
+                f"value matched {matched} oneOf branches (expected 1)", _json_pointer(path)
+            )
+    stype = schema.get("type")
+    if isinstance(stype, str):
+        if not _value_matches_json_type(value, stype):
+            raise StrictSchemaProjectionError(f"expected type '{stype}'", _json_pointer(path))
+    elif isinstance(stype, list):
+        if not any(_value_matches_json_type(value, t) for t in stype):
+            raise StrictSchemaProjectionError(f"expected type in {stype}", _json_pointer(path))
+    if "enum" in schema:
+        if not any(_json_equal(value, cand) for cand in schema["enum"]):
+            raise StrictSchemaProjectionError("value is not in canonical enum", _json_pointer(path))
+    if "const" in schema:
+        if not _json_equal(value, schema["const"]):
+            raise StrictSchemaProjectionError("value does not match canonical const", _json_pointer(path))
+    if isinstance(value, dict):
+        props = schema.get("properties") or {}
+        for req_key in schema.get("required") or []:
+            if req_key not in value:
+                raise StrictSchemaProjectionError(f"missing required property '{req_key}'", _json_pointer(path + (req_key,)))
+        addl = schema.get("additionalProperties", True)
+        for k, v in value.items():
+            if k in props:
+                _validate_canonical_fallback(v, props[k], root, path + (k,), active_refs)
+            elif addl is False:
+                raise StrictSchemaProjectionError(f"additional property '{k}' is not allowed", _json_pointer(path + (k,)))
+    elif isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for idx, el in enumerate(value):
+            _validate_canonical_fallback(el, schema["items"], root, path + (str(idx),), active_refs)
+
+
+@dataclass(frozen=True)
+class StrictSchemaProjection:
+    """Result of compiling a canonical JSON Schema 2020-12 contract to the OpenAI strict subset."""
+
+    status: str  # "exact" | "adapted" | "unsupported"
+    canonical_schema: Optional[dict]
+    projected_schema: Optional[dict]
+    omission_pointers: Tuple[str, ...] = ()
+    reason: Optional[str] = None
+    pointer: Optional[str] = None
+    _adapter_tree: Any = None
+
+    @property
+    def ok(self) -> bool:
+        return self.status in ("exact", "adapted") and self.projected_schema is not None
+
+    def normalize_arguments(self, provider_args: dict) -> dict:
+        """Reverse adapter-only null omissions without stripping canonically nullable values."""
+        if not self.ok:
+            raise StrictSchemaProjectionError(
+                self.reason or "cannot normalize arguments for unsupported schema",
+                self.pointer or "",
+            )
+        if not isinstance(provider_args, dict):
+            raise StrictSchemaProjectionError("provider arguments must be a JSON object", "")
+        return _normalize_by_adapter(copy.deepcopy(provider_args), self._adapter_tree)
+
+    def validate_canonical(self, arguments: dict) -> None:
+        """Validate normalized arguments against the untouched canonical JSON Schema."""
+        if not self.ok or self.canonical_schema is None:
+            raise StrictSchemaProjectionError(
+                self.reason or "cannot validate arguments for unsupported schema",
+                self.pointer or "",
+            )
+        if not isinstance(arguments, dict):
+            raise StrictSchemaProjectionError("arguments must be a JSON object", "")
+        try:
+            import jsonschema
+            from referencing import Registry
+
+            def _deny_remote(uri: str):
+                raise StrictSchemaProjectionError(f"remote schema retrieval denied: {uri}", "")
+
+            validator = jsonschema.Draft202012Validator(
+                self.canonical_schema,
+                registry=Registry(retrieve=_deny_remote),
+            )
+            err = next(iter(validator.iter_errors(arguments)), None)
+            if err is not None:
+                ptr = _json_pointer(tuple(str(p) for p in err.absolute_path))
+                raise StrictSchemaProjectionError(err.message, ptr, status="invalid_arguments")
+        except ImportError:
+            _validate_canonical_fallback(arguments, self.canonical_schema, self.canonical_schema)
+
+    def normalize_and_validate(self, provider_args: dict) -> dict:
+        """Normalize provider output using reversible adapter metadata and validate canonically."""
+        normalized = self.normalize_arguments(provider_args)
+        self.validate_canonical(normalized)
+        return normalized
+
+
+def _merge_allof_objects(branches: list, path: Tuple[str, ...]) -> dict:
+    """Merge compatible object branches of an allOf into a single canonical object schema."""
+    allowed_keys = frozenset({"type", "properties", "required", "additionalProperties", "description", "title", "$defs", "definitions"})
+    merged_props: Dict[str, Any] = {}
+    merged_req: list = []
+    merged_desc: Optional[str] = None
+    addl_false = False
+    for idx, b in enumerate(branches):
+        bpath = path + ("allOf", str(idx))
+        if not isinstance(b, dict):
+            raise StrictSchemaProjectionError("allOf branch must be a schema object", _json_pointer(bpath))
+        for kw in sorted(_UNSUPPORTED_STRICT_KEYWORDS):
+            if kw in b:
+                raise StrictSchemaProjectionError(f"unsupported keyword '{kw}'", _json_pointer(bpath + (kw,)))
+        btype = b.get("type")
+        if btype is not None and btype != "object":
+            raise StrictSchemaProjectionError("unsupported non-object allOf composition", _json_pointer(bpath))
+        if any(k in b for k in ("anyOf", "oneOf", "allOf", "enum", "const")):
+            raise StrictSchemaProjectionError("unsupported nested composition inside allOf", _json_pointer(bpath))
+        extra_keys = sorted(k for k in b if k not in allowed_keys)
+        if extra_keys:
+            raise StrictSchemaProjectionError(
+                f"unsupported keyword '{extra_keys[0]}' inside allOf branch",
+                _json_pointer(bpath + (extra_keys[0],)),
+            )
+        if "additionalProperties" in b:
+            if b["additionalProperties"] is False:
+                addl_false = True
+            else:
+                raise StrictSchemaProjectionError(
+                    "unsupported additionalProperties inside allOf",
+                    _json_pointer(bpath + ("additionalProperties",)),
+                )
+        props = b.get("properties", {})
+        if not isinstance(props, dict):
+            raise StrictSchemaProjectionError("properties must be an object", _json_pointer(bpath + ("properties",)))
+        for k, v in props.items():
+            if k in merged_props and merged_props[k] != v:
+                raise StrictSchemaProjectionError(
+                    f"conflicting property '{k}' across allOf branches",
+                    _json_pointer(bpath + ("properties", k)),
+                )
+            merged_props[k] = v
+        req = b.get("required", [])
+        if not isinstance(req, list) or any(not isinstance(r, str) for r in req):
+            raise StrictSchemaProjectionError("required must be a list of strings", _json_pointer(bpath + ("required",)))
+        for r in req:
+            if r not in merged_req:
+                merged_req.append(r)
+        if merged_desc is None and isinstance(b.get("description"), str):
+            merged_desc = b["description"]
+    merged: Dict[str, Any] = {"type": "object", "properties": merged_props, "required": merged_req}
+    for idx, b in enumerate(branches):
+        if b.get("additionalProperties") is False:
+            branch_props = b.get("properties", {})
+            foreign = [k for k in merged_props if k not in branch_props]
+            if foreign:
+                raise StrictSchemaProjectionError(
+                    f"allOf branch additionalProperties: false conflicts with sibling property '{foreign[0]}'",
+                    _json_pointer(path + ("allOf", str(idx), "additionalProperties")),
+                )
+    if addl_false:
+        merged["additionalProperties"] = False
+    if merged_desc is not None:
+        merged["description"] = merged_desc
+    return merged
+
+
+def project_strict_schema(
+    schema: Optional[dict],
+    *,
+    max_depth: int = 32,
+    max_nodes: int = 512,
+    fail_closed: bool = False,
+) -> StrictSchemaProjection:
+    """Compile a canonical JSON Schema 2020-12 object into the OpenAI strict subset.
+
+    - Absent schema (`None` or `{}`) compiles cleanly to an empty strict object (`exact`).
+    - Malformed schemas, external/cyclic `$ref`s, depth/size overflows, and unrepresentable
+      keywords fail closed with `status='unsupported'`, reason, and RFC 6901 JSON Pointer
+      (or raise `StrictSchemaProjectionError` when `fail_closed=True`).
+    - Reversible adapter metadata records only adapter-synthesized null omissions, keeping
+      canonically nullable properties distinct from omitted optional properties.
+    """
+    if schema is None or (isinstance(schema, dict) and len(schema) == 0):
+        empty = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+        return StrictSchemaProjection(
+            status="exact",
+            canonical_schema=copy.deepcopy(empty),
+            projected_schema=copy.deepcopy(empty),
+            omission_pointers=(),
+            _adapter_tree={"kind": "object", "omitted_null_keys": frozenset(), "children": {}},
+        )
+
+    if not isinstance(schema, dict):
+        err = StrictSchemaProjectionError("schema must be a JSON object", "")
+        if fail_closed:
+            raise err
+        return StrictSchemaProjection(
+            status="unsupported", canonical_schema=None, projected_schema=None,
+            reason=err.reason, pointer=err.pointer,
+        )
+
+    canonical_root = copy.deepcopy(schema)
+    node_count = 0
+    adapted = False
+    omission_pointers: list = []
+
+    def _validate_defs(container: dict, base_path: Tuple[str, ...]) -> None:
+        for kw in ("$defs", "definitions"):
+            if kw in container:
+                defs_obj = container[kw]
+                if not isinstance(defs_obj, dict):
+                    raise StrictSchemaProjectionError(f"{kw} must be an object", _json_pointer(base_path + (kw,)))
+                for dk, dv in defs_obj.items():
+                    if not isinstance(dv, dict):
+                        raise StrictSchemaProjectionError(
+                            f"{kw} entry '{dk}' must be a schema object",
+                            _json_pointer(base_path + (kw, dk)),
+                        )
+
+    def _compile(node: Any, path: Tuple[str, ...], depth: int, active_refs: frozenset,
+                 *, root: bool = False) -> Tuple[dict, Any, dict]:
+        nonlocal node_count, adapted
+        if depth > max_depth:
+            raise StrictSchemaProjectionError(f"schema depth exceeds limit ({max_depth})", _json_pointer(path))
+        node_count += 1
+        if node_count > max_nodes:
+            raise StrictSchemaProjectionError(f"schema size exceeds node limit ({max_nodes})", _json_pointer(path))
+        if not isinstance(node, dict):
+            raise StrictSchemaProjectionError("schema node must be a JSON object", _json_pointer(path))
+
+        for kw in sorted(_UNSUPPORTED_STRICT_KEYWORDS):
+            if kw in node:
+                raise StrictSchemaProjectionError(f"unsupported keyword '{kw}'", _json_pointer(path + (kw,)))
+
+        _validate_defs(node, path)
+
+        if "$ref" in node:
+            ref = node["$ref"]
+            ref_ptr = _json_pointer(path + ("$ref",))
+            if not isinstance(ref, str):
+                raise StrictSchemaProjectionError("$ref must be a string", ref_ptr)
+            if ref in active_refs:
+                raise StrictSchemaProjectionError(f"cyclic $ref '{ref}'", ref_ptr)
+            target = _decode_local_ref(ref, canonical_root, ref_ptr)
+            disallowed_siblings = [
+                k for k in node
+                if k not in ("$ref", "description", "title", "default", "$defs", "definitions")
+            ]
+            if disallowed_siblings:
+                raise StrictSchemaProjectionError(
+                    f"unsupported sibling keyword '{disallowed_siblings[0]}' alongside $ref",
+                    _json_pointer(path + (disallowed_siblings[0],)),
+                )
+            adapted = True
+            proj, adp, resolved = _compile(target, path, depth + 1, active_refs | {ref}, root=root)
+            if "description" in node and isinstance(node["description"], str) and "description" not in proj:
+                proj["description"] = node["description"]
+            return proj, adp, resolved
+
+        if "allOf" in node:
+            branches = node["allOf"]
+            if not isinstance(branches, list) or not branches:
+                raise StrictSchemaProjectionError("allOf must be a non-empty array", _json_pointer(path + ("allOf",)))
+            resolved_branches = []
+            for idx, b in enumerate(branches):
+                bpath = path + ("allOf", str(idx))
+                if not isinstance(b, dict):
+                    raise StrictSchemaProjectionError("allOf branch must be an object", _json_pointer(bpath))
+                seen_branch_refs = set(active_refs)
+                while isinstance(b, dict) and "$ref" in b:
+                    ref = b["$ref"]
+                    if not isinstance(ref, str):
+                        raise StrictSchemaProjectionError("$ref must be a string", _json_pointer(bpath + ("$ref",)))
+                    if ref in seen_branch_refs:
+                        raise StrictSchemaProjectionError(f"cyclic $ref '{ref}'", _json_pointer(bpath + ("$ref",)))
+                    seen_branch_refs.add(ref)
+                    b = _decode_local_ref(ref, canonical_root, _json_pointer(bpath + ("$ref",)))
+                resolved_branches.append(b)
+            merged = _merge_allof_objects(resolved_branches, path)
+            for k in ("description", "title"):
+                if k in node and k not in merged:
+                    merged[k] = node[k]
+            adapted = True
+            return _compile(merged, path, depth + 1, active_refs, root=root)
+
+        if "anyOf" in node or "oneOf" in node:
+            kw = "anyOf" if "anyOf" in node else "oneOf"
+            if root:
+                raise StrictSchemaProjectionError(
+                    f"root schema cannot use top-level {kw} in OpenAI strict mode",
+                    _json_pointer(path + (kw,)),
+                )
+            branches = node[kw]
+            if not isinstance(branches, list) or not branches:
+                raise StrictSchemaProjectionError(f"{kw} must be a non-empty array", _json_pointer(path + (kw,)))
+            if kw == "oneOf":
+                adapted = True
+            proj_branches = []
+            adp_branches = []
+            for idx, b in enumerate(branches):
+                bp, ba, _ = _compile(b, path + (kw, str(idx)), depth + 1, active_refs)
+                proj_branches.append(bp)
+                adp_branches.append((bp, ba))
+            out: Dict[str, Any] = {"anyOf": proj_branches}
+            if isinstance(node.get("description"), str):
+                out["description"] = node["description"]
+            return out, {"kind": "union", "branches": adp_branches}, node
+
+        stype = node.get("type")
+        if stype is not None:
+            if isinstance(stype, str):
+                if stype not in _VALID_JSON_TYPES:
+                    raise StrictSchemaProjectionError(f"invalid JSON Schema type '{stype}'", _json_pointer(path + ("type",)))
+            elif isinstance(stype, list):
+                if not stype or not all(isinstance(t, str) and t in _VALID_JSON_TYPES for t in stype):
+                    raise StrictSchemaProjectionError("invalid JSON Schema type union", _json_pointer(path + ("type",)))
+            else:
+                raise StrictSchemaProjectionError("JSON Schema type must be a string or array", _json_pointer(path + ("type",)))
+
+        if "enum" in node:
+            enum_vals = node["enum"]
+            if not isinstance(enum_vals, list) or not enum_vals:
+                raise StrictSchemaProjectionError("enum must be a non-empty array", _json_pointer(path + ("enum",)))
+
+        if root:
+            if stype not in (None, "object"):
+                raise StrictSchemaProjectionError("root schema must describe an object", _json_pointer(path + ("type",)))
+
+        is_object = (
+            root
+            or stype == "object"
+            or (isinstance(stype, list) and "object" in stype)
+            or "properties" in node
+        )
+        if is_object:
+            if isinstance(stype, list) and len(stype) > 1:
+                non_null = [t for t in stype if t != "null"]
+                if non_null != ["object"]:
+                    raise StrictSchemaProjectionError(
+                        "mixed object type union requires explicit anyOf", _json_pointer(path + ("type",))
+                    )
+            props = node.get("properties", {})
+            if not isinstance(props, dict):
+                raise StrictSchemaProjectionError("properties must be an object", _json_pointer(path + ("properties",)))
+            req = node.get("required", [])
+            if (not isinstance(req, list) or any(not isinstance(k, str) for k in req)
+                    or len(set(req)) != len(req)):
+                raise StrictSchemaProjectionError("required must be a list of unique property names", _json_pointer(path + ("required",)))
+            for k in req:
+                if k not in props:
+                    raise StrictSchemaProjectionError(
+                        f"required property '{k}' is not declared in properties",
+                        _json_pointer(path + ("required",)),
+                    )
+            if "additionalProperties" in node:
+                if node["additionalProperties"] is not False:
+                    raise StrictSchemaProjectionError(
+                        "strict mode cannot represent open additionalProperties",
+                        _json_pointer(path + ("additionalProperties",)),
+                    )
+            else:
+                adapted = True
+
+            proj_props: Dict[str, Any] = {}
+            child_adapters: Dict[str, Any] = {}
+            omitted_null_keys = set()
+            proj_required = list(req)
+
+            for prop_name, prop_schema in props.items():
+                prop_path = path + ("properties", prop_name)
+                if not isinstance(prop_schema, dict):
+                    raise StrictSchemaProjectionError(
+                        f"property '{prop_name}' schema must be an object", _json_pointer(prop_path)
+                    )
+                p_proj, p_adp, p_resolved = _compile(prop_schema, prop_path, depth + 1, active_refs)
+                if prop_name not in req:
+                    adapted = True
+                    proj_required.append(prop_name)
+                    if not _is_canonically_nullable(p_resolved):
+                        omitted_null_keys.add(prop_name)
+                        omission_pointers.append(_json_pointer(prop_path))
+                        _append_null_type(p_proj)
+                proj_props[prop_name] = p_proj
+                if p_adp is not None:
+                    child_adapters[prop_name] = p_adp
+
+            out_obj = {
+                k: copy.deepcopy(v)
+                for k, v in node.items()
+                if k not in ("$defs", "definitions", "properties", "required", "additionalProperties")
+            }
+            out_obj["type"] = stype if isinstance(stype, list) else "object"
+            out_obj["properties"] = proj_props
+            out_obj["required"] = proj_required
+            out_obj["additionalProperties"] = False
+            adapter = {
+                "kind": "object",
+                "omitted_null_keys": frozenset(omitted_null_keys),
+                "children": child_adapters,
+            }
+            return out_obj, adapter, node
+
+        if stype == "array" or "items" in node:
+            if "items" not in node:
+                raise StrictSchemaProjectionError("array schema must declare items in strict mode", _json_pointer(path))
+            items_schema = node["items"]
+            if not isinstance(items_schema, dict):
+                raise StrictSchemaProjectionError("array items must be a schema object", _json_pointer(path + ("items",)))
+            item_proj, item_adp, _ = _compile(items_schema, path + ("items",), depth + 1, active_refs)
+            out_arr = {
+                k: copy.deepcopy(v)
+                for k, v in node.items()
+                if k not in ("$defs", "definitions", "items")
+            }
+            out_arr["type"] = stype or "array"
+            out_arr["items"] = item_proj
+            return out_arr, ({"kind": "array", "items": item_adp} if item_adp is not None else None), node
+
+        if stype is None and "enum" not in node and "const" not in node:
+            raise StrictSchemaProjectionError("schema node requires an explicit type, enum, or const", _json_pointer(path))
+
+        out_scalar = {
+            k: copy.deepcopy(v) for k, v in node.items() if k not in ("$defs", "definitions")
+        }
+        return out_scalar, None, node
+
+    try:
+        projected, adapter_tree, _ = _compile(canonical_root, (), 0, frozenset(), root=True)
+    except StrictSchemaProjectionError as err:
+        if fail_closed:
+            raise
+        return StrictSchemaProjection(
+            status="unsupported",
+            canonical_schema=canonical_root,
+            projected_schema=None,
+            omission_pointers=(),
+            reason=err.reason,
+            pointer=err.pointer,
+        )
+
+    return StrictSchemaProjection(
+        status="adapted" if adapted else "exact",
+        canonical_schema=canonical_root,
+        projected_schema=projected,
+        omission_pointers=tuple(sorted(omission_pointers)),
+        _adapter_tree=adapter_tree,
+    )
+
+
+def convert_mcp_to_openai_schema_strict(
+    mcp_tool: dict,
+    server_id: str = "",
+    *,
+    max_depth: int = 32,
+    max_nodes: int = 512,
+) -> Tuple[dict, StrictSchemaProjection]:
+    """Fail-closed MCP-to-OpenAI strict tool projection returning (openai_tool, projection).
+
+    Rejects malformed or unrepresentable inputSchema contracts with
+    StrictSchemaProjectionError (including RFC 6901 JSON Pointer) before dispatch.
+    """
+    if not isinstance(mcp_tool, dict):
+        raise StrictSchemaProjectionError("mcp_tool must be an object", "")
+    raw_name = str(mcp_tool.get("name") or "").strip()
+    if not raw_name:
+        raise StrictSchemaProjectionError("mcp_tool requires a non-empty name", "/name")
+    if server_id and not raw_name.startswith(f"mcp.{server_id}."):
+        tool_name = raw_name if raw_name.startswith("mcp.") else f"mcp.{server_id}.{raw_name}"
+    else:
+        tool_name = raw_name
+    desc = mcp_tool.get("description") or f"MCP tool {tool_name}"
+    input_schema = mcp_tool.get("inputSchema") if "inputSchema" in mcp_tool else None
+    projection = project_strict_schema(
+        input_schema, max_depth=max_depth, max_nodes=max_nodes, fail_closed=True
+    )
+    tool: Dict[str, Any] = {
+        "type": "function",
+        "function": {
+            "name": tool_name,
+            "description": desc,
+            "strict": True,
+            "parameters": projection.projected_schema,
+        },
+    }
+    sid = server_id or mcp_tool.get("server_id")
+    if sid:
+        tool["x-mios-mcp-server"] = sid
+    return tool, projection
+
+
+# Alias for backward compatibility with existing agent-pipe modules
+_mcp_tool_to_openai_tool = lambda key, info: convert_mcp_to_openai_schema(
+    {"name": key, "description": info.get("description"), "inputSchema": info.get("inputSchema")},
+    server_id=info.get("server_id", ""),
+)
+
+
+
 
 def convert_mcp_to_openai_schema(mcp_tool: dict, server_id: str = "") -> dict:
     """Convert an MCP tool definition (name, description, inputSchema) into a

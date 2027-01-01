@@ -1330,6 +1330,88 @@ async fn pictures() {
     assert_eq!(model.asked().len(), 4);
 }
 
+/// Which redirects and pages lead to a picture. 127.0.0.1 is excepted, so it stands for a public host; 127.0.0.2, the
+/// same server, is inside.
+async fn picture_addresses() {
+    let asked = Log::<String>::default();
+    let seen = asked.clone();
+    let serve = move |headers: HeaderMap, uri: axum::http::Uri| async move {
+        let host = headers["host"].to_str().unwrap();
+        let host = host.split(':').next().unwrap();
+        seen.lock().unwrap().push(format!("{host}{}", uri.path()));
+        let next = uri.query().unwrap_or_default();
+        match uri.path() {
+            "/gif" => ([("content-type", "image/gif")], moving_gif()).into_response(),
+            "/go" => (StatusCode::FOUND, [("location", next)]).into_response(),
+            _ => format!(r#"<meta property="og:image" content="{next}">"#).into_response(),
+        }
+    };
+    let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let service = Router::new().fallback(serve);
+    tokio::spawn(async move { axum::serve(listener, service).await });
+
+    let app = App::for_test("[security]\nweb_fetch_private_hosts = ['127.0.0.1']", &[]);
+    // curl finds this name without asking the resolver.
+    let secure = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    secure.set_nonblocking(true).unwrap();
+    let curl = format!(
+        "https://x.localhost:{}/",
+        secure.local_addr().unwrap().port()
+    );
+    // The steps, and how many are asked for before one is refused.
+    let (nine, ten) = ("out/go ".repeat(9), "out/go ".repeat(10));
+    for (steps, opened) in [
+        ("out/gif", None),
+        ("in/gif", None),
+        ("out/go out/gif", None),
+        ("out/go /gif", None),
+        ("out/go in/gif", Some(1)),
+        ("a%20b@out/go in/gif", Some(1)),
+        ("a%20b@out/page in/gif", Some(1)),
+        ("a%20b@in/go in/gif", None),
+        ("out/go curl/gif", Some(1)),
+        ("out/page curl/gif", Some(1)),
+        ("in/go in/gif", None),
+        ("in/go out/gif", None),
+        ("in/go out/go in/gif", Some(2)),
+        ("out/page out/gif", None),
+        ("out/page /gif", None),
+        ("out/page in/gif", Some(1)),
+        ("out/page out/go in/gif", Some(2)),
+        ("out/go out/page in/gif", Some(2)),
+        ("in/page in/gif", None),
+        ("in/page out/go in/gif", Some(2)),
+        (&format!("{nine}out/gif"), None),
+        (&format!("{ten}out/gif"), Some(10)),
+        (&format!("out/page {nine}out/gif"), None),
+        (&format!("out/page {ten}out/gif"), Some(11)),
+    ] {
+        let steps: Vec<_> = steps.split(' ').collect();
+        let url = steps.iter().rev().fold(String::new(), |next, step| {
+            let (login, step) = step.split_at(step.find('@').map_or(0, |at| at + 1));
+            let step = step
+                .replace("curl/", &curl)
+                .replace("out/", &format!("http://{login}127.0.0.1:{port}/"))
+                .replace("in/", &format!("http://{login}127.0.0.2:{port}/"));
+            format!("{step}?{next}")
+        });
+        let mut messages = json!([{"content": [{"type": "image_url", "image_url": {"url": url}}]}]);
+        let complete = images::inline_all(&app, &mut messages).await;
+        assert_eq!(complete, opened.is_none(), "{steps:?}");
+        let held = &messages[0]["content"][0]["image_url"]["url"];
+        let inline = held.as_str().unwrap().starts_with("data:image/png;base64,");
+        assert_eq!(inline, complete, "{steps:?}");
+        let asked = std::mem::take(&mut *asked.lock().unwrap());
+        assert_eq!(
+            asked.len(),
+            opened.unwrap_or(steps.len()),
+            "{steps:?}: {asked:?}"
+        );
+        assert!(secure.accept().is_err(), "{steps:?}");
+    }
+}
+
 /// The speech services are found by the ports in the environment.
 async fn sound() {
     let model = Model::start(vec![raw(200, "{}")]).await;
@@ -1377,6 +1459,7 @@ async fn turns_against_loopback_models() {
     responses().await;
     lanes().await;
     pictures().await;
+    picture_addresses().await;
     sound().await;
 }
 

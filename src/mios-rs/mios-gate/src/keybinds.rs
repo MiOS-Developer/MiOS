@@ -667,12 +667,8 @@ fn device_columns(
             if let Some(why) = gesture_unrealized(device, &canonical) {
                 findings.push(format!("{tag}: {why}"));
             }
-            out.gestures.push((
-                *device,
-                canonical.clone(),
-                tag.to_string(),
-                row.realized_by,
-            ));
+            out.gestures
+                .push((*device, canonical.clone(), tag.to_string(), row.realized_by));
         }
         if row.host {
             // A mouse chord is a compositor bind (hl.bind) of the generated session; a touchpad gesture is an
@@ -839,7 +835,10 @@ fn device_columns(
 ///   (4 fingers up, 4 fingers down) are two gestures; the grammar has no axis-wide token that would shadow them.
 /// - Every touchpad gesture of a `realized_by` row is registered by the generated session, and the session registers
 ///   no gesture a row does not declare ("none" registers none).
-fn gesture_findings(gestures: &[(&'static str, String, String, bool)], lua: Option<&str>) -> Vec<String> {
+fn gesture_findings(
+    gestures: &[(&'static str, String, String, bool)],
+    lua: Option<&str>,
+) -> Vec<String> {
     let mut out = Vec::new();
     for (i, (device, chord, tag, _)) in gestures.iter().enumerate() {
         if let Some((_, _, first, _)) = gestures[..i]
@@ -1142,7 +1141,9 @@ fn legacy_key_findings(ssot: &Value, bound: &[Bound]) -> Vec<String> {
         let also = format!("{row}#also");
         let own: BTreeSet<Vec<String>> = bound
             .iter()
-            .filter(|b| b.source == "keybindings.global" && (b.id == row || b.id.starts_with(&also)))
+            .filter(|b| {
+                b.source == "keybindings.global" && (b.id == row || b.id.starts_with(&also))
+            })
             .map(|b| b.steps.clone())
             .collect();
         bound
@@ -3090,6 +3091,11 @@ chord = "SUPER+Space"
 bypass = "SUPER+CTRL+Space"
 action = "quickshell:launcher"
 passthrough = ["vm-passthrough"]
+mouse = "none"
+touch = "none"
+touchpad = "none"
+controller = "none"
+console = "none"
 
 [[keybindings.global.bindings]]
 id = "vm-toggle"
@@ -3097,2399 +3103,15 @@ tier = 2
 chord = "SUPER+ALT+p"
 action = "mios:toggle_vm_passthrough"
 passthrough = ["vm-passthrough"]
+mouse = "none"
+touch = "none"
+touchpad = "none"
+controller = "none"
+console = "none"
 "#;
 
-    /// Give every row that lacks one the device columns as "none", so a fixture written for one rule is not also a
-    /// coverage finding. The coverage tests call `super::analyze` on the raw fixture.
-    fn covered(mut v: Value) -> Value {
-        let rows = v
-            .get_mut("keybindings")
-            .and_then(|k| k.get_mut("global"))
-            .and_then(|g| g.get_mut("bindings"))
-            .and_then(Value::as_array_mut);
-        for row in rows.into_iter().flatten().filter_map(Value::as_table_mut) {
-            for col in DEVICE_COLUMNS {
-                if !row.contains_key(*col) {
-                    row.insert((*col).to_string(), Value::String("none".into()));
-                }
-            }
-        }
-        v
-    }
-
-    fn analyze(v: &Value, lua: Option<&str>) -> Result<Analysis, String> {
-        super::analyze(&covered(v.clone()), lua)
-    }
-
-    fn run(extra: &str) -> Analysis {
-        let v: Value = format!("{BASE}{extra}").parse().unwrap();
-        analyze(&v, None).unwrap()
-    }
-
-    #[test]
-    fn clean_ssot_has_no_findings() {
-        assert!(run("").findings.is_empty(), "{:?}", run("").findings);
-    }
-
-    #[test]
-    fn normalizer_orders_modifiers_and_accepts_research_notation() {
-        assert_eq!(
-            normalize_chord("shift + super + C", false).unwrap(),
-            vec!["SUPER+SHIFT+c"]
-        );
-        assert_eq!(
-            normalize_chord("SUPER_CTRL+Space", false).unwrap(),
-            normalize_chord("CTRL+SUPER+space", false).unwrap()
-        );
-        assert_eq!(
-            normalize_chord("CTRL+X CTRL+B", true).unwrap(),
-            vec!["CTRL+x", "CTRL+b"]
-        );
-        assert!(normalize_chord("", true).is_err());
-        assert!(normalize_chord("SUPER+a+b", false).is_err());
-    }
-
-    // negative controls: each deliberately bad input must produce a finding
-    #[test]
-    fn duplicate_chord_in_same_context_is_a_collision() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"dup\"\ntier = 1\nchord = \"super+space\"\naction = \"exec:x\"\n");
-        assert!(
-            a.findings.iter().any(|f| f.starts_with("collision")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn same_chord_in_disjoint_contexts_is_fine() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"other\"\ntier = 1\nchord = \"SUPER+Space\"\naction = \"exec:x\"\ncontexts = [\"terminal\"]\npassthrough = [\"terminal\"]\n");
-        assert!(
-            a.findings.iter().all(|f| !f.starts_with("collision")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn bypass_not_using_bypass_mod_is_rejected() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"bad-bypass\"\ntier = 1\nchord = \"SUPER+b\"\nbypass = \"SUPER+SHIFT+b\"\naction = \"exec:x\"\npassthrough = [\"vm-passthrough\"]\n");
-        assert!(
-            a.findings.iter().any(|f| f.contains("must use bypass_mod")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn host_bound_in_vm_passthrough_without_bypass_mod_is_rejected() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"leaky\"\ntier = 1\nchord = \"SUPER+n\"\naction = \"exec:x\"\n");
-        assert!(
-            a.findings
-                .iter()
-                .any(|f| f.contains("host-bound in vm-passthrough")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn reserved_terminal_chord_is_protected() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"steals-ctrl-c\"\ntier = 3\nchord = \"CTRL+c\"\naction = \"exec:x\"\ncontexts = [\"terminal\"]\n");
-        assert!(
-            a.findings
-                .iter()
-                .any(|f| f.contains("reserved terminal chord")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn multi_step_prefix_collision_is_found() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"p1\"\ntier = 3\nchord = \"CTRL+x\"\naction = \"exec:x\"\ncontexts = [\"game\"]\n[[keybindings.global.bindings]]\nid = \"p2\"\ntier = 3\nchord = \"CTRL+x CTRL+b\"\naction = \"exec:y\"\ncontexts = [\"game\"]\n");
-        assert!(
-            a.findings.iter().any(|f| f.starts_with("prefix-collision")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn unknown_namespace_duplicate_id_and_bad_tier_are_rejected() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"app-drawer\"\ntier = 9\nchord = \"SUPER+F9\"\naction = \"nope:x\"\ncontexts = [\"game\"]\n");
-        assert!(a
-            .findings
-            .iter()
-            .any(|f| f.contains("duplicate binding id")));
-        assert!(a.findings.iter().any(|f| f.contains("tier must be")));
-        assert!(a.findings.iter().any(|f| f.contains("namespace")));
-    }
-
-    /// D1: a realized_by row moved onto a chord a compositor-table entry holds for ANOTHER action is reported (the
-    /// realized-row exemption used to hide it, and the generator dropped the row's handle). Positive control: the
-    /// entry that realizes the row (same exec argv, same hypr: verb) is still one binding with no finding.
-    #[test]
-    fn realized_row_on_another_entrys_chord_is_found() {
-        let row = |chord: &str, action: &str| {
-            format!("{BASE}\n[keybindings.global.action_argv]\n\"mios:session-scale-up\" = [\"/usr/bin/mios-gen\", \"session-scale\", \"up\"]\n[[keybindings.global.bindings]]\nid = \"session-scale-up\"\ntier = 1\nchord = \"{chord}\"\naction = \"{action}\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\n[desktop.hyprland]\nbindings = [ {{ key = \"SUPER + J\", dispatcher = \"layout\", args = \"togglesplit\", label = \"Toggle split direction\" }}, {{ key = \"SUPER + K\", dispatcher = \"exec_cmd\", args = \"/usr/bin/mios-gen session-scale up\", label = \"Scale up\" }}, {{ key = \"SUPER + C\", dispatcher = \"window.close\", label = \"Close\" }} ]\n")
-        };
-        let lua = "hl.bind(\"SUPER + J\", hl.dsp.layout(\"togglesplit\"))\nhl.bind(\"SUPER + K\", hl.dsp.exec_cmd(\"/usr/bin/mios-gen session-scale up\"))\nhl.bind(\"SUPER + C\", hl.dsp.window.close())\n";
-        let probe = |chord: &str, action: &str| {
-            analyze(&row(chord, action).parse().unwrap(), Some(lua))
-                .unwrap()
-                .findings
-        };
-        let bad = probe("SUPER+J", "mios:session-scale-up");
-        assert!(bad.iter().any(|f| f.contains("session-scale-up: realized_by hyprland on SUPER+j but that chord is desktop.hyprland.bindings:Toggle split direction")), "{bad:?}");
-        let bad_hypr = probe("SUPER+J", "hypr:killactive");
-        assert!(
-            bad_hypr
-                .iter()
-                .any(|f| f.contains("does not run hypr:killactive")),
-            "{bad_hypr:?}"
-        );
-        // positive controls: the entry runs exactly the row's argv / hypr: verb
-        assert!(
-            probe("SUPER+K", "mios:session-scale-up").is_empty(),
-            "{:?}",
-            probe("SUPER+K", "mios:session-scale-up")
-        );
-        assert!(
-            probe("SUPER+C", "hypr:killactive").is_empty(),
-            "{:?}",
-            probe("SUPER+C", "hypr:killactive")
-        );
-    }
-
-    /// V1 (round-2 verifier): a realized `exec:<prog>` row on a chord whose hyprland.lua literal merely mentions the
-    /// program (CTRL+ALT+SHIFT+m: the [keybindings.actions] system terminal) is a finding. The literal comes from no
-    /// compositor table, so only the Lua check sees it. Controls: the old any-word rule accepted it; the same row on a
-    /// free chord with its own dispatch handle, and the terminal row on its literal, are clean.
-    #[test]
-    fn exec_row_on_an_unrelated_lua_literal_is_found() {
-        let term = "alacritty -e env -u TMUX /usr/libexec/mios/mios-terminal";
-        let ssot = |chord: &str, action: &str| {
-            format!("{BASE}\n[[keybindings.actions]]\nid = \"terminal\"\ndesktop_command = \"{term}\"\n[[keybindings.global.bindings]]\nid = \"probe\"\ntier = 1\nchord = \"{chord}\"\naction = \"{action}\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\n")
-        };
-        let lua = format!("hl.bind(\"SUPER + Return\", hl.dsp.exec_cmd(\"{term}\"))\nhl.bind(\"CTRL + ALT + SHIFT + m\", hl.dsp.exec_cmd(\"{term} --action system\"))\n do local d=mios_native_hl.dsp.exec_cmd(\"/usr/libexec/mios/mios-inputd dispatch 'exec:alacritty'\")\n local b=mios_native_hl.bind(\"CTRL+ALT+SHIFT+f9\",d)\n if b then end end\n");
-        let f = |chord: &str, action: &str| {
-            analyze(&ssot(chord, action).parse().unwrap(), Some(&lua))
-                .unwrap()
-                .findings
-        };
-        let bad = f("CTRL+ALT+SHIFT+m", "exec:alacritty");
-        assert!(bad.iter().any(|x| x.contains(&format!("probe: realized_by hyprland on CTRL+ALT+SHIFT+m but hyprland.lua binds that chord to hl.dsp.exec_cmd(\"{term} --action system\"), which does not run exec:alacritty"))), "{bad:?}");
-        let bad = f("CTRL+ALT+SHIFT+m", "exec:mios-terminal");
-        assert!(
-            bad.iter()
-                .any(|x| x.contains("does not run exec:mios-terminal")),
-            "{bad:?}"
-        );
-        let bad = f("SUPER+Return", "exec:env");
-        assert!(
-            bad.iter().any(|x| x.contains("does not run exec:env")),
-            "{bad:?}"
-        );
-        // negative control: the pre-fix any-word rule took the system terminal as the realization of exec:alacritty
-        let old_rule = |prog: &str, cmd: &str| {
-            cmd.split_whitespace()
-                .any(|t| t == prog || t.ends_with(&format!("/{prog}")))
-        };
-        assert!(old_rule("alacritty", &format!("{term} --action system")) && old_rule("env", term));
-        // positive controls
-        assert!(
-            f("CTRL+ALT+SHIFT+F9", "exec:alacritty").is_empty(),
-            "{:?}",
-            f("CTRL+ALT+SHIFT+F9", "exec:alacritty")
-        );
-        assert!(
-            f("SUPER+Return", "exec:mios-terminal").is_empty(),
-            "{:?}",
-            f("SUPER+Return", "exec:mios-terminal")
-        );
-    }
-
-    /// (b) [desktop.hyprland.hypr3d].toggle_key is audited: SUPER+G is ShaderGlass, so the room toggle there collides
-    /// (render-hyprland rejects it too). Control: SUPER+F12 (the shipped key) is clean and realizes hypr3d-toggle.
-    #[test]
-    fn hypr3d_toggle_key_is_audited() {
-        let ssot = |key: &str| {
-            format!("{BASE}\n[keybindings.global.action_argv]\n\"mios:hyprland-3d-toggle\" = [\"/usr/bin/mios-gen\", \"hyprland-3d-toggle\"]\n[[keybindings.global.bindings]]\nid = \"hypr3d-toggle\"\ntier = 1\nchord = \"SUPER+F12\"\naction = \"mios:hyprland-3d-toggle\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\n[desktop.shaderglass]\nbindings = [ {{ key = \"SUPER + G\", args = \"toggle\", label = \"ShaderGlass\" }} ]\n[desktop.hyprland.hypr3d]\nenabled = true\ntoggle_key = \"{key}\"\n")
-        };
-        let lua = "hl.bind(\"SUPER + G\", hl.dsp.exec_cmd(\"/usr/bin/mios-shaderglass toggle\"))\n hl.bind(\"SUPER + F12\", hl.dsp.exec_cmd(\"/usr/bin/mios-gen hyprland-3d-toggle\"))\n";
-        let f = |key: &str| {
-            analyze(&ssot(key).parse().unwrap(), Some(lua))
-                .unwrap()
-                .findings
-        };
-        let bad = f("SUPER + G");
-        assert!(
-            bad.iter().any(|x| x.contains("collision chord SUPER+g")
-                && x.contains("desktop.hyprland.hypr3d.toggle_key")),
-            "{bad:?}"
-        );
-        assert!(f("SUPER + F12").is_empty(), "{:?}", f("SUPER + F12"));
-        let mut off: Value = ssot("SUPER + G").parse().unwrap();
-        off["desktop"]["hyprland"]["hypr3d"]["enabled"] = Value::Boolean(false);
-        assert!(
-            analyze(&off, Some(lua)).unwrap().findings.is_empty(),
-            "a disabled room binds no toggle key"
-        );
-    }
-
-    /// The pre-registry keys are a second source only beside their row: a launcher_keys / toggle_key chord the row
-    /// does not declare is a finding. Controls: a chord the row declares (chord or also) is clean, and so is an array
-    /// without the row (the key then binds alone).
-    #[test]
-    fn a_pre_registry_key_its_row_does_not_declare_is_a_finding() {
-        // BASE carries the app-drawer row on SUPER+Space; the room row is added here.
-        let room = "[[keybindings.global.bindings]]\nid = \"hypr3d-toggle\"\ntier = 1\nchord = \"SUPER+F12\"\nalso = [\"SUPER+F10\"]\naction = \"exec:room\"\npassthrough = [\"vm-passthrough\"]\n";
-        let f = |rows: &str, keys: &str, toggle: &str| -> Vec<String> {
-            let v: Value = format!("{BASE}\n{rows}[desktop.hyprland]\nmain_modifier = \"SUPER\"\nlauncher_keys = {keys}\n[desktop.hyprland.hypr3d]\nenabled = true\ntoggle_key = \"{toggle}\"\n").parse().unwrap();
-            let mut all = analyze(&v, None).unwrap().findings;
-            all.retain(|x| x.contains("does not declare it"));
-            all
-        };
-        let ok = f(room, "[\"SPACE\"]", "SUPER + F10");
-        assert!(ok.is_empty(), "declared chords (chord, also) are clean: {ok:?}");
-        let bad = f(room, "[\"SPACE\", \"D\"]", "SUPER + F9");
-        assert_eq!(bad.len(), 2, "{bad:?}");
-        for want in [
-            "desktop.hyprland.launcher_keys: \"SUPER + D\" binds SUPER+d for the app-drawer row, which does not declare it",
-            "desktop.hyprland.hypr3d.toggle_key: \"SUPER + F9\" binds SUPER+f9 for the hypr3d-toggle row, which does not declare it",
-        ] {
-            assert!(bad.iter().any(|x| x.contains(want)), "{want}: {bad:?}");
-        }
-        let alone = f("", "[\"SPACE\"]", "SUPER + F9");
-        assert!(alone.is_empty(), "no room row, nothing to compare: {alone:?}");
-    }
-
-    #[test]
-    fn legacy_table_and_lua_same_bind_is_one_binding_but_two_tables_collide() {
-        let toml = format!("{BASE}\n[desktop.hyprland]\nbindings = [ {{ key = \"SUPER + C\", label = \"close\" }}, {{ key = \"super+c\", label = \"copy\" }} ]\n");
-        let v: Value = toml.parse().unwrap();
-        let lua = "hl.bind(\"SUPER + C\", hl.dsp.window.close())\nhl.bind(\"SUPER\" .. \" + \" .. key, x)\n";
-        let a = analyze(&v, Some(lua)).unwrap();
-        assert_eq!(a.lua_literal, 1);
-        assert_eq!(a.lua_dynamic, 1);
-        // close vs copy collide; the Lua line duplicates `close`/`copy` physically and is not reported again
-        assert_eq!(
-            a.findings
-                .iter()
-                .filter(|f| f.starts_with("collision"))
-                .count(),
-            1,
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn realized_by_matches_a_compositor_bind_and_drift_is_found() {
-        let toml = format!("{BASE}\n[[keybindings.global.bindings]]\nid = \"close\"\ntier = 1\nchord = \"SUPER+c\"\naction = \"hypr:killactive\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\n[desktop.hyprland]\nbindings = [ {{ key = \"SUPER + C\", dispatcher = \"window.close\", label = \"close\" }} ]\n");
-        let v: Value = toml.parse().unwrap();
-        let a = analyze(
-            &v,
-            Some("hl.bind(\"SUPER\" .. \" + \" .. \"C\", hl.dsp.window.close())"),
-        )
-        .unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        let missing_projection = analyze(&v, Some("-- binding removed from projection")).unwrap();
-        assert!(missing_projection
-            .findings
-            .iter()
-            .any(|f| f.contains("realized_by hyprland but no compositor binding")));
-        // negative control: the compositor bind is gone -> drift
-        let toml2 = format!("{BASE}\n[[keybindings.global.bindings]]\nid = \"close\"\ntier = 1\nchord = \"SUPER+c\"\naction = \"hypr:killactive\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\n");
-        let v2: Value = toml2.parse().unwrap();
-        let a2 = analyze(&v2, None).unwrap();
-        assert!(
-            a2.findings
-                .iter()
-                .any(|f| f.contains("realized_by hyprland but no compositor binding")),
-            "{:?}",
-            a2.findings
-        );
-    }
-
-    /// The shared normalizer vectors (usr/share/mios/keybinds/chord-vectors.json): mios-inputd's
-    /// normalize_chord must pass the same file, so the gate and the daemon cannot drift apart.
-    #[test]
-    fn shared_chord_vectors_hold() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../usr/share/mios/keybinds/chord-vectors.json");
-        let text = std::fs::read_to_string(&path)
-            .expect("shared chord vectors are required, including detached build snapshots");
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let cases = v["cases"].as_array().unwrap();
-        assert!(!cases.is_empty());
-        for c in cases {
-            let input = c["input"].as_str().unwrap();
-            let multi = c["multi"].as_bool().unwrap_or(false);
-            match c["expect"].as_array() {
-                Some(exp) => {
-                    let want: Vec<String> = exp
-                        .iter()
-                        .map(|x| x.as_str().unwrap().to_string())
-                        .collect();
-                    assert_eq!(
-                        normalize_chord(input, multi).unwrap(),
-                        want,
-                        "input {input:?}"
-                    );
-                }
-                None => assert!(
-                    normalize_chord(input, multi).is_err(),
-                    "input {input:?} must be rejected"
-                ),
-            }
-        }
-    }
-
-    #[test]
-    fn release_trigger_needs_a_modifier_only_chord() {
-        let row = |chord: &str, trigger: &str| {
-            format!("\n[[keybindings.global.bindings]]\nid = \"launch\"\ntier = 1\nchord = \"{chord}\"\ntrigger = \"{trigger}\"\naction = \"quickshell:launcher\"\npassthrough = [\"vm-passthrough\"]\n")
-        };
-        let ok = run(&row("SUPER+CTRL+Super_L", "release"));
-        assert!(
-            ok.findings.iter().all(|f| !f.contains("trigger")),
-            "{:?}",
-            ok.findings
-        );
-        for bad in [
-            row("SUPER+CTRL+p", "release"),
-            row("SUPER+Control_L", "release"),
-            row("SUPER+CTRL+Super_L", "hold"),
-        ] {
-            let a = run(&bad);
-            assert!(
-                a.findings.iter().any(|f| f.contains("trigger")),
-                "{bad}: {:?}",
-                a.findings
-            );
-        }
-    }
-
-    #[test]
-    fn unimplemented_unplanned_quickshell_or_mios_action_is_rejected() {
-        // negative control: a mios: action in neither action_argv nor planned_actions
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"ghost-action\"\ntier = 1\nchord = \"SUPER+F6\"\naction = \"mios:no-such-verb\"\ncontexts = [\"game\"]\n");
-        assert!(
-            a.findings
-                .iter()
-                .any(|f| f
-                    .contains("neither in [keybindings.global.action_argv] nor planned_actions")),
-            "{:?}",
-            a.findings
-        );
-        // positive control: the same action listed as planned is accepted
-        let toml = format!("{BASE}\n[[keybindings.global.bindings]]\nid = \"ghost-action\"\ntier = 1\nchord = \"SUPER+F6\"\naction = \"mios:no-such-verb\"\ncontexts = [\"game\"]\n").replace("planned_actions = [\"quickshell:launcher\"", "planned_actions = [\"mios:no-such-verb\", \"quickshell:launcher\"");
-        let v: Value = toml.parse().unwrap();
-        assert!(analyze(&v, None).unwrap().findings.is_empty());
-    }
-
-    #[test]
-    fn tmux_root_key_may_not_shadow_a_reserved_chord_but_the_prefix_is_exempt() {
-        let clean = run("\n[keybindings]\ntmux_prefix = \"C-b\"\n[keybindings.agent]\naccept_chord = \"S-Enter\"\n");
-        assert!(clean.findings.is_empty(), "{:?}", clean.findings);
-        let bad = run(
-            "\n[keybindings]\ntmux_prefix = \"C-b\"\n[keybindings.agent]\naccept_chord = \"C-a\"\n",
-        );
-        assert!(
-            bad.findings
-                .iter()
-                .any(|f| f.contains("tmux root key C-a shadows reserved terminal chord")),
-            "{:?}",
-            bad.findings
-        );
-        // A prefix equal to a reserved chord is the tier-3 owner's own choice, not a root-table steal.
-        let own = run(
-            "\n[keybindings]\ntmux_prefix = \"C-a\"\n[keybindings.agent]\naccept_chord = \"C-a\"\n",
-        );
-        assert!(own.findings.is_empty(), "{:?}", own.findings);
-        assert_eq!(tmux_key_chord("S-Enter"), "SHIFT+Enter");
-        assert_eq!(tmux_key_chord("C-M-x"), "CTRL+ALT+x");
-    }
-
-    #[test]
-    fn missing_global_table_cannot_run() {
-        let v: Value = "[x]\ny = 1\n".parse().unwrap();
-        assert!(analyze(&v, None).is_err());
-    }
-
-    // ---- console context (C-16g) ----
-    #[test]
-    fn console_is_not_a_default_context_and_takes_console_namespaces_only() {
-        // a row without contexts collides with a console-only row on the same chord? No: console is not default.
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"vt-a\"\ntier = 2\nchord = \"SUPER+CTRL+F3\"\naction = \"tmux:menu\"\ncontexts = [\"console\"]\n[[keybindings.global.bindings]]\nid = \"desk-a\"\ntier = 1\nchord = \"SUPER+CTRL+F3\"\naction = \"exec:x\"\n");
-        assert!(
-            a.findings.iter().all(|f| !f.starts_with("collision")),
-            "{:?}",
-            a.findings
-        );
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        // negative control: the same two rows both in console collide
-        let b = run("\n[[keybindings.global.bindings]]\nid = \"vt-a\"\ntier = 2\nchord = \"SUPER+CTRL+F3\"\naction = \"tmux:menu\"\ncontexts = [\"console\"]\n[[keybindings.global.bindings]]\nid = \"vt-b\"\ntier = 2\nchord = \"SUPER+CTRL+F3\"\naction = \"tmux:keymap\"\ncontexts = [\"console\"]\n");
-        assert!(
-            b.findings.iter().any(|f| f.starts_with("collision")),
-            "{:?}",
-            b.findings
-        );
-        let c = run("\n[[keybindings.global.bindings]]\nid = \"vt-hypr\"\ntier = 2\nchord = \"SUPER+CTRL+F4\"\naction = \"hypr:killactive\"\ncontexts = [\"console\"]\n");
-        assert!(
-            c.findings
-                .iter()
-                .any(|f| f.contains("cannot run on the console")),
-            "{:?}",
-            c.findings
-        );
-    }
-
-    #[test]
-    fn compositor_binds_are_not_active_on_the_console() {
-        let toml = format!("{BASE}\n[[keybindings.global.bindings]]\nid = \"vt-print\"\ntier = 2\nchord = \"SUPER+CTRL+Print\"\naction = \"tmux:menu\"\ncontexts = [\"console\"]\n");
-        let v: Value = toml.parse().unwrap();
-        let a = analyze(&v, Some("hl.bind(\"SUPER + CTRL + Print\", x)\n")).unwrap();
-        assert!(
-            a.findings.iter().all(|f| !f.starts_with("collision")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    // ---- literal duplicate (C-22) ----
-    #[test]
-    fn duplicate_compositor_bind_is_reported() {
-        let v: Value = BASE.parse().unwrap();
-        let one = analyze(
-            &v,
-            Some(" hl.bind(\"Print\", hl.dsp.exec_cmd(\"/usr/bin/mios-shot region\"))\n"),
-        )
-        .unwrap();
-        assert!(one.findings.is_empty(), "{:?}", one.findings);
-        // the old generator: a dispatch bind beside the literal one
-        let two = analyze(&v, Some(" hl.bind(\"Print\", hl.dsp.exec_cmd(\"/usr/bin/mios-shot region\"))\n local b=mios_native_hl.bind(\"print\",mios_native_hl.dsp.exec_cmd(\"x\"))\n")).unwrap();
-        // two hl.bind lines on one chord are an ordinary collision (both [hyprland.lua], every compositor context)
-        assert!(
-            two.findings
-                .iter()
-                .any(|f| f.starts_with("collision chord print / print: ")
-                    && f.matches("[hyprland.lua]").count() == 2),
-            "{:?}",
-            two.findings
-        );
-    }
-
-    // ---- controller audit (C-23 / INV-10) ----
-    const NAV: &str = r#"
-[keybindings]
-[[keybindings.actions]]
-key = "t"
-[keybindings.tmux]
-menu_key = "Space"
-bindings = [{ key = "h" }, { key = "j" }, { key = "k" }, { key = "l" }, { key = "p" }, { key = "n" }, { key = "w" }, { key = "f" }, { key = "z" }, { key = "y" }]
-[keybindings.global]
-bypass_mod = "SUPER+CTRL"
-action_namespaces = ["hypr", "exec", "quickshell", "mios", "tmux", "readline", "key", "pointer"]
-[keybindings.global.action_argv]
-"quickshell:keymap-toggle" = ["x"]
-"quickshell:drawer-toggle" = ["x"]
-[keybindings.global.controller]
-mode_override_chord = ["BTN_MODE", "BTN_SELECT"]
-[keybindings.global.controller.nav]
-enabled = true
-flick_on = 0.6
-flick_off = 0.3
-[keybindings.global.controller.nav.contexts]
-desktop-2d = "desktop"
-terminal = "terminal"
-console = "console"
-[keybindings.global.controller.nav.repeat]
-BTN_DPAD_UP = [400, 60]
-[keybindings.global.controller.nav.desktop]
-BTN_SOUTH = ["key:ENTER", "key:SHIFT+ENTER"]
-BTN_EAST = ["key:ESC", "key:ALT+LEFT"]
-BTN_WEST = ["key:TAB", "key:SHIFT+TAB"]
-BTN_DPAD_UP = "key:UP"
-BTN_DPAD_DOWN = "key:DOWN"
-BTN_DPAD_LEFT = "key:LEFT"
-BTN_DPAD_RIGHT = "key:RIGHT"
-LS_UP = "pointer:wheel-up"
-LS_DOWN = "pointer:wheel-down"
-LS_LEFT = "pointer:hwheel-left"
-LS_RIGHT = "pointer:hwheel-right"
-RS_LEFT = "hypr:movefocus left"
-RS_RIGHT = "hypr:movefocus right"
-RS_UP = "hypr:movefocus up"
-RS_DOWN = "hypr:movefocus down"
-BTN_TL2 = "key:CTRL+SHIFT+TAB"
-BTN_TR2 = "key:CTRL+TAB"
-BTN_SELECT = ["key:COMPOSE", "quickshell:keymap-toggle"]
-BTN_MODE = "quickshell:drawer-toggle"
-BTN_THUMBL = "key:CTRL+t"
-BTN_THUMBR = "key:CTRL+0"
-[keybindings.global.controller.nav.terminal_tmux]
-inherits = "desktop"
-RS_LEFT = "tmux:focus left"
-BTN_TL2 = "tmux:key p"
-[keybindings.global.controller.nav.terminal_plain]
-inherits = "desktop"
-BTN_SELECT = ["none", "quickshell:keymap-toggle"]
-[keybindings.global.controller.nav.console_plain]
-BTN_SOUTH = "key:ENTER"
-BTN_EAST = ["key:ESC", "key:CTRL+c"]
-BTN_WEST = ["key:TAB", "key:SHIFT+TAB"]
-BTN_DPAD_UP = "key:UP"
-BTN_DPAD_DOWN = "key:DOWN"
-BTN_DPAD_LEFT = "key:LEFT"
-BTN_DPAD_RIGHT = "key:RIGHT"
-LS_UP = "none"
-LS_DOWN = "none"
-LS_LEFT = "none"
-LS_RIGHT = "none"
-RS_UP = "none"
-RS_DOWN = "none"
-RS_LEFT = "none"
-RS_RIGHT = "none"
-BTN_TL2 = "none"
-BTN_TR2 = "none"
-BTN_TL = "none"
-BTN_TR = "none"
-BTN_NORTH = "none"
-BTN_SELECT = "none"
-BTN_START = "none"
-BTN_MODE = "none"
-BTN_THUMBL = "none"
-BTN_THUMBR = "none"
-TOGGLE_CHORD = "mios:graphical-vt"
-[keybindings.global.controller.nav.console_tmux]
-inherits = "console_plain"
-BTN_MODE = "tmux:menu"
-BTN_SELECT = ["tmux:key w", "tmux:keymap"]
-[desktop.hyprland.hypr3d.controller]
-toggle_chord = ["BTN_THUMBL", "BTN_THUMBR"]
-jump_button = "BTN_SOUTH"
-crouch_button = "BTN_WEST"
-"#;
-
-    fn audit(toml: &str) -> Vec<String> {
-        let v: Value = toml.parse().unwrap();
-        let g = &v["keybindings"]["global"];
-        let ns: BTreeSet<String> = str_list(g.get("action_namespaces")).into_iter().collect();
-        let imp: BTreeSet<String> = g
-            .get("action_argv")
-            .and_then(Value::as_table)
-            .map(|t| t.keys().cloned().collect())
-            .unwrap_or_default();
-        controller_audit(&v, &ns, &imp, &BTreeSet::new(), None)
-    }
-
-    #[test]
-    fn complete_nav_map_has_no_findings() {
-        assert!(audit(NAV).is_empty(), "{:?}", audit(NAV));
-    }
-
-    #[test]
-    fn unmapped_input_is_a_finding_and_none_counts_as_mapped() {
-        let f = audit(&NAV.replace("BTN_EAST = [\"key:ESC\", \"key:ALT+LEFT\"]\n", ""));
-        assert!(
-            f.iter()
-                .any(|x| x.contains("desktop-2d (desktop): BTN_EAST unmapped")),
-            "{f:?}"
-        );
-        // terminal profiles inherit desktop: they lose BTN_EAST too (inheritance is resolved)
-        assert!(
-            f.iter()
-                .any(|x| x.contains("terminal (terminal_plain): BTN_EAST unmapped")),
-            "{f:?}"
-        );
-        let g = audit(&NAV.replace(
-            "BTN_EAST = [\"key:ESC\", \"key:ALT+LEFT\"]",
-            "BTN_EAST = \"none\"",
-        ));
-        assert!(g.is_empty(), "{g:?}");
-    }
-
-    /// (a) `tmux:key Space` (the menu key, bound by name, not in `bindings`) is a valid client-exact route; a key
-    /// that is bound nowhere is still rejected.
-    #[test]
-    fn named_tmux_keys_are_prefix_keys() {
-        let ok = audit(&NAV.replacen(
-            "BTN_TL2 = \"tmux:key p\"",
-            "BTN_TL2 = \"tmux:key Space\"",
-            1,
-        ));
-        assert!(ok.is_empty(), "{ok:?}");
-        let bad = audit(
-            &NAV.replacen(
-                "BTN_TL2 = \"tmux:key p\"",
-                "BTN_TL2 = \"tmux:key Space\"",
-                1,
-            )
-            .replacen("menu_key = \"Space\"\n", "", 1),
-        );
-        assert!(
-            bad.iter()
-                .any(|x| x.contains("tmux:key \"Space\" is not a prefix key")),
-            "{bad:?}"
-        );
-    }
-
-    #[test]
-    fn nav_grammar_violations_are_findings() {
-        let cases = [
-            (
-                "BTN_MODE = \"quickshell:drawer-toggle\"",
-                "BTN_MODE = \"app\"",
-                "\"app\" is not a nav value",
-            ),
-            (
-                "BTN_MODE = \"quickshell:drawer-toggle\"",
-                "BTN_MODE = \"\"",
-                "use \"none\" to unbind",
-            ),
-            (
-                "BTN_MODE = \"quickshell:drawer-toggle\"",
-                "BTN_MODE = \"bogus\"",
-                "must be <namespace>:<verb>",
-            ),
-            (
-                "BTN_MODE = \"tmux:menu\"",
-                "BTN_MODE = \"hypr:killactive\"",
-                "cannot run on the console",
-            ),
-            (
-                "BTN_TL2 = \"tmux:key p\"",
-                "BTN_TL2 = \"tmux:key q\"",
-                "tmux:key \"q\" is not a prefix key",
-            ),
-            // (a) tmux:menu is client-exact only through the menu key; without one it has no route
-            (
-                "menu_key = \"Space\"\n",
-                "",
-                "tmux:menu needs [keybindings.tmux].menu_key",
-            ),
-            (
-                "RS_LEFT = \"tmux:focus left\"",
-                "RS_LEFT = \"tmux:warp left\"",
-                "unknown tmux verb",
-            ),
-            (
-                "BTN_THUMBR = \"key:CTRL+0\"",
-                "BTN_THUMBR = \"key:CTRL+0\"\nBTN_NORTH = \"key:F\"",
-                "owned by the capture contract",
-            ),
-            (
-                "desktop-2d = \"desktop\"",
-                "desktop-2d = \"desktop\"\napp-capture = \"desktop\"",
-                "captured contexts belong to the app",
-            ),
-            (
-                "desktop-2d = \"desktop\"",
-                "desktop-2d = \"desktop\"\ndesktop-3d = \"desktop\"",
-                "the room has its own map",
-            ),
-            (
-                "flick_off = 0.3",
-                "flick_off = 0.3\ntmux_sockets = \"mios-human\"",
-                "tmux_sockets: must be a list",
-            ),
-            (
-                "flick_off = 0.3",
-                "flick_off = 0.3\ntmux_sockets = [\"mios human\"]",
-                "tmux_sockets: must be a list",
-            ),
-            (
-                "BTN_START = \"none\"",
-                "BTN_START = \"pointer:wheel-up\"",
-                "cannot run on the console",
-            ),
-            (
-                "RS_UP = \"none\"",
-                "RS_UP = \"pointer:cursor\"",
-                "only a button can fire it",
-            ),
-            (
-                "TOGGLE_CHORD = \"mios:graphical-vt\"",
-                "TOGGLE_CHORD = \"pointer:cursor\"",
-                "only a button can fire it",
-            ),
-            (
-                "inherits = \"console_plain\"",
-                "inherits = \"console_tmux\"",
-                "inherits cycle",
-            ),
-            (
-                "BTN_SOUTH = [\"key:ENTER\", \"key:SHIFT+ENTER\"]",
-                "BTN_SOUTH = [\"key:ENTER\"]",
-                "value must be",
-            ),
-            ("flick_off = 0.3", "flick_off = 0.7", "flick_off"),
-            (
-                "mode_override_chord = [\"BTN_MODE\", \"BTN_SELECT\"]",
-                "mode_override_chord = [\"BTN_MODE\", \"BTN_THUMBL\"]",
-                "share BTN_THUMBL",
-            ),
-            (
-                "crouch_button = \"BTN_WEST\"",
-                "crouch_button = \"BTN_SOUTH\"",
-                "both use BTN_SOUTH",
-            ),
-            (
-                "BTN_DPAD_UP = [400, 60]",
-                "BTN_BOGUS = [400, 60]",
-                "repeat.BTN_BOGUS",
-            ),
-            (
-                "console = \"console\"",
-                "console = \"vpad\"",
-                "the console has no virtual-pad consumer",
-            ),
-            // mios-inputd nav.rs refuses these (the whole controller config, for a base profile); the gate must too.
-            (
-                "BTN_DPAD_UP = [400, 60]",
-                "BTN_DPAD_UP = [10, 5]",
-                "repeat.BTN_DPAD_UP: needs a known input and [delay_ms, rate_ms], delay 50..=5000",
-            ),
-            (
-                "flick_on = 0.6\nflick_off = 0.3",
-                "flick_off = 0.7",
-                "flick_off (0.7) < flick_on (0.6)",
-            ),
-            (
-                "flick_on = 0.6",
-                "flick_on = \"high\"",
-                "flick_on and flick_off must be numbers",
-            ),
-            (
-                "BTN_SOUTH = [\"key:ENTER\", \"key:SHIFT+ENTER\"]",
-                "BTN_SOUTH = \"pointer:wheel-up\"",
-                "only LS_*/RS_* can drive it",
-            ),
-            (
-                "LS_UP = \"pointer:wheel-up\"",
-                "LS_UP = \"pointer:scroll-up\"",
-                "unknown pointer verb",
-            ),
-            (
-                "LS_LEFT = \"pointer:hwheel-left\"",
-                "LS_LEFT = [\"pointer:hwheel-left\", \"none\"]",
-                "cannot be a tap or hold",
-            ),
-            (
-                "BTN_MODE = \"quickshell:drawer-toggle\"",
-                "BTN_MODE = [\"quickshell:drawer-toggle\", \"quickshell:keymap-toggle\"]",
-                "BTN_MODE takes one tap action",
-            ),
-            (
-                "RS_UP = \"hypr:movefocus up\"",
-                "RS_UP = [\"hypr:movefocus up\", \"hypr:movefocus down\"]",
-                "a stick direction takes one action",
-            ),
-            (
-                "TOGGLE_CHORD = \"mios:graphical-vt\"",
-                "TOGGLE_CHORD = [\"mios:graphical-vt\", \"none\"]",
-                "the toggle chord takes one action",
-            ),
-            (
-                "RS_LEFT = \"tmux:focus left\"",
-                "RS_LEFT = \"tmux:focus west\"",
-                "tmux:focus takes left, right, up or down",
-            ),
-            (
-                "bindings = [{ key = \"h\" }, ",
-                "bindings = [",
-                "tmux:focus needs the prefix key h",
-            ),
-            (
-                "BTN_TL2 = \"tmux:key p\"",
-                "BTN_TL2 = \"tmux:page-up now\"",
-                "tmux:page-up takes no argument",
-            ),
-        ];
-        for (from, to, want) in cases {
-            assert!(NAV.contains(from), "fixture lacks {from}");
-            let f = audit(&NAV.replacen(from, to, 1));
-            assert!(
-                f.iter().any(|x| x.contains(want)),
-                "{to:?} -> want {want:?}, got {f:?}"
-            );
-        }
-    }
-
-    /// mios-inputd's nav schema (nav.rs): `tmux_sockets` is a setting, not a profile; the uncaptured class contexts
-    /// `game` and `vm-passthrough` take a nav profile (no class captures the controller); a console button may toggle
-    /// cursor mode (`pointer:cursor`, the gpm pointer). Negative controls are in nav_grammar_violations_are_findings,
-    /// and a class profile still may not claim a capture-contract input.
-    #[test]
-    fn inputd_nav_schema_passes_the_audit() {
-        let ok = NAV
-            .replacen("flick_off = 0.3", "flick_off = 0.3\ntmux_sockets = [\"mios-human\", \"mios-nested\"]", 1)
-            // A release threshold of 0 is valid in nav.rs (0 <= flick_off < flick_on).
-            .replacen("flick_off = 0.3\n", "flick_off = 0\n", 1)
-            .replacen("desktop-2d = \"desktop\"", "desktop-2d = \"desktop\"\ngame = \"desktop\"\nvm-passthrough = \"desktop\"", 1)
-            .replacen("BTN_START = \"none\"", "BTN_START = \"pointer:cursor\"", 1)
-            .replacen("BTN_SELECT = [\"tmux:key w\", \"tmux:keymap\"]", "BTN_SELECT = [\"tmux:key w\", \"tmux:keymap\"]\nBTN_START = [\"tmux:key y\", \"pointer:cursor\"]", 1);
-        assert!(
-            ok.contains("tmux_sockets")
-                && ok.contains("flick_off = 0\n")
-                && ok.contains("vm-passthrough = ")
-                && ok.contains("[\"tmux:key y\", \"pointer:cursor\"]")
-        );
-        let f = audit(&ok);
-        assert!(f.is_empty(), "{f:?}");
-        let shell = ok.replacen(
-            "console = \"console\"",
-            "console = \"console\"\nshell = \"shell\"",
-            1,
-        ) + r#"
-[keybindings.global.controller.nav.shell]
-inherits = "desktop"
-BTN_NORTH = "key:COMPOSE"
-BTN_TL = "key:PAGEUP"
-BTN_TR = "key:PAGEDOWN"
-BTN_START = "key:ENTER"
-TOGGLE_CHORD = "key:ESC"
-BTN_SELECT = "none"
-BTN_MODE = "key:ESC"
-LS_UP = "none"
-LS_DOWN = "none"
-LS_LEFT = "none"
-LS_RIGHT = "none"
-RS_UP = "none"
-RS_DOWN = "none"
-RS_LEFT = "none"
-RS_RIGHT = "none"
-"#;
-        assert!(audit(&shell).is_empty(), "{:?}", audit(&shell));
-        let bad_shell = shell.replace(
-            "BTN_NORTH = \"key:COMPOSE\"",
-            "BTN_NORTH = \"hypr:killactive\"",
-        );
-        assert!(audit(&bad_shell)
-            .iter()
-            .any(|x| x.contains("shell navigation uses key: or none")));
-        let vpad_shell = shell.replace("shell = \"shell\"", "shell = \"vpad\"");
-        assert!(audit(&vpad_shell)
-            .iter()
-            .any(|x| x.contains("contexts.shell: shell has no virtual-pad consumer")));
-        // a class context profile is still a compositor profile: the capture contract owns North there
-        let bad = audit(&ok.replacen("game = \"desktop\"", "game = \"gamenav\"", 1).replacen(
-            "[keybindings.global.controller.nav.terminal_tmux]",
-            "[keybindings.global.controller.nav.gamenav]\ninherits = \"desktop\"\nBTN_NORTH = \"key:F\"\n[keybindings.global.controller.nav.terminal_tmux]",
-            1,
-        ));
-        assert!(
-            bad.iter().any(|x| x.contains(
-                "controller.nav game (gamenav): BTN_NORTH is owned by the capture contract"
-            )),
-            "{bad:?}"
-        );
-        // a pointer: action other than cursor mode never reaches a VT, and cursor mode is never a desktop stick action
-        let bad = audit(&ok.replacen(
-            "RS_LEFT = \"hypr:movefocus left\"",
-            "RS_LEFT = \"pointer:cursor\"",
-            1,
-        ));
-        assert!(
-            bad.iter().any(|x| x
-                .contains("controller.nav.desktop.RS_LEFT: pointer:cursor toggles cursor mode")),
-            "{bad:?}"
-        );
-    }
-
-    /// mios-inputd's P1 foreground-app layer (the Mon camera), as the game lane lands it in G2: the settings, the
-    /// app table and the four mon_* profiles over the NAV fixture's base profiles.
-    fn with_mon(nav: &str) -> String {
-        let rows = "LS_LEFT = \"key:ALT+4\"\nLS_RIGHT = \"key:ALT+6\"\nLS_UP = \"key:ALT+8\"\nLS_DOWN = \"key:ALT+2\"\n\
-RS_LEFT = \"key:ALT+7\"\nRS_RIGHT = \"key:ALT+9\"\nRS_UP = \"key:ALT+3\"\nRS_DOWN = \"key:ALT+1\"\n\
-BTN_TL2 = \"key:ALT+MINUS\"\nBTN_TR2 = \"key:ALT+EQUAL\"\nBTN_THUMBL = \"key:ALT+z\"\nBTN_THUMBR = \"key:ALT+5\"\n";
-        let mut out = nav.replacen(
-            "flick_off = 0.3",
-            "flick_off = 0.3\napp_poll_ms = 250\napp_query_timeout_ms = 150",
-            1,
-        );
-        out += r#"
-[keybindings.global.controller.nav.apps.mon]
-exe = ["/usr/bin/mios-mons"]
-user_exe = ["/home/mios/.local/bin/mios-mons-sample"]
-camera = true
-contexts = { terminal = "mon", console = "mon_console" }
-[keybindings.global.controller.nav.apps.mon.repeat]
-LS_UP = [200, 70]
-RS_UP = [200, 70]
-RS_DOWN = [200, 70]
-BTN_TL2 = [250, 90]
-"#;
-        for (p, base) in [
-            ("mon_tmux", "terminal_tmux"),
-            ("mon_plain", "terminal_plain"),
-            ("mon_console_tmux", "console_tmux"),
-            ("mon_console_plain", "console_plain"),
-        ] {
-            out +=
-                &format!("[keybindings.global.controller.nav.{p}]\ninherits = \"{base}\"\n{rows}");
-        }
-        out
-    }
-
-    /// INPUTD spec test 14: the P1 tables pass the audit, and `apps`, `app_poll_ms` and `app_query_timeout_ms` are
-    /// settings, never profiles (negative: drop "apps" from NAV_SETTINGS and the gate reports "unknown controller
-    /// input mon").
-    #[test]
-    fn inputd_app_layer_passes_the_audit() {
-        let ok = with_mon(NAV);
-        let f = audit(&ok);
-        assert!(f.is_empty(), "{f:#?}");
-        assert!(!f.iter().any(|x| x.contains("unknown controller input mon")));
-    }
-    #[test]
-    fn global_chords_and_explicit_start_options_are_audited_without_legacy_profile_bypass() {
-        let base=NAV.replacen("mode_override_chord = [\"BTN_MODE\", \"BTN_SELECT\"]",
-            "mode_override_chord = [\"BTN_MODE\", \"BTN_SELECT\"]\nglobal_capture_toggle = true\nwindow_zoom_chord = [\"BTN_SELECT\", \"BTN_START\"]",1)
-            .replacen("enabled = true\nflick_on", "enabled = true\nstart_options = true\nflick_on",1)
-            .replace("TOGGLE_CHORD = \"mios:graphical-vt\"","TOGGLE_CHORD = \"none\"");
-        let mut ok = with_mon(&base);
-        for profile in [
-            "mon_tmux",
-            "mon_plain",
-            "mon_console_tmux",
-            "mon_console_plain",
-        ] {
-            ok=ok.replace(&format!("[keybindings.global.controller.nav.{profile}]\n"),
-                &format!("[keybindings.global.controller.nav.{profile}]\nBTN_SELECT = \"key:o\"\nBTN_START = \"key:p\"\n"));
-        }
-        ok+="\n[keybindings.global.controller.nav.console_actions]\nworkspace_next = { action = \"hypr:workspace e+1\", native = \"tmux:session-next\" }\n";
-        assert!(audit(&ok).is_empty(), "{:?}", audit(&ok));
-        for (from, to, want) in [
-            (
-                "toggle_chord = [\"BTN_THUMBL\", \"BTN_THUMBR\"]",
-                "toggle_chord = [\"BTN_THUMBL\", \"BTN_THUMBR\", \"BTN_THUMBL\"]",
-                "global_capture_toggle: requires two distinct",
-            ),
-            (
-                "toggle_chord = [\"BTN_THUMBL\", \"BTN_THUMBR\"]",
-                "toggle_chord = [\"BTN_THUMBL\", 1, \"BTN_THUMBR\"]",
-                "global_capture_toggle: requires two distinct",
-            ),
-            (
-                "toggle_chord = [\"BTN_THUMBL\", \"BTN_THUMBR\"]",
-                "toggle_chord = [\"BTN_THUMBL\", \"LS_UP\"]",
-                "global_capture_toggle: requires two distinct",
-            ),
-            (
-                "window_zoom_chord = [\"BTN_SELECT\", \"BTN_START\"]",
-                "window_zoom_chord = [\"BTN_SELECT\", \"BTN_SELECT\"]",
-                "two distinct",
-            ),
-            (
-                "window_zoom_chord = [\"BTN_SELECT\", \"BTN_START\"]",
-                "window_zoom_chord = [\"BTN_MODE\", \"BTN_START\"]",
-                "non-Guide",
-            ),
-            (
-                "window_zoom_chord = [\"BTN_SELECT\", \"BTN_START\"]",
-                "window_zoom_chord = [1]",
-                "two distinct",
-            ),
-            (
-                "window_zoom_chord = [\"BTN_SELECT\", \"BTN_START\"]",
-                "window_zoom_chord = [\"BTN_THUMBL\", \"BTN_START\"]",
-                "must not overlap",
-            ),
-            (
-                "BTN_START = \"key:p\"",
-                "BTN_START = \"key:CTRL+z\"",
-                "app-owned menu/pause",
-            ),
-            (
-                "BTN_START = \"none\"",
-                "BTN_START = [\"tmux:key y\", \"pointer:cursor\"]",
-                "Start pause/options",
-            ),
-            (
-                "native = \"tmux:session-next\"",
-                "native = \"hypr:killactive\"",
-                "native console projection",
-            ),
-        ] {
-            let findings = audit(&ok.replacen(from, to, 1));
-            assert!(
-                findings.iter().any(|finding| finding.contains(want)),
-                "{to}: {findings:?}"
-            );
-        }
-    }
-    #[test]
-    fn vendor_native_desktop_adapters_pass_and_unknown_desktop_actions_are_refused() {
-        let mut vendor: Value = include_str!("../../../../usr/share/mios/mios.toml")
-            .parse()
-            .unwrap();
-        let inspect = |value: &Value| {
-            let global = &value["keybindings"]["global"];
-            let namespaces = str_list(global.get("action_namespaces"))
-                .into_iter()
-                .collect();
-            let implemented = global["action_argv"]
-                .as_table()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect();
-            let planned = str_list(global.get("planned_actions"))
-                .into_iter()
-                .collect();
-            controller_audit(
-                value,
-                &namespaces,
-                &implemented,
-                &planned,
-                global.get("native_actions").and_then(Value::as_table),
-            )
-        };
-        assert!(inspect(&vendor).is_empty(), "{:?}", inspect(&vendor));
-        for verb in ["kill-server", "snap-left extra", ""] {
-            vendor["keybindings"]["global"]["controller"]["nav"]["console_actions"]
-                ["close_window"]["native"] = format!("tmux:desktop {verb}").into();
-            assert!(
-                inspect(&vendor)
-                    .iter()
-                    .any(|finding| finding.contains("unsupported tmux desktop action")),
-                "{verb}"
-            );
-        }
-    }
-
-    /// task3773: the gate mirrors the native focus_gesture grammar -- the vendor-shaped
-    /// table audits clean, every range/type violation is a finding, a partial table is
-    /// refused, and an absent table (the legacy policy) produces no focus_gesture finding.
-    #[test]
-    fn inputd_focus_gesture_mirror_matches_the_native_grammar() {
-        let table = "\n[keybindings.global.controller.nav.focus_gesture]\n\
-neutral_pct = 0.15\nneutral_ms = 80\nrise_pct = 0.9\nrise_ms = 120\n\
-direction_deg = 20\nreturn_ms = 250\ncooldown_ms = 400\n";
-        let ok = with_mon(&format!("{NAV}{table}"));
-        let f = audit(&ok);
-        assert!(f.is_empty(), "vendor-shaped table: {f:#?}");
-        for (from, to, why) in [
-            (
-                "neutral_pct = 0.15",
-                "neutral_pct = 0.6",
-                "neutral_pct: 0 < x <= 0.5",
-            ),
-            (
-                "rise_pct = 0.9",
-                "rise_pct = 0.1",
-                "rise_pct: neutral_pct < x <= 1",
-            ),
-            (
-                "neutral_ms = 80",
-                "neutral_ms = 0",
-                "neutral_ms: 1..=2000 ms",
-            ),
-            ("rise_ms = 120", "rise_ms = 2001", "rise_ms: 1..=2000 ms"),
-            (
-                "direction_deg = 20",
-                "direction_deg = 46",
-                "direction_deg: 1..=45 degrees",
-            ),
-            ("return_ms = 250", "return_ms = 0", "return_ms: 1..=2000 ms"),
-            (
-                "cooldown_ms = 400",
-                "cooldown_ms = 5001",
-                "cooldown_ms: 0..=5000 ms",
-            ),
-            (
-                "neutral_ms = 80",
-                "neutral_ms = \"slow\"",
-                "a whole number of milliseconds",
-            ),
-        ] {
-            let bad = with_mon(&format!("{NAV}{table}").replacen(from, to, 1));
-            let f = audit(&bad);
-            assert!(f.iter().any(|x| x.contains(why)), "{from} -> {to}: {f:#?}");
-        }
-        let partial = with_mon(&format!("{NAV}{table}").replacen("cooldown_ms = 400\n", "", 1));
-        let f = audit(&partial);
-        assert!(f.iter().any(|x| x.contains("required together")));
-        let base = with_mon(NAV);
-        assert!(
-            !audit(&base).iter().any(|x| x.contains("focus_gesture")),
-            "absent table is the legacy policy"
-        );
-    }
-
-    /// INPUTD spec test 14: the gate rejects the same P2 cases mios-inputd drops (mios-inputd keeps base navigation;
-    /// the gate fails the tree).
-    #[test]
-    fn inputd_app_layer_violations_are_findings() {
-        let ok = with_mon(NAV);
-        let app = "[keybindings.global.controller.nav.apps.mon]\n";
-        for (from, to, why) in [
-            (
-                "exe = [\"/usr/bin/mios-mons\"]",
-                "exe = [\"usr/bin/mios-mons\"]",
-                "apps.mon.exe: 1 to 8 absolute paths",
-            ),
-            (
-                "exe = [\"/usr/bin/mios-mons\"]",
-                "exe = []",
-                "apps.mon.exe: 1 to 8 absolute paths",
-            ),
-            (
-                "user_exe = [\"/home/mios/.local/bin/mios-mons-sample\"]",
-                "user_exe = [\"mios-mons-sample\"]",
-                "never a basename",
-            ),
-            (
-                "user_exe = [\"/home/mios/.local/bin/mios-mons-sample\"]",
-                "user_exe = [\"/home/mios/../x\"]",
-                "apps.mon.user_exe",
-            ),
-            (
-                "terminal = \"mon\", console",
-                "desktop-3d = \"mon\", console",
-                "refines only the terminal or console",
-            ),
-            (
-                "terminal = \"mon\", console",
-                "shell = \"mon\", console",
-                "refines only the terminal or console",
-            ),
-            (
-                "terminal = \"mon\", console",
-                "terminal = \"missing\", console",
-                "no profile missing",
-            ),
-            ("camera = true", "camera = false", "only a camera app"),
-            (
-                "camera = true",
-                "camera = \"yes\"",
-                "camera: must be a boolean",
-            ),
-            (
-                "RS_UP = [200, 70]\nRS_DOWN",
-                "TOGGLE_CHORD = [200, 70]\nRS_DOWN",
-                "toggle chord never repeats",
-            ),
-            (
-                "RS_UP = [200, 70]\nRS_DOWN",
-                "RS_UP = [49, 70]\nRS_DOWN",
-                "delay 50..=5000",
-            ),
-            (
-                "app_poll_ms = 250",
-                "app_poll_ms = 49",
-                "app_poll_ms: an integer in 50..=2000",
-            ),
-            (
-                "app_poll_ms = 250",
-                "app_poll_ms = 2001",
-                "app_poll_ms: an integer in 50..=2000",
-            ),
-            (
-                "app_query_timeout_ms = 150",
-                "app_query_timeout_ms = 300",
-                "must not exceed app_poll_ms",
-            ),
-            (
-                "app_query_timeout_ms = 150\n",
-                "",
-                "needs controller.nav.app_poll_ms and app_query_timeout_ms",
-            ),
-            (
-                app,
-                "[keybindings.global.controller.nav.apps.Mon]\n",
-                "[a-z0-9_]{1,32}",
-            ),
-            (
-                app,
-                "[keybindings.global.controller.nav.apps.mon]\nlauncher = \"x\"\n",
-                "launcher: unknown key",
-            ),
-        ] {
-            assert!(ok.contains(from), "{from}");
-            let f = audit(&ok.replacen(from, to, 1));
-            assert!(f.iter().any(|x| x.contains(why)), "{to}: {f:#?}");
-        }
-        // Profile rules of the refined base context, and the camera stick rule (each edit lands in one profile).
-        let in_profile = |profile: &str, row: &str| {
-            let at = ok
-                .find(&format!("[keybindings.global.controller.nav.{profile}]\n"))
-                .unwrap();
-            let (head, tail) = ok.split_at(at);
-            match row.split_once(" = ") {
-                Some((key, _)) if tail.contains(&format!("\n{key} = ")) => {
-                    let line = tail
-                        .lines()
-                        .find(|l| l.starts_with(&format!("{key} = ")))
-                        .unwrap();
-                    format!("{head}{}", tail.replacen(line, row, 1))
-                }
-                _ => format!("{head}{}", tail.replacen('\n', &format!("\n{row}\n"), 1)),
-            }
-        };
-        for (profile, row, want) in [
-            ("mon_tmux", "BTN_START = \"key:ENTER\"", "app mon (mon_tmux): BTN_START is owned by the capture contract"),
-            ("mon_plain", "RS_UP = \"tmux:focus up\"", "app mon (mon_plain).RS_UP: a camera app's stick rows are key: or none"),
-            ("mon_console_plain", "BTN_SOUTH = \"hypr:movefocus left\"", "app mon (mon_console_plain).BTN_SOUTH: action \"hypr:movefocus left\" cannot run on the console"),
-        ] {
-            let bad = in_profile(profile, row);
-            assert_ne!(bad, ok);
-            let f = audit(&bad);
-            assert!(f.iter().any(|x| x.contains(want)), "{want}: {f:#?}");
-        }
-        // The RS-never-repeats rule is relaxed only inside a camera app: [nav.repeat] still rejects it.
-        let f = audit(&ok.replacen(
-            "BTN_DPAD_UP = [400, 60]",
-            "BTN_DPAD_UP = [400, 60]\nRS_UP = [400, 60]",
-            1,
-        ));
-        assert!(
-            f.iter().any(|x| x
-                .contains("nav.repeat.RS_UP: right-stick flicks repeat only inside a camera app")),
-            "{f:#?}"
-        );
-    }
-
-    /// [keybindings.global.controller.teleport] is audited as mios-inputd's TeleportConfig parses it: the shipped
-    /// source order and a reordering pass; a source name the daemon does not know, an empty or repeating list, a
-    /// non-boolean `enabled` and an unknown key are findings.
-    #[test]
-    fn the_teleport_table_accepts_known_identity_sources_and_refuses_the_rest() {
-        let with = |table: &str| {
-            audit(&format!(
-                "{NAV}\n[keybindings.global.controller.teleport]\n{table}\n"
-            ))
-        };
-        for ok in [
-            "enabled = false\nidentity_sources = [\"usb_serial\", \"uniq\", \"phys\"]",
-            "identity_sources = [\"uniq\"]",
-        ] {
-            assert!(with(ok).is_empty(), "{ok}: {:?}", with(ok));
-        }
-        for (table, why) in [
-            (
-                "identity_sources = [\"usb_serial\", \"serial\"]",
-                "unknown source \"serial\"",
-            ),
-            ("identity_sources = []", "one or more distinct sources"),
-            (
-                "identity_sources = [\"uniq\", \"uniq\"]",
-                "one or more distinct sources",
-            ),
-            (
-                "identity_sources = \"uniq\"",
-                "one or more distinct sources",
-            ),
-            (
-                "enabled = \"yes\"",
-                "controller.teleport.enabled: must be a boolean",
-            ),
-            ("relay = true", "controller.teleport.relay: unknown key"),
-        ] {
-            let f = with(table);
-            assert!(f.iter().any(|x| x.contains(why)), "{table}: {f:?}");
-        }
-        let f = audit(&NAV.replacen(
-            "[keybindings.global.controller]\n",
-            "[keybindings.global.controller]\nteleport = 1\n",
-            1,
-        ));
-        assert!(
-            f.iter()
-                .any(|x| x.contains("controller.teleport: must be a table")),
-            "{f:?}"
-        );
-    }
-
-    /// [keybindings.global.controller].clone_ff_effects_max is audited as mios-inputd accepts it: 0..=96 effects.
-    #[test]
-    fn clone_ff_effects_max_is_a_bounded_effect_count() {
-        let with = |value: &str| {
-            audit(&NAV.replacen(
-                "[keybindings.global.controller]\n",
-                &format!("[keybindings.global.controller]\nclone_ff_effects_max = {value}\n"),
-                1,
-            ))
-        };
-        for ok in ["0", "16", "96"] {
-            assert!(with(ok).is_empty(), "{ok}: {:?}", with(ok));
-        }
-        for bad in ["97", "-1", "\"16\"", "1.5"] {
-            assert!(
-                with(bad)
-                    .iter()
-                    .any(|x| x
-                        .contains("controller.clone_ff_effects_max: a whole number of effects")),
-                "{bad}: {:?}",
-                with(bad)
-            );
-        }
-    }
-
-    /// The staged all-steps SSOT (every "#@<STEP>" line enabled, every "@drop" line removed) passes the controller
-    /// audit, so the grammar the gate enforces is the one the spec stages.
-    #[test]
-    fn staged_all_steps_controller_map_passes_the_audit() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../docs/design/mios-global-bindings-staged.patch.toml");
-        // A missing spec is a failure, never a silent pass: a source-only snapshot without docs/ hid a red audit (V5).
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
-            panic!(
-                "{}: {e} (run the gate tests in a full-tree checkout)",
-                path.display()
-            )
-        });
-        let mut out = String::new();
-        for line in text.lines() {
-            if line.contains("# @drop:") {
-                continue;
-            }
-            let l = match line.strip_prefix("#@") {
-                Some(rest) => rest.split_once(' ').map(|x| x.1).unwrap_or(""),
-                None => line,
-            };
-            out.push_str(l);
-            out.push('\n');
-        }
-        let f = audit(&out);
-        assert!(f.is_empty(), "{f:#?}");
-    }
-
-    // ---- device columns (L1): one positive and one negative control per rule ----
-
-    fn has(a: &Analysis, needle: &str) -> bool {
-        a.findings.iter().any(|f| f.contains(needle))
-    }
-
-    /// One host row on a free chord carrying `cols`; every column `cols` omits is filled with "none".
-    fn dev_row(id: &str, chord: &str, cols: &str) -> String {
-        format!("\n[[keybindings.global.bindings]]\nid = \"{id}\"\ntier = 1\nchord = \"{chord}\"\naction = \"exec:x\"\npassthrough = [\"vm-passthrough\"]\n{cols}\n")
-    }
-
-    #[test]
-    fn a_host_row_missing_a_device_column_fails_coverage_and_an_app_row_does_not() {
-        let raw: Value = BASE.parse().unwrap();
-        let a = super::analyze(&raw, None).unwrap();
-        for col in DEVICE_COLUMNS {
-            assert!(
-                has(&a, &format!("app-drawer: no {col} column")),
-                "{col}: {:?}",
-                a.findings
-            );
-        }
-        // one column short is still a finding, and only for that column
-        let all = "mouse = \"none\"\ntouch = \"none\"\ntouchpad = \"none\"\ncontroller = \"none\"\nconsole = \"none\"\n";
-        let text = BASE.replace("tier = ", &format!("{all}tier = "));
-        let full: Value = text.parse().unwrap();
-        let ok = super::analyze(&full, None).unwrap();
-        assert!(ok.findings.is_empty(), "{:?}", ok.findings);
-        let short: Value = text
-            .replacen("touchpad = \"none\"\n", "", 1)
-            .parse()
-            .unwrap();
-        let f = super::analyze(&short, None).unwrap().findings;
-        assert_eq!(f, vec!["app-drawer: no touchpad column (a host row gives every device a binding or \"none\")".to_string()]);
-        // scope = "app" documents a chord of the focused application: no host device binds it
-        let app: Value = format!("{text}\n[[keybindings.global.bindings]]\nid = \"doc\"\ntier = 3\nchord = \"ALT+s\"\naction = \"readline:x\"\ncontexts = [\"terminal\"]\nscope = \"app\"\n").parse().unwrap();
-        let f = super::analyze(&app, None).unwrap().findings;
-        assert!(f.is_empty(), "{f:?}");
-    }
-
-    #[test]
-    fn device_tokens_follow_the_grammar() {
-        for good in [
-            "mouse = \"none\"",
-            "mouse = { chord = \"SUPER+mouse:274\", passthrough = [\"vm-passthrough\"] }",
-            "mouse = { chord = \"SUPER+SHIFT+mouse_up\", passthrough = [\"vm-passthrough\"] }",
-            "mouse = \"SUPER+CTRL+mouse:275\"",
-            "touch = { chord = \"touch:edge:bottom:up\", passthrough = [\"vm-passthrough\"] }",
-            "touchpad = { chord = \"touchpad:swipe:4:up\", passthrough = [\"vm-passthrough\"] }",
-            "controller = \"guide:tap\"",
-            "controller = [\"guide:double\", \"BTN_THUMBL+BTN_THUMBR\"]",
-        ] {
-            let a = run(&dev_row("dev", "SUPER+F9", good));
-            assert!(a.findings.is_empty(), "{good}: {:?}", a.findings);
-        }
-        for (bad, needle) in [
-            ("mouse = \"\"", "dev: mouse \"\": \"\" is not a value"),
-            ("mouse = \"SUPER+a\"", "is not a mouse token"),
-            ("mouse = \"SUPER+mouse:280\"", "is not a mouse token"),
-            ("mouse = \"SUPER+touch:tap:3\"", "is not a mouse token"),
-            (
-                "mouse = 3",
-                "dev: mouse must be \"none\", a device chord or",
-            ),
-            (
-                "mouse = { chord = \"none\", bypass = \"SUPER+CTRL+mouse:274\" }",
-                "mouse.bypass needs a mouse chord",
-            ),
-            (
-                "mouse = { chord = \"none\", button = 3 }",
-                "mouse.button is not a field",
-            ),
-            (
-                "mouse = { passthrough = [] }",
-                "mouse.chord must be a device chord",
-            ),
-            (
-                "touch = \"touch:swipe:2:up\"",
-                "touch:swipe takes 3..=5 fingers",
-            ),
-            (
-                "touch = \"touch:edge:bottom:down\"",
-                "swipes off the screen",
-            ),
-            (
-                "touch = \"touchpad:swipe:3:up\"",
-                "is not a touch gesture token",
-            ),
-            (
-                "touchpad = \"touchpad:pinch:2:up\"",
-                "touchpad:pinch takes in or out",
-            ),
-            ("touchpad = \"SUPER+F1\"", "is not a touchpad gesture token"),
-            (
-                "controller = \"guide:triple\"",
-                "dev: controller \"guide:triple\"",
-            ),
-            (
-                "controller = \"BTN_SELECT:double\"",
-                "unknown controller edge",
-            ),
-            ("controller = \"\"", "\"\" is not a value"),
-            (
-                "controller = [\"none\", \"guide:tap\"]",
-                "\"none\" stands alone",
-            ),
-            (
-                "controller = 4",
-                "controller must be \"none\", a controller token or a list",
-            ),
-        ] {
-            let a = run(&dev_row("dev", "SUPER+F9", bad));
-            assert!(has(&a, needle), "{bad}: {:?}", a.findings);
-        }
-    }
-
-    #[test]
-    fn a_mouse_or_touch_chord_may_not_leak_into_vm_passthrough() {
-        // negative: a non-bypass chord with no passthrough of its own reaches the host over a VM (the row's keyboard
-        // passthrough does not cover it)
-        for (col, device) in [
-            ("mouse = \"SUPER+mouse:274\"", "mouse"),
-            ("mouse = { chord = \"SUPER+mouse:274\" }", "mouse"),
-            ("touch = \"touch:edge:bottom:up\"", "touch"),
-            ("touchpad = \"touchpad:swipe:4:up\"", "touchpad"),
-        ] {
-            let a = run(&dev_row("leak", "SUPER+F9", col));
-            assert!(
-                has(&a, &format!("leak: {device} chord"))
-                    && has(
-                        &a,
-                        "is host-bound in vm-passthrough but does not use bypass_mod SUPER+CTRL"
-                    ),
-                "{col}: {:?}",
-                a.findings
-            );
-        }
-        // positive: its own passthrough, a bypass_mod chord, or contexts without the VM
-        for col in [
-            "mouse = { chord = \"SUPER+mouse:274\", passthrough = [\"vm-passthrough\"] }",
-            "mouse = \"SUPER+CTRL+mouse:274\"",
-            "mouse = { chord = \"SUPER+mouse:274\", contexts = [\"desktop-2d\", \"desktop-3d\"] }",
-            "mouse = { chord = \"SUPER+mouse:274\", bypass = \"SUPER+CTRL+mouse:274\", passthrough = [\"vm-passthrough\"] }",
-            "touch = { chord = \"touch:edge:bottom:up\", passthrough = [\"vm-passthrough\"] }",
-        ] {
-            let a = run(&dev_row("leak", "SUPER+F9", col));
-            assert!(a.findings.is_empty(), "{col}: {:?}", a.findings);
-        }
-        // the bypass must use bypass_mod; a bare click or wheel is the application's; no device chord on the VT
-        let pass = "passthrough = [\"vm-passthrough\"]";
-        for (col, needle) in [
-            (format!("mouse = {{ chord = \"SUPER+mouse:274\", bypass = \"SUPER+SHIFT+mouse:274\", {pass} }}"), "mouse.bypass \"SUPER+SHIFT+mouse:274\" must use bypass_mod SUPER+CTRL"),
-            (format!("mouse = {{ chord = \"mouse:274\", {pass} }}"), "mouse chord mouse:274 has no modifier"),
-            (format!("mouse = {{ chord = \"mouse_up\", {pass} }}"), "mouse chord mouse_up has no modifier"),
-            ("mouse = { chord = \"SUPER+mouse:274\", contexts = [\"console\"] }".to_string(), "cannot be bound on the console"),
-            ("mouse = { chord = \"SUPER+mouse:274\", contexts = [\"lobby\"] }".to_string(), "mouse: unknown context \"lobby\""),
-        ] {
-            let a = run(&dev_row("leak", "SUPER+F9", &col));
-            assert!(has(&a, needle), "{col}: {:?}", a.findings);
-        }
-    }
-
-    #[test]
-    fn device_chords_collide_like_keyboard_chords() {
-        let m = |ctx: &str| {
-            format!("mouse = {{ chord = \"SUPER+mouse:274\", passthrough = [\"vm-passthrough\"]{ctx} }}")
-        };
-        let two = format!(
-            "{}{}",
-            dev_row("one", "SUPER+F8", &m("")),
-            dev_row("two", "SUPER+F9", &m(""))
-        );
-        let a = run(&two);
-        assert!(has(&a, "collision chord SUPER+mouse:274 / SUPER+mouse:274: one#mouse [keybindings.global] vs two#mouse"), "{:?}", a.findings);
-        // disjoint contexts: one chord, two owners, no collision
-        let apart = format!(
-            "{}{}",
-            dev_row("one", "SUPER+F8", &m(", contexts = [\"desktop-2d\"]")),
-            dev_row("two", "SUPER+F9", &m(", contexts = [\"desktop-3d\"]"))
-        );
-        let a = run(&apart);
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        // a wheel token still accepted in `chord` is the same physical chord as a mouse column
-        let wheel = format!(
-            "{}{}",
-            dev_row("wheel-row", "SUPER+CTRL+mouse_up", ""),
-            dev_row(
-                "scale",
-                "SUPER+CTRL+equal",
-                "mouse = \"SUPER+CTRL+mouse_up\""
-            )
-        );
-        let a = run(&wheel);
-        assert!(
-            has(&a, "collision chord SUPER+CTRL+mouse_up"),
-            "{:?}",
-            a.findings
-        );
-        // a literal compositor bind on the chord of a row the compositor does not realize is a collision too
-        let v: Value = format!("{BASE}{}", dev_row("one", "SUPER+F8", &m("")))
-            .parse()
-            .unwrap();
-        let lua = "hl.bind(\"SUPER + mouse:274\", hl.dsp.window.drag())\n";
-        let a = analyze(&v, Some(lua)).unwrap();
-        assert!(
-            has(
-                &a,
-                "one#mouse [keybindings.global] vs hl.bind(SUPER + mouse:274)"
-            ),
-            "{:?}",
-            a.findings
-        );
-        let a = analyze(
-            &v,
-            Some("hl.bind(\"SUPER + mouse:273\", hl.dsp.window.resize())\n"),
-        )
-        .unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        // two gestures on one token collide; a bypass chord collides with another row's chord
-        let g =
-            "touchpad = { chord = \"touchpad:swipe:4:up\", passthrough = [\"vm-passthrough\"] }";
-        let a = run(&format!(
-            "{}{}",
-            dev_row("one", "SUPER+F8", g),
-            dev_row("two", "SUPER+F9", g)
-        ));
-        assert!(
-            has(&a, "collision chord touchpad:swipe:4:up"),
-            "{:?}",
-            a.findings
-        );
-        let by = "mouse = { chord = \"SUPER+mouse:275\", bypass = \"SUPER+CTRL+mouse:274\", passthrough = [\"vm-passthrough\"] }";
-        let a = run(&format!(
-            "{}{}",
-            dev_row("one", "SUPER+F8", by),
-            dev_row("two", "SUPER+F9", "mouse = \"SUPER+CTRL+mouse:274\"")
-        ));
-        assert!(
-            has(&a, "one#mouse-bypass [keybindings.global] vs two#mouse"),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    /// Gestures: one row per gesture whatever the rows' contexts; opposite directions of an axis are two gestures.
-    #[test]
-    fn a_gesture_has_one_row_in_every_context() {
-        let pad = |dir: &str, ctx: &str| {
-            format!("touchpad = {{ chord = \"touchpad:swipe:4:{dir}\", passthrough = [\"vm-passthrough\"]{ctx} }}")
-        };
-        // negative: the same fingers and direction on two rows in disjoint contexts. A mouse chord may do that (two
-        // handles, one enabled per context); a gesture is registered once.
-        let dup = format!(
-            "{}{}",
-            dev_row("one", "SUPER+F8", &pad("up", ", contexts = [\"desktop-2d\"]")),
-            dev_row("two", "SUPER+F9", &pad("up", ", contexts = [\"desktop-3d\"]"))
-        );
-        assert_eq!(
-            run(&dup).findings,
-            vec!["collision gesture touchpad:swipe:4:up: one vs two: one touchpad gesture has one row in every context (it is registered once: the compositor refuses a second hl.gesture on the same fingers, modifiers and direction)".to_string()]
-        );
-        // positive: 4 fingers up and 4 fingers down are two gestures (Hyprland 0.57 TrackpadGestures::addGesture
-        // refuses an equal direction or an earlier axis-wide gesture, not the opposite direction), and so are 3 and
-        // 4 fingers, and the same swipe with a modifier
-        for (a, b) in [
-            (pad("up", ""), pad("down", "")),
-            (pad("left", ""), pad("right", "")),
-            (
-                pad("up", ""),
-                "touchpad = { chord = \"touchpad:swipe:3:up\", passthrough = [\"vm-passthrough\"] }".to_string(),
-            ),
-            (pad("up", ""), "touchpad = \"SUPER+CTRL+touchpad:swipe:4:up\"".to_string()),
-        ] {
-            let both = format!(
-                "{}{}",
-                dev_row("one", "SUPER+F8", &a),
-                dev_row("two", "SUPER+F9", &b)
-            );
-            let f = run(&both).findings;
-            assert!(f.is_empty(), "{a} / {b}: {f:?}");
-        }
-        // the touchscreen gesture the shell senses has one row too
-        let edge = "touch = { chord = \"touch:edge:bottom:up\", passthrough = [\"vm-passthrough\"], contexts = [\"desktop-2d\"] }";
-        let other = edge.replace("desktop-2d", "desktop-3d");
-        let a = run(&format!(
-            "{}{}",
-            dev_row("one", "SUPER+F8", edge),
-            dev_row("two", "SUPER+F9", &other)
-        ));
-        assert!(
-            has(&a, "collision gesture touch:edge:bottom:up: one vs two: one touch gesture has one row"),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    /// A gesture no component realizes is a dead binding, so it is a finding and never a silent column.
-    #[test]
-    fn a_gesture_without_a_realizer_is_a_finding() {
-        let pass = "passthrough = [\"vm-passthrough\"]";
-        for (col, needle) in [
-            (
-                format!("touch = {{ chord = \"touch:swipe:3:down\", {pass} }}"),
-                "dev: touch gesture touch:swipe:3:down has no realizer: the shell senses touch:edge:bottom:up alone",
-            ),
-            (
-                format!("touch = {{ chord = \"touch:edge:top:down\", {pass} }}"),
-                "dev: touch gesture touch:edge:top:down has no realizer",
-            ),
-            (
-                format!("touch = {{ chord = \"touch:tap:3\", {pass} }}"),
-                "dev: touch gesture touch:tap:3 has no realizer",
-            ),
-            (
-                "touch = \"SUPER+CTRL+touch:edge:bottom:up\"".to_string(),
-                "dev: touch gesture SUPER+CTRL+touch:edge:bottom:up has no realizer",
-            ),
-            (
-                format!("touchpad = {{ chord = \"touchpad:hold:3\", {pass} }}"),
-                "dev: touchpad gesture touchpad:hold:3 has no realizer: the compositor's hl.gesture binds swipes and pinches, not holds",
-            ),
-        ] {
-            let a = run(&dev_row("dev", "SUPER+F9", &col));
-            assert!(has(&a, needle), "{col}: {:?}", a.findings);
-        }
-        // positive: the gestures that have one
-        for col in [
-            format!("touch = {{ chord = \"touch:edge:bottom:up\", {pass} }}"),
-            format!("touchpad = {{ chord = \"touchpad:swipe:3:left\", {pass} }}"),
-            format!("touchpad = {{ chord = \"touchpad:pinch:2:in\", {pass} }}"),
-            "touchpad = \"SUPER+CTRL+touchpad:swipe:5:down\"".to_string(),
-        ] {
-            let a = run(&dev_row("dev", "SUPER+F9", &col));
-            assert!(a.findings.is_empty(), "{col}: {:?}", a.findings);
-        }
-        // an app-scoped row documents the application's own gesture: no host component has to realize it
-        let app = "\n[[keybindings.global.bindings]]\nid = \"doc\"\ntier = 3\nchord = \"ALT+s\"\naction = \"readline:x\"\ncontexts = [\"terminal\"]\nscope = \"app\"\ntouch = \"touch:tap:3\"\n";
-        let a = run(app);
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-    }
-
-    /// The generated session registers exactly the touchpad gestures the realized rows declare: one hl.gesture per
-    /// column, none for "none", none the registry does not know.
-    #[test]
-    fn a_realized_rows_touchpad_gesture_is_registered_by_the_session_and_only_that() {
-        let row = |touchpad: &str| {
-            format!("\n[[keybindings.global.bindings]]\nid = \"dock\"\ntier = 1\nchord = \"SUPER+F9\"\naction = \"exec:x\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\ntouchpad = {touchpad}\n")
-        };
-        let bound = "{ chord = \"touchpad:swipe:4:up\", passthrough = [\"vm-passthrough\"] }";
-        let key = "hl.bind(\"SUPER + F9\", hl.dsp.exec_cmd(\"x\"))\n";
-        let gesture = |fields: &str| {
-            format!(" mios_native_hl.gesture({{{fields},action={{finish=function(e) if e and e.cancelled then return end gesture(\"g\") end}}}})\n")
-        };
-        let up = gesture("fingers=4,direction=\"up\"");
-        let with = |touchpad: &str, lua: &str| {
-            let v: Value = format!("{BASE}{}", row(touchpad)).parse().unwrap();
-            analyze(&v, Some(&format!("{key}{lua}"))).unwrap().findings
-        };
-        // positive: the declared gesture, registered once
-        assert_eq!(with(bound, &up), Vec::<String>::new());
-        // negative: declared but not registered
-        assert_eq!(
-            with(bound, ""),
-            vec!["dock#touchpad: realized_by hyprland but hyprland.lua registers no hl.gesture for touchpad:swipe:4:up".to_string()]
-        );
-        // negative: another direction is another gesture (missing one, undeclared other)
-        let f = with(bound, &gesture("fingers=4,direction=\"down\""));
-        assert!(f.iter().any(|f| f == "hyprland.lua: registers gesture touchpad:swipe:4:down, which no realized_by row of [[keybindings.global.bindings]] declares in its touchpad column"), "{f:?}");
-        assert!(f.iter().any(|f| f.starts_with("dock#touchpad: realized_by hyprland but hyprland.lua registers no hl.gesture")), "{f:?}");
-        // "none" registers none: positive without a gesture, negative with a stale one
-        assert_eq!(with("\"none\"", ""), Vec::<String>::new());
-        assert_eq!(
-            with("\"none\"", &up),
-            vec!["hyprland.lua: registers gesture touchpad:swipe:4:up, which no realized_by row of [[keybindings.global.bindings]] declares in its touchpad column".to_string()]
-        );
-        // registered twice: the compositor refuses the second
-        let f = with(bound, &format!("{up}{up}"));
-        assert_eq!(
-            f,
-            vec!["hyprland.lua: gesture touchpad:swipe:4:up is registered twice; the compositor refuses the second".to_string()]
-        );
-        // modifiers and pinches are named like the column; an axis-wide gesture is not a column value
-        let mods = "{ chord = \"SUPER+CTRL+touchpad:pinch:3:in\" }";
-        assert_eq!(
-            with(mods, &gesture("fingers=3,direction=\"pinchin\",mods=\"SUPER+CTRL\",disable_inhibit=true")),
-            Vec::<String>::new()
-        );
-        let f = with("\"none\"", &gesture("fingers=3,direction=\"horizontal\""));
-        assert_eq!(
-            f,
-            vec!["hyprland.lua: hl.gesture(fingers=3, direction=horizontal) is not a gesture a registry row can declare (fingers 2..=5; up, down, left, right, pinchin, pinchout)".to_string()]
-        );
-    }
-
-    #[test]
-    fn a_realized_rows_mouse_chord_needs_its_compositor_bind() {
-        let row = "\n[[keybindings.global.bindings]]\nid = \"close\"\ntier = 1\nchord = \"SUPER+c\"\naction = \"hypr:killactive\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\nmouse = { chord = \"SUPER+mouse:274\", passthrough = [\"vm-passthrough\"] }\n";
-        let v: Value = format!("{BASE}{row}").parse().unwrap();
-        let key = "hl.bind(\"SUPER + C\", hl.dsp.window.close())\n";
-        let a = analyze(&v, Some(key)).unwrap();
-        assert!(has(&a, "close#mouse: realized_by hyprland but no compositor binding for SUPER+mouse:274 exists"), "{:?}", a.findings);
-        let both = format!("{key}hl.bind(\"SUPER + mouse:274\", hl.dsp.window.close())\n");
-        let a = analyze(&v, Some(&both)).unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        // ...and the bind must run the row's action
-        let other = format!("{key}hl.bind(\"SUPER + mouse:274\", hl.dsp.window.drag())\n");
-        let a = analyze(&v, Some(&other)).unwrap();
-        assert!(has(&a, "close#mouse: realized_by hyprland on SUPER+mouse:274 but hyprland.lua binds that chord to hl.dsp.window.drag()"), "{:?}", a.findings);
-    }
-
-    #[test]
-    fn also_chords_follow_the_keyboard_rules() {
-        let row = |also: &str| {
-            format!("\n[[keybindings.global.bindings]]\nid = \"more\"\ntier = 1\nchord = \"SUPER+F9\"\nalso = {also}\naction = \"exec:x\"\npassthrough = [\"vm-passthrough\"]\n")
-        };
-        let a = run(&row("[\"SUPER+r\"]"));
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        let a = run(&row("[\"SUPER+Space\"]"));
-        assert!(has(&a, "collision chord SUPER+space / SUPER+space: app-drawer [keybindings.global] vs more#also1"), "{:?}", a.findings);
-        let a = run(&row("[\"SUPER+a+b\"]"));
-        assert!(has(&a, "more: also \"SUPER+a+b\""), "{:?}", a.findings);
-        let a = run(&row("\"SUPER+r\""));
-        assert!(
-            has(&a, "more: also must be a list of chords"),
-            "{:?}",
-            a.findings
-        );
-        let leak = row("[\"SUPER+r\"]")
-            .replace(
-                "passthrough = [\"vm-passthrough\"]\n",
-                "contexts = [\"vm-passthrough\"]\n",
-            )
-            .replace("SUPER+F9", "SUPER+CTRL+F9");
-        let a = run(&leak);
-        assert!(
-            has(&a, "more: chord SUPER+r is host-bound in vm-passthrough"),
-            "{:?}",
-            a.findings
-        );
-        // a realized row's alternate needs its compositor bind like the chord itself
-        let real = row("[\"SUPER+r\"]").replace(
-            "action = \"exec:x\"",
-            "action = \"hypr:killactive\"\nrealized_by = \"hyprland\"",
-        );
-        let v: Value = format!("{BASE}{real}").parse().unwrap();
-        let one = "hl.bind(\"SUPER + F9\", hl.dsp.window.close())\n";
-        let a = analyze(&v, Some(one)).unwrap();
-        assert!(
-            has(
-                &a,
-                "more#also1: realized_by hyprland but no compositor binding for SUPER+r exists"
-            ),
-            "{:?}",
-            a.findings
-        );
-        let a = analyze(
-            &v,
-            Some(&format!(
-                "{one}hl.bind(\"SUPER + R\", hl.dsp.window.close())\n"
-            )),
-        )
-        .unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-    }
-
-    #[test]
-    fn the_console_column_takes_a_tmux_key_a_native_verb_or_none() {
-        let con = |v: &str| dev_row("con", "SUPER+F9", &format!("console = {v}"));
-        for good in [
-            "\"none\"",
-            "{ tmux = \"none\", native = \"none\", plain = \"none\" }",
-            "{ tmux = \"M-Space\", native = \"tmux:menu\", plain = \"none\" }",
-            "{ tmux = \"C-M-k\", native = \"tmux:desktop close\", plain = \"mios:graphical-vt\" }",
-            "{ tmux = \"none\", native = \"tmux:focus left\", plain = \"mios:volume up\" }",
-        ] {
-            let a = run(&con(good));
-            assert!(a.findings.is_empty(), "{good}: {:?}", a.findings);
-        }
-        for (bad, needle) in [
-            (
-                "\"M-Space\"",
-                "con: console must be \"none\" or { tmux, native, plain }",
-            ),
-            (
-                "{ tmux = \"none\", native = \"none\" }",
-                "con: console.plain is missing",
-            ),
-            (
-                "{ native = \"none\", plain = \"none\" }",
-                "con: console.tmux is missing",
-            ),
-            (
-                "{ tmux = \"none\", native = \"none\", plain = \"none\", vt = \"none\" }",
-                "con: console.vt is not a field",
-            ),
-            (
-                "{ tmux = \"Space\", native = \"none\", plain = \"none\" }",
-                "needs C- or M-",
-            ),
-            (
-                "{ tmux = \"S-Enter\", native = \"none\", plain = \"none\" }",
-                "needs C- or M-",
-            ),
-            (
-                "{ tmux = \"C-c\", native = \"none\", plain = \"none\" }",
-                "console.tmux C-c shadows reserved terminal chord",
-            ),
-            (
-                "{ tmux = \"M-a b\", native = \"none\", plain = \"none\" }",
-                "console.tmux \"M-a b\"",
-            ),
-            (
-                "{ tmux = \"\", native = \"none\", plain = \"none\" }",
-                "console.tmux \"\" is not a tmux key name",
-            ),
-            (
-                "{ tmux = \"none\", native = \"hypr:killactive\", plain = \"none\" }",
-                "console.native: \"hypr:killactive\" cannot run on the console",
-            ),
-            (
-                "{ tmux = \"none\", native = \"tmux:fly\", plain = \"none\" }",
-                "console.native: unknown tmux verb \"fly\"",
-            ),
-            (
-                "{ tmux = \"none\", native = \"tmux:desktop explode\", plain = \"none\" }",
-                "unsupported tmux desktop action",
-            ),
-            (
-                "{ tmux = \"none\", native = \"tmux:menu now\", plain = \"none\" }",
-                "tmux:menu takes no argument",
-            ),
-            (
-                "{ tmux = \"none\", native = \"\", plain = \"none\" }",
-                "console.native: \"\" is not a value",
-            ),
-            (
-                "{ tmux = \"none\", native = \"menu\", plain = \"none\" }",
-                "console.native: \"menu\" must be \"none\" or <namespace>:<verb>",
-            ),
-            (
-                "{ tmux = \"none\", native = \"none\", plain = \"tmux:menu\" }",
-                "console.plain: \"tmux:menu\" needs a tmux client",
-            ),
-            (
-                "{ tmux = \"none\", native = \"none\", plain = \"exec:x\" }",
-                "console.plain: \"exec:x\" cannot run on the console",
-            ),
-        ] {
-            let a = run(&con(bad));
-            assert!(has(&a, needle), "{bad}: {:?}", a.findings);
-        }
-        // one tmux root key, two rows: the later bind-key would replace the earlier one
-        let k = "console = { tmux = \"M-Space\", native = \"none\", plain = \"none\" }";
-        let a = run(&format!(
-            "{}{}",
-            dev_row("one", "SUPER+F8", k),
-            dev_row("two", "SUPER+F9", k)
-        ));
-        assert!(
-            has(&a, "collision console.tmux M-Space: one vs two"),
-            "{:?}",
-            a.findings
-        );
-        let a = run(&format!(
-            "{}{}",
-            dev_row("one", "SUPER+F8", k),
-            dev_row("two", "SUPER+F9", &k.replace("M-Space", "M-x"))
-        ));
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        // the prefix and the agent accept chord are tmux root keys already
-        let taken = format!("[keybindings]\ntmux_prefix = \"C-b\"\n[keybindings.agent]\naccept_chord = \"M-Enter\"\n{BASE}");
-        for (key, needle) in [
-            ("C-b", "console.tmux C-b is already the tmux prefix"),
-            (
-                "M-Enter",
-                "console.tmux M-Enter is already the agent accept chord",
-            ),
-        ] {
-            let v: Value = format!(
-                "{taken}{}",
-                dev_row("con", "SUPER+F9", &k.replace("M-Space", key))
-            )
-            .parse()
-            .unwrap();
-            let a = analyze(&v, None).unwrap();
-            assert!(has(&a, needle), "{key}: {:?}", a.findings);
-        }
-        let v: Value = format!("{taken}{}", dev_row("con", "SUPER+F9", k))
-            .parse()
-            .unwrap();
-        let a = analyze(&v, None).unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-    }
-
-    #[test]
-    fn the_remote_column_is_none_touch_or_a_chord() {
-        let rem = |v: &str| dev_row("rem", "SUPER+F9", &format!("remote = {v}"));
-        let a = run(&rem("{ rdp_touch = \"touch\", portal_web = \"none\", android = \"none\", windows = \"CTRL+ALT+SHIFT+d\" }"));
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        for (bad, needle) in [
-            (
-                "{ rdp_touch = \"SUPER+a\" }",
-                "remote.rdp_touch must be \"none\" or \"touch\"",
-            ),
-            (
-                "{ android = \"\" }",
-                "remote.android must be \"none\" or a chord",
-            ),
-            ("{ ios = \"none\" }", "remote.ios is not a field"),
-            ("\"none\"", "rem: remote must be a table"),
-        ] {
-            let a = run(&rem(bad));
-            assert!(has(&a, needle), "{bad}: {:?}", a.findings);
-        }
-    }
-
-    /// NAV plus the Guide keys and the rows whose controller/console columns name them.
-    fn guide_ssot(ctl: &str, rows: &str) -> Value {
-        let text = NAV
-            .replace(
-                "mode_override_chord = [\"BTN_MODE\", \"BTN_SELECT\"]\n",
-                &format!("mode_override_chord = [\"BTN_MODE\", \"BTN_SELECT\"]\n{ctl}\n"),
-            )
-            .replace(
-                "\"quickshell:drawer-toggle\" = [\"x\"]\n",
-                "\"quickshell:drawer-toggle\" = [\"x\"]\n\"mios:hyprland-3d-toggle\" = [\"x\"]\n",
-            );
-        assert!(text.contains(ctl) && text.contains("mios:hyprland-3d-toggle"));
-        format!("{text}{rows}").parse().unwrap()
-    }
-    const GUIDE: &str = "guide_button = \"BTN_MODE\"\nguide_double_press_ms = 300\nguide_double_press_action = \"mios:hyprland-3d-toggle\"";
-    fn guide_row(id: &str, chord: &str, action: &str, cols: &str) -> String {
-        format!("\n[[keybindings.global.bindings]]\nid = \"{id}\"\ntier = 1\nchord = \"{chord}\"\naction = \"{action}\"\npassthrough = [\"vm-passthrough\"]\n{cols}\n")
-    }
-    fn guide_rows() -> String {
-        format!(
-            "{}{}{}{}",
-            guide_row(
-                "app-drawer",
-                "SUPER+Space",
-                "quickshell:drawer-toggle",
-                "controller = \"guide:tap\""
-            ),
-            guide_row(
-                "hypr3d-toggle",
-                "SUPER+F12",
-                "mios:hyprland-3d-toggle",
-                "controller = \"guide:double\""
-            ),
-            guide_row(
-                "keymap",
-                "SUPER+Escape",
-                "quickshell:keymap-toggle",
-                "controller = \"BTN_SELECT:hold\""
-            ),
-            guide_row(
-                "terminal",
-                "SUPER+Return",
-                "exec:mios-terminal",
-                "controller = \"guide:BTN_WEST\""
-            ),
-        )
-    }
-    const SYSTEM_LAYER: &str = "\n[keybindings.global.controller.system_layer]\nBTN_WEST = \"exec:mios-terminal\"\nBTN_EAST = \"hypr:killactive\"\n";
-
-    #[test]
-    fn guide_keys_name_a_button_a_window_and_a_known_action() {
-        let a = analyze(&guide_ssot(GUIDE, ""), None).unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        for (from, to, needle) in [
-            ("guide_button = \"BTN_MODE\"", "guide_button = \"BTN_GUIDE\"", "controller.guide_button: \"BTN_GUIDE\" is not a controller button"),
-            ("guide_button = \"BTN_MODE\"", "guide_button = \"LS_UP\"", "controller.guide_button: \"LS_UP\" is not a controller button"),
-            ("guide_double_press_ms = 300", "guide_double_press_ms = 20", "controller.guide_double_press_ms: 20 must be 0 (off) or 80..=1000 ms"),
-            ("guide_double_press_ms = 300", "guide_double_press_ms = \"fast\"", "controller.guide_double_press_ms"),
-            ("\"mios:hyprland-3d-toggle\"", "\"mios:not-an-action\"", "controller.guide_double_press_action: \"mios:not-an-action\" is not a known action"),
-            ("\"mios:hyprland-3d-toggle\"", "\"3d\"", "controller.guide_double_press_action: \"3d\" is not a known action"),
-            ("\"mios:hyprland-3d-toggle\"", "\"warp:room\"", "controller.guide_double_press_action: \"warp:room\" is not a known action"),
-        ] {
-            let ctl = GUIDE.replace(from, to);
-            assert_ne!(ctl, GUIDE);
-            let a = analyze(&guide_ssot(&ctl, ""), None).unwrap();
-            assert!(has(&a, needle), "{to}: {:?}", a.findings);
-        }
-        // mios-inputd refuses anything it does not resolve to a command: a verb of another known namespace with no
-        // argv, and a planned action, are as dead as an unknown one
-        for bad in [
-            "exec:whatever",
-            "tmux:bogus",
-            "hypr:togglefloating",
-            "key:NOPE",
-            "quickshell:launcher",
-        ] {
-            let ctl = GUIDE.replace("mios:hyprland-3d-toggle", bad);
-            let a = analyze(&guide_ssot(&ctl, ""), None).unwrap();
-            assert!(
-                has(
-                    &a,
-                    &format!(
-                        "controller.guide_double_press_action: \"{bad}\" is not a known action"
-                    )
-                ),
-                "{bad}: {:?}",
-                a.findings
-            );
-        }
-        // 0 turns the double tap off, and its action is then unread
-        let ctl = GUIDE
-            .replace("= 300", "= 0")
-            .replace("\"mios:hyprland-3d-toggle\"", "\"mios:not-an-action\"");
-        let a = analyze(&guide_ssot(&ctl, ""), None).unwrap();
-        assert!(a.findings.is_empty(), "{ctl}: {:?}", a.findings);
-    }
-
-    #[test]
-    fn the_guide_double_tap_takes_the_actions_inputd_derives() {
-        // positive: the launcher table, the lock command and the shell IPC argv each resolve their actions without an
-        // action_argv entry; negative: the same value with its source table absent
-        let sources = "[[keybindings.actions]]\nid = \"terminal\"\nkey = \"t\"\ndesktop_command = \"alacritty\"\n[[keybindings.actions]]\nid = \"system\"\nkey = \"s\"\ndesktop_command = \"alacritty -e btop\"\n[desktop.topbar.commands]\nlock = \"hyprlock\"\n[desktop.screenshot]\nshell_ipc = [\"qs\", \"ipc\", \"call\"]\n";
-        for action in [
-            "exec:mios-terminal",
-            "mios:system-monitor",
-            "quickshell:lock",
-            "quickshell:search-toggle",
-            "quickshell:notifications-toggle",
-        ] {
-            let ctl = GUIDE.replace("mios:hyprland-3d-toggle", action);
-            let with: Value = format!(
-                "{sources}{}",
-                toml::to_string(&guide_ssot(&ctl, "")).unwrap()
-            )
-            .parse()
-            .unwrap();
-            let a = analyze(&with, None).unwrap();
-            assert!(
-                !has(&a, "guide_double_press_action"),
-                "{action}: {:?}",
-                a.findings
-            );
-            let a = analyze(&guide_ssot(&ctl, ""), None).unwrap();
-            assert!(
-                has(
-                    &a,
-                    &format!(
-                        "controller.guide_double_press_action: \"{action}\" is not a known action"
-                    )
-                ),
-                "{action}: {:?}",
-                a.findings
-            );
-        }
-    }
-
-    #[test]
-    fn the_guide_single_tap_on_the_desktop_is_the_dock_action() {
-        let good = guide_ssot(&format!("{GUIDE}{SYSTEM_LAYER}"), &guide_rows());
-        let a = analyze(&good, None).unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        // the desktop profile's BTN_MODE moved off the Dock: the rule and the row's guide:tap claim both fail
-        let text = toml::to_string(&good).unwrap();
-        let moved: Value = text
-            .replacen(
-                "BTN_MODE = \"quickshell:drawer-toggle\"",
-                "BTN_MODE = \"quickshell:keymap-toggle\"",
-                1,
-            )
-            .parse()
-            .unwrap();
-        assert_ne!(moved, good);
-        let a = analyze(&moved, None).unwrap();
-        assert!(has(&a, "controller.nav.desktop.BTN_MODE: the Guide single tap on the desktop must be the Dock action \"quickshell:drawer-toggle\" (row app-drawer), not \"quickshell:keymap-toggle\""), "{:?}", a.findings);
-        assert!(has(&a, "app-drawer: controller \"guide:tap\" but the Guide tap (controller.nav.desktop.BTN_MODE) runs \"quickshell:keymap-toggle\", not quickshell:drawer-toggle"), "{:?}", a.findings);
-        // no Dock row (a host tier replaced the array): nothing to compare the tap with
-        let none = guide_ssot(GUIDE, &guide_row("other", "SUPER+F9", "exec:x", ""));
-        let moved: Value = toml::to_string(&none)
-            .unwrap()
-            .replacen(
-                "BTN_MODE = \"quickshell:drawer-toggle\"",
-                "BTN_MODE = \"quickshell:keymap-toggle\"",
-                1,
-            )
-            .parse()
-            .unwrap();
-        let a = analyze(&moved, None).unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-    }
-
-    #[test]
-    fn a_controller_column_must_match_the_controller_tables() {
-        let ctl = format!("{GUIDE}{SYSTEM_LAYER}");
-        for (from, to, needle) in [
-            ("controller = \"guide:double\"", "controller = \"guide:tap\"", "hypr3d-toggle: controller \"guide:tap\" but the Guide tap (controller.nav.desktop.BTN_MODE) runs \"quickshell:drawer-toggle\", not mios:hyprland-3d-toggle"),
-            ("controller = \"guide:tap\"", "controller = \"guide:double\"", "app-drawer: controller \"guide:double\" but the Guide double tap (controller.guide_double_press_action) runs \"mios:hyprland-3d-toggle\", not quickshell:drawer-toggle"),
-            ("controller = \"guide:BTN_WEST\"", "controller = \"guide:BTN_EAST\"", "terminal: controller \"guide:BTN_EAST\" but Guide+BTN_EAST (controller.system_layer) runs \"hypr:killactive\", not exec:mios-terminal"),
-            ("controller = \"guide:BTN_WEST\"", "controller = \"guide:BTN_TL\"", "terminal: controller \"guide:BTN_TL\" but Guide+BTN_TL (controller.system_layer) runs nothing, not exec:mios-terminal"),
-            ("controller = \"BTN_SELECT:hold\"", "controller = \"BTN_SELECT:tap\"", "keymap: controller \"BTN_SELECT:tap\" but BTN_SELECT on the desktop (controller.nav.desktop) and in the room runs \"key:COMPOSE\", not quickshell:keymap-toggle"),
-            ("controller = \"BTN_SELECT:hold\"", "controller = \"BTN_START:hold\"", "keymap: controller \"BTN_START:hold\" but BTN_START on the desktop"),
-        ] {
-            let rows = guide_rows().replace(from, to);
-            assert_ne!(rows, guide_rows());
-            let a = analyze(&guide_ssot(&ctl, &rows), None).unwrap();
-            assert!(has(&a, needle), "{to}: {:?}", a.findings);
-        }
-        // the alias of a button names the same system-layer key; a double tap that is off backs no claim
-        let alias = guide_rows().replace("guide:BTN_WEST", "guide:BTN_Y");
-        let a = analyze(&guide_ssot(&ctl, &alias), None).unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        let off = ctl.replace("guide_double_press_ms = 300", "guide_double_press_ms = 0");
-        let a = analyze(&guide_ssot(&off, &guide_rows()), None).unwrap();
-        assert!(has(&a, "hypr3d-toggle: controller \"guide:double\" but the Guide double tap (controller.guide_double_press_action) runs nothing"), "{:?}", a.findings);
-    }
-
-    #[test]
-    fn a_guide_hold_claim_names_the_long_press_action() {
-        let rows = guide_rows().replace(
-            "controller = \"guide:double\"",
-            "controller = [\"guide:double\", \"guide:hold\"]",
-        );
-        assert_ne!(rows, guide_rows());
-        let with = |hold: &str| {
-            let ctl = format!("{GUIDE}{hold}{SYSTEM_LAYER}");
-            analyze(&guide_ssot(&ctl, &rows), None).unwrap()
-        };
-        let a = with("\nguide_hold_action = \"mios:hyprland-3d-toggle\"");
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        for off in [
-            "",
-            "\nguide_hold_action = \"\"",
-            "\nguide_hold_action = \"none\"",
-        ] {
-            let a = with(off);
-            assert!(has(&a, "hypr3d-toggle: controller \"guide:hold\" but holding Guide alone (controller.guide_hold_action) runs nothing"), "{off}: {:?}", a.findings);
-            assert_eq!(a.findings.len(), 1, "{off}: {:?}", a.findings);
-        }
-        let a = with("\nguide_hold_action = \"quickshell:drawer-toggle\"");
-        assert!(has(&a, "(controller.guide_hold_action) runs \"quickshell:drawer-toggle\", not mios:hyprland-3d-toggle"), "{:?}", a.findings);
-        let a = with("\nguide_hold_action = \"mios:not-an-action\"");
-        assert!(
-            has(
-                &a,
-                "controller.guide_hold_action: \"mios:not-an-action\" is not a known action"
-            ),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn console_native_must_agree_with_console_actions() {
-        // (a console_actions table makes this fixture's console profiles share the desktop gestures, which is its own
-        // finding about TOGGLE_CHORD; only the console.native rule is under test)
-        let table = "\n[keybindings.global.controller.nav.console_actions]\napp_drawer = { action = \"quickshell:drawer-toggle\", native = \"tmux:menu\" }\n";
-        let row = |native: &str| {
-            guide_row(
-                "app-drawer",
-                "SUPER+Space",
-                "quickshell:drawer-toggle",
-                &format!(
-                    "console = {{ tmux = \"M-Space\", native = \"{native}\", plain = \"none\" }}"
-                ),
-            )
-        };
-        let a = analyze(
-            &guide_ssot(&format!("{GUIDE}{table}"), &row("tmux:menu")),
-            None,
-        )
-        .unwrap();
-        assert!(!has(&a, "console.native"), "{:?}", a.findings);
-        let a = analyze(
-            &guide_ssot(&format!("{GUIDE}{table}"), &row("tmux:keymap")),
-            None,
-        )
-        .unwrap();
-        assert!(has(&a, "app-drawer: console.native \"tmux:keymap\" but controller.nav.console_actions.app_drawer projects quickshell:drawer-toggle as \"tmux:menu\""), "{:?}", a.findings);
-        let a = analyze(&guide_ssot(&format!("{GUIDE}{table}"), &row("none")), None).unwrap();
-        assert!(
-            has(
-                &a,
-                "app-drawer: console.native \"none\" but controller.nav.console_actions.app_drawer"
-            ),
-            "{:?}",
-            a.findings
-        );
-        // no record for the action: the column is the only statement, nothing to disagree with
-        let a = analyze(&guide_ssot(GUIDE, &row("tmux:keymap")), None).unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        // the short form console = "none" is native "none" too: it fails against a record that projects the action
-        // and agrees with a record whose native is "none"
-        let short = guide_row(
-            "app-drawer",
-            "SUPER+Space",
-            "quickshell:drawer-toggle",
-            "console = \"none\"",
-        );
-        let a = analyze(&guide_ssot(&format!("{GUIDE}{table}"), &short), None).unwrap();
-        assert!(has(&a, "app-drawer: console.native \"none\" but controller.nav.console_actions.app_drawer projects quickshell:drawer-toggle as \"tmux:menu\""), "{:?}", a.findings);
-        let unprojected = table.replace("native = \"tmux:menu\"", "native = \"none\"");
-        assert_ne!(unprojected, table);
-        let a = analyze(&guide_ssot(&format!("{GUIDE}{unprojected}"), &short), None).unwrap();
-        assert!(!has(&a, "console.native"), "{:?}", a.findings);
-    }
-
-    #[test]
-    fn launcher_chords_are_checked_against_registry_chords() {
-        let launcher = "[keybindings]\ndesktop_modifier = \"CTRL ALT SHIFT\"\n[[keybindings.actions]]\nid = \"terminal\"\nkey = \"t\"\ndesktop_command = \"alacritty -e /usr/libexec/mios/mios-terminal\"\n[[keybindings.actions]]\nid = \"ai\"\nkey = \"a\"\ndesktop_command = \"alacritty -e /usr/libexec/mios/mios-terminal --action ai\"\n";
-        let with = |rows: &str| -> Value { format!("{launcher}{BASE}{rows}").parse().unwrap() };
-        let a = analyze(&with(""), None).unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        // negative: a registry row on a launcher chord
-        let a = analyze(&with(&dev_row("steal", "CTRL+ALT+SHIFT+t", "")), None).unwrap();
-        assert!(has(&a, "collision chord CTRL+ALT+SHIFT+t / CTRL+ALT+SHIFT+t: steal [keybindings.global] vs keybindings.actions:terminal [keybindings.actions]"), "{:?}", a.findings);
-        // positive: the same row one key over
-        let a = analyze(&with(&dev_row("free", "CTRL+ALT+SHIFT+y", "")), None).unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        // the generated session binds each launcher chord once: SSOT entry and Lua line are one binding
-        let lua = "hl.bind(\"CTRL + ALT + SHIFT + t\", hl.dsp.exec_cmd(\"alacritty -e /usr/libexec/mios/mios-terminal\"))\nhl.bind(\"CTRL + ALT + SHIFT + a\", hl.dsp.exec_cmd(\"alacritty -e /usr/libexec/mios/mios-terminal --action ai\"))\n";
-        let a = analyze(&with(""), Some(lua)).unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        // a realized row may sit on a launcher chord only when the launcher runs the row's action
-        let real = |action: &str| {
-            format!("\n[[keybindings.global.bindings]]\nid = \"real\"\ntier = 1\nchord = \"CTRL+ALT+SHIFT+t\"\naction = \"{action}\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\n")
-        };
-        let a = analyze(&with(&real("exec:mios-terminal")), Some(lua)).unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        let a = analyze(&with(&real("hypr:killactive")), Some(lua)).unwrap();
-        assert!(has(&a, "real: realized_by hyprland on CTRL+ALT+SHIFT+t but that chord is keybindings.actions:terminal in the compositor tables, which does not run hypr:killactive"), "{:?}", a.findings);
-        // two launcher actions on one key, and a key that is no chord
-        let dup: Value = format!("{}{BASE}", launcher.replace("key = \"a\"", "key = \"t\""))
-            .parse()
-            .unwrap();
-        let a = analyze(&dup, None).unwrap();
-        assert!(
-            has(
-                &a,
-                "keybindings.actions:terminal [keybindings.actions] vs keybindings.actions:ai"
-            ),
-            "{:?}",
-            a.findings
-        );
-        let bad: Value = format!("{}{BASE}", launcher.replace("key = \"a\"", "key = \"a+b\""))
-            .parse()
-            .unwrap();
-        let a = analyze(&bad, None).unwrap();
-        assert!(
-            has(
-                &a,
-                "keybindings.actions:ai: desktop chord CTRL+ALT+SHIFT+a+b"
-            ),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    const MATRIX_ROWS: &str = "\n[[keybindings.global.bindings]]\nid = \"dock\"\ntier = 1\nchord = \"SUPER+Space\"\nalso = [\"SUPER+r\"]\nbypass = \"SUPER+CTRL+Space\"\naction = \"exec:x\"\nmouse = { chord = \"SUPER+mouse:274\", passthrough = [\"vm-passthrough\"] }\ntouch = \"none\"\ntouchpad = \"touchpad:swipe:4:up\"\ncontroller = [\"guide:tap\", \"BTN_SELECT:hold\"]\nconsole = { tmux = \"M-Space\", native = \"tmux:menu\", plain = \"none\" }\n\n[[keybindings.global.bindings]]\nid = \"bare\"\ntier = 1\nchord = \"SUPER+F9\"\naction = \"exec:y\"\nmouse = \"none\"\ntouch = \"none\"\ntouchpad = \"none\"\ncontroller = \"none\"\nconsole = \"none\"\n\n[[keybindings.global.bindings]]\nid = \"in-app\"\ntier = 3\nscope = \"app\"\nchord = \"CTRL+t\"\naction = \"exec:z\"\n";
-    const MATRIX_DOC: &str = "# Bindings\n\n| Control | Tap |\n|---|---|\n| South | `Enter` |\n\n| Id | Intent | Keyboard | Mouse | Touch | Touchpad | Controller | Console |\n|---|---|---|---|---|---|---|---|\n| `dock` | Dock | `Super+Space`, `SUPER+R`; bypass `SUPER+CTRL+Space` | `SUPER+mouse:274` | none | `touchpad:swipe:4:up` | Guide tap `guide:tap`, `BTN_SELECT:hold` | `M-Space` \\| `tmux:menu`; bare VT `none` |\n| bare | Other | `SUPER+F9` | none | | none | `none` | none |\n";
-
-    fn matrix(doc: &str) -> Vec<String> {
-        let ssot: Value = format!("[keybindings.global]\n{MATRIX_ROWS}")
-            .parse()
-            .unwrap();
-        doc_matrix_findings(&ssot, doc)
-    }
-
-    #[test]
-    fn the_doc_matrix_restates_the_registry() {
-        // positive: every host row, every compared cell; prose, another table and an app-scoped row are free
-        assert_eq!(matrix(MATRIX_DOC), Vec::<String>::new());
-        // a doc with no matrix table states nothing
-        assert_eq!(
-            matrix("| Control | Tap |\n|---|---|\n| South | `Enter` |\n"),
-            Vec::<String>::new()
-        );
-        // negative: each stale cell is named with both sides
-        for (from, to, needle) in [
-            ("`SUPER+R`", "`SUPER+Q`", "usr/share/doc/mios/keybinds.md:9: binding matrix dock.keyboard says SUPER+CTRL+space, SUPER+q, SUPER+space but the registry row binds SUPER+CTRL+space, SUPER+r, SUPER+space"),
-            ("| `SUPER+mouse:274` |", "| none |", "binding matrix dock.mouse says none but the registry row binds SUPER+mouse:274"),
-            ("| none | `touchpad:swipe:4:up`", "| `touch:edge:bottom:up` | `touchpad:swipe:4:up`", "binding matrix dock.touch says touch:edge:bottom:up but the registry row binds none"),
-            ("`touchpad:swipe:4:up`", "`touchpad:swipe:4:down`", "binding matrix dock.touchpad says touchpad:swipe:4:down"),
-            (", `BTN_SELECT:hold`", "", "binding matrix dock.controller says guide:tap but the registry row binds"),
-            ("`tmux:menu`", "`tmux:keymap`", "binding matrix dock.console says M-Space, tmux:keymap but the registry row binds M-Space, tmux:menu"),
-            ("| `SUPER+F9` | none |", "| `SUPER+F9` | `SUPER+mouse:273` |", "usr/share/doc/mios/keybinds.md:10: binding matrix bare.mouse says SUPER+mouse:273 but the registry row binds none"),
-            ("| bare | Other", "| gone | Other", "usr/share/doc/mios/keybinds.md:10: binding matrix row \"gone\" is not a [[keybindings.global.bindings]] id (stale row)"),
-        ] {
-            let doc = MATRIX_DOC.replace(from, to);
-            assert_ne!(doc, MATRIX_DOC, "{from}");
-            let f = matrix(&doc);
-            assert!(f.iter().any(|x| x.contains(needle)), "{to}: {f:?}");
-        }
-        // a host row the matrix leaves out, and a row listed twice
-        let dropped: String = MATRIX_DOC
-            .lines()
-            .filter(|l| !l.starts_with("| bare"))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        let f = matrix(&dropped);
-        assert_eq!(f, vec!["usr/share/doc/mios/keybinds.md: binding matrix has no row for bare (every host row is documented)".to_string()]);
-        let twice =
-            format!("{MATRIX_DOC}| bare | Other | `SUPER+F9` | none | | none | `none` | none |\n");
-        let f = matrix(&twice);
-        assert_eq!(
-            f,
-            vec!["usr/share/doc/mios/keybinds.md:11: binding matrix lists bare twice".to_string()]
-        );
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tables {
-    use super::*;
-
-    const BASE: &str = r#"
-[keybindings.global]
-bypass_mod = "SUPER+CTRL"
-planned_actions = ["quickshell:launcher", "mios:toggle_vm_passthrough"]
-action_namespaces = ["hypr", "exec", "quickshell", "mios", "tmux", "readline"]
-reserved_terminal = ["CTRL+C", "CTRL+Z", "CTRL+D", "CTRL+A", "CTRL+E"]
-
-[[keybindings.global.bindings]]
-id = "app-drawer"
-tier = 1
-chord = "SUPER+Space"
-bypass = "SUPER+CTRL+Space"
-action = "quickshell:launcher"
-passthrough = ["vm-passthrough"]
-
-[[keybindings.global.bindings]]
-id = "vm-toggle"
-tier = 2
-chord = "SUPER+ALT+p"
-action = "mios:toggle_vm_passthrough"
-passthrough = ["vm-passthrough"]
-"#;
+    const PASS: &str = "passthrough = [\"vm-passthrough\"]";
+    const REALIZED: &str = "realized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]";
 
     /// The findings a row must produce, one fragment each and no finding over, or why the check could not run.
     type Want<'a> = Result<&'a [&'a str], &'a str>;
@@ -5525,20 +3147,23 @@ passthrough = ["vm-passthrough"]
             }
         }
 
-        /// Rows that plant one text edit each (`from` empty: append `to`) in the same clean fixture.
-        fn edits(&mut self, group: &str, clean: &str, rows: &[(&str, &str, &str, &[&str])]) {
-            self.row(&format!("{group}: clean"), audit(clean), CLEAN);
+        /// Rows that plant one text edit each in the same clean fixture.
+        fn edits(
+            &mut self,
+            group: &str,
+            clean: &str,
+            probe: &dyn Fn(&str) -> Result<Vec<String>, String>,
+            rows: &[(&str, &str, &str, &[&str])],
+        ) {
+            self.row(&format!("{group}: clean"), probe(clean), CLEAN);
             for (name, from, to, want) in rows {
                 let name = format!("{group}: {name}");
-                let planted = match from.is_empty() {
-                    true => format!("{clean}\n{to}\n"),
-                    false => clean.replacen(from, to, 1),
-                };
+                let planted = clean.replacen(from, to, 1);
                 if planted == clean {
                     self.failed
                         .push(format!("[{name}] the fixture lacks {from:?}"));
                 }
-                self.row(&name, audit(&planted), Ok(want));
+                self.row(&name, probe(&planted), Ok(want));
             }
         }
 
@@ -5561,15 +3186,29 @@ passthrough = ["vm-passthrough"]
         analyze(ssot, lua).map(|a| a.findings)
     }
 
+    fn parse(text: &str) -> Value {
+        text.parse().expect("the fixture is TOML")
+    }
+
+    /// One host row; a device column `more` does not state is "none".
     fn bind(id: &str, chord: &str, action: &str, more: &str) -> String {
-        format!("[[keybindings.global.bindings]]\nid = \"{id}\"\ntier = 1\nchord = \"{chord}\"\naction = \"{action}\"\n{more}\n")
+        let stated = |col: &str| more.lines().any(|l| l.starts_with(&format!("{col} = ")));
+        let unbound: String = DEVICE_COLUMNS
+            .iter()
+            .filter(|col| !stated(col))
+            .map(|col| format!("{col} = \"none\"\n"))
+            .collect();
+        format!("[[keybindings.global.bindings]]\nid = \"{id}\"\ntier = 1\nchord = \"{chord}\"\naction = \"{action}\"\n{more}\n{unbound}")
+    }
+
+    /// A row on a free chord that states only the columns under test.
+    fn dev(id: &str, chord: &str, cols: &str) -> String {
+        bind(id, chord, "exec:x", &format!("{PASS}\n{cols}"))
     }
 
     /// The whole keyboard side: chord grammar, declared rows, compositor tables, the generated session, the shipped map.
     #[test]
     fn chords_bindings_and_compositor_projection() {
-        const PASS: &str = "passthrough = [\"vm-passthrough\"]";
-        const REALIZED: &str = "realized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]";
         const GAME: &str = "contexts = [\"game\"]";
         const VT: &str = "contexts = [\"console\"]";
         const DISJOINT: &str = "contexts = [\"terminal\"]\npassthrough = [\"terminal\"]";
@@ -5603,6 +3242,18 @@ passthrough = ["vm-passthrough"]
                 t.failed.push(format!("[chord {input:?}] got {got:?}"));
             }
         }
+        // the resolver holds the device vectors; each device needs an accepted and a refused one, and "none" unbinds
+        let devices = vectors["device_cases"].as_array().unwrap();
+        for device in ["mouse", "touch", "touchpad", "controller"] {
+            let of = |keep: &dyn Fn(&serde_json::Value) -> bool| {
+                devices.iter().any(|c| c["device"] == device && keep(c))
+            };
+            assert!(of(&|c| c["expect"].is_string()), "{device}");
+            assert!(of(&|c| c.get("expect").is_none()), "{device}");
+        }
+        let mut unbinds = devices.iter().filter(|c| c["input"] == "none").peekable();
+        assert!(unbinds.peek().is_some());
+        assert!(unbinds.all(|c| c.get("expect").is_some_and(serde_json::Value::is_null)));
         for (key, want) in [("S-Enter", "SHIFT+Enter"), ("C-M-x", "CTRL+ALT+x")] {
             t.rows += 1;
             if tmux_key_chord(key) != want {
@@ -5645,10 +3296,14 @@ passthrough = ["vm-passthrough"]
             ("tmux accept chord with no key", tmux("C-", "C-b"), &["keybindings.agent.accept_chord: tmux key \"C-\" does not normalise"]),
             ("the tmux prefix may be a reserved chord", tmux("C-a", "C-a"), &[]),
             ("console is not a default context", vt_menu.clone() + &bind("desk-a", "SUPER+CTRL+F3", "exec:x", ""), &[]),
+            ("an alternate chord", bind("more", "SUPER+F9", "exec:x", &format!("also = [\"SUPER+r\"]\n{PASS}")), &[]),
+            ("an alternate chord on a held one", bind("more", "SUPER+F9", "exec:x", &format!("also = [\"SUPER+Space\"]\n{PASS}")), &["collision chord SUPER+space / SUPER+space: app-drawer [keybindings.global] vs more#also1"]),
+            ("an alternate that is no chord", bind("more", "SUPER+F9", "exec:x", &format!("also = [\"SUPER+a+b\"]\n{PASS}")), &["more: also \"SUPER+a+b\""]),
+            ("alternates as text", bind("more", "SUPER+F9", "exec:x", &format!("also = \"SUPER+r\"\n{PASS}")), &["more: also must be a list of chords"]),
+            ("an alternate leaking to the VM", bind("more", "SUPER+CTRL+F9", "exec:x", "also = [\"SUPER+r\"]\ncontexts = [\"vm-passthrough\"]"), &["more: chord SUPER+r is host-bound in vm-passthrough"]),
             ("two console rows on one chord", vt_menu + &bind("vt-b", "SUPER+CTRL+F3", "tmux:keymap", VT), &["collision chord SUPER+CTRL+f3 / SUPER+CTRL+f3: vt-a [keybindings.global] vs vt-b [keybindings.global] in console"]),
             ("a compositor action on the console", bind("vt-hypr", "SUPER+CTRL+F4", "hypr:killactive", VT), &["vt-hypr: action \"hypr:killactive\" cannot run on the console"]),
         ];
-        let parse = |text: &str| text.parse::<Value>().unwrap();
         for (name, extra, want) in &rows {
             t.row(
                 name,
@@ -5709,6 +3364,24 @@ passthrough = ["vm-passthrough"]
         };
         let room_lua = "hl.bind(\"SUPER + G\", hl.dsp.exec_cmd(\"/usr/bin/mios-shaderglass toggle\"))\n hl.bind(\"SUPER + F12\", hl.dsp.exec_cmd(\"/usr/bin/mios-gen hyprland-3d-toggle\"))\n";
         let closing = format!("{close}[desktop.hyprland]\nbindings = [ {{ key = \"SUPER + C\", dispatcher = \"window.close\", label = \"close\" }} ]\n");
+        // a key that predates the registry is a second source only beside a row that does not declare its chord
+        let older = |rows: &str, keys: &str, toggle: &str| {
+            format!("{rows}[desktop.hyprland]\nmain_modifier = \"SUPER\"\nlauncher_keys = {keys}\n[desktop.hyprland.hypr3d]\nenabled = true\ntoggle_key = \"{toggle}\"\n")
+        };
+        let room_row = bind(
+            "hypr3d-toggle",
+            "SUPER+F12",
+            "exec:room",
+            &format!("also = [\"SUPER+F10\"]\n{PASS}"),
+        );
+        // the launcher table: one chord per action, taken by no registry row that runs something else
+        let launcher = |ai: &str| {
+            format!("[keybindings]\ndesktop_modifier = \"CTRL ALT SHIFT\"\n[[keybindings.actions]]\nid = \"terminal\"\nkey = \"t\"\ndesktop_command = \"alacritty -e /usr/libexec/mios/mios-terminal\"\n[[keybindings.actions]]\nid = \"ai\"\nkey = \"{ai}\"\ndesktop_command = \"alacritty -e /usr/libexec/mios/mios-terminal --action ai\"\n")
+        };
+        let launched = |row: String| row + &launcher("a");
+        let launcher_lua = "hl.bind(\"CTRL + ALT + SHIFT + t\", hl.dsp.exec_cmd(\"alacritty -e /usr/libexec/mios/mios-terminal\"))\nhl.bind(\"CTRL + ALT + SHIFT + a\", hl.dsp.exec_cmd(\"alacritty -e /usr/libexec/mios/mios-terminal --action ai\"))\n";
+        let on_launcher =
+            |action: &str| launched(bind("real", "CTRL+ALT+SHIFT+t", action, REALIZED));
         const NO_BIND: &[&str] =
             &["close: realized_by hyprland but no compositor binding for SUPER+c exists"];
         let print = " hl.bind(\"Print\", hl.dsp.exec_cmd(\"/usr/bin/mios-shot region\"))\n";
@@ -5725,13 +3398,24 @@ passthrough = ["vm-passthrough"]
             ("exec row on a wrapper in the literal", probe("SUPER+Return", "exec:env"), Some(&probe_lua), &["does not run exec:env"]),
             ("exec row on its own dispatch handle", probe("CTRL+ALT+SHIFT+F9", "exec:alacritty"), Some(&probe_lua), &[]),
             ("terminal row on its literal", probe("SUPER+Return", "exec:mios-terminal"), Some(&probe_lua), &[]),
-            ("the room toggle on a held chord", room("SUPER + G", true), Some(room_lua), &["collision chord SUPER+g / SUPER+g: desktop.shaderglass.bindings:ShaderGlass [desktop.shaderglass.bindings] vs desktop.hyprland.hypr3d.toggle_key"]),
+            ("the room toggle on a held chord", room("SUPER + G", true), Some(room_lua), &["collision chord SUPER+g / SUPER+g: desktop.shaderglass.bindings:ShaderGlass [desktop.shaderglass.bindings] vs desktop.hyprland.hypr3d.toggle_key", "desktop.hyprland.hypr3d.toggle_key: \"SUPER + G\" binds SUPER+g for the hypr3d-toggle row, which does not declare it"]),
             ("the room toggle on its own chord", room("SUPER + F12", true), Some(room_lua), &[]),
             ("a disabled room binds no toggle", room("SUPER + G", false), Some(room_lua), &[]),
             ("a realized row the session binds", closing.clone(), Some("hl.bind(\"SUPER\" .. \" + \" .. \"C\", hl.dsp.window.close())"), &[]),
             ("a realized row the session dropped", closing, Some("-- binding removed from projection"), NO_BIND),
             ("a realized row with no compositor at all", close, None, NO_BIND),
             ("compositor binds are not active on the console", bind("vt-print", "SUPER+CTRL+Print", "tmux:menu", VT), Some("hl.bind(\"SUPER + CTRL + Print\", x)\n"), &[]),
+            ("older keys on chords their rows declare, one row not realized", older(&room_row, "[\"SPACE\"]", "SUPER + F10"), None, &["collision chord SUPER+f10 / SUPER+f10: hypr3d-toggle#also1 [keybindings.global] vs desktop.hyprland.hypr3d.toggle_key"]),
+            ("older keys on chords their rows do not declare", older(&room_row, "[\"SPACE\", \"D\"]", "SUPER + F9"), None, &["desktop.hyprland.launcher_keys: \"SUPER + D\" binds SUPER+d for the app-drawer row, which does not declare it", "desktop.hyprland.hypr3d.toggle_key: \"SUPER + F9\" binds SUPER+f9 for the hypr3d-toggle row, which does not declare it"]),
+            ("an older key without its row", older("", "[\"SPACE\"]", "SUPER + F9"), None, &[]),
+            ("the launcher chords", launcher("a"), None, &[]),
+            ("the launcher chords in the session", launcher("a"), Some(launcher_lua), &[]),
+            ("a row on a launcher chord", launched(dev("steal", "CTRL+ALT+SHIFT+t", "")), None, &["collision chord CTRL+ALT+SHIFT+t / CTRL+ALT+SHIFT+t: steal [keybindings.global] vs keybindings.actions:terminal [keybindings.actions]"]),
+            ("a row beside the launcher chords", launched(dev("free", "CTRL+ALT+SHIFT+y", "")), None, &[]),
+            ("a realized row the launcher runs", on_launcher("exec:mios-terminal"), Some(launcher_lua), &[]),
+            ("a realized row the launcher does not run", on_launcher("hypr:killactive"), Some(launcher_lua), &["real: realized_by hyprland on CTRL+ALT+SHIFT+t but that chord is keybindings.actions:terminal in the compositor tables, which does not run hypr:killactive", "hyprland.lua binds that chord to"]),
+            ("two launcher actions on one key", launcher("t"), None, &["keybindings.actions:terminal [keybindings.actions] vs keybindings.actions:ai"]),
+            ("a launcher key that is no chord", launcher("a+b"), None, &["keybindings.actions:ai: desktop chord CTRL+ALT+SHIFT+a+b"]),
             ("one literal bind", String::new(), Some(print), &[]),
             ("a dispatch bind beside the literal", String::new(), Some(&print_twice), &["collision chord print / print: hl.bind(Print) [hyprland.lua] vs hl.bind(print) [hyprland.lua]"]),
         ];
@@ -5844,12 +3528,19 @@ passthrough = ["vm-passthrough"]
                 .extend(more.as_array().unwrap().iter().cloned());
             findings(&v, Some(lua))
         };
+        // the console projection [controller.nav.console_actions] gives hypr:killactive
+        let closes = format!("{PASS}\nconsole = {{ tmux = \"none\", native = \"tmux:desktop close\", plain = \"none\" }}");
         let concat =
             session.clone() + "\nhl.bind(\"SUPER\" .. \" + \" .. \"F7\", hl.dsp.window.close())\n";
         t.row(
             "shipped: a concatenated literal",
             with(
-                &bind("concat", "SUPER+F7", "hypr:killactive", REALIZED),
+                &bind(
+                    "concat",
+                    "SUPER+F7",
+                    "hypr:killactive",
+                    &format!("realized_by = \"hyprland\"\n{closes}"),
+                ),
                 &concat,
             ),
             CLEAN,
@@ -5857,7 +3548,10 @@ passthrough = ["vm-passthrough"]
         t.row("shipped: a concatenated literal that runs something else", with(&bind("concat", "SUPER+F7", "exec:x", REALIZED), &concat), Ok(&["concat: realized_by hyprland on SUPER+f7 but hyprland.lua binds that chord to hl.dsp.window.close(), which does not run exec:x"]));
         t.row(
             "shipped: a compositor chord taken again",
-            with(&bind("dup", "super+C", "hypr:killactive", PASS), &session),
+            with(
+                &bind("dup", "super+C", "hypr:killactive", &closes),
+                &session,
+            ),
             Ok(&[
                 "close-window [keybindings.global] vs dup [keybindings.global]",
                 "dup [keybindings.global] vs desktop.hyprland.bindings:Close window",
@@ -5895,6 +3589,92 @@ passthrough = ["vm-passthrough"]
             with(&bind("ghost", "SUPER+F7", "exec:x", REALIZED), &session),
             Ok(&["ghost: realized_by hyprland but no compositor binding for SUPER+f7 exists"]),
         );
+        t.row(
+            "shipped: the Dock's gesture taken again",
+            with(
+                &dev(
+                    "g1",
+                    "SUPER+F8",
+                    "touchpad = { chord = \"touchpad:swipe:4:up\", contexts = [\"desktop-2d\"] }",
+                ),
+                &session,
+            ),
+            Ok(&[
+                "collision gesture touchpad:swipe:4:up: app-drawer vs g1",
+                "collision chord touchpad:swipe:4:up",
+            ]),
+        );
+        t.row(
+            "shipped: the Dock's console key taken again",
+            with(
+                &dev(
+                    "con",
+                    "SUPER+F9",
+                    "console = { tmux = \"M-Space\", native = \"none\", plain = \"none\" }",
+                ),
+                &session,
+            ),
+            Ok(&["collision console.tmux M-Space: app-drawer vs con"]),
+        );
+        let launcher = &vendor["keybindings"];
+        let modifier = launcher["desktop_modifier"]
+            .as_str()
+            .unwrap()
+            .replace(' ', "+");
+        let actions = launcher["actions"].as_array().unwrap();
+        let used: Vec<&str> = actions.iter().filter_map(|a| a["key"].as_str()).collect();
+        let free = ["y", "z", "j", "q", "k"]
+            .into_iter()
+            .find(|k| !used.contains(k))
+            .unwrap();
+        let held = format!(
+            "[keybindings.global] vs keybindings.actions:{} [keybindings.actions]",
+            actions[0]["id"].as_str().unwrap()
+        );
+        for (key, want) in [
+            (used[0], &[held.as_str(), "[hyprland.lua]"][..]),
+            (free, &[]),
+        ] {
+            t.row(
+                &format!("shipped: a row on the launcher chord of {key}"),
+                with(&dev("steal", &format!("{modifier}+{key}"), ""), &session),
+                Ok(want),
+            );
+        }
+        let ungestured: String = session
+            .lines()
+            .filter(|l| !l.contains("hl.gesture({"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        t.row(
+            "shipped: the gestures removed",
+            findings(&vendor, Some(&ungestured)),
+            Ok(&[
+                "registers no hl.gesture for touchpad:swipe:4:up",
+                "registers no hl.gesture for touchpad:swipe:4:down",
+                "registers no hl.gesture for touchpad:swipe:3:left",
+                "registers no hl.gesture for touchpad:swipe:3:right",
+            ]),
+        );
+        let edited = |edit: &dyn Fn(&mut Value)| {
+            let mut v = vendor.clone();
+            edit(&mut v["keybindings"]["global"]);
+            findings(&v, Some(&session))
+        };
+        t.row(
+            "shipped: the Guide tap moved off the Dock",
+            edited(&|g| g["controller"]["nav"]["desktop"]["BTN_MODE"] = "quickshell:keymap-toggle".into()),
+            Ok(&["the Guide single tap on the desktop must be the Dock action \"quickshell:drawer-toggle\"", "app-drawer: controller \"guide:tap\" but the Guide tap"]),
+        );
+        t.row(
+            "shipped: the terminal without its console projection",
+            edited(&|g| {
+                let rows = g["bindings"].as_array_mut().unwrap();
+                let row = rows.iter_mut().find(|r| r["id"].as_str() == Some("terminal"));
+                row.unwrap()["console"] = "none".into();
+            }),
+            Ok(&["terminal: console.native \"none\" but controller.nav.console_actions.new_terminal projects exec:mios-terminal as \"tmux:desktop new\""]),
+        );
         let undrawn: Vec<&str> = session
             .lines()
             .filter(|l| !(l.contains("hl.bind(") && l.contains("drawer toggle")))
@@ -5906,7 +3686,11 @@ passthrough = ["vm-passthrough"]
         t.row(
             "shipped: the drawer binds removed",
             findings(&vendor, Some(&undrawn.join("\n"))),
-            Ok(&["app-drawer: realized_by hyprland but no compositor binding"]),
+            Ok(&[
+                "app-drawer: realized_by hyprland but no compositor binding",
+                "app-drawer#also1: realized_by hyprland but no compositor binding for SUPER+r",
+                "app-drawer#mouse: realized_by hyprland but no compositor binding for SUPER+mouse:274",
+            ]),
         );
         let fullscreen = session.clone() + "\nhl.bind(\"SUPER + F11\", hl.dsp.window.fullscreen({mode=\"fullscreen\",action=\"toggle\"}))\n";
         t.row(
@@ -5960,6 +3744,18 @@ passthrough = ["vm-passthrough"]
             "a small tree",
             verdict(tree.path()),
             Ok(&["2 declared binding(s), 0 compositor table binding(s), 1 literal"]),
+        );
+        let doc = tree.path().join(DOC_PATH);
+        std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+        std::fs::write(&doc, "| Id | Keyboard |\n|---|---|\n| `app-drawer` | `SUPER+Space`, `SUPER+CTRL+Space` |\n| `gone` | `SUPER+F1` |\n").unwrap();
+        t.row(
+            "a small tree with a stale doc",
+            verdict(tree.path()),
+            Ok(&[
+                "binding matrix row \"gone\" is not",
+                "binding matrix has no row for vm-toggle",
+                ": 2 finding(s)",
+            ]),
         );
         t.finish();
     }
@@ -6137,7 +3933,7 @@ BTN_TL2 = [250, 90]
         );
         t.edits(
             "menu key",
-            &menu,
+            &menu, &audit,
             &[(
                 "unbound",
                 "menu_key = \"Space\"\n",
@@ -6145,7 +3941,7 @@ BTN_TL2 = [250, 90]
                 &["tmux:key \"Space\" is not a prefix key", "controller.nav.console_tmux.BTN_MODE: tmux:menu needs [keybindings.tmux].menu_key", "controller.nav console (console_tmux).BTN_MODE: tmux:menu needs [keybindings.tmux].menu_key"],
             )],
         );
-        t.edits("nav", NAV, &[
+        t.edits("nav", NAV, &audit, &[
             ("\"app\" is not a nav value", "BTN_MODE = \"quickshell:drawer-toggle\"", "BTN_MODE = \"app\"", &["\"app\" is not a nav value"]),
             ("an empty value", "BTN_MODE = \"quickshell:drawer-toggle\"", "BTN_MODE = \"\"", &["use \"none\" to unbind"]),
             ("no namespace", "BTN_MODE = \"quickshell:drawer-toggle\"", "BTN_MODE = \"bogus\"", &["must be <namespace>:<verb>"]),
@@ -6211,6 +4007,7 @@ BTN_TL2 = [250, 90]
         t.edits(
             "schema",
             &schema,
+            &audit,
             &[
                 (
                     "a class profile takes North",
@@ -6249,7 +4046,7 @@ RS_DOWN = "none"
 RS_LEFT = "none"
 RS_RIGHT = "none"
 "#;
-        t.edits("shell", &shell, &[
+        t.edits("shell", &shell, &audit, &[
             ("a compositor action", "BTN_NORTH = \"key:COMPOSE\"", "BTN_NORTH = \"hypr:killactive\"", &["controller.nav shell (shell).BTN_NORTH: shell navigation uses key: or none"]),
             ("a virtual pad", "shell = \"shell\"", "shell = \"vpad\"", &["contexts.shell: shell has no virtual-pad consumer"]),
         ]);
@@ -6262,7 +4059,7 @@ RS_RIGHT = "none"
         let terminal = "terminal = \"mon\", console";
         let plain = format!("inherits = \"terminal_plain\"\n{MON_ROWS}");
         let plain_focus = plain.replace("RS_UP = \"key:ALT+3\"", "RS_UP = \"tmux:focus up\"");
-        t.edits("app", &mon, &[
+        t.edits("app", &mon, &audit, &[
             ("a relative exe", exe, "exe = [\"usr/bin/mios-mons\"]", &["apps.mon.exe: 1 to 8 absolute paths"]),
             ("a bare exe name", exe, "exe = [\"sample\"]", &["apps.mon.exe: 1 to 8 absolute paths"]),
             ("no exe", exe, "exe = []", &["apps.mon.exe: 1 to 8 absolute paths"]),
@@ -6300,7 +4097,7 @@ RS_RIGHT = "none"
         let two_toggles =
             "global_capture_toggle: requires two distinct non-Guide physical toggle_chord buttons";
         let two_zooms = "window_zoom_chord: requires two distinct non-Guide physical buttons";
-        t.edits("chords", &chords, &[
+        t.edits("chords", &chords, &audit, &[
             ("a repeated toggle button", toggle, "toggle_chord = [\"BTN_THUMBL\", \"BTN_THUMBR\", \"BTN_THUMBL\"]", &[two_toggles]),
             ("a toggle entry that is a number", toggle, "toggle_chord = [\"BTN_THUMBL\", 1, \"BTN_THUMBR\"]", &[two_toggles]),
             ("a stick in the toggle", toggle, "toggle_chord = [\"BTN_THUMBL\", \"LS_UP\"]", &[two_toggles]),
@@ -6318,6 +4115,7 @@ RS_RIGHT = "none"
         t.edits(
             "focus gesture",
             &gesture,
+            &audit,
             &[
                 (
                     "neutral_pct too high",
@@ -6418,6 +4216,479 @@ RS_RIGHT = "none"
                 Ok(&want),
             );
         }
+        t.finish();
+    }
+
+    /// The mouse, touch, touchpad, controller, console and remote columns of a row, and the gestures the session registers.
+    #[test]
+    fn device_columns() {
+        const LEAK: &str = "is host-bound in vm-passthrough but does not use bypass_mod SUPER+CTRL";
+        let mut t = Table::default();
+        let on = |rows: &str, lua: Option<&str>| findings(&parse(&format!("{BASE}{rows}")), lua);
+
+        for col in DEVICE_COLUMNS {
+            let short = BASE.replacen(&format!("{col} = \"none\"\n"), "", 1);
+            let want = format!(
+                "app-drawer: no {col} column (a host row gives every device a binding or \"none\")"
+            );
+            t.row(
+                &format!("a host row without {col}"),
+                findings(&parse(&short), None),
+                Ok(&[&want]),
+            );
+        }
+        // an app row documents a chord or gesture of the focused application: no host component binds it
+        let doc = "[[keybindings.global.bindings]]\nid = \"doc\"\ntier = 3\nchord = \"ALT+s\"\naction = \"readline:x\"\ncontexts = [\"terminal\"]\nscope = \"app\"\n";
+        t.row("an app row without columns", on(doc, None), CLEAN);
+        let own = format!("{doc}touch = \"touch:tap:3\"\n");
+        t.row("an app row's own gesture", on(&own, None), CLEAN);
+
+        // the columns of one row: (columns, findings)
+        let one: &[(&str, &[&str])] = &[
+            ("mouse = { chord = \"SUPER+mouse:274\", passthrough = [\"vm-passthrough\"] }", &[]),
+            ("mouse = { chord = \"SUPER+SHIFT+mouse_up\", passthrough = [\"vm-passthrough\"] }", &[]),
+            ("mouse = \"SUPER+CTRL+mouse:275\"", &[]),
+            ("mouse = { chord = \"SUPER+mouse:274\", contexts = [\"desktop-2d\", \"desktop-3d\"] }", &[]),
+            ("mouse = { chord = \"SUPER+mouse:274\", bypass = \"SUPER+CTRL+mouse:274\", passthrough = [\"vm-passthrough\"] }", &[]),
+            ("touch = { chord = \"touch:edge:bottom:up\", passthrough = [\"vm-passthrough\"] }", &[]),
+            ("touchpad = { chord = \"touchpad:swipe:4:up\", passthrough = [\"vm-passthrough\"] }", &[]),
+            ("touchpad = { chord = \"touchpad:swipe:3:left\", passthrough = [\"vm-passthrough\"] }", &[]),
+            ("touchpad = { chord = \"touchpad:pinch:2:in\", passthrough = [\"vm-passthrough\"] }", &[]),
+            ("touchpad = \"SUPER+CTRL+touchpad:swipe:5:down\"", &[]),
+            ("controller = \"guide:tap\"", &[]),
+            ("controller = [\"guide:double\", \"BTN_THUMBL+BTN_THUMBR\"]", &[]),
+            ("mouse = \"\"", &["dev: mouse \"\": \"\" is not a value; use \"none\" to unbind"]),
+            ("mouse = \"SUPER+a\"", &["is not a mouse token"]),
+            ("mouse = \"SUPER+middle\"", &["is not a mouse token"]),
+            ("mouse = \"SUPER+mouse:280\"", &["is not a mouse token"]),
+            ("mouse = \"SUPER+touch:tap:3\"", &["is not a mouse token"]),
+            ("mouse = 3", &["dev: mouse must be \"none\", a device chord or"]),
+            ("mouse = { chord = \"none\", bypass = \"SUPER+CTRL+mouse:274\" }", &["mouse.bypass needs a mouse chord"]),
+            ("mouse = { chord = \"none\", button = 3 }", &["mouse.button is not a field"]),
+            ("mouse = { passthrough = [] }", &["mouse.chord must be a device chord"]),
+            ("touch = \"touch:swipe:2:up\"", &["touch:swipe takes 3..=5 fingers"]),
+            ("touch = \"touch:swipe:9:up\"", &["touch:swipe takes 3..=5 fingers"]),
+            ("touch = \"touch:edge:bottom:down\"", &["swipes off the screen"]),
+            ("touch = \"touchpad:swipe:3:up\"", &["is not a touch gesture token"]),
+            ("touchpad = \"touchpad:pinch:2:up\"", &["touchpad:pinch takes in or out"]),
+            ("touchpad = \"SUPER+F1\"", &["is not a touchpad gesture token"]),
+            ("controller = \"guide:triple\"", &["dev: controller \"guide:triple\""]),
+            ("controller = \"BTN_SELECT:double\"", &["unknown controller edge"]),
+            ("controller = \"\"", &["\"\" is not a value"]),
+            ("controller = [\"none\", \"guide:tap\"]", &["\"none\" stands alone"]),
+            ("controller = 4", &["controller must be \"none\", a controller token or a list"]),
+            // the row's keyboard passthrough covers no device chord; a bare click or wheel is the application's
+            ("mouse = \"SUPER+mouse:274\"", &[&format!("dev: mouse chord SUPER+mouse:274 {LEAK}")]),
+            ("mouse = { chord = \"SUPER+mouse:274\" }", &[&format!("dev: mouse chord SUPER+mouse:274 {LEAK}")]),
+            ("touch = \"touch:edge:bottom:up\"", &[&format!("dev: touch chord touch:edge:bottom:up {LEAK}")]),
+            ("touchpad = \"touchpad:swipe:4:up\"", &[&format!("dev: touchpad chord touchpad:swipe:4:up {LEAK}")]),
+            ("mouse = { chord = \"SUPER+mouse:274\", bypass = \"SUPER+SHIFT+mouse:274\", passthrough = [\"vm-passthrough\"] }", &["mouse.bypass \"SUPER+SHIFT+mouse:274\" must use bypass_mod SUPER+CTRL"]),
+            ("mouse = { chord = \"mouse:274\", passthrough = [\"vm-passthrough\"] }", &["mouse chord mouse:274 has no modifier"]),
+            ("mouse = { chord = \"mouse_up\", passthrough = [\"vm-passthrough\"] }", &["mouse chord mouse_up has no modifier"]),
+            ("mouse = { chord = \"SUPER+mouse:274\", contexts = [\"console\"] }", &["mouse chord SUPER+mouse:274 cannot be bound on the console"]),
+            ("mouse = { chord = \"SUPER+mouse:274\", contexts = [\"lobby\"] }", &["mouse: unknown context \"lobby\""]),
+            // a gesture nothing can sense is a dead binding
+            ("touch = { chord = \"touch:swipe:3:down\", passthrough = [\"vm-passthrough\"] }", &["dev: touch gesture touch:swipe:3:down has no realizer: the shell senses touch:edge:bottom:up alone"]),
+            ("touch = { chord = \"touch:edge:top:down\", passthrough = [\"vm-passthrough\"] }", &["dev: touch gesture touch:edge:top:down has no realizer"]),
+            ("touch = { chord = \"touch:tap:3\", passthrough = [\"vm-passthrough\"] }", &["dev: touch gesture touch:tap:3 has no realizer"]),
+            ("touch = \"SUPER+CTRL+touch:edge:bottom:up\"", &["dev: touch gesture SUPER+CTRL+touch:edge:bottom:up has no realizer"]),
+            ("touchpad = { chord = \"touchpad:hold:3\", passthrough = [\"vm-passthrough\"] }", &["dev: touchpad gesture touchpad:hold:3 has no realizer: the compositor's hl.gesture binds swipes and pinches, not holds"]),
+            ("console = { tmux = \"none\", native = \"none\", plain = \"none\" }", &[]),
+            ("console = { tmux = \"M-Space\", native = \"tmux:menu\", plain = \"none\" }", &[]),
+            ("console = { tmux = \"M-F9\", native = \"tmux:keymap\", plain = \"none\" }", &[]),
+            ("console = { tmux = \"C-M-k\", native = \"tmux:desktop close\", plain = \"mios:graphical-vt\" }", &[]),
+            ("console = { tmux = \"none\", native = \"tmux:focus left\", plain = \"mios:volume up\" }", &[]),
+            ("console = \"M-Space\"", &["dev: console must be \"none\" or { tmux, native, plain }"]),
+            ("console = { tmux = \"none\", native = \"none\" }", &["dev: console.plain is missing"]),
+            ("console = { native = \"none\", plain = \"none\" }", &["dev: console.tmux is missing"]),
+            ("console = { tmux = \"none\", native = \"none\", plain = \"none\", vt = \"none\" }", &["dev: console.vt is not a field"]),
+            ("console = { tmux = \"Space\", native = \"none\", plain = \"none\" }", &["needs C- or M-"]),
+            ("console = { tmux = \"S-Enter\", native = \"none\", plain = \"none\" }", &["needs C- or M-"]),
+            ("console = { tmux = \"C-c\", native = \"none\", plain = \"none\" }", &["console.tmux C-c shadows reserved terminal chord"]),
+            ("console = { tmux = \"M-a b\", native = \"none\", plain = \"none\" }", &["console.tmux \"M-a b\""]),
+            ("console = { tmux = \"\", native = \"none\", plain = \"none\" }", &["console.tmux \"\" is not a tmux key name"]),
+            ("console = { tmux = \"none\", native = \"hypr:killactive\", plain = \"none\" }", &["console.native: \"hypr:killactive\" cannot run on the console"]),
+            ("console = { tmux = \"none\", native = \"tmux:fly\", plain = \"none\" }", &["console.native: unknown tmux verb \"fly\""]),
+            ("console = { tmux = \"none\", native = \"tmux:desktop explode\", plain = \"none\" }", &["unsupported tmux desktop action"]),
+            ("console = { tmux = \"none\", native = \"tmux:menu now\", plain = \"none\" }", &["tmux:menu takes no argument"]),
+            ("console = { tmux = \"none\", native = \"\", plain = \"none\" }", &["console.native: \"\" is not a value"]),
+            ("console = { tmux = \"none\", native = \"menu\", plain = \"none\" }", &["console.native: \"menu\" must be \"none\" or <namespace>:<verb>"]),
+            ("console = { tmux = \"none\", native = \"none\", plain = \"tmux:menu\" }", &["console.plain: \"tmux:menu\" needs a tmux client"]),
+            ("console = { tmux = \"none\", native = \"none\", plain = \"exec:x\" }", &["console.plain: \"exec:x\" cannot run on the console"]),
+            ("remote = { rdp_touch = \"touch\", portal_web = \"none\", android = \"none\", windows = \"CTRL+ALT+SHIFT+d\" }", &[]),
+            ("remote = { rdp_touch = \"SUPER+a\" }", &["remote.rdp_touch must be \"none\" or \"touch\""]),
+            ("remote = { android = \"\" }", &["remote.android must be \"none\" or a chord"]),
+            ("remote = { ios = \"none\" }", &["remote.ios is not a field"]),
+            ("remote = \"none\"", &["dev: remote must be a table"]),
+        ];
+        for (cols, want) in one {
+            t.row(cols, on(&dev("dev", "SUPER+F9", cols), None), Ok(want));
+        }
+
+        // two rows: (columns of `one`, columns of `two`, findings)
+        let two: &[(&str, &str, &[&str])] = &[
+            ("mouse = { chord = \"SUPER+mouse:274\", passthrough = [\"vm-passthrough\"] }", "mouse = { chord = \"SUPER+mouse:274\", passthrough = [\"vm-passthrough\"] }", &["collision chord SUPER+mouse:274 / SUPER+mouse:274: one#mouse [keybindings.global] vs two#mouse"]),
+            ("mouse = { chord = \"SUPER+mouse:274\", contexts = [\"desktop-2d\"] }", "mouse = { chord = \"SUPER+mouse:274\", contexts = [\"desktop-3d\"] }", &[]),
+            ("mouse = { chord = \"SUPER+mouse:275\", bypass = \"SUPER+CTRL+mouse:274\", passthrough = [\"vm-passthrough\"] }", "mouse = \"SUPER+CTRL+mouse:274\"", &["one#mouse-bypass [keybindings.global] vs two#mouse"]),
+            // a gesture is registered once, so it has one row whatever the contexts; the opposite direction is another one
+            ("touchpad = \"SUPER+CTRL+touchpad:swipe:4:up\"", "touchpad = \"SUPER+CTRL+touchpad:swipe:4:up\"", &["collision chord SUPER+CTRL+touchpad:swipe:4:up", "collision gesture SUPER+CTRL+touchpad:swipe:4:up: one vs two"]),
+            ("touchpad = { chord = \"touchpad:swipe:4:up\", contexts = [\"desktop-2d\"] }", "touchpad = { chord = \"touchpad:swipe:4:up\", contexts = [\"desktop-3d\"] }", &["collision gesture touchpad:swipe:4:up: one vs two: one touchpad gesture has one row in every context (it is registered once: the compositor refuses a second hl.gesture on the same fingers, modifiers and direction)"]),
+            ("touch = { chord = \"touch:edge:bottom:up\", contexts = [\"desktop-2d\"] }", "touch = { chord = \"touch:edge:bottom:up\", contexts = [\"desktop-3d\"] }", &["collision gesture touch:edge:bottom:up: one vs two: one touch gesture has one row"]),
+            ("touchpad = { chord = \"touchpad:swipe:4:up\", passthrough = [\"vm-passthrough\"] }", "touchpad = { chord = \"touchpad:swipe:4:down\", passthrough = [\"vm-passthrough\"] }", &[]),
+            ("touchpad = { chord = \"touchpad:swipe:4:left\", passthrough = [\"vm-passthrough\"] }", "touchpad = { chord = \"touchpad:swipe:4:right\", passthrough = [\"vm-passthrough\"] }", &[]),
+            ("touchpad = { chord = \"touchpad:swipe:4:up\", passthrough = [\"vm-passthrough\"] }", "touchpad = { chord = \"touchpad:swipe:3:up\", passthrough = [\"vm-passthrough\"] }", &[]),
+            ("touchpad = { chord = \"touchpad:swipe:4:up\", passthrough = [\"vm-passthrough\"] }", "touchpad = \"SUPER+CTRL+touchpad:swipe:4:up\"", &[]),
+            // tmux keeps the later bind-key of a root key
+            ("console = { tmux = \"M-Space\", native = \"none\", plain = \"none\" }", "console = { tmux = \"M-Space\", native = \"none\", plain = \"none\" }", &["collision console.tmux M-Space: one vs two"]),
+            ("console = { tmux = \"M-Space\", native = \"none\", plain = \"none\" }", "console = { tmux = \"M-x\", native = \"none\", plain = \"none\" }", &[]),
+        ];
+        for (a, b, want) in two {
+            let rows = dev("one", "SUPER+F8", a) + &dev("two", "SUPER+F9", b);
+            t.row(&format!("{a} beside {b}"), on(&rows, None), Ok(want));
+        }
+        let wheel = dev("wheel-row", "SUPER+CTRL+mouse_up", "")
+            + &dev(
+                "scale",
+                "SUPER+CTRL+equal",
+                "mouse = \"SUPER+CTRL+mouse_up\"",
+            );
+        t.row(
+            "a wheel token as chord and as mouse column",
+            on(&wheel, None),
+            Ok(&["collision chord SUPER+CTRL+mouse_up"]),
+        );
+        // the prefix and the agent accept chord are tmux root keys already
+        for (key, want) in [
+            ("M-Space", &[][..]),
+            ("C-b", &["console.tmux C-b is already the tmux prefix"][..]),
+            (
+                "M-Enter",
+                &["console.tmux M-Enter is already the agent accept chord"][..],
+            ),
+        ] {
+            let row = dev(
+                "con",
+                "SUPER+F9",
+                &format!("console = {{ tmux = \"{key}\", native = \"none\", plain = \"none\" }}"),
+            );
+            let keys = "[keybindings]\ntmux_prefix = \"C-b\"\n[keybindings.agent]\naccept_chord = \"M-Enter\"\n";
+            t.row(
+                &format!("console.tmux {key} beside the root keys"),
+                on(&format!("{row}{keys}"), None),
+                Ok(want),
+            );
+        }
+
+        // against the generated session: (name, rows, session, findings)
+        let click = dev(
+            "one",
+            "SUPER+F8",
+            "mouse = { chord = \"SUPER+mouse:274\", passthrough = [\"vm-passthrough\"] }",
+        );
+        let real = |cols: &str| {
+            bind(
+                "dock",
+                "SUPER+F9",
+                "hypr:killactive",
+                &format!("{REALIZED}\n{cols}"),
+            )
+        };
+        let close =
+            real("mouse = { chord = \"SUPER+mouse:274\", passthrough = [\"vm-passthrough\"] }");
+        let also = real("also = [\"SUPER+r\"]");
+        let up = real(
+            "touchpad = { chord = \"touchpad:swipe:4:up\", passthrough = [\"vm-passthrough\"] }",
+        );
+        let none = real("");
+        let pinch = real("touchpad = \"SUPER+CTRL+touchpad:pinch:3:in\"");
+        let key = "hl.bind(\"SUPER + F9\", hl.dsp.window.close())\n";
+        let with = |more: &str| format!("{key}{more}\n");
+        let gesture = |fields: &str| {
+            format!(" mios_native_hl.gesture({{{fields},action={{finish=function(e) if e and e.cancelled then return end gesture(\"g\") end}}}})\n")
+        };
+        let swipe = |to: &str| gesture(&format!("fingers=4,direction=\"{to}\""));
+        const UNDECLARED: &str = "which no realized_by row of [[keybindings.global.bindings]] declares in its touchpad column";
+        const UNREGISTERED: &str = "dock#touchpad: realized_by hyprland but hyprland.lua registers no hl.gesture for touchpad:swipe:4:up";
+        let stale = |to: &str| {
+            format!("hyprland.lua: registers gesture touchpad:swipe:4:{to}, {UNDECLARED}")
+        };
+        let rows: &[(&str, &str, String, &[&str])] = &[
+            ("a literal bind on an unrealized mouse chord", &click, "hl.bind(\"SUPER + mouse:274\", hl.dsp.window.drag())\n".into(), &["one#mouse [keybindings.global] vs hl.bind(SUPER + mouse:274)"]),
+            ("a literal bind on another button", &click, "hl.bind(\"SUPER + mouse:273\", hl.dsp.window.resize())\n".into(), &[]),
+            ("a realized mouse chord nothing binds", &close, with(""), &["dock#mouse: realized_by hyprland but no compositor binding for SUPER+mouse:274 exists"]),
+            ("a realized mouse chord the session binds", &close, with("hl.bind(\"SUPER + mouse:274\", hl.dsp.window.close())"), &[]),
+            ("a realized mouse chord that runs something else", &close, with("hl.bind(\"SUPER + mouse:274\", hl.dsp.window.drag())"), &["dock#mouse: realized_by hyprland on SUPER+mouse:274 but hyprland.lua binds that chord to hl.dsp.window.drag()"]),
+            ("a realized alternate chord nothing binds", &also, with(""), &["dock#also1: realized_by hyprland but no compositor binding for SUPER+r exists"]),
+            ("a realized alternate chord the session binds", &also, with("hl.bind(\"SUPER + R\", hl.dsp.window.close())"), &[]),
+            ("a declared gesture registered once", &up, with(&swipe("up")), &[]),
+            ("a declared gesture not registered", &up, with(""), &[UNREGISTERED]),
+            ("another direction registered", &up, with(&swipe("down")), &[&stale("down"), UNREGISTERED]),
+            ("a gesture registered twice", &up, with(&(swipe("up") + &swipe("up"))), &["hyprland.lua: gesture touchpad:swipe:4:up is registered twice; the compositor refuses the second"]),
+            ("one gesture beside the declared one", &up, with(&(swipe("up") + &swipe("left"))), &[&stale("left")]),
+            ("no gesture declared or registered", &none, with(""), &[]),
+            ("a stale gesture", &none, with(&swipe("up")), &[&stale("up")]),
+            ("a pinch with modifiers", &pinch, with(&gesture("fingers=3,direction=\"pinchin\",mods=\"SUPER+CTRL\",disable_inhibit=true")), &[]),
+            ("an axis-wide gesture", &none, with(&gesture("fingers=3,direction=\"horizontal\"")), &["hyprland.lua: hl.gesture(fingers=3, direction=horizontal) is not a gesture a registry row can declare (fingers 2..=5; up, down, left, right, pinchin, pinchout)"]),
+        ];
+        for (name, rows, lua, want) in rows {
+            t.row(name, on(rows, Some(lua)), Ok(want));
+        }
+        t.finish();
+    }
+
+    /// The Guide keys and the controller and console columns that name them, on the controller map above.
+    #[test]
+    fn guide_keys_and_claims() {
+        let mut t = Table::default();
+        let probe = |text: &str| findings(&parse(text), None);
+        let keys = "guide_button = \"BTN_MODE\"\nguide_double_press_ms = 300\nguide_double_press_action = \"mios:hyprland-3d-toggle\"\n";
+        let chord = "mode_override_chord = [\"BTN_MODE\", \"BTN_SELECT\"]\n";
+        let nav = NAV.replacen(chord, &format!("{chord}{keys}"), 1).replacen(
+            "\"quickshell:drawer-toggle\" = [\"x\"]\n",
+            "\"quickshell:drawer-toggle\" = [\"x\"]\n\"mios:hyprland-3d-toggle\" = [\"x\"]\n",
+            1,
+        );
+        let unbound = nav.replacen(
+            "[keybindings.global]\n",
+            "[keybindings.global]\nbindings = []\n",
+            1,
+        );
+        let action = |bad: &str| {
+            format!("controller.guide_double_press_action: \"{bad}\" is not a known action")
+        };
+        t.edits(
+            "Guide keys",
+            &unbound,
+            &probe,
+            &[
+                (
+                    "a button by its alias",
+                    "\"BTN_MODE\"\nguide",
+                    "\"BTN_GUIDE\"\nguide",
+                    &["controller.guide_button: \"BTN_GUIDE\" is not a controller button"],
+                ),
+                (
+                    "a stick",
+                    "\"BTN_MODE\"\nguide",
+                    "\"LS_UP\"\nguide",
+                    &["controller.guide_button: \"LS_UP\" is not a controller button"],
+                ),
+                (
+                    "a window below 80 ms",
+                    "press_ms = 300",
+                    "press_ms = 20",
+                    &["controller.guide_double_press_ms: 20 must be 0 (off) or 80..=1000 ms"],
+                ),
+                (
+                    "a window that is text",
+                    "press_ms = 300",
+                    "press_ms = \"fast\"",
+                    &["controller.guide_double_press_ms"],
+                ),
+                (
+                    "off, so its action is unread",
+                    "press_ms = 300\nguide_double_press_action = \"mios:hyprland-3d-toggle\"",
+                    "press_ms = 0\nguide_double_press_action = \"mios:not-an-action\"",
+                    &[],
+                ),
+            ],
+        );
+        // what mios-inputd does not resolve to a command is as dead as an unknown name
+        for dead in [
+            "mios:not-an-action",
+            "3d",
+            "warp:room",
+            "exec:whatever",
+            "tmux:bogus",
+            "hypr:togglefloating",
+            "key:NOPE",
+            "quickshell:launcher",
+        ] {
+            let text =
+                unbound.replacen("\"mios:hyprland-3d-toggle\"\n", &format!("\"{dead}\"\n"), 1);
+            t.row(
+                &format!("a double tap on {dead}"),
+                probe(&text),
+                Ok(&[&action(dead)]),
+            );
+        }
+        // the launcher table, the lock command and the shell IPC argv each resolve actions without an action_argv entry
+        let sources = unbound.replacen("[[keybindings.actions]]\nkey = \"t\"\n", "[[keybindings.actions]]\nid = \"terminal\"\nkey = \"t\"\ndesktop_command = \"alacritty\"\n[[keybindings.actions]]\nid = \"system\"\nkey = \"s\"\ndesktop_command = \"alacritty -e btop\"\n", 1)
+            + "[desktop.topbar.commands]\nlock = \"hyprlock\"\n[desktop.screenshot]\nshell_ipc = [\"qs\", \"ipc\", \"call\"]\n";
+        for derived in [
+            "exec:mios-terminal",
+            "mios:system-monitor",
+            "quickshell:lock",
+            "quickshell:search-toggle",
+            "quickshell:notifications-toggle",
+        ] {
+            let on = |text: &str| {
+                probe(&text.replacen(
+                    "\"mios:hyprland-3d-toggle\"\n",
+                    &format!("\"{derived}\"\n"),
+                    1,
+                ))
+            };
+            t.row(&format!("{derived} with its source"), on(&sources), CLEAN);
+            t.row(
+                &format!("{derived} without its source"),
+                on(&unbound),
+                Ok(&[&action(derived)]),
+            );
+        }
+
+        // the rows whose controller column names an input
+        let pad = |id: &str, chord: &str, action: &str, claim: &str| {
+            bind(id, chord, action, &format!("{PASS}\ncontroller = {claim}"))
+        };
+        let claims = nav.clone()
+            + "[keybindings.global.controller.system_layer]\nBTN_WEST = \"exec:mios-terminal\"\nBTN_EAST = \"hypr:killactive\"\n"
+            + &pad("app-drawer", "SUPER+Space", "quickshell:drawer-toggle", "\"guide:tap\"")
+            + &pad("hypr3d-toggle", "SUPER+F12", "mios:hyprland-3d-toggle", "\"guide:double\"")
+            + &pad("keymap", "SUPER+Escape", "quickshell:keymap-toggle", "\"BTN_SELECT:hold\"")
+            + &pad("terminal", "SUPER+Return", "exec:mios-terminal", "\"guide:BTN_WEST\"");
+        const NO_DOUBLE: &str = "hypr3d-toggle: controller \"guide:double\" but the Guide double tap (controller.guide_double_press_action) runs nothing";
+        t.edits("claims", &claims, &probe, &[
+            ("the desktop Guide tap moved off the Dock", "BTN_MODE = \"quickshell:drawer-toggle\"", "BTN_MODE = \"quickshell:keymap-toggle\"", &["controller.nav.desktop.BTN_MODE: the Guide single tap on the desktop must be the Dock action \"quickshell:drawer-toggle\" (row app-drawer), not \"quickshell:keymap-toggle\"", "app-drawer: controller \"guide:tap\" but the Guide tap (controller.nav.desktop.BTN_MODE) runs \"quickshell:keymap-toggle\", not quickshell:drawer-toggle"]),
+            ("a tap that runs something else", "controller = \"guide:double\"", "controller = \"guide:tap\"", &["hypr3d-toggle: controller \"guide:tap\" but the Guide tap (controller.nav.desktop.BTN_MODE) runs \"quickshell:drawer-toggle\", not mios:hyprland-3d-toggle"]),
+            ("a double tap that runs something else", "controller = \"guide:tap\"", "controller = \"guide:double\"", &["app-drawer: controller \"guide:double\" but the Guide double tap (controller.guide_double_press_action) runs \"mios:hyprland-3d-toggle\", not quickshell:drawer-toggle"]),
+            ("a system-layer key that runs something else", "\"guide:BTN_WEST\"", "\"guide:BTN_EAST\"", &["terminal: controller \"guide:BTN_EAST\" but Guide+BTN_EAST (controller.system_layer) runs \"hypr:killactive\", not exec:mios-terminal"]),
+            ("a system-layer key that runs nothing", "\"guide:BTN_WEST\"", "\"guide:BTN_TL\"", &["terminal: controller \"guide:BTN_TL\" but Guide+BTN_TL (controller.system_layer) runs nothing, not exec:mios-terminal"]),
+            ("a system-layer key by its alias", "\"guide:BTN_WEST\"", "\"guide:BTN_Y\"", &[]),
+            ("the tap of a hold binding", "\"BTN_SELECT:hold\"", "\"BTN_SELECT:tap\"", &["keymap: controller \"BTN_SELECT:tap\" but BTN_SELECT on the desktop (controller.nav.desktop) and in the room runs \"key:COMPOSE\", not quickshell:keymap-toggle"]),
+            ("a hold on a button without one", "\"BTN_SELECT:hold\"", "\"BTN_START:hold\"", &["keymap: controller \"BTN_START:hold\" but BTN_START on the desktop"]),
+            ("a double tap that is off", "press_ms = 300", "press_ms = 0", &[NO_DOUBLE]),
+        ]);
+        // with no Dock row there is no action to compare the tap with
+        let other = nav.replacen(
+            "BTN_MODE = \"quickshell:drawer-toggle\"",
+            "BTN_MODE = \"quickshell:keymap-toggle\"",
+            1,
+        ) + &dev("other", "SUPER+F9", "");
+        t.row("no Dock row", probe(&other), CLEAN);
+        // holding Guide alone
+        const NO_HOLD: &str = "hypr3d-toggle: controller \"guide:hold\" but holding Guide alone (controller.guide_hold_action) runs nothing";
+        let held = claims
+            .replacen(
+                "controller = \"guide:double\"",
+                "controller = [\"guide:double\", \"guide:hold\"]",
+                1,
+            )
+            .replacen(
+                keys,
+                &format!("{keys}guide_hold_action = \"mios:hyprland-3d-toggle\"\n"),
+                1,
+            );
+        let hold = "guide_hold_action = \"mios:hyprland-3d-toggle\"\n";
+        t.edits("hold", &held, &probe, &[
+            ("absent", hold, "", &[NO_HOLD]),
+            ("empty", hold, "guide_hold_action = \"\"\n", &[NO_HOLD]),
+            ("none", hold, "guide_hold_action = \"none\"\n", &[NO_HOLD]),
+            ("another action", hold, "guide_hold_action = \"quickshell:drawer-toggle\"\n", &["(controller.guide_hold_action) runs \"quickshell:drawer-toggle\", not mios:hyprland-3d-toggle"]),
+            ("an unknown action", hold, "guide_hold_action = \"mios:not-an-action\"\n", &["controller.guide_hold_action: \"mios:not-an-action\" is not a known action", "hypr3d-toggle: controller \"guide:hold\""]),
+        ]);
+
+        // console.native restates [controller.nav.console_actions]; "none" alone is native "none"
+        let shown = bind("app-drawer", "SUPER+Space", "quickshell:drawer-toggle", &format!("{PASS}\nconsole = {{ tmux = \"M-Space\", native = \"tmux:menu\", plain = \"none\" }}"));
+        let record = "[keybindings.global.controller.nav.console_actions]\napp_drawer = { action = \"quickshell:drawer-toggle\", native = \"tmux:menu\" }\n";
+        let console = nav.replace(
+            "TOGGLE_CHORD = \"mios:graphical-vt\"",
+            "TOGGLE_CHORD = \"none\"",
+        ) + record
+            + &shown;
+        let says = |native: &str| {
+            format!("app-drawer: console.native \"{native}\" but controller.nav.console_actions.app_drawer projects quickshell:drawer-toggle as \"tmux:menu\"")
+        };
+        let columns = "console = { tmux = \"M-Space\", native = \"tmux:menu\", plain = \"none\" }";
+        t.edits(
+            "console_actions",
+            &console,
+            &probe,
+            &[
+                (
+                    "another verb",
+                    columns,
+                    "console = { tmux = \"M-Space\", native = \"tmux:keymap\", plain = \"none\" }",
+                    &[&says("tmux:keymap")],
+                ),
+                (
+                    "native none",
+                    columns,
+                    "console = { tmux = \"M-Space\", native = \"none\", plain = \"none\" }",
+                    &[&says("none")],
+                ),
+                (
+                    "the short none",
+                    columns,
+                    "console = \"none\"",
+                    &[&says("none")],
+                ),
+            ],
+        );
+        t.row(
+            "another verb without a record",
+            probe(&console.replacen(record, "", 1).replacen(
+                "tmux:menu\", plain",
+                "tmux:keymap\", plain",
+                1,
+            )),
+            CLEAN,
+        );
+        let unprojected = console.replacen("native = \"tmux:menu\" }", "native = \"none\" }", 1);
+        t.row(
+            "the short none beside an unprojected record",
+            probe(&unprojected.replacen(columns, "console = \"none\"", 1)),
+            CLEAN,
+        );
+        t.finish();
+    }
+
+    /// The binding matrix of keybinds.md restates every host row; other tables, prose and app rows are free.
+    #[test]
+    fn the_doc_matrix() {
+        const ROWS: &str = r#"
+[[keybindings.global.bindings]]
+id = "dock"
+chord = "SUPER+Space"
+also = ["SUPER+r"]
+bypass = "SUPER+CTRL+Space"
+mouse = { chord = "SUPER+mouse:274", passthrough = ["vm-passthrough"] }
+touch = "none"
+touchpad = "touchpad:swipe:4:up"
+controller = ["guide:tap", "BTN_SELECT:hold"]
+console = { tmux = "M-Space", native = "tmux:menu", plain = "none" }
+[[keybindings.global.bindings]]
+id = "bare"
+chord = "SUPER+F9"
+mouse = "none"
+touch = "none"
+touchpad = "none"
+controller = "none"
+console = "none"
+[[keybindings.global.bindings]]
+id = "in-app"
+scope = "app"
+chord = "CTRL+t"
+"#;
+        const DOC: &str = "# Bindings\n\n| Control | Tap |\n|---|---|\n| South | `Enter` |\n\n| Id | Intent | Keyboard | Mouse | Touch | Touchpad | Controller | Console |\n|---|---|---|---|---|---|---|---|\n| `dock` | Dock | `Super+Space`, `SUPER+R`; bypass `SUPER+CTRL+Space` | `SUPER+mouse:274` | none | `touchpad:swipe:4:up` | Guide tap `guide:tap`, `BTN_SELECT:hold` | `M-Space` \\| `tmux:menu`; bare VT `none` |\n| bare | Other | `SUPER+F9` | none | | none | `none` | none |\n";
+        const BARE: &str = "| bare | Other | `SUPER+F9` | none | | none | `none` | none |\n";
+        let mut t = Table::default();
+        let ssot = parse(ROWS);
+        let probe = |doc: &str| Ok(doc_matrix_findings(&ssot, doc));
+        t.edits("matrix", DOC, &probe, &[
+            ("keyboard", "`SUPER+R`", "`SUPER+Q`", &["usr/share/doc/mios/keybinds.md:9: binding matrix dock.keyboard says SUPER+CTRL+space, SUPER+q, SUPER+space but the registry row binds SUPER+CTRL+space, SUPER+r, SUPER+space"]),
+            ("mouse", "| `SUPER+mouse:274` |", "| none |", &["binding matrix dock.mouse says none but the registry row binds SUPER+mouse:274"]),
+            ("touch", "| none | `touchpad:swipe:4:up`", "| `touch:edge:bottom:up` | `touchpad:swipe:4:up`", &["binding matrix dock.touch says touch:edge:bottom:up but the registry row binds none"]),
+            ("touchpad", "`touchpad:swipe:4:up`", "`touchpad:swipe:4:down`", &["binding matrix dock.touchpad says touchpad:swipe:4:down"]),
+            ("controller", ", `BTN_SELECT:hold`", "", &["binding matrix dock.controller says guide:tap but the registry row binds"]),
+            ("console", "`tmux:menu`", "`tmux:keymap`", &["binding matrix dock.console says M-Space, tmux:keymap but the registry row binds M-Space, tmux:menu"]),
+            ("a mouse chord on a bare row", "| `SUPER+F9` | none |", "| `SUPER+F9` | `SUPER+mouse:273` |", &["usr/share/doc/mios/keybinds.md:10: binding matrix bare.mouse says SUPER+mouse:273 but the registry row binds none"]),
+            ("a stale id", "| bare | Other", "| gone | Other", &["usr/share/doc/mios/keybinds.md:10: binding matrix row \"gone\" is not a [[keybindings.global.bindings]] id (stale row)", "binding matrix has no row for bare"]),
+            ("a row left out", BARE, "", &["usr/share/doc/mios/keybinds.md: binding matrix has no row for bare (every host row is documented)"]),
+            ("a row listed twice", BARE, &BARE.repeat(2), &["usr/share/doc/mios/keybinds.md:11: binding matrix lists bare twice"]),
+        ]);
+        let other = "| Control | Tap |\n|---|---|\n| South | `Enter` |\n";
+        t.row("a doc without a matrix", probe(other), CLEAN);
         t.finish();
     }
 }

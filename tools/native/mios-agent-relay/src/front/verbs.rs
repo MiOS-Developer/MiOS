@@ -1157,6 +1157,7 @@ mod tests {
                 "/usr/libexec/mios/miosd summary",
             ),
             ("env", shipped.clone(), true, "/usr/libexec/mios/miosd env"),
+            ("rde", shipped.clone(), true, "/usr/libexec/mios/miosd rde"),
             (
                 "code",
                 shipped.clone(),
@@ -1210,7 +1211,7 @@ mod tests {
             let command = verb_command(verb, known(verb).unwrap(), || settings.clone(), native);
             assert_eq!(command.join(" "), want, "{verb} {native}");
         }
-        assert!(HELP.contains("mios diff audit"));
+        assert!(HELP.contains("mios diff audit") && HELP.contains("mios rde"));
     }
 
     #[test]

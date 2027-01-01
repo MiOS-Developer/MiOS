@@ -566,13 +566,9 @@ async def _main_async_applet_webresearch():
 
 def _main_applet_webresearch():
     asyncio.run(_main_async_applet_webresearch())
-    try:
-        r = wr.build_router()
-        paths = {getattr(rt, "path", None) for rt in r.routes}
-        _check_applet_webresearch("/portal/app/webresearch" in paths, "router exposes the applet page route")
-        _check_applet_webresearch("/portal/app/webresearch/stream" in paths, "router exposes the SSE stream route")
-    except Exception as e:  # noqa: BLE001
-        _check_applet_webresearch(False, f"build_router() failed: {e}")
+    paths = {getattr(rt, "path", None) for rt in wr.router.routes}
+    _check_applet_webresearch("/portal/app/webresearch" in paths, "router exposes the applet page route")
+    _check_applet_webresearch("/portal/app/webresearch/stream" in paths, "router exposes the SSE stream route")
     print("ALL PASS" if _fails_applet_webresearch == 0 else f"{_fails_applet_webresearch} FAILED")
     return 1 if _fails_applet_webresearch else 0
 

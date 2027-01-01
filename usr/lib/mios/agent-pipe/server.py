@@ -61,7 +61,6 @@ from mios_evict import (evict_where as _evict_where,  # noqa: E402  -- WS-A3 par
                         plan_sweep as _evict_plan_sweep)
 from mios_hitl import (parse_scope as _hitl_parse_scope,  # noqa: E402
                        requires_approval as _hitl_requires,
-                       gate_outcome as _hitl_gate_outcome,
                        block_result as _hitl_block_result)
 from mios_aci import normalize_output as _aci_normalize   # noqa: E402  -- WS-5 ACI
 from mios_kvfork import (validate_fork as _kvfork_validate,  # noqa: E402  -- WS-8 KV-cache fork
@@ -88,6 +87,7 @@ _PROMPT_REGISTRY = mios_promptver.PromptRegistry()
 import mios_smartroute   # noqa: E402  -- WS-A16 cost/quality SmartRouting (local-first escalation)
 import mios_codemode as _codemode   # noqa: E402  -- WS-2 Code Mode pure helpers
 import mios_pg as _mios_pg   # noqa: E402  -- WS-9 Postgres+pgvector client
+from mios_pg_events import EventBus, AgentEvent, CHANNEL_DOCUMENT_MUTATIONS  # noqa: E402
 import mios_lanes   # noqa: E402  -- WS-1 unified inference-lane resolver
 import mios_a2a_principal as _a2a_pp   # noqa: E402  -- WS-6 signed delegation principal
 import mios_reputation   # noqa: E402  -- #54 zero-trust peer reputation
@@ -164,11 +164,11 @@ _MCP_POOL = None
 import mios_crl   # noqa: E402  -- WS-A10 principal/cert revocation list (inert until a CRL file exists)
 import mios_gossip   # noqa: E402  -- WS-A18 epidemic peer discovery (inert until [gossip].interval_min>0)
 _A2A_REPUTATION = mios_reputation.PeerReputation()   # outbound-peer reliability
+_COUNCIL_REPUTATION = mios_reputation.ReputationEngine()
 import mios_selfimprove   # noqa: E402,F401  -- #64 analyzer; now consumed via mios_daemons (_selfimprove_report moved there), retained for import-surface parity
 import mios_toolconflict   # noqa: E402  -- WS-A7 per-verb dispatch conflict/parallel-limit gate
 import mios_trace   # noqa: E402  -- WS-A8 per-request trace/span observability
 import mios_pdp as _pdp   # noqa: E402  -- WS-A9 policy decision point (capability gate)
-import mios_embed_backfill as _embf   # noqa: E402  -- WS-A2 embedding-version backfill planner
 import mios_memory   # noqa: E402  -- WS-A15 pluggable MemoryProvider seam
 import mios_tokenize   # noqa: E402  -- WS-A5 tokenizer seam (token accounting)
 import mios_ctxpack    # noqa: E402  -- WS-A5 priority token-budget context packer
@@ -287,6 +287,7 @@ from mios_pipe.access.authn import (
 # MIOS_WEB_RESEARCH_* env vars stay as runtime overrides; the trailing literal is
 _WEB_TOML = _toml_section("web_research")
 _AGENT_PIPE_TOML = _toml_section("agent_pipe") or {}
+_AGENTS_ORCH_TOML = (_toml_section("agents") or {}).get("orchestration") or {}
 # MIOS_KNOWLEDGE_* env vars stay as runtime overrides; the trailing literal is
 _KN_TOML = _toml_section("knowledge")
 WEB_CONCURRENCY = int(env_str("MIOS_WEB_CONCURRENCY", "3"))
@@ -707,7 +708,7 @@ _CALLER_KEYS_PATH = str(
     env_str("MIOS_CALLER_KEYS_PATH")
     or (_toml_section("security") or {}).get("api_caller_keys_path")
     or "/etc/mios/ai/v1/caller-keys.json")
-_AUTH_GATED_PREFIXES = ("/v1/", "/a2a")
+_AUTH_GATED_PREFIXES = ("/v1", "/a2a", "/iostest", "/skills", "/dci", "/kg")
 _AUTH_OPEN_PATHS = frozenset({
     "/v1/models", "/.well-known/agent-card.json", "/.well-known/agent.json",
     "/.well-known/agent-passport.json", "/a2a/card", "/health",
@@ -782,6 +783,66 @@ if _TOKENIZER_BACKEND not in ("", "heuristic"):
         log.warning("WS-A5: tokenizer_backend=%r unavailable (dep/asset missing) -- "
                     "using the heuristic (offline-safe)", _TOKENIZER_BACKEND)
 
+async def _dispatch_document_mutation(event_id: object) -> None:
+    """Replay a committed document mutation and persist its subscriber decision."""
+    try:
+        event_id = int(event_id)
+    except (TypeError, ValueError):
+        return
+    if event_id < 1:
+        return
+    source_rows = await _mios_pg.execute(
+        "SELECT payload FROM event WHERE id = %(id)s AND kind = 'document_mutation'",
+        {"id": event_id}, fetch=True) or []
+    if not source_rows:
+        return
+    already = await _mios_pg.execute(
+        "SELECT event_id FROM document_mutation_receipt WHERE event_id = %(event_id)s",
+        {"event_id": event_id}, fetch=True) or []
+    if already:
+        return
+    payload = source_rows[0].get("payload") or {}
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            payload = {}
+    stats = (await _consolidate_memory_sweep_once()
+             if payload.get("table") == "knowledge" and MEMORY_CONSOLIDATE_ENABLED
+             else {"observed": True, "consolidation": "disabled_or_not_applicable"})
+    decision = json.dumps(stats, sort_keys=True, default=str)
+    await _mios_pg.execute(
+        "INSERT INTO document_mutation_receipt (event_id, subscriber, decision) "
+        "VALUES (%(event_id)s, 'agent-pipe-memory-coordinator', %(decision)s::jsonb) "
+        "ON CONFLICT (event_id) DO NOTHING",
+        {"event_id": event_id, "decision": decision}, fetch=False)
+
+
+async def _dispatch_pending_document_mutations() -> None:
+    """Direct fallback replays all durable mutations lacking a receipt."""
+    last_id = 0
+    while True:
+        pending = await _mios_pg.execute(
+            "SELECT e.id FROM event e WHERE e.kind = 'document_mutation' "
+            "AND e.id > %(after)s "
+            "AND NOT EXISTS (SELECT 1 FROM document_mutation_receipt r "
+            "WHERE r.event_id = e.id) "
+            "ORDER BY e.id LIMIT 100", {"after": last_id}, fetch=True) or []
+        if not pending:
+            return
+        for row in pending:
+            try:
+                last_id = max(last_id, int(row.get("id")))
+            except (TypeError, ValueError):
+                continue
+            await _dispatch_document_mutation(last_id)
+
+
+async def _on_document_mutation(event: AgentEvent) -> None:
+    await _dispatch_document_mutation(event.payload.get("event_id"))
+
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app):
     async def _warm():
@@ -855,6 +916,19 @@ async def lifespan(app):
         pass
 
     await _reputation_restore()
+    await _council_reputation_restore()
+
+    _document_event_bus = None
+    _document_event_task = None
+    if _PG_PRIMARY:
+        _document_event_bus = EventBus(
+            dsn=_mios_pg.dsn(), channels=(CHANNEL_DOCUMENT_MUTATIONS,),
+            enabled=MEMORY_CONSOLIDATE_ENABLED,
+            direct_fallback=_dispatch_pending_document_mutations)
+        _document_event_bus.subscribe(_on_document_mutation, channel=CHANNEL_DOCUMENT_MUTATIONS)
+        _document_event_task = asyncio.create_task(_document_event_bus.listen())
+        log.info("pgvector document-mutation coordination listener started")
+
 
     async def _flush_loop() -> None:
         while True:
@@ -925,6 +999,14 @@ async def lifespan(app):
 
     yield
 
+    if _document_event_bus is not None:
+        _document_event_bus.stop()
+    if _document_event_task is not None:
+        _document_event_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _document_event_task
+
+
     try:
         _psi_mon = get_psi_monitor()
         await _psi_mon.stop()
@@ -947,6 +1029,7 @@ async def lifespan(app):
     if clients:
         await asyncio.gather(*(c.close() for c in clients),
                              return_exceptions=True)
+    await _reset_httpclient()
 
 app = FastAPI(
     title="MiOS Agent Pipe",
@@ -1162,7 +1245,7 @@ async def ast_review_endpoint(request: Request):
         return JSONResponse(status_code=400, content={"error": "Invalid AST review request"})
 
 from mios_pipe.kernel.httpclient import (   # noqa: E402  -- WS-A6/task_206 chokepoint
-    _batch_request_hook, _get_client, configure as _configure_httpclient)
+    _batch_request_hook, _get_client, configure as _configure_httpclient, reset as _reset_httpclient)
 
 import mios_audit   # noqa: E402
 AUDIT_CHAIN_ENABLE = str(
@@ -1686,7 +1769,7 @@ from mios_routing import (  # noqa: E402
 
 _ROUTING_DOMAINS, _ROUTING_ENABLE = _load_routing_domains()
 
-from mios_classify import classify_intent, _route_domain  # noqa: E402
+from mios_classify import _route_domain  # noqa: E402
 sys.modules["mios_classify"].configure(
     verb_catalog=_VERB_CATALOG,
     routing_domains=_ROUTING_DOMAINS,
@@ -2429,7 +2512,7 @@ mios_memory.configure_letta(
     db_fire=_db_fire
 )
 
-from mios_daemons import _kv_gc_sweep_once, _kv_gc_loop, _consolidate_memory_loop   # noqa: E402,F401
+from mios_daemons import _kv_gc_sweep_once, _kv_gc_loop, _consolidate_memory_loop, _consolidate_memory_sweep_once   # noqa: E402,F401
 
 from mios_verity import (   # noqa: E402
     VERITY_FACTCHECK,
@@ -2624,7 +2707,6 @@ async def _needs_compute(user_text: str) -> bool:
 
 from mios_planner import (   # noqa: E402
     decompose_intent,
-    _topological_order,
     _dag_levels,
 )
 
@@ -3372,7 +3454,6 @@ from mios_mcp import (  # noqa: E402
     _MCP_ENV_RE,
     _mcp_load_registry,
     _mcp_render_headers,
-    _mcp_http_rpc,
     _McpStdioClient,
     _mcp_probe_stdio,
     _mcp_probe_server,
@@ -4528,8 +4609,6 @@ sys.modules["mios_chat"].configure(
     NATIVE_LOOP_MATH_HINT=NATIVE_LOOP_MATH_HINT,
     PLANNER_ENABLED=PLANNER_ENABLED,
     POLISH_ENABLED=POLISH_ENABLED,
-    SLOW_LANES=SLOW_LANES,
-    SLOW_LANE_BLOCK_CHARS=SLOW_LANE_BLOCK_CHARS,
     SWARM_DECOMPOSE_DEFAULT=SWARM_DECOMPOSE_DEFAULT,
     SWARM_DECOMPOSE_MIN_WORDS=SWARM_DECOMPOSE_MIN_WORDS,
     SWARM_MAX_WIDTH=SWARM_MAX_WIDTH,
@@ -4553,7 +4632,6 @@ sys.modules["mios_chat"].configure(
     _TOOL_BACKEND_MODEL=_TOOL_BACKEND_MODEL,
     _VERB_CATALOG=_VERB_CATALOG,
     _VIA_HEADER=_VIA_HEADER,
-    _agent_contract=_agent_contract,
     _agent_lane=_agent_lane,
     _agent_offload_engine=_agent_offload_engine,
     _build_agent_hint=_build_agent_hint,
@@ -4621,7 +4699,6 @@ sys.modules["mios_chat"].configure(
     _vram_checkpoint=_vram_checkpoint,
     _worker_tools_surface_async=_worker_tools_surface_async,
     _write_skill_md_fire=_write_skill_md_fire,
-    classify_intent=classify_intent,
     _DEBUG_ENABLE=_DEBUG_ENABLE,
 )
 from mios_chat import (   # noqa: E402
@@ -4635,9 +4712,6 @@ from mios_chat import (   # noqa: E402
     _quick_chat_reply, _is_memory_question, _ask_for_location,
 )
 from mios_chat import (   # noqa: E402
-    _pretty_name, _trim_sys_prefix,
-)
-from mios_chat import (   # noqa: E402
     _hints_write_action, _needs_external_knowledge, _shadow_queue_tasks,
 )
 from mios_chat import chat_router, responses_api, chat_completions   # noqa: E402
@@ -4647,6 +4721,39 @@ from mios_chat import chat_router, responses_api, chat_completions   # noqa: E40
 # model live. Bounds are the native loop's SSOT council knobs ([dispatch]).
 from mios_native_loop import (COUNCIL_REVIEW_TIMEOUT_S, COUNCIL_REVIEW_MAX_TOKENS, COUNCIL_SETTLE_S,   # noqa: E402
                               COUNCIL_THINKING_MAX_TOKENS, COUNCIL_QUIET_S, COUNCIL_TALK_MAX_S)
+
+
+async def _council_reputation_restore() -> None:
+    if not _PG_PRIMARY:
+        return
+    try:
+        rows = await _mios_pg.execute(
+            "SELECT peer_id, delta, score, eval_count FROM peer_reputation WHERE eval_count > 0", {}, fetch=True)
+        _COUNCIL_REPUTATION.restore(rows)
+    except Exception as exc:  # noqa: BLE001 -- reputation restore is best-effort
+        log.debug("council reputation restore failed: %s", type(exc).__name__)
+
+
+async def _record_council_contributions(session_id: str, outputs: list) -> None:
+    contributions = [mios_reputation.PeerContribution(peer_id, [{"text": text}])
+                     for peer_id, text in outputs if isinstance(peer_id, str) and isinstance(text, str) and text.strip()]
+    if not contributions:
+        return
+    records = _COUNCIL_REPUTATION.evaluate_session(session_id, contributions)
+    if not _PG_PRIMARY:
+        return
+    for rec in records:
+        try:
+            await _mios_pg.execute(
+                "INSERT INTO peer_reputation (peer_id, session_id, delta, score, eval_count, ts) "
+                "VALUES (%(peer_id)s, %(session_id)s, %(delta)s, %(score)s, %(eval_count)s, now()) "
+                "ON CONFLICT (peer_id) DO UPDATE SET session_id=EXCLUDED.session_id, "
+                "delta=EXCLUDED.delta, score=EXCLUDED.score, "
+                "eval_count=peer_reputation.eval_count+1, ts=now()",
+                {"peer_id": rec.peer_id, "session_id": session_id, "delta": rec.delta,
+                 "score": rec.score, "eval_count": rec.eval_count}, fetch=False)
+        except Exception as exc:  # noqa: BLE001 -- a reputation write cannot fail a completed answer
+            log.debug("council reputation write failed for %s: %s", rec.peer_id, type(exc).__name__)
 
 
 def _council_read_tools() -> list:
@@ -4662,6 +4769,7 @@ sys.modules["mios_fanout"].configure_tools_council(
     client=_get_client, tool_backend=_pick_tool_backend, inner=_client_tools_complete,
     loop=_client_tools_loop, sse=_client_tools_sse, wrap=_client_tools_wrap,
     binding=_agent_binding,
+    record_contributions=_record_council_contributions,
     inject_identity=_client_tools_inject_identity,
     prune=getattr(sys.modules["mios_vision"], "_prune_request_to_context_budget", None),
     tool_ctx=getattr(sys.modules["mios_vision"], "_tool_ctx", None),
@@ -4815,10 +4923,132 @@ def _manifest_tuning() -> dict[str, Any]:
         "min_score": _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_MIN_SCORE", "manifest_min_score", 0.0, float),
     }
 
+def _retrieval_strategy(query_class: Any) -> str:
+    """Resolve a model-supplied query class through the orchestration SSOT."""
+    default = str(_AGENTS_ORCH_TOML.get("retrieval_strategy_default") or "vector").strip().lower()
+    if default not in ("vector", "manifest"):
+        default = "vector"
+    mapping = _AGENTS_ORCH_TOML.get("retrieval_strategy_by_query_class") or {}
+    if not isinstance(mapping, dict) or not isinstance(query_class, str):
+        return default
+    selected = mapping.get(query_class.strip(), default)
+    selected = str(selected).strip().lower()
+    return selected if selected in ("vector", "manifest") else "vector"
+
+def _manifest_retrieval_enabled() -> bool:
+    from mios_pipe.kernel.config import _cfg_bool
+    return (
+        _cfg_bool(_AGENTS_ORCH_TOML,
+                  "MIOS_AGENTS_ORCHESTRATION_MANIFEST_RETRIEVAL_ENABLE",
+                  "manifest_retrieval_enable", False)
+        and _cfg_bool(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_ENABLE", "manifest_enable", True))
+
+async def _classify_retrieval_query(query: str) -> str | None:
+    """Classify by model meaning against the operator's configured query classes."""
+    mapping = _AGENTS_ORCH_TOML.get("retrieval_strategy_by_query_class") or {}
+    descriptions = _AGENTS_ORCH_TOML.get("retrieval_query_class_descriptions") or {}
+    if not isinstance(mapping, dict) or not mapping:
+        return None
+    if not isinstance(descriptions, dict):
+        descriptions = {}
+    classes = sorted(str(key) for key in mapping if str(key).strip())
+    if not classes or not PLANNER_MODEL or not PLANNER_ENDPOINT:
+        return None
+    choices = {name: str(descriptions.get(name) or name) for name in classes}
+    schema_classes = [*classes, "default"]
+    payload = {
+        "model": PLANNER_MODEL,
+        "messages": [
+            {"role": "system", "content": (
+                "Classify the information need by meaning, not by matching words. "
+                "Choose a configured query class only when its description fits; "
+                "otherwise choose default. Return only the class label.")},
+            {"role": "user", "content": json.dumps(
+                {"query": query, "query_classes": choices}, ensure_ascii=False)},
+        ],
+        "response_format": {"type": "json_schema", "json_schema": {
+            "name": "retrieval_query_class", "strict": True,
+            "schema": {"type": "object", "properties": {
+                "query_class": {"type": "string", "enum": schema_classes}},
+                "required": ["query_class"], "additionalProperties": False}}},
+        "temperature": 0.0,
+        "max_tokens": _cfg_num(_AGENTS_ORCH_TOML,
+                               "MIOS_AGENTS_ORCHESTRATION_RETRIEVAL_CLASSIFY_MAX_TOKENS",
+                               "retrieval_classify_max_tokens", 40),
+        "stream": False,
+    }
+    try:
+        from mios_pipe.kernel import outbound as _outbound
+        response = await _outbound.post_json(
+            f"{PLANNER_ENDPOINT}/v1/chat/completions", json=payload,
+            headers={"Content-Type": "application/json"}, timeout=PLANNER_TIMEOUT_S)
+        if response.status_code != 200:
+            return None
+        content = ((response.json().get("choices") or [{}])[0].get("message", {})
+                   .get("content") or "")
+        result = _loads_lenient(content)
+        selected = result.get("query_class") if isinstance(result, dict) else None
+        return selected if selected in classes else None
+    except Exception as exc:  # noqa: BLE001 -- vector is the safe default
+        log.info("retrieval query classification unavailable; using vector: %s",
+                 type(exc).__name__)
+        return None
+
+async def _manifest_llm_pruner(query: str, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ask the local planner model which manifest children best answer the query."""
+    if not candidates:
+        return []
+    ids = [str(item.get("id") or "") for item in candidates]
+    allowed = [item_id for item_id in ids if item_id]
+    if not allowed or not PLANNER_MODEL or not PLANNER_ENDPOINT:
+        raise RuntimeError("manifest selector model is unavailable")
+    prompt = (
+        "Choose the child document-tree branches that are relevant to the query. "
+        "Use only the supplied child summaries; select up to the configured beam "
+        "width, and return at least one child when uncertain. Do not answer the query."
+    )
+    payload = {
+        "model": PLANNER_MODEL,
+        "messages": [
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": json.dumps(
+                {"query": query, "children": [
+                    {"id": str(item.get("id") or ""),
+                     "summary": str(item.get("summary") or "")}
+                    for item in candidates]}, ensure_ascii=False)},
+        ],
+        "response_format": {"type": "json_schema", "json_schema": {
+            "name": "manifest_branch_selection", "strict": True,
+            "schema": {"type": "object", "properties": {
+                "selected_ids": {"type": "array", "items": {
+                    "type": "string", "enum": allowed}, "minItems": 1}},
+                "required": ["selected_ids"], "additionalProperties": False}}},
+        "temperature": 0.0,
+        "max_tokens": _cfg_num(_AGENTS_ORCH_TOML,
+                               "MIOS_AGENTS_ORCHESTRATION_MANIFEST_SELECT_MAX_TOKENS",
+                               "manifest_select_max_tokens", 160),
+        "stream": False,
+    }
+    from mios_pipe.kernel import outbound as _outbound
+    response = await _outbound.post_json(
+        f"{PLANNER_ENDPOINT}/v1/chat/completions", json=payload,
+        headers={"Content-Type": "application/json"}, timeout=PLANNER_TIMEOUT_S)
+    if response.status_code != 200:
+        raise RuntimeError("manifest selector request failed")
+    content = ((response.json().get("choices") or [{}])[0].get("message", {})
+               .get("content") or "")
+    result = _loads_lenient(content)
+    selected = result.get("selected_ids") if isinstance(result, dict) else None
+    if not isinstance(selected, list) or not selected:
+        raise ValueError("manifest selector returned invalid JSON")
+    by_id = {str(item.get("id") or ""): item for item in candidates}
+    return [by_id[item_id] for item_id in selected
+            if isinstance(item_id, str) and item_id in by_id]
+
 def _manifest_disk_tree(tuning: dict[str, Any], fresh: bool = False):
     import copy
     from mios_manifest_rag import load_manifest_tree
-    root = str(os.environ.get("MIOS_KNOWLEDGE_MANIFEST_ROOT")
+    root = str(env_str("MIOS_KNOWLEDGE_MANIFEST_ROOT")
                or _KN_TOML.get("manifest_root") or "/var/lib/mios/ai/manifest")
     ttl = _cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_CACHE_S", "manifest_cache_s", 300, float)
     cached = _MANIFEST_TREE
@@ -4832,9 +5062,8 @@ def _manifest_disk_tree(tuning: dict[str, Any], fresh: bool = False):
 
 @app.post("/v1/retrieval/manifest")
 async def v1_retrieval_manifest(request: Request) -> JSONResponse:
-    """task_3221: manifest-guided tree retrieval (action=query) and tree-to-Postgres sync (action=sync)."""
-    from mios_pipe.kernel.config import _cfg_bool
-    if not _cfg_bool(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_ENABLE", "manifest_enable", True):
+    """Manifest retrieval and sync (actions=query, sync, or path-local upsert)."""
+    if not _manifest_retrieval_enabled():
         return JSONResponse(status_code=404, content={"error": "manifest retrieval is disabled"})
     try:
         body = await request.json()
@@ -4858,6 +5087,16 @@ async def v1_retrieval_manifest(request: Request) -> JSONResponse:
         if out is None:
             return JSONResponse(status_code=503, content={"error": "the database is unavailable"})
         return JSONResponse({"object": "manifest.sync", **out})
+    if action == "upsert":
+        try:
+            out = await _mrag.upsert_path_to_pg(
+                _mios_pg.execute, body.get("nodes"), body.get("leaf"), _embed,
+                emb_version=EMB_VERSION)
+        except (TypeError, ValueError) as exc:
+            return JSONResponse(status_code=400, content={"error": str(exc)})
+        if out is None:
+            return JSONResponse(status_code=503, content={"error": "the database is unavailable"})
+        return JSONResponse({"object": "manifest.path_update", **out})
     if action != "query":
         return JSONResponse(status_code=400, content={"error": f"Unknown action: {action}"})
     query = body.get("query")
@@ -4868,16 +5107,65 @@ async def v1_retrieval_manifest(request: Request) -> JSONResponse:
     except (TypeError, ValueError):
         return JSONResponse(status_code=400, content={"error": "top_k must be an integer"})
     flat = body.get("flat") is True
-    found = None if flat else await _mrag.pg_retrieve(_mios_pg.execute, query, _embed, **tuning)
+    found = await _manifest_query_result(query, tuning, flat=flat, llm_select=not flat)
+    docs, stats = found
+    return JSONResponse({"object": "manifest.retrieval", "query": query,
+                         "documents": docs, "stats": stats})
+
+async def _manifest_query_result(query: str, tuning: dict[str, Any], *,
+                                 flat: bool, llm_select: bool):
+    import mios_manifest_rag as _mrag
+    pruner = _manifest_llm_pruner if llm_select else None
+    try:
+        found = await _mrag.pg_retrieve(
+            _mios_pg.execute, query, _embed_manifest, flat=flat,
+            llm_pruner=pruner, **tuning)
+    except Exception as exc:  # noqa: BLE001 -- disk/vector fallback keeps retrieval available
+        log.warning("manifest pg retrieval failed; using disk tree fallback: %s",
+                    type(exc).__name__)
+        found = None
     if found is None:
         rag = await asyncio.to_thread(_manifest_disk_tree, tuning)
         found = await _mrag.aretrieve(
-            rag, query, _embed, flat=flat,
+            rag, query, _embed_manifest, flat=flat,
+            llm_pruner=pruner,
             max_leaf_embeds=_cfg_num(_KN_TOML, "MIOS_KNOWLEDGE_MANIFEST_MAX_LEAF_EMBEDS",
                                      "manifest_max_leaf_embeds", 64))
         found[1].setdefault("source", "manifest")
-    docs, stats = found
-    return JSONResponse({"object": "manifest.retrieval", "query": query,
+    return found
+
+async def _embed_manifest(text: str, prefix: str):
+    return await _embed_one(text, prefix=prefix, caller="manifest_retrieval")
+
+@app.post("/v1/retrieval")
+async def v1_retrieval(request: Request) -> JSONResponse:
+    """Select vector or manifest retrieval from the model-supplied query_class."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"error": "a JSON object is required"})
+    query = body.get("query")
+    if not isinstance(query, str) or not query.strip():
+        return JSONResponse(status_code=400, content={"error": "query must be a non-empty string"})
+    query_class = body.get("query_class")
+    manifest_enabled = _manifest_retrieval_enabled()
+    if manifest_enabled and not isinstance(query_class, str):
+        query_class = await _classify_retrieval_query(query)
+    strategy = _retrieval_strategy(query_class) if manifest_enabled else "vector"
+    if not manifest_enabled:
+        strategy = "vector"
+    tuning = _manifest_tuning()
+    try:
+        tuning["top_k"] = min(50, max(1, int(body.get("top_k") or tuning["top_k"])))
+    except (TypeError, ValueError):
+        return JSONResponse(status_code=400, content={"error": "top_k must be an integer"})
+    docs, stats = await _manifest_query_result(
+        query, tuning, flat=(strategy == "vector"), llm_select=(strategy == "manifest"))
+    stats["strategy"] = strategy
+    stats["query_class"] = query_class if isinstance(query_class, str) else None
+    return JSONResponse({"object": "retrieval.results", "query": query,
                          "documents": docs, "stats": stats})
 
 globals()["portal_stats_logic"] = sys.modules["mios_portal"].portal_stats_logic
@@ -4911,6 +5199,15 @@ _event_hub = _AgentEventHub()
 @app.websocket("/v1/events/ws")
 async def v1_events_websocket(websocket: WebSocket):
     token = websocket.query_params.get("token") or websocket.headers.get("authorization")
+    if _API_REQUIRE_AUTH:
+        _scope = getattr(websocket, "scope", None) or {}
+        _state_princ = getattr(getattr(websocket, "state", None), "mios_principal", None)
+        if _state_princ is None and _scope.get("is_unix_socket") is not True:
+            _raw_tok = (token or "").removeprefix("Bearer ").strip()
+            _princ = _check_inbound_principal(_raw_tok) if _check_inbound_principal and _raw_tok else None
+            if _princ is None:
+                await websocket.close(code=1008)
+                return
     if not _event_hub.authenticate(token):
         await websocket.close(code=1008)
         return

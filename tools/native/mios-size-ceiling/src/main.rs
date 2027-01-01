@@ -61,15 +61,20 @@ fn tracked_bytes(root: &Path) -> Result<u64, String> {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("git cat-file could not run ({e})"))?;
-    {
-        let stdin = child.stdin.as_mut().ok_or("git cat-file has no stdin")?;
-        stdin
-            .write_all(oids.as_bytes())
+    // Git writes one size per input row. Drain stdout while feeding the index:
+    // even a few thousand entries can fill both pipes on a busy workstation.
+    let mut stdin = child.stdin.take().ok_or("git cat-file has no stdin")?;
+    let out = std::thread::scope(|scope| -> Result<_, String> {
+        let writer = std::thread::Builder::new()
+            .spawn_scoped(scope, move || stdin.write_all(oids.as_bytes()))
+            .map_err(|e| format!("could not start git size feeder ({e})"))?;
+        let result = child.wait_with_output();
+        writer
+            .join()
+            .map_err(|_| "git size feeder panicked")?
             .map_err(|e| format!("could not feed git cat-file ({e})"))?;
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("git cat-file failed ({e})"))?;
+        result.map_err(|e| format!("git cat-file could not run ({e})"))
+    })?;
     if !out.status.success() {
         return Err("git cat-file failed -- no size was measured".into());
     }

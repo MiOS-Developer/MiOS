@@ -94,9 +94,19 @@ if [ -n "$EXT" ]; then
     [ -n "$EXT_FILTER" ] && QUERY="$QUERY $EXT_FILTER"
 fi
 
-_ES_ERR="$(mktemp 2>/dev/null || echo /tmp/mios-es-err.$$)"
+_ES_ERR="$(mktemp "${TMPDIR:-/tmp}/mios-es-err.XXXXXX" 2>/dev/null)" || {
+    echo "Mios-everything: cannot create a secure temporary file" >&2
+    exit 1
+}
+_cleanup_es_err() {
+    local rc=$?
+    trap - EXIT
+    rm -f -- "$_ES_ERR" 2>/dev/null || true
+    exit "$rc"
+}
+trap _cleanup_es_err EXIT
 RAW=$(timeout 8 "$ES_BIN" -n "$MAX" "$QUERY" 2>"$_ES_ERR" | tr -d '\r') || true
-_ES_STDERR="$(tr -d '\r' < "$_ES_ERR" 2>/dev/null)"; rm -f "$_ES_ERR"
+_ES_STDERR="$(tr -d '\r' < "$_ES_ERR" 2>/dev/null)"
 
 if [ -z "$RAW" ]; then
     if printf '%s' "$_ES_STDERR" | grep -qiE 'IPC window not found|make sure Everything is running|Error 8'; then

@@ -129,8 +129,11 @@ public final class PortalPreferences {
         if (raw == null || raw.isEmpty()) return out;
         for (String line : raw.split("\n")) {
             PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluate(line, null);
-            if (ev.isAllowed() && !out.contains(ev.normalizedUrl)) {
-                out.add(ev.normalizedUrl);
+            if (ev.isAllowed()) {
+                String safeUrl = PortalUriPolicy.redactSensitiveParams(ev.normalizedUrl);
+                if (!out.contains(safeUrl)) {
+                    out.add(safeUrl);
+                }
             }
         }
         return out;
@@ -139,9 +142,10 @@ public final class PortalPreferences {
     public void recordHistory(String rawUrl) {
         PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluate(rawUrl, null);
         if (!ev.isAllowed()) return;
+        String safeUrl = PortalUriPolicy.redactSensitiveParams(ev.normalizedUrl);
         List<String> list = getHistory();
-        list.remove(ev.normalizedUrl);
-        list.add(0, ev.normalizedUrl);
+        list.remove(safeUrl);
+        list.add(0, safeUrl);
         while (list.size() > MAX_HISTORY) {
             list.remove(list.size() - 1);
         }

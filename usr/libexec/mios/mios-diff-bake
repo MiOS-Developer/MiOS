@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# AI-hint: Autonomous image rolling backend (ADR-0018, task_3214): commits operator-approved boot-cycle diffs to the local git root, triggers low-priority OCI synthesis, and stages the image via bootc switch --staged.
+# AI-doc: usr/share/doc/mios/manual/ch63-diff-snapshotting-boot-accrual-and-hitl-rollin.md
+# AI-related: usr/lib/systemd/system/mios-diff-bake.service, usr/libexec/mios/mios-diff-audit, usr/lib/greenboot/check/required.d/60-mios-diff-bake-verify.sh
+set -euo pipefail
+
+DRY_RUN=0
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run) DRY_RUN=1 ;;
+        -h|--help)
+            echo "Usage: mios-diff-bake [--dry-run]"
+            exit 0
+            ;;
+        *)
+            echo "[mios-diff-bake] unknown argument: $arg" >&2
+            exit 2
+            ;;
+    esac
+done
+
+case "${MIOS_DIFF_BAKE_ENABLE:-true}" in
+    0|false|False|FALSE|no|off)
+        echo "[mios-diff-bake] disabled via MIOS_DIFF_BAKE_ENABLE"
+        exit 0
+        ;;
+esac
+
+APPROVED_DIR="${MIOS_DIFF_APPROVED_DIR:-/var/lib/mios/snapshots/approved-diffs}"
+STAGED_DIR="${MIOS_DIFF_STAGED_DIR:-/var/lib/mios/snapshots/baked-diffs}"
+GIT_ROOT="${MIOS_GIT_ROOT:-/}"
+TARGET_IMAGE="${MIOS_DIFF_BAKE_IMAGE:-}"
+
+if [[ ! -d "$APPROVED_DIR" ]]; then
+    echo "[mios-diff-bake] no approved-diffs directory ($APPROVED_DIR); nothing to bake"
+    exit 0
+fi
+
+mapfile -t patches < <(find "$APPROVED_DIR" -maxdepth 1 -type f \( -name '*.patch' -o -name '*.diff' \) | sort)
+if [[ ${#patches[@]} -eq 0 ]]; then
+    echo "[mios-diff-bake] no approved diffs pending in $APPROVED_DIR"
+    exit 0
+fi
+
+echo "[mios-diff-bake] found ${#patches[@]} approved diff(s) in $APPROVED_DIR"
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[mios-diff-bake] dry-run: would apply %s\n' "${patches[@]}"
+    exit 0
+fi
+
+install -d -m 0700 "$STAGED_DIR"
+
+applied=0
+for p in "${patches[@]}"; do
+    base="$(basename "$p")"
+    if git -C "$GIT_ROOT" apply --check "$p" 2>/dev/null; then
+        git -C "$GIT_ROOT" apply --index "$p"
+        mv -f "$p" "$STAGED_DIR/$base"
+        applied=$((applied + 1))
+        echo "[mios-diff-bake] applied and staged: $base"
+    else
+        echo "[mios-diff-bake] WARN: skipping non-applying patch $base" >&2
+    fi
+done
+
+if [[ "$applied" -eq 0 ]]; then
+    echo "[mios-diff-bake] no patches applied cleanly; skipping OCI synthesis"
+    exit 0
+fi
+
+if ! git -C "$GIT_ROOT" diff --cached --quiet; then
+    git -C "$GIT_ROOT" commit -m "chore(diff-bake): apply $applied operator-approved diff(s)"
+fi
+
+if [[ -n "${MIOS_DIFF_BAKE_BUILD_CMD:-}" ]]; then
+    nice -n 19 ionice -c 3 bash -c "$MIOS_DIFF_BAKE_BUILD_CMD"
+elif [[ -x /usr/libexec/mios/mios-build-driver ]]; then
+    nice -n 19 ionice -c 3 /usr/libexec/mios/mios-build-driver --background
+else
+    echo "[mios-diff-bake] WARN: no build driver available; committed diffs only" >&2
+fi
+
+if [[ -n "$TARGET_IMAGE" ]] && command -v bootc >/dev/null 2>&1; then
+    bootc switch --staged "$TARGET_IMAGE"
+    echo "[mios-diff-bake] staged image for next boot: $TARGET_IMAGE"
+else
+    echo "[mios-diff-bake] bootc staging skipped (TARGET_IMAGE unset or bootc unavailable)"
+fi

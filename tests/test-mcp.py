@@ -1104,6 +1104,23 @@ class TestVendoredMember(unittest.TestCase):
                 mios_toml.vendored_member(self.root, rel)
 
 
+class TestAgentCommandDispatch(unittest.TestCase):
+    """A chat agent command goes only to the declared local source."""
+
+    def test_chat_agent_command_uses_only_declared_local_source(self):
+        cfg = {"agents":{"enabled":True,"command_server":"local-fixture"}}
+        local = "mcp.local-fixture.mios_agent_command"
+        remote = "mcp.remote-fixture.mios_agent_command"
+        with patch.object(mios_mcp, "_toml_section", return_value=cfg), patch.object(mios_mcp, "_MCP_CLIENT_TOOLS", {
+                local:{"transport":"stdio"}, remote:{"transport":"http"}}), patch.object(mios_mcp, "_mcp_call_tool", new_callable=mock.AsyncMock, return_value={"agents":[]}) as call:
+            self.assertEqual(_run_async(mios_mcp.dispatch_agent_command("/agent list")), {"agents":[]})
+            call.assert_awaited_once_with(local, {"command":"/agent list"})
+        for registry in ({remote:{"transport":"http"}}, {local:{"transport":"http"}}):
+            with patch.object(mios_mcp, "_toml_section", return_value=cfg), patch.object(mios_mcp, "_MCP_CLIENT_TOOLS", registry), patch.object(mios_mcp, "_mcp_call_tool", new_callable=mock.AsyncMock) as call:
+                self.assertIn("error", _run_async(mios_mcp.dispatch_agent_command("/agent list")))
+                call.assert_not_awaited()
+
+
 if __name__ == "__main__":
     unittest.main()
 

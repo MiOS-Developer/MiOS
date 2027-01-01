@@ -94,6 +94,42 @@ pub fn apply_named(merged: &mut Value) {
     }
 }
 
+/// Canonicalize hex color literals to uppercase `#RRGGBB` (expanding `#RGB`) or `#RRGGBBAA`.
+/// Non-hex tokens (such as `colors.*` references) are returned trimmed unchanged (task_3274).
+pub fn canonicalize_hex(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(hex) = trimmed.strip_prefix('#') else {
+        return trimmed.to_string();
+    };
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return trimmed.to_string();
+    }
+    match hex.len() {
+        3 => {
+            let mut out = String::with_capacity(7);
+            out.push('#');
+            for ch in hex.chars() {
+                let up = ch.to_ascii_uppercase();
+                out.push(up);
+                out.push(up);
+            }
+            out
+        }
+        6 | 8 => format!("#{}", hex.to_ascii_uppercase()),
+        _ => trimmed.to_string(),
+    }
+}
+
+/// Redundant alias keys collapsed into canonical `[colors]` names when the canonical key is absent (task_3274).
+fn redundant_aliases(canonical: &str) -> &'static [&'static str] {
+    match canonical {
+        "bg" => &["background"],
+        "fg" => &["foreground"],
+        "accent" => &["primary"],
+        _ => &[],
+    }
+}
+
 pub fn resolve(merged: &Value) -> BTreeMap<String, String> {
     let mut palette = BTreeMap::new();
     let defaults = palette_defaults();
@@ -101,11 +137,21 @@ pub fn resolve(merged: &Value) -> BTreeMap<String, String> {
     let colors_table = merged.get("colors").and_then(|v| v.as_table());
 
     for (k, default_val) in defaults {
-        let val = colors_table
-            .and_then(|t| t.get(k))
-            .and_then(|v| v.as_str())
+        let raw = colors_table
+            .and_then(|t| {
+                t.get(k)
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        redundant_aliases(k).iter().find_map(|alias| {
+                            t.get(*alias)
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.trim().is_empty())
+                        })
+                    })
+            })
             .unwrap_or(default_val);
-        palette.insert(k.to_string(), val.to_string());
+        palette.insert(k.to_string(), canonicalize_hex(raw));
     }
 
     palette

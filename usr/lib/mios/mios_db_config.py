@@ -61,7 +61,7 @@ def is_db_authoritative() -> bool:
         res = val.lower() in ("true", "1", "yes")
     else:
         file_data = mios_toml.load_merged(layers=mios_toml.layer_paths())
-        res = bool(mios_toml.get("ai", "db_authoritative", default=False, data=file_data))
+        res = bool(mios_toml.get("ai", "db_authoritative", default=True, data=file_data))
     _IS_DB_AUTHORITATIVE_CACHE = res
     return res
 
@@ -287,26 +287,4 @@ def get(sect, key, default=None, data=None) -> Any:
                 if not _is_equal(toml_val, db_val):
                     record_divergence(f"{sect}.{key}")
                     log.warning("Config divergence in key '%s.%s': TOML=%s, DB=%s", sect, key, toml_val, db_val)
-        return toml_val
-
-def colors(data=None) -> dict:
-    if data is not None:
-        return mios_toml.colors(data)
-
-    if is_db_authoritative():
-        db_cfg = load_db_config()
-        merged = db_cfg if db_cfg else mios_toml.load_merged()
-        return mios_toml.colors(merged)
-    else:
-        toml_val = mios_toml.colors()
-        db_cfg = load_db_config()
-        if db_cfg and "colors" in db_cfg:
-            db_val = mios_toml.colors(db_cfg)
-            if not _is_equal(toml_val, db_val):
-                divs = _find_divergent_keys(toml_val, db_val, prefix="colors")
-                if divs:
-                    record_divergence(divs)
-                else:
-                    record_divergence("colors")
-                log.warning("Config divergence in colors: TOML=%s, DB=%s", toml_val, db_val)
         return toml_val

@@ -1,5 +1,5 @@
 # AI-hint: Oneshot that makes the login database (the account table) follow the people mios.toml declares ([users.<name>], [accounts.people]): adds, updates and switches off rows, never a password, the owner or a service.
-# AI-related: /usr/libexec/mios/mios-people, /usr/lib/mios/mios_people.py, mios-people.timer, mios-pgvector.service, mios-account-sync.service, mios-owui-accounts.service
+# AI-related: /usr/libexec/mios/mios-people, mios-people.timer, mios-pgvector.service, mios-account-sync.service, mios-owui-accounts.service
 [Unit]
 Description='MiOS' people from mios.toml into the login database
 Documentation=file:///usr/libexec/mios/mios-people

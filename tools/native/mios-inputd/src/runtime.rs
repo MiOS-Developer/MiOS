@@ -67,41 +67,50 @@ struct RunningDevice {
     neutral_rearming: bool,
     /// The inputs the glass keyboard took (their releases go to it as well).
     osk: crate::osk::PadRoute,
-    /// The controller's own touchpad and its Guide mirror (touchpad.rs); None: no touchpad, or the mirror is off.
+    /// The controller's physical touchpad and its virtual mirror (touchpad.rs); None: no touchpad or no host bridge.
     touch: Option<TouchLink>,
 }
-/// A controller's touchpad, the virtual touchpad it is replayed on while Guide is held, and the replay's state.
+/// A controller's broker-owned physical touchpad and its continuously updated virtual mirror.
 struct TouchLink {
     node: linux::TouchpadNode,
+    motion: Option<linux::ExclusiveInputNode>,
     output: VirtualDevice,
     mirror: crate::touchpad::Mirror,
     extra: usize,
     spacing: i32,
-    /// The grab failed during this Guide hold (another reader holds the touchpad): said once, retried next hold.
-    grab_failed: bool,
+    /// Retry a contested source without busy-looping or dropping the controller's other inputs.
+    grab_retry_at: Instant,
+    motion_retry_at: Instant,
 }
-/// The Guide mirror for the pad node `pad`, when [keybindings.global.controller.touchpad].guide_mirror is on and the
-/// controller has a touchpad (a sibling input device under the same parent). Only the host bridge on the desktop seat
-/// makes one: no greeter, nested seat or fixture.
+/// The virtual touchpad for the physical pad node `pad`. The bridge mirrors ordinary contacts continuously; the SSOT
+/// Guide setting controls only whether new Guide-held touches synthesize extra fingers. Only the host bridge on the
+/// desktop seat makes one: no greeter, nested seat or fixture.
 fn touch_link(pad: &Path, global: &GlobalConfig, opt: &Options) -> Option<TouchLink> {
     let cfg = &global.controller.touchpad;
-    if !cfg.guide_mirror || !opt.bridge || opt.fixture_only || opt.greeter || opt.nested.is_some() {
+    if !opt.bridge || opt.fixture_only || opt.greeter || opt.nested.is_some() {
         return None;
     }
     let event = pad.file_name()?.to_str()?;
     let node_path = Path::new("/dev/input").join(crate::touchpad::sibling_touchpad(Path::new("/sys"), event)?);
     let made = (|| -> std::io::Result<TouchLink> {
-        let node = linux::TouchpadNode::open(&node_path)?;
+        let node = linux::TouchpadNode::open_for_controller(&node_path, pad)?;
+        let motion = crate::touchpad::sibling_motion_sensor(Path::new("/sys"), event)
+            .and_then(|name| {
+                linux::ExclusiveInputNode::open_for_controller(&Path::new("/dev/input").join(name), pad).ok()
+            });
         let output = VirtualDevice::touchpad(pad, &node, cfg.width_mm)?;
         let spacing = node.units_per_mm(cfg.width_mm) * i32::try_from(cfg.finger_spacing_mm).unwrap_or(10);
-        let mirror = crate::touchpad::Mirror::new(cfg.extra_fingers, spacing, node.x_range(), node.slots);
-        Ok(TouchLink { node, output, mirror, extra: cfg.extra_fingers, spacing, grab_failed: false })
+        let extra = if cfg.guide_mirror { cfg.extra_fingers } else { 0 };
+        let mut mirror = crate::touchpad::Mirror::new(extra, spacing, node.x_range(), node.slots);
+        let _ = mirror.set_guide(false);
+        let now = Instant::now();
+        Ok(TouchLink { node, motion, output, mirror, extra, spacing, grab_retry_at: now, motion_retry_at: now })
     })();
     match made {
         Ok(link) => {
             eprintln!(
                 "{}",
-                serde_json::json!({"touchpad":"guide-mirror","device":pad,"node":node_path,"virtual":link.output.name,"extra_fingers":link.extra})
+                serde_json::json!({"touchpad":"virtual-mirror","device":pad,"node":node_path,"virtual":link.output.name,"guide_extra_fingers":link.extra})
             );
             Some(link)
         }
@@ -114,45 +123,61 @@ fn touch_link(pad: &Path, global: &GlobalConfig, opt: &Options) -> Option<TouchL
         }
     }
 }
-/// The controller's touchpad this tick. While Guide is held on the desktop seat it is grabbed and replayed on its
-/// virtual touchpad with the extra fingers; a finger landing marks the Guide press as used (no Guide tap). Releasing
-/// Guide lifts every replayed finger and gives the touchpad back. Otherwise the desktop reads it, and the copies this
-/// descriptor queued are dropped. A read or write error ends the mirror for this controller.
+/// The controller's touchpad this tick. While this session owns the seat the physical node is grabbed and mirrored to
+/// the virtual touchpad; Guide adds extra fingers only for contacts that begin during the hold. A new seat owner gets
+/// the physical node back. A read or write error ends the mirror for this controller.
 fn step_touchpad(path: &Path, dev: &mut RunningDevice) {
     let Some(link) = dev.touch.as_mut() else {
         return;
     };
-    let held = dev.router.guide_held() && !dev.suspended && dev.session.is_none();
-    if !held {
-        link.grab_failed = false;
-    }
+    let owns_seat = !dev.suspended && dev.session.is_none();
+    let held = owns_seat && link.extra > 0 && dev.router.guide_held();
     let step = (|| -> std::io::Result<bool> {
-        if held && !link.node.grabbed() && !link.grab_failed {
-            // What queued before the grab went to the desktop too.
+        if !owns_seat {
+            let frame = link.mirror.lift();
+            if link.node.grabbed() {
+                link.node.release();
+            }
+            if let Some(motion) = &mut link.motion {
+                motion.release();
+            }
+            link.grab_retry_at = Instant::now();
+            link.motion_retry_at = link.grab_retry_at;
+            if !frame.is_empty() {
+                link.output.write(&frame)?;
+            }
+            return Ok(false);
+        }
+        if !link.node.grabbed() {
+            if Instant::now() < link.grab_retry_at {
+                return Ok(false);
+            }
+            // Discard events queued while another seat owned the physical node; never replay stale contacts.
             link.node.read_events()?;
-            if let Err(e) = link.node.grab() {
-                link.grab_failed = true;
-                eprintln!(
-                    "{}",
-                    serde_json::json!({"touchpad":"grab-refused","device":path,"node":link.node.path,"reason":e.to_string()})
-                );
+            if let Err(error) = link.node.grab() {
+                link.grab_retry_at = Instant::now() + Duration::from_secs(2);
+                eprintln!("{}", serde_json::json!({"touchpad":"grab-refused","device":path,"node":link.node.path,"reason":error.to_string()}));
                 return Ok(false);
             }
             link.mirror = crate::touchpad::Mirror::new(link.extra, link.spacing, link.node.x_range(), link.node.slots);
+            let _ = link.mirror.set_guide(false);
         }
+        if let Some(motion) = &mut link.motion {
+            if !motion.grabbed() && Instant::now() >= link.motion_retry_at {
+                if let Err(error) = motion.grab() {
+                    link.motion_retry_at = Instant::now() + Duration::from_secs(2);
+                    eprintln!("{}", serde_json::json!({"motion_sensor":"grab-refused","device":path,"node":motion.path,"reason":error.to_string()}));
+                }
+            }
+        }
+        let mut frame = link.mirror.set_guide(held);
         let events = link.node.read_events()?;
-        if !link.node.grabbed() {
-            return Ok(false);
-        }
-        let mut frame: Vec<_> = events.into_iter().flat_map(|e| link.mirror.feed(e)).collect();
-        if !held {
-            frame.extend(link.mirror.lift());
-            link.node.release();
-        }
+        frame.extend(events.into_iter().flat_map(|event| link.mirror.feed(event)));
+        let began = link.mirror.take_began();
         if !frame.is_empty() {
             link.output.write(&frame)?;
         }
-        Ok(link.mirror.take_began())
+        Ok(held && began)
     })();
     match step {
         Ok(true) => dev.router.guide_used(),
@@ -5270,11 +5295,6 @@ pub fn run(
                 missing.join(", ")
             ));
         }
-        if legacy_owner_running() {
-            return Err(
-                "legacy controller daemon is still running; refuse duplicate ownership".into(),
-            );
-        }
     }
     if let Some(e) = &global.controller.nav.app_error {
         // Backward compatibility: the base navigation runs; only the app layer is off.
@@ -7037,23 +7057,6 @@ pub fn run(
     }
     drop(sinks);
     result
-}
-fn legacy_owner_running() -> bool {
-    let uid = unsafe { libc::geteuid() };
-    std::fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .any(|entry| {
-            use std::os::unix::fs::MetadataExt;
-            if entry.metadata().is_ok_and(|m| m.uid() != uid) {
-                return false;
-            }
-            std::fs::read(entry.path().join("cmdline")).is_ok_and(|b| {
-                b.split(|c| *c == 0)
-                    .any(|s| s == b"/usr/libexec/mios/mios-gamepad-hypr3d")
-            })
-        })
 }
 
 fn config_fingerprint(root: Option<&Path>) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
@@ -9836,6 +9839,7 @@ mod app_detection {
             NavApp {
                 exe: s(exe),
                 user_exe: s(user_exe),
+                start_action: None,
                 camera: true,
                 contexts: BTreeMap::from([("terminal".into(), "mon".into())]),
                 repeat: BTreeMap::new(),

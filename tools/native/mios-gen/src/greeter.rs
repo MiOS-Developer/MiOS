@@ -3,7 +3,7 @@
 // kind = "tuigreet" renders plain tuigreet. "glass" degrades to "tuigreet" when the launcher, greeter
 // or compositor is missing on the target, so a projection can never point greetd at nothing.
 // AI-related: usr/share/mios/mios.toml [desktop.greeter], usr/libexec/mios/mios-greeter-session,
-//   usr/share/mios/greeter/shell.qml, tests/greeter/test-greeter.py
+//   usr/share/mios/greeter/shell.qml, src/mios-rs/mios-tests/src/dock_and_shell_qml/greeter_and_install.rs
 
 #![forbid(unsafe_code)]
 
@@ -992,6 +992,13 @@ pub enum Mode {
     Stdout,
     Write(PathBuf),
     Check(PathBuf),
+}
+
+/// Read-only native glass review projection, deliberately not a new
+/// compositor launcher. The normal greeter continues to be Cage.
+pub fn native_glass_review(root: &Path) -> Result<String, String> {
+    let doc = mios_resolver::resolve_projection(root).map_err(|e| e.to_string())?;
+    crate::render::render_hyprland::project_greeter_native_glass(&doc)
 }
 
 /// `mios-gen render-greetd`: resolve vendor+host SSOT under `root`, render, then print / write / check.

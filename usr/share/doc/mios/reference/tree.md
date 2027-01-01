@@ -165,8 +165,7 @@ deployed `/` IS a git working tree of `mios.git` (`mios_root_git`).
 │   │       ├─ globals.ps1                 PowerShell sibling of globals.sh
 │   │       ├─ packages.sh                 mios.toml [packages.<section>].pkgs resolver
 │   │       ├─ masking.sh                  secret-masking helpers (PATs, passwords)
-│   │       ├─ agreements-banner.sh        scrollable acknowledgement gate (bash)
-│   │       └─ agreements-banner.ps1       scrollable acknowledgement gate (PowerShell)
+│   │       └─ agreements-banner.sh        scrollable acknowledgement gate (bash)
 │   │
 │   ├─ config/
 │   │   ├─ artifacts/             bootc-image-builder recipes (qcow2/vhdx are rendered by miosd artifact-build)
@@ -183,15 +182,11 @@ deployed `/` IS a git working tree of `mios.git` (`mios_root_git`).
 │   │   ├─ ascii-sweep.py              ASCII-only sweep linter
 │   │   ├─ bibata-suite.sh             Bibata cursor install
 │   │   ├─ check-ovmf-enrollment.sh    OVMF SecureBoot key check
-│   │   ├─ configure-xbox-cpu.sh       Xbox-controller CPU pinning
-│   │   ├─ generate-build-scripts.py   regenerate flat usr/share/doc/mios/reference/build-scripts.md
-│   │   ├─ generate-sbom.py            syft → CSV/JSON SBOM emitter
 │   │   ├─ log-to-bootstrap.sh         log routing helper
 │   │   ├─ mios-upstream-monitor.sh    upstream-deps drift watcher
 │   │   ├─ standardize-docs.py         docs-standardizer
 │   │   ├─ sync-wiki.py                wiki sync helper
 │   │   ├─ system-assess.sh            host hardware/state assessment
-│   │   ├─ vm-cpu-pin-manager.sh       VFIO CPU pinning manager
 │   │   └─ lib/
 │   │       ├─ userenv.sh              3-layer mios.toml resolver → MIOS_* env exports
 │   │       └─ install-env.ps1         /etc/mios/install.env writer (PowerShell)
@@ -492,7 +487,6 @@ artifacts have been renamed or removed in the live tree).
 |  `- ai-instructions.md
 +- automation/
 |  +- lib/
-|  |  +- agreements-banner.ps1
 |  |  +- agreements-banner.sh
 |  |  +- common.sh
 |  |  +- globals.ps1
@@ -609,12 +603,9 @@ artifacts have been renamed or removed in the live tree).
 +- tools/
 |  +- lib/
 |  |  +- ascii-sweep.py
-|  |  +- generate-build-scripts.py
-|  |  +- generate-sbom.py
 |  |  +- install-env.ps1
 |  |  `- userenv.sh
 |  +- windows/
-|  |  +- Build-MiOS.ps1
 |  |  `- README-WINDOWS.md
 |  +- README.md
 |  +- Xbox-AutoEnroll.xml
@@ -623,10 +614,8 @@ artifacts have been renamed or removed in the live tree).
 |  +- ascii-sweep.py
 |  +- bibata-suite.sh
 |  +- check-ovmf-enrollment.sh
-|  +- configure-xbox-cpu.sh
 |  +- find-ovmf-firmware.sh
 |  +- fix-ovmf-enrollment.sh
-|  +- fix-secureboot-now.sh
 |  +- fix-xbox-secureboot.sh
 |  +- flight-control.sh
 |  +- generate-ai-manifest.py
@@ -643,7 +632,6 @@ artifacts have been renamed or removed in the live tree).
 |  +- profile-compare.sh
 |  +- profiler-menu.sh
 |  +- quick-summary.sh
-|  +- rtx4090-vfio-configurator.sh
 |  +- run-all-profilers.sh
 |  +- standardize-docs.py
 |  +- sync-wiki.py
@@ -652,7 +640,6 @@ artifacts have been renamed or removed in the live tree).
 |  +- universal-cpu-isolator.sh
 |  +- universal-vfio-configurator.sh
 |  +- vfio-verify.sh
-|  +- vm-cpu-pin-manager.sh
 |  `- win11-secureboot-template.xml
 +- usr/
 |  +- bin/

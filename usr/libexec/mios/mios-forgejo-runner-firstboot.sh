@@ -28,7 +28,17 @@ if [[ -z "${FORGEJO_RUNNER_REGISTRATION_TOKEN:-}" ]]; then
     exit 1
 fi
 
-INSTANCE_URL="${FORGEJO_INSTANCE_URL:-http://localhost:3000/}"
+FORGE_INTERNAL_PORT="${MIOS_PORT_FORGE_INTERNAL:-${MIOS_PORTS_FORGE_INTERNAL:-}}"
+if [[ -z "$FORGE_INTERNAL_PORT" && -x /usr/libexec/mios/mios-toml-get ]]; then
+    FORGE_INTERNAL_PORT="$(/usr/libexec/mios/mios-toml-get ports forge_internal "" 2>/dev/null || true)"
+fi
+if [[ -z "${FORGEJO_INSTANCE_URL:-}" ]]; then
+    [[ "$FORGE_INTERNAL_PORT" =~ ^[0-9]+$ ]] && (( FORGE_INTERNAL_PORT >= 1 && FORGE_INTERNAL_PORT <= 65535 )) \
+        || { echo "[runner-firstboot] ERROR: [ports].forge_internal unresolved; cannot compose Forgejo instance URL" >&2; exit 1; }
+    INSTANCE_URL="http://localhost:${FORGE_INTERNAL_PORT}/"
+else
+    INSTANCE_URL="${FORGEJO_INSTANCE_URL}"
+fi
 RUNNER_NAME="${FORGEJO_RUNNER_NAME:-mios-self-hosted}"
 RUNNER_LABELS="${FORGEJO_RUNNER_LABELS:-mios-self-hosted,podman,bootc,fedora-${FEDORA_VERSION:-44}}"
 RUNNER_IMAGE="${MIOS_FORGE_RUNNER_IMAGE:-code.forgejo.org/forgejo/runner:7}"

@@ -341,7 +341,7 @@ fn is_root(
     any
 }
 
-/// A Python function: its parameters, the expressions it returns.
+/// A Python or Rust function: its parameters, the expressions it returns.
 struct Def {
     name: String,
     params: Vec<String>,
@@ -427,7 +427,11 @@ fn ssot_names(text: &str, re: &Res) -> (BTreeSet<String>, BTreeSet<String>) {
                 continue;
             };
             let s = name.start();
-            if s > 0 && b[s - 1] == b'.' || text[..s].trim_end().ends_with("def") {
+            if s > 0 && b[s - 1] == b'.'
+                || ["def", "fn"]
+                    .iter()
+                    .any(|d| text[..s].trim_end().ends_with(d))
+            {
                 continue;
             }
             let open = whole.end() - 1;
@@ -485,7 +489,9 @@ fn ssot_keys(text: &str, re: &Res) -> BTreeSet<String> {
         .into_iter()
         .flat_map(|accessor| accessor.captures_iter(text))
     {
-        if names.contains(c.get(1).map(|m| m.as_str()).unwrap_or("")) {
+        let holder = c.get(1).map(|m| m.as_str()).unwrap_or("");
+        // A holder that ends in `?` is the load itself.
+        if names.contains(holder) || holder.ends_with('?') {
             if let Some(key) = c.get(2) {
                 keys.insert(key.as_str().to_string());
             }
@@ -797,7 +803,7 @@ fn build_res() -> Option<Res> {
         // root code reads (vendor + host, plus only the operator tier's credential values
         // and enable toggles). support::config is the runtime crate's own load of it.
         load: Regex::new(
-            r"(?:tomllib|toml|rtoml|tomlkit)\.loads?\(|toml::from_str|parse::<toml::(?:Table|Value)>|(?:load|resolve)_merged|_toml_section|mios_toml\.(?:load|resolve|operator_view|base_view)|load_mios_toml|support::config\s*\(|MIOS_TOML|usr/share/mios/mios\.toml|\b_?ssot(?:_root)?\s*\(|\bload_ssot\s*\(",
+            r"(?:tomllib|toml|rtoml|tomlkit)\.loads?\(|toml::from_str|parse::<toml::(?:Table|Value)>|(?:load|resolve)_merged|_toml_section|mios_toml\.(?:load|resolve|operator_view|base_view)|load_mios_toml|support::config\s*\(|\btoml_file\s*\(|MIOS_TOML|usr/share/mios/mios\.toml|\b_?ssot(?:_root)?\s*\(|\bload_ssot\s*\(",
         )
         .ok()?,
         bind: Regex::new(r"(?m)^[^\S\n]*([A-Za-z_]\w*)[^\S\n]*(?::[^=\n]+)?=[^\S\n]*(.*)$").ok()?,
@@ -812,7 +818,10 @@ fn build_res() -> Option<Res> {
         )
         .ok()?,
         forin: Regex::new(r"(?m)^[^\S\n]*for[^\S\n]+([A-Za-z_]\w*)[^\S\n]+in[^\S\n]+(.*)$").ok()?,
-        def: Regex::new(r"(?m)^[^\S\n]*def[^\S\n]+([A-Za-z_]\w*)[^\S\n]*\(").ok()?,
+        def: Regex::new(
+            r"(?m)^[^\S\n]*(?:def|(?:pub(?:\([^)\n]*\))?[^\S\n]+)?fn)[^\S\n]+([A-Za-z_]\w*)[^\S\n]*(?:<[^(\n]*>)?\(",
+        )
+        .ok()?,
         ret: Regex::new(r"(?m)^[^\S\n]*return[^\S\n]+(.*)$").ok()?,
         call: Regex::new(r"\b([A-Za-z_]\w*)[^\S\n]*\(").ok()?,
         lit: Regex::new(r#"^\s*["']([\w-]+)["']"#).ok()?,
@@ -820,8 +829,8 @@ fn build_res() -> Option<Res> {
             .ok()?,
         value: Regex::new(r#"\bconfig_value\(\s*&?([A-Za-z_]\w*)\s*,\s*"root"\s*,\s*"(\w+)"\s*\)"#)
             .ok()?,
-        // the native accessors' `section(root, "table.key")`
-        section: Regex::new(r#"\bsection\(\s*&?([A-Za-z_]\w*)\s*,\s*"([\w-]+)(?:\.[\w.-]+)?"\s*\)"#)
+        // the native accessors' `section(root, "table.key")` and `table(&ssot(root)?, "table.key")`
+        section: Regex::new(r#"\b(?:section|table)\(\s*&?([A-Za-z_]\w*|(?:ssot|toml_file)\((?:[^()]|\([^()]*\))*\)\?)\s*,\s*"([\w-]+)(?:\.[\w.-]+)?"\s*\)"#)
             .ok()?,
         // `root.and_then(|all| all.get("table")`
         closure: Regex::new(
@@ -982,7 +991,14 @@ pub fn check(root: &Path) -> Report {
             continue;
         }
         // Comments and docstrings credit nothing.
-        let text = strip_trivia(&full, rel);
+        let mut text = strip_trivia(&full, rel);
+        // A Rust file's test module is a test, like tests/.
+        if let Some(at) = text
+            .find("\n#[cfg(test)]\nmod tests {")
+            .filter(|_| rel.ends_with(".rs"))
+        {
+            text.truncate(at);
+        }
         // Whether the file deals with the SSOT at all is asked of the RAW text: a
         // header naming mios.toml credits no table, it only admits the file's
         // real reads off a parse to be looked at.
@@ -993,20 +1009,23 @@ pub fn check(root: &Path) -> Report {
             BTreeSet::new()
         };
 
-        let pointer_tables = if rel.ends_with(".rs") {
+        let pointer_tables = if rel.ends_with(".rs") && text.contains("pointer") {
             json_pointer_tables(&text, top)
         } else {
             BTreeSet::new()
         };
 
+        let projected = text.contains("MIOS_");
         let hits: Vec<String> = pending
             .iter()
             .filter(|(name, (anywhere, var))| {
-                anywhere.iter().any(|p| p.is_match(&text))
+                // Every pattern holds the table's name, and a plain search is far quicker.
+                (text.contains(name.as_str()) && anywhere.iter().any(|p| p.is_match(&text)))
                     || keys.contains(name.as_str())
                     || pointer_tables.contains(name.as_str())
                     || var
                         .as_ref()
+                        .filter(|_| projected)
                         .map(|(r, toks)| {
                             r.captures_iter(&text).any(|c| {
                                 c.get(1)
@@ -1201,6 +1220,8 @@ mod tests {
             ("[a].b in Rust", "let doc: toml::Value = toml::from_str(ssot)?;\nlet lg = doc\n    .get(\"logging\");\nlet p = lg.get(\"pipeline\");\n", &["logging"]),
             ("a parameter a caller fills with the parse", "def check(data, mt):\n    return set(data.get(\"namespace_bijection\", {}))\n\ndef main():\n    errs = check(tomllib.load(fh), mt)\n", &["namespace_bijection"]),
             ("a parameter a caller fills with something else", "def check(data, mt):\n    return set(data.get(\"namespace_bijection\", {}))\n\ndef main():\n    errs = check(other(), mt)\n", &[]),
+            ("a Rust parameter a caller fills with the parse", "pub fn from(doc: &Value) -> Self {\n    let t = doc.get(\"android\");\n}\nfn main() {\n    let all = mios_resolver::resolve_merged(None, false)?;\n    from(&all);\n}\n", &["android"]),
+            ("a Rust parameter a caller fills with something else", "pub fn from(doc: &Value) -> Self {\n    let t = doc.get(\"android\");\n}\nfn main() {\n    from(&other());\n}\n", &[]),
             ("Rust's fallible binding", "if let Ok(doc) = text.parse::<toml::Table>() {\n    if let Some(t) = doc.get(\"tune\").and_then(|v| v.as_table()) {\n", &["tune"]),
             ("a hyphenated table and its sub-key", "d = tomllib.load(f)\nmf = d.get(\"mios-find\", {}).get(\"aliases\", {})\n", &["mios-find"]),
             ("the parse wrapped in a call", "base = derive(tomllib.load(f))\nts = base.get(\"tailscale\")\n", &["tailscale"]),
@@ -1210,6 +1231,10 @@ mod tests {
             ("a closure parameter reused for a sub-table", "let doc: toml::Value = toml::from_str(ssot)?;\nlet p = doc.as_ref().and_then(|t| t.get(\"logging\")).and_then(|t| t.get(\"pipeline\"));\n", &["logging"]),
             ("a closure over the parse that reads another value", "let doc: toml::Value = toml::from_str(ssot)?;\nlet lg = other();\nlet p = doc.as_ref().map(|_t| lg.get(\"pipeline\"));\n", &[]),
             ("the native section accessor", "let doc: toml::Value = toml::from_str(ssot)?;\nlet a = section(&doc, \"template_exclude\")?;\nlet b = section(&doc, \"build.bake\")?;\n", &["build", "template_exclude"]),
+            ("the gate's own loader and accessors", "let ssot = ssot(root)?;\nlet a = table(&ssot, \"editions\")?;\nlet here = toml_file(&root.join(SSOT))?;\nlet b = section(&here, \"templates_parity\")?;\n", &["editions", "templates_parity"]),
+            ("an accessor around the load", "let a = table(&ssot(&ctx.root)?, \"snapshots\")?;\nlet b = section(&toml_file(&root.join(SSOT))?, \"build.bake\")?;\n", &["build", "snapshots"]),
+            ("an accessor around another call", "let a = table(&other(root)?, \"snapshots\")?;\n", &[]),
+            ("the table accessor on another value", "let other = unrelated();\nlet a = table(&other, \"editions\")?;\n", &[]),
             ("the section accessor on a sub-table", "let doc: toml::Value = toml::from_str(ssot)?;\nlet lg = doc.get(\"logging\");\nlet p = section(lg, \"pipeline\")?;\n", &["logging"]),
             ("a scan window ending inside a character", window.as_str(), &["tbl"]),
         ] {
@@ -1414,6 +1439,8 @@ rows = ["one"]
             ("no other reader", "usr/libexec/r.txt", "", &[] as &[&str]),
             ("a comment and a docstring", "usr/libexec/r.py", "import tomllib\nd = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))\n# example: d.get(\"beta\") and \"beta.j\" and _toml_section(\"beta\")\n\"\"\"d[\"beta\"]\"\"\"\ndef f():\n    \"\"\"Reads d[\"beta\"] and d.get(\"beta\").\"\"\"\n", &[]),
             ("a real read", "usr/libexec/r.py", "import tomllib\nd = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))\ny = d[\"beta\"]\n", credited),
+            ("a real read in Rust", "src/r.rs", "// mios.toml\nlet d: toml::Value = toml::from_str(ssot)?;\nlet y = d.get(\"beta\");\n", credited),
+            ("a read in a Rust test module", "src/r.rs", "// mios.toml\nfn f() {}\n\n#[cfg(test)]\nmod tests {\n    let d: toml::Value = toml::from_str(ssot)?;\n    let y = d.get(\"beta\");\n    let z = at(&d, \"beta.j\");\n}\n", &[]),
             ("a real read under a non-ASCII name", "usr/libexec/caf\u{e9}.py", "import tomllib\nd = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))\ny = d[\"beta\"]\n", credited),
             ("a read of [alpha].beta", "usr/libexec/r.py", "import tomllib\nd = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))\ny = d[\"alpha\"][\"beta\"]\nz = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))[\"alpha\"].get(\"beta\")\nw = d.get(\"alpha\", {}).get(\"beta\")\n", &[]),
             ("a name bound from [alpha]", "usr/libexec/r.py", "import tomllib\nd = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))\na = d[\"alpha\"]\ny = a.get(\"beta\")\nb = d.get(\"alpha\", {})\nz = b[\"beta\"]\n", &[]),

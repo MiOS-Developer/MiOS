@@ -160,6 +160,8 @@ const FRONT_DOOR: &[Case] = &[
         || {
             let dir = caller("", "");
             write(&dir.path().join("asked"), "");
+            let host = format!("[mcp.agents]\nbinary = {:?}\n", super::super::relay()?);
+            write(&dir.path().join("host.toml"), &host);
             let out = server(dir.path(), r#""$@""#, &["--agent-cli", "--observe"]).ok()?;
             lacks(&out, &["PRIVATE"])?;
             let frame: Value = serde_json::from_str(&out)?;
