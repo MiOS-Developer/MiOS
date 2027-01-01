@@ -216,12 +216,14 @@ fn read_and_never_set(root: &Path, ssot: &str, orphans: &[&str]) -> BTreeSet<Str
             let end = line[at..]
                 .find(|c| !word(c))
                 .map_or(line.len(), |len| at + len);
-            let name = &line[at..end];
+            // `MIOS_PORTS_` and its like are prefixes: they stand for a family, not for a name.
+            let name = line[at..end].trim_end_matches('_');
             if line[..at].ends_with(word) || !all.contains(name) {
                 continue;
             }
             named.insert(name.to_string());
-            match use_of(path, line, at, name).filter(|_| !test) {
+            let prefix = at + name.len() < end;
+            match use_of(path, line, at, name).filter(|_| !test && !prefix) {
                 Some(true) => set.insert(name.to_string()),
                 Some(false) => read.insert(name.to_string()),
                 None => false,

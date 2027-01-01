@@ -265,6 +265,7 @@ fn a_name_only_tests_use_or_a_script_sets_itself_is_no_orphan() {
     let names = [
         "MIOS_COMMENT",
         "MIOS_COPIED",
+        "MIOS_FAMILY",
         "MIOS_GONE",
         "MIOS_PASSED",
         "MIOS_READ",
@@ -287,7 +288,7 @@ fn a_name_only_tests_use_or_a_script_sets_itself_is_no_orphan() {
         root,
         "bin/reader",
         "# MIOS_COMMENT\nMIOS_SET=1\necho $MIOS_SET $MIOS_PASSED $MIOS_WRITTEN\n\
-         MIOS_COPIED=\"${MIOS_COPIED:-1}\"\n[ $MIOS_READ = 1 ]\n",
+         MIOS_COPIED=\"${MIOS_COPIED:-1}\"\n[ $MIOS_READ = 1 ]\necho MIOS_FAMILY_$1\n",
     );
     put(root, "tests/run", "echo $MIOS_TESTED\n");
     put(
