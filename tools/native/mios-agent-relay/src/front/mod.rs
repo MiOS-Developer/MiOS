@@ -3,6 +3,7 @@
 //! `mios-agent-relay run NAME [ARGS]`, or a link to mios-agent-relay with that name, runs the program.
 pub mod adopt;
 pub mod agents;
+pub mod agy;
 pub mod ancestry;
 pub mod argv;
 pub mod at;

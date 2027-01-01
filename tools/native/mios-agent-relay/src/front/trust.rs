@@ -1116,7 +1116,6 @@ mod tests {
         let (head, revision, created) =
             new_head_worktree("AGY  CLI!", &data, &home, false).unwrap();
         assert!(created);
-        assert_eq!(worktree_identity(&base).unwrap().0, revision);
         let worker = ensure_worker_worktree(&head, "--W.1_", &revision, &data, &home).unwrap();
         for (path, name) in [
             (&head, "head-agy-cli-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}"),

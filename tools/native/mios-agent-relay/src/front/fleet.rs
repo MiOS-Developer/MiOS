@@ -7,7 +7,7 @@ use crate::{arr, obj};
 use mios_runtime::support::Json;
 use std::{
     cell::Cell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     fs::{File, OpenOptions, TryLockError},
     io::{ErrorKind, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -562,15 +562,16 @@ fn cost(task: &Json) -> (bool, i64, &str) {
 
 /// `[eligible, rows]`: the open tasks in roadmap order, and a dict of every task by ID.
 pub fn fleet_registry_state(root: &Path) -> Res<Json> {
-    // The task tool applies overrides, dependency edges, priority and non-epic filtering.
-    let next = fleet_task(root, &["next", "--json", "--limit", "5000"])?;
-    let Json::List(eligible) = strict_json(&next)? else {
-        return fail("the task tool did not answer with a list");
+    registry_state(root, root, None)
+}
+/// The same for SOURCE, a worktree of ROOT: a claim or a closed task in either one counts. A damaged
+/// peer roster refuses the read; with ISSUES it is named there and no task is open.
+pub fn registry_state(root: &Path, source: &Path, issues: Option<&mut Vec<String>>) -> Res<Json> {
+    let mut rows = stored_rows(source)?;
+    let taken = match source == root {
+        true => HashSet::new(),
+        false => merge_rows(&mut rows, stored_rows(root)?),
     };
-    // It omits completed and claimed records, so receipts are reconciled against the store itself.
-    let store = std::fs::read_to_string(root.join("tasks.jsonl"))?;
-    let rows = task_rows(&store, &std::fs::read_to_string(root.join("TASKS.md"))?)?;
-    drop(store);
     let config = config()?;
     let place = need(&config, "mcp.agents")?;
     let directory = match env("MIOS_AGENT_RELAY_STATE") {
@@ -579,8 +580,21 @@ pub fn fleet_registry_state(root: &Path) -> Res<Json> {
             .map_or_else(|| home().join(".local/state"), PathBuf::from)
             .join(word(place, "state_directory")?),
     };
-    let rosters = mail::peer_rosters(&directory, None)?;
-    let mut ready = mail::exclude_peer_claims(eligible, &rows, &rosters);
+    let (rosters, damaged) = mail::rosters(&directory, None);
+    let mut ready = Vec::new();
+    match (damaged.first(), issues) {
+        (None, _) => {
+            // The task tool applies overrides, dependency edges, priority and non-epic filtering.
+            let next = fleet_task(source, &["next", "--json", "--limit", "5000"])?;
+            let Json::List(mut eligible) = strict_json(&next)? else {
+                return fail("the task tool did not answer with a list");
+            };
+            eligible.retain(|task| !taken.contains(task.s("id")));
+            ready = mail::exclude_peer_claims(eligible, &rows, &rosters);
+        }
+        (_, Some(issues)) => issues.extend(damaged),
+        (Some(name), None) => return blocked(name),
+    }
     let rows = rows
         .into_iter()
         .map(|row| Ok((word(&row, "id")?.to_owned(), row)))
@@ -592,6 +606,38 @@ pub fn fleet_registry_state(root: &Path) -> Res<Json> {
         (unlinked, size, priority.to_owned())
     });
     Ok(arr![Json::List(ready), Json::Dict(rows)])
+}
+/// Statuses of the primary checkout that a worktree's own, older row may not hide.
+#[rustfmt::skip]
+const STOPPED: [&str; 5] = ["paused", "suspended", "blocked", "cancelled", "canceled"];
+/// Puts what the primary checkout knows into a worktree's ROWS. Returns the tasks nobody may take.
+fn merge_rows(rows: &mut Vec<Json>, primary: Vec<Json>) -> HashSet<String> {
+    let places = rows.iter().enumerate();
+    let places: HashMap<String, usize> = places.map(|(at, r)| (r.s("id").to_owned(), at)).collect();
+    let mut taken = HashSet::new();
+    for prior in primary {
+        let (id, owner, status) = (prior.s("id"), prior.s("owner"), prior.s("status"));
+        let row = places.get(id).map(|at| &mut rows[*at]);
+        let held = !owner.is_empty() && row.as_ref().is_some_and(|row| row.s("owner") != owner);
+        if row.is_none() || held || status != "pending" {
+            taken.insert(id.to_owned());
+        }
+        match row {
+            None => rows.push(prior),
+            Some(row) if held && row.s("owner").is_empty() => *row = prior,
+            Some(row) if held => {
+                *row = prior.with(&obj! { "status" => "ownership_conflict", "owner" => "" })
+            }
+            Some(row) if STOPPED.contains(&status) => row.put("status", status),
+            _ => {}
+        }
+    }
+    taken
+}
+/// The task tool omits completed and claimed records, so receipts are reconciled against the store itself.
+fn stored_rows(root: &Path) -> Res<Vec<Json>> {
+    let read = |name: &str| std::fs::read_to_string(root.join(name));
+    task_rows(&read("tasks.jsonl")?, &read("TASKS.md")?)
 }
 /// The store's records in file order, one per ID, with the overrides block of TASKS.md applied.
 fn task_rows(store: &str, doc: &str) -> Res<Vec<Json>> {
@@ -1758,6 +1804,31 @@ mod tests {
             ["first", "second", "small", "large", "unknown", "unlinked"]
         );
         assert!(task_rows(store, "no block").is_err());
+
+        // (a worktree's row, the primary checkout's row; the row that counts, may anybody take the task)
+        for [own, primary, want, free] in table(
+            r#"
+            ["", "pending"] | ["", "pending"] | ["", "pending"] | true
+            ["w", "pending"] | ["w", "pending"] | ["w", "pending"] | true
+            ["w", "pending"] | ["", "pending"] | ["w", "pending"] | true
+            ["", "pending"] | ["v", "pending"] | ["v", "pending"] | false
+            ["w", "pending"] | ["v", "pending"] | ["", "ownership_conflict"] | false
+            ["", "pending"] | ["", "completed"] | ["", "pending"] | false
+            ["", "pending"] | ["", "blocked"] | ["", "blocked"] | false
+            null | ["", "pending"] | ["", "pending"] | false
+            ["w", "pending"] | null | ["w", "pending"] | true"#,
+        ) {
+            let row = |text: &str| match json(text) {
+                Json::List(r) => {
+                    vec![obj! { "id" => "t", "owner" => r[0].clone(), "status" => r[1].clone() }]
+                }
+                _ => Vec::new(),
+            };
+            let mut rows = row(own);
+            let taken = merge_rows(&mut rows, row(primary));
+            assert_eq!(rows, row(want), "{own} {primary}");
+            assert_eq!(taken.is_empty(), free == "true", "{own} {primary}");
+        }
         assert!(task_rows(store, &doc.replace("task_2", "task_9")).is_err());
     }
 
