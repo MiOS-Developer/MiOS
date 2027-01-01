@@ -347,7 +347,7 @@ Error: generate-pod-quadlets: cannot read <ROOT>/usr/share/mios/mios.toml: vendo
 [98-drift-checks] VIOLATION: check_vendor_urls:     [ai-endpoint-local] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_resolver_twin_parity: a resolver is absent -- a tracked deliverable is missing, so this check cannot run
 [98-drift-checks] VIOLATION: check_ci_workflow_parity:     [check-ci-workflow-parity] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
-python3: can't open file '<ROOT>/tools/check-runtime.py': [Errno 2] No such file or directory
+python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file or directory
 [98-drift-checks] VIOLATION: check_resolver_twin_equivalence: resolver twin equivalence check failed -- userenv.sh and mios_toml.py have drifted
 [98-drift-checks]   SKIP: resolver differential proptest needs cargo (interactive run)
 [98-drift-checks] VIOLATION: check_langx_shim_retirement: langx shim retirement: could not evaluate mios.toml [langx]: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
@@ -483,7 +483,7 @@ Error: generate-bib-configs: ERROR: <ROOT>/usr/share/mios/mios.toml not found
 [98-drift-checks] VIOLATION: check_template_self_conformance: Template self-conformance failure
 [98-drift-checks] VIOLATION: check_native_lint: tools/native/Cargo.toml is missing -- a tracked workspace root is gone, so this check cannot run
 [98-drift-checks] VIOLATION: check_native_lint: src/mios-rs/Cargo.toml is missing -- a tracked workspace root is gone, so this check cannot run
-python3: can't open file '<ROOT>/tools/check-runtime.py': [Errno 2] No such file or directory
+python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file or directory
 [98-drift-checks] VIOLATION: check_resolver_shell_equivalence: resolver shell equivalence check failed
 [98-drift-checks] VIOLATION: check_resolver_ps_equivalence: automation/lib/globals.ps1 is missing
 [98-drift-checks] VIOLATION: check_cargo_deny: tools/native/deny.toml missing
@@ -513,7 +513,7 @@ awk: cannot open "<ROOT>/usr/share/mios/mios.toml" (No such file or directory)
 [98-drift-checks] VIOLATION: check_no_pending_snapshots: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_legacy_archive:     [legacy-archive] [archive] cannot_run: mios.toml declares no [legibility.archive] table
 [98-drift-checks] VIOLATION: check_cat_ssot: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
-[98-drift-checks] VIOLATION: check_no_blocking_in_async: python3: can't open file '<ROOT>/tools/check-no-blocking-in-async.py': [Errno 2] No such file or directory
+[98-drift-checks] VIOLATION: check_no_blocking_in_async: python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file or directory
 [98-drift-checks] VIOLATION: check_codemode_no_dynamic_exec: Traceback (most recent call last):
 [98-drift-checks] VIOLATION: check_codemode_no_dynamic_exec:   File "<string>", line 4, in <module>
 [98-drift-checks] VIOLATION: check_codemode_no_dynamic_exec:     from mios_pipe.routing import codemode as cm
@@ -545,7 +545,7 @@ awk: cannot open "<ROOT>/usr/share/mios/mios.toml" (No such file or directory)
 [standardize-docs] could not run: no Markdown files found under root '<ROOT>'
 [98-drift-checks] VIOLATION: check_standardize_docs: specs/ markdown documentation is unstandardized -- run mios-gen standardize-docs
 [98-drift-checks] VIOLATION: check_vllm_name_canonical: found legacy MIOS_AI_VLLM_ or MIOS_AI_SGLANG_ long names in active code or automation
-python3: can't open file '<ROOT>/tools/pipe-parity-check.py': [Errno 2] No such file or directory
+python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file or directory
 [98-drift-checks] VIOLATION: check_pipe_extraction_parity: mios_pipe extraction surface parity or one-way import rule violated
 Error: generate-render-desktop: render-desktop: <ROOT>/usr/share/mios/mios.toml could not be read: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_desktop_launchers: desktop launchers drifted from SSOT (run 'just sync' or 'mios-gen render-desktop --root <ROOT>')
@@ -621,7 +621,7 @@ Error: generate-render-fastfetch: Missing SSOT toml file: <ROOT>/usr/share/mios/
 [98-drift-checks] VIOLATION: check_namespace_bijection: an env name is derived from more than one SSOT path
   [pipeline-index] SKIPPED: no git work tree at $ROOT
 [98-drift-checks] VIOLATION: check_value_aliases: value-alias snapshot or reference TSV absent -- a tracked deliverable is missing, so this check cannot run
-[98-drift-checks] VIOLATION: check_alias_derivation_parity: python3: can't open file '<ROOT>/tools/check-alias-parity.py': [Errno 2] No such file or directory
+[98-drift-checks] VIOLATION: check_alias_derivation_parity: python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file or directory
 [98-drift-checks] VIOLATION: check_shared_address_ha:     [shared-address-ha] usr/share/mios/mios.toml could not be read
 [98-drift-checks] VIOLATION: check_plane_boundary:     [check-plane-boundary] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_no_hardcoded_ssot_literal: hardcoded version literals found (use ${FEDORA_VERSION} / ${MIOS_K3S_VERSION} instead)

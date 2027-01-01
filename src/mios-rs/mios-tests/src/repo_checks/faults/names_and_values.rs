@@ -16,7 +16,8 @@ pub const FAULTS: &[Fault] = &[
     Fault {
         check: "check_alias_derivation_parity",
         base: Files(&[
-            "tools/check-alias-parity.py",
+            "tools/drift-checks.py",
+            "tools/mios_tracked.py",
             "usr/lib/mios/mios_toml.py",
             STEMS,
         ]),

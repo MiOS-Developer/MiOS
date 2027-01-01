@@ -495,12 +495,8 @@ mod tests {
                 "strings name patch targets and files",
                 "patch(\"mios_pipe.memory.pg.execute\")\n\
                  p = os.path.join(ROOT, 'usr', 'lib', 'mios_net_anomaly.py')\n\
-                 spec = load('tools/check-testhygiene.py')\n",
-                &[
-                    "mios_pipe.memory.pg",
-                    "mios_net_anomaly",
-                    "check-testhygiene",
-                ],
+                 spec = load('tools/check-fixture.py')\n",
+                &["mios_pipe.memory.pg", "mios_net_anomaly", "check-fixture"],
                 &[],
             ),
             (

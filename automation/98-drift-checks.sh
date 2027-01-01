@@ -1294,7 +1294,7 @@ check_resolver_twin_equivalence() {
     _need_python || return 0
     local mismatches
     # MIOS_VERSION_MANIFEST (and other build-time MIOS_* vars) into this gate's env, and
-    if ! mismatches=$(env -i PATH="$PATH" MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/check-runtime.py" resolver-twin 2>&1); then
+    if ! mismatches=$(env -i PATH="$PATH" MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/drift-checks.py" resolver-twin-equivalence 2>&1); then
         printf '%s\n' "$mismatches" >&2
         _violation "resolver twin equivalence check failed -- userenv.sh and mios_toml.py have drifted"
     else
@@ -3040,7 +3040,7 @@ check_pipe_extraction_parity() {
     _need_python || return 0
 
     local out
-    if out="$(MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/pipe-parity-check.py" 2>&1)"; then
+    if out="$(MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/drift-checks.py" pipe-extraction-parity 2>&1)"; then
         echo "[98-drift-checks]   extraction surface parity + one-way imports clean"
     else
         printf '%s\n' "$out" >&2
@@ -3509,7 +3509,7 @@ check_pipeline_numbering() {
 check_alias_derivation_parity() {
     echo "[98-drift-checks] mios_toml.get_aliases and names.generated.txt emit the same alias set for every SSOT path"
     _need_python || return 0
-    local out; out="$(python3 "$ROOT/tools/check-alias-parity.py" "$ROOT" 2>&1)" || { _violations_from "check_alias_derivation_parity: " "$out"; return; }
+    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/drift-checks.py" alias-derivation-parity 2>&1)" || { _violations_from "check_alias_derivation_parity: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
@@ -4346,7 +4346,7 @@ check_resolver_shell_equivalence() {
     local out
     if ! out=$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" \
                  MIOS_VENDOR_TOML="$ROOT/usr/share/mios/mios.toml" \
-                 "$PYTHON" tools/check-runtime.py resolver-twin 2>&1); then
+                 "$PYTHON" tools/drift-checks.py resolver-twin-equivalence 2>&1); then
         printf '%s\n' "$out" | tail -n 12 >&2
         _violation "resolver shell equivalence check failed"
     fi
@@ -4842,7 +4842,7 @@ check_registrations() {
 check_temp_fixture_cleanup() {
     echo "[98-drift-checks] test suite cleans up all temporary fixtures and directories"
     _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-testhygiene.py temp-fixture-cleanup 2>&1)" || { _violations_from "check_temp_fixture_cleanup: " "$out"; return; }
+    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py temp-fixture-cleanup 2>&1)" || { _violations_from "check_temp_fixture_cleanup: " "$out"; return; }
     echo "[98-drift-checks]   every temp-dir fixture is removed by the test that made it"
 }
 
@@ -5266,7 +5266,7 @@ check_cat_ssot() {
         _violations_from "check_cat_ssot: " "${out//    \[cat-ssot\] /}"; return; }
     echo "[98-drift-checks]   ${out#*\] }"
 }
-check_no_blocking_in_async() { _run_py_check check_no_blocking_in_async "tools/check-no-blocking-in-async.py"; }
+check_no_blocking_in_async() { _run_py_check check_no_blocking_in_async "tools/drift-checks.py no-blocking-in-async"; }
 
 check_header_integrity() {
     echo "[98-drift-checks] no AI-hint tagger has absorbed a shebang or a MIOS_* build directive from line 1"

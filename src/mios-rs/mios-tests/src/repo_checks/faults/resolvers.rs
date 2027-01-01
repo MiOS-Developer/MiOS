@@ -3,6 +3,7 @@
 use super::*;
 
 const SSOT: &str = "usr/share/mios/mios.toml";
+const TRACKED: &str = "tools/mios_tracked.py";
 const USERENV: &str = "usr/lib/mios/userenv.sh";
 const PYTHON: &str = "usr/lib/mios/mios_toml.py";
 const PORT_NAMES: &str = "usr/share/mios/reference/alias-derivation.tsv";
@@ -24,7 +25,7 @@ const RAW_OPEN: &str = "fh = open(\"/usr/share/mios/mios.toml\", \"rb\")\n";
 pub const FAULTS: &[Fault] = &[
     Fault {
         check: "check_resolver_twin_equivalence",
-        base: Files(&["tools/check-runtime.py", USERENV, PYTHON, PORT_NAMES, SSOT]),
+        base: Files(&["tools/drift-checks.py", TRACKED, USERENV, PYTHON, PORT_NAMES, SSOT]),
         setup: &[],
         rows: &[(
             "a name only userenv.sh exports",
@@ -34,7 +35,7 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_resolver_differential_parity",
-        base: Files(&["tools/drift-checks.py", PYTHON, PORT_NAMES, SSOT]),
+        base: Files(&["tools/drift-checks.py", TRACKED, PYTHON, PORT_NAMES, SSOT]),
         setup: &[Env("MIOS_DRIFT_REQUIRE_TOOLS", "1")],
         rows: &[
             ("no resolver where one is configured", &[NO_RESOLVER], &[RESOLVER_MISSING]),

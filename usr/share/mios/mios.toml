@@ -27979,7 +27979,6 @@ ignore = [
 shared = ["usr/lib/mios/mios_toml.py"]
 scan_roots = ["usr/libexec/mios", "usr/lib/mios", "usr/bin", "tools"]
 grandfathered = [
-  "tools/check-testhygiene.py",
   "tools/ci-suites.py",
   "usr/bin/mios",
   "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py",
@@ -31412,7 +31411,7 @@ scope = [
   "tools/drift-checks.py", "tools/check-*.py", "tools/check-*.sh",
   "automation/97-*.sh", "automation/98-*.sh", "automation/99-*.sh",
   "automation/verify-ps-signatures.ps1",
-  "tools/mios_tracked.py", "tools/pipe-parity-check.py",
+  "tools/mios_tracked.py",
   "usr/libexec/mios/win/xbox/conform.py", "usr/libexec/mios/win/xbox/spec_coverage.py",
   "usr/libexec/mios/win/xbox/spec_items.py", "usr/libexec/mios/win/xbox/probe.py",
   "usr/share/mios/windows/xbox/mios-xbox-probe.ps1",
