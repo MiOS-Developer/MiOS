@@ -4904,7 +4904,7 @@ tailscale_service = "guacamole"
 [k3s.workloads.guacamole.env]
 GUACD_HOSTNAME = "localhost"
 GUACD_PORT     = "${MIOS_PORTS_GUACD}"
-GUACAMOLE_HOME = "/etc/guacamole"
+GUACAMOLE_HOME = "${MIOS_GUACAMOLE_TEMPLATE_MOUNT}"   # where host_path mounts it
 [k3s.workloads.guacamole.host_path]
 name            = "guacamole-home"
 container       = "guacamole"

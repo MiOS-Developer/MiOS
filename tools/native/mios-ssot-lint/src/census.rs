@@ -69,7 +69,8 @@ fn read_lines(path: &Path) -> BTreeSet<String> {
 }
 
 /// The quoted strings of the array `key` in `[section]` of mios.toml.
-fn read_list(text: &str, section: &str, key: &str) -> BTreeSet<String> {
+fn read_list(text: &str, path: &str) -> BTreeSet<String> {
+    let (section, key) = path.rsplit_once('.').unwrap_or_default();
     let header = format!("[{section}]");
     let mut found = BTreeSet::new();
     let (mut in_sec, mut in_arr) = (false, false);
@@ -186,8 +187,8 @@ fn read_and_never_set(root: &Path, ssot: &str, orphans: &[&str]) -> BTreeSet<Str
     if !matches!(out.status.code(), Some(0 | 1)) {
         return all;
     }
-    let dirs = read_list(ssot, "drift.var_closure", "test_dirs");
-    let globs = read_list(ssot, "drift.var_closure", "test_file_globs");
+    let dirs = read_list(ssot, "drift.var_closure.test_dirs");
+    let globs = read_list(ssot, "drift.var_closure.test_file_globs");
     let (mut named, mut read, mut set) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     // Rust keeps its unit tests at the end of the file, behind this line.
     let (mut file, mut in_tests) = (String::new(), None);
@@ -338,8 +339,8 @@ pub fn census_main(root: &Path, args: &[String]) -> i32 {
         })
         .collect();
     let ssot = fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap_or_default();
-    let mut allow = read_list(&ssot, "namespace_census", "allow_orphans");
-    allow.extend(read_list(&ssot, "generation.walk.emit_exempt", "names"));
+    let mut allow = read_list(&ssot, "namespace_census.allow_orphans");
+    allow.extend(read_list(&ssot, "generation.walk.emit_exempt.names"));
     let orphans: Vec<&str> = rows
         .iter()
         .filter(|(n, c)| *c == "orphan-consumer" && !known.contains(n.as_str()))
