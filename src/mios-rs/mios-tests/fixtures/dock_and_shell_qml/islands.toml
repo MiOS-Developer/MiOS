@@ -13,12 +13,18 @@ rules = { island_motion = "animation", island_hold = "animations" }
 bad = [["island_motion", "'slideIn'"], ["island_hold", "['fadeOut', 'nope']"], ["island_hold", "[]"], ["island_hold", "'fadeOut'"], ["island_motion", "['fadeIn']"]]
 [settings."desktop.notifications"]
 no_other_keys = true
-rules = { position = "is island", timeout_ms = "int 1000", max_visible = "int 1", history_max_height_px = "int 1", body_max_lines = "int 1", width_px = "int 0", morph_ms = "int 0", image_max_height_px = "int 0", actions_max = "int 0", do_not_disturb = "bool", no_anim = "true" }
+rules = { position = "is island", timeout_ms = "int 1000", max_visible = "int 1", history_max_height_px = "int 1", body_max_lines = "int 1", width_px = "int 0", morph_ms = "int 0", image_max_height_px = "int 0", actions_max = "int 0", do_not_disturb = "bool", no_anim = "true", event_sounds = "bool", event_volume_db = "between -90 0", event_theme = "sound", event_cues = "table", event_muted_apps = "list" }
 bad = [
     ["position", "'top-right'"], ["position", "'top-center'"], ["max_visible", "0"], ["timeout_ms", "-1"], ["width_px", "-5"],
     ["morph_ms", "'fast'"], ["do_not_disturb", "'no'"], ["body_max_lines", "0"], ["no_anim", "false"], ["history_max_height_px", "0"],
     ["history_max_height_px", "'tall'"], ["history_max_height_px", "true"], ["history_max_height_px", ""], ["anchor", "'right'"],
+    ["event_sounds", "'on'"], ["event_volume_db", "1"], ["event_volume_db", "-91"], ["event_volume_db", ""], ["event_theme", "'../loud'"],
+    ["event_cues", "[]"], ["event_muted_apps", "['']"],
 ]
+[settings."desktop.notifications.event_cues"]
+no_other_keys = true
+rules = { notification = "sound", question = "sound", warning = "sound", error = "sound", failure = "sound", logout = "sound", success = "sound" }
+bad = [["logout", ""], ["error", "''"], ["warning", "'-x'"], ["question", "'a b'"], ["login", "'service-login'"]]
 # The compositor's glass covers the notification layer.
 [settings."desktop.hyprland.hyprglass.config.layers"]
 rules = { enabled = "true", exclude_namespaces = "without mios-notifications" }

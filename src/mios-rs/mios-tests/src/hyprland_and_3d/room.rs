@@ -304,6 +304,22 @@ pub const CASES: &[Case] = &[
             ],
         )
     }),
+    ("windows keep their size when the room opens", || {
+        // The last word on the group's scale: no window shrinks to the box a new one opens in, and a size the room
+        // remembers does not replace the one the window has now, tiled or floating.
+        let added = lines("glass-snapshot-scope", "src/main.cpp", '+');
+        has(
+            &added,
+            &[
+                "constexpr float groupS = 1.0f;",
+                "MW.roomPose.box = MW.boxRoom;",
+                "const float m      = (D1 + delta) / reference;",
+            ],
+        )?;
+        let live = super::part(&added, "const bool liveClient =", ";");
+        has(live, &["!info.isLayer && !info.attached"])?;
+        lacks(live, &["floating"])
+    }),
     ("windows of the room are split without slivers", || {
         has(
             &lines("crt", "src/Render/GLScene.cpp", '+'),

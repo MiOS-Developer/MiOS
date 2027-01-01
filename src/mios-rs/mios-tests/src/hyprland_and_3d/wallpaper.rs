@@ -299,6 +299,11 @@ pub const CASES: &[Case] = &[
         let noise = "(hash21(gl_FragCoord.xy)-hash21(gl_FragCoord.yx+vec2(127.1,311.7)))/1023.0;";
         has(encoded, &[noise, "maximum>0.0 && s>0.0"])?;
         lacks(encoded, &["/300.0"])?;
+        // Extended linear sRGB keeps its range: no PQ code, so no noise, and no BT.2020 colours.
+        let linear = part(hdr(), "if (u_hdr > 1.5)", "vec3 encoded=pq(nits);");
+        has(linear, &["nits/scRGBUnitNits", "return;"])?;
+        lacks(linear, &["dither", "hash21"])?;
+        has(hdr(), &["if (u_hdr < 1.5) nits=toBt2020*nits;"])?;
         // The noise for 8-bit sRGB would be over ten codes wide in the dark.
         assert!(code(0.004 + 1.0 / 600.0) - code(0.004 - 1.0 / 600.0) > 10.0);
         Ok(())

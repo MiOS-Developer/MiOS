@@ -82,6 +82,20 @@ fn holds(rule: &str, value: Option<&toml::Value>) -> bool {
         "without" => value.is_str() && text.split(',').all(|part| part.trim() != rest),
         "int" => value.as_integer() >= rest.parse().ok(),
         "positive" => number > 0.0,
+        "between" => {
+            let (least, most) = rest.split_once(' ').unwrap();
+            let bound = |text: &str| text.parse::<f64>().unwrap();
+            let number = value.as_float().or(value.as_integer().map(|i| i as f64));
+            number.is_some_and(|n| (bound(least)..=bound(most)).contains(&n))
+        }
+        "table" => value.is_table(),
+        // The name of a sound or of a sound theme.
+        "sound" => {
+            let usual = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+            text.len() <= 64
+                && text.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && text.chars().all(usual)
+        }
         "share" => number > 0.0 && number <= 1.0,
         "list" => real && (rest.is_empty() || words.contains(&rest)),
         "any-or" => words.is_empty() || words.contains(&rest),
