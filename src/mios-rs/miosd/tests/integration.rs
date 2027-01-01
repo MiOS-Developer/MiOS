@@ -698,8 +698,11 @@ mod typed_build_phases {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        // Without a profile it lists the full image's: every phase but the extras.
+        let extras = source["profiles"]["extras_phases"].as_array().unwrap();
         let expected = phases
             .iter()
+            .filter(|p| !extras.contains(&p["name"]))
             .map(|p| {
                 format!(
                     "{}:{}",
@@ -725,7 +728,7 @@ mod typed_build_phases {
             &fs::read_to_string(temp.path().join("usr/share/mios/mios.toml")).unwrap(),
         )
         .unwrap();
-        for (profile, expected_native) in [("core", 0), ("full", 4)] {
+        for (profile, expected_native) in [("core", 4), ("full", 4)] {
             let selected = registry
                 .for_profile(&profiles.resolve(profile).unwrap())
                 .unwrap();

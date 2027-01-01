@@ -171,14 +171,18 @@ yaml.safe_dump(config, open('data.yaml', 'w'), sort_keys=False, default_flow_sty
             let python = "import yaml
 old, new = (yaml.safe_load(open(f + '.yaml')) for f in ('data', 'own'))
 orchestrator = new['custom_providers'].pop()
-print(new['model'], new['toolsets'], orchestrator['name'])
+own = ('provider', 'default', 'base_url', 'api_key')
+print(*map(new['model'].pop, own), new['toolsets'], orchestrator['name'])
+for key in own:
+    old['model'].pop(key, None)
 del old['mcp_servers']['mios']['enabled']
-for key in 'model', 'toolsets':
-    old[key] = new[key]
+del new['toolsets'], old['toolsets']
 assert new == old, (old, new)";
             let own = run_in("python3").args(["-c", python]).ok()?;
-            let model = "{'provider': 'custom:mios-orchestrator', 'default': 'm', 'base_url': 'http://h/v1', 'api_key': ''}";
-            assert_eq!(own, format!("{model} [] mios-orchestrator\n"));
+            assert_eq!(
+                own,
+                "custom:mios-orchestrator m http://h/v1  [] mios-orchestrator\n"
+            );
             has(
                 text("usr/libexec/mios/mios-hermes-soul-sync"),
                 &["mios-hermes-surface.py"],

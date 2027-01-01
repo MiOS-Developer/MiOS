@@ -722,6 +722,10 @@ fn protected_kernel_names_and_transaction_validation() {
 #[test]
 fn automatic_rollback_after_copy_failure() {
     let f = Fixture::new();
+    if std::os::unix::fs::MetadataExt::uid(&fs::metadata(&f.base).unwrap()) == 0 {
+        // A folder's mode stops everyone but root, who would copy on.
+        return eprintln!("skipped: run as root");
+    }
     fs::create_dir_all(f.root.join("usr/share/mios")).unwrap();
     fs::set_permissions(
         f.root.join("usr/share/mios"),
