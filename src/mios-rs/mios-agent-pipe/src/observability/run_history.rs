@@ -233,6 +233,9 @@ mod tests {
         // The first does not know about that step: its own is refused, and the next one has the right number.
         first.append("node.started", true, "lost", json!({})).await;
         first.append("dag.completed", true, "end", json!({})).await;
+        // Without having been read first, it looks for its place before it writes.
+        let third = RunHistory::new(&app, "r1".into(), None, true);
+        third.append("dag.resumed", true, "third", json!({})).await;
         let rows = database
             .rows(
                 "SELECT run_seq, kind, severity, length(summary) size, session_id, payload->>'event' step, \
@@ -250,6 +253,7 @@ mod tests {
                 want(2, "warning", 500, Some("chat"), "node.completed"),
                 want(3, "info", 5, None, "dag.resumed"),
                 want(4, "info", 3, Some("chat"), "dag.completed"),
+                want(5, "info", 5, None, "dag.resumed"),
             ]
         );
     }
