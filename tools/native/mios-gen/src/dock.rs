@@ -1,26 +1,4 @@
-// AI-hint: `mios-gen dock` -- the backend of the MiOS dock HUD (usr/share/mios/quickshell/Sidebar.qml, DockExpanded.qml).
-// The dock is the localhost/sessions half of the HUD: apps, windows, sessions and VMs and moving windows between them.
-//   targets  Where a window can go, each with the capability it really has (JSON): every output of this compositor
-//            (local and the RDP remote display: a live move, the window and its state move as they are), the nested
-//            sessions in the registry and this session's parent (relaunch: the app restarts there, carrying only what
-//            it saves itself), the SSOT Looking Glass VMs (their desktop streams into a local window; nothing moves
-//            into a VM) and waypipe remotes (only when waypipe is installed and [desktop.dock.targets].waypipe_hosts
-//            lists hosts) and the other MiOS machines on the tailnet ([desktop.dock.targets].mesh: a Flatpak app
-//            closes here and opens on that machine's own desktop, over Tailscale SSH; for a Windows machine, on the
-//            desktop of the MiOS guest it hosts, over the forwarded SSH port the session selector uses). A live
-//            Wayland client handoff between compositors is reported unsupported with the reason.
-//   move     Performs one move and verifies it (the window is on the target output, or a new client of the app mapped
-//            in the target compositor); anything else fails with the reason -- a move is never reported unverified.
-//   receive  The other half of a move between machines, run on the receiving one: opens one installed Flatpak app on
-//            this account's running desktop and waits for its window (--check: only says whether it could; without
-//            --app, whether a desktop is running here at all).
-//   mesh-probe  Asks every other machine that question and keeps the answers for `targets`, which starts it when they
-//            are older than [desktop.dock.targets].mesh_probe_s: a machine without a desktop is offered no apps.
-//   osk      Runs the Phosh on-screen keyboard (stevia) nested in the expanded dock: a small Wayland proxy between the
-//            keyboard and the compositor rewrites its layer surface (full-width, TOP, exclusive) to the dock's own rect
-//            (width x height, bottom margin over the dock bar, centred like the dock, the dock's layer and namespace so
-//            the dock's glass and yield rules apply), so the keyboard sits INSIDE the expanded panel. The keyboard is
-//            the dock's child: SIGTERM (the dock collapsing) tears down both, and the keyboard dies with this process.
+// AI-hint: `mios-gen dock`: the backend of the dock HUD (usr/share/mios/quickshell/Sidebar.qml, DockExpanded.qml): apps, windows, sessions and VMs, the targets a window can really go to, and moving it there.
 // AI-related: usr/share/mios/mios.toml,
 // usr/share/mios/quickshell/DockExpanded.qml, usr/share/mios/quickshell/DockConfig.qml, tools/native/mios-gen/src/nested_devices.rs,
 // usr/share/doc/mios/guides/hud.md, tests/test-dock-hud.py

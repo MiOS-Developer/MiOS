@@ -1,4 +1,4 @@
-// AI-hint: Native controller service, bounded compositor IPC with live socket rediscovery, the logind seat view (graphical / console / another session), named action dispatch, the virtual keyboard/tmux/OSD/VT projections, /proc tmux client discovery (focused terminal or active VT), and device records (observe, grab journal, active manifest) that name each controller by its stable controller_id, and rumble servicing (service_force_feedback answers each clone's force-feedback requests every serve pass; stopped while suspended).
+// AI-hint: Native controller service: compositor IPC, the logind seat view, named actions, the virtual keyboard, tmux, OSD and VT projections, tmux client discovery, device records and rumble.
 // AI-related: keybindings.global, keybindings.global.controller.teleport, desktop.hyprland.hypr3d.controller, mios-inputd.service
 use crate::config::{GlobalConfig, LegacyConfig};
 use crate::linux::{self, Device, VirtualDevice};

@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Bake gate for Quickshell sources (automation/66-bake-quickshell.sh): fails when any function opens a Qt
-# property update group (Qt::beginPropertyUpdateGroup()) and can return before closing it. A leaked group never
-# closes, so every computed (bindable) property in the shell's GUI thread stops following its inputs -- in MiOS the
-# layer-shell exclusive zones of the status island and the dock then freeze (0 after a reload) and Hyprland reserves
-# nothing ("stuck in full screen-tiling"). Quickshell 0.2.1 (e.g. dacfa9d) has two such returns
-# in HyprlandToplevel::updateFromObject(); upstream fixed them in 1bd5b083.
+# AI-hint: Bake gate for Quickshell sources (automation/66-bake-quickshell.sh): fails when a function opens a Qt property update group and can return before closing it, which would freeze every bound property.
 # AI-related: automation/66-bake-quickshell.sh, src/quickshell/patches/hyprland-toplevel-update-group.patch,
 # usr/share/mios/quickshell/EdgeReveal.qml (runtime probe),
 # src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/reserve.rs

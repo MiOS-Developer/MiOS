@@ -1,4 +1,4 @@
-// AI-hint: `miosd compliance-gate`: the BOOT-02 OpenSCAP scan-only build gate in one typed path. Reads [compliance] from mios.toml (DEFAULT OFF: enabled != true is a no-op exit 0), resolves the SSG datastream (explicit [compliance].datastream, else ssg-<os-release ID>-ds.xml from the scap-security-guide RPM), runs the external `oscap xccdf eval`, then counts FAILED rules at/above severity_gate in the ARF (high>medium>low, "any" = every fail). Fail-closed once opted in: exit 1 on gating fails, 2 on a missing oscap/datastream/ARF or an unparseable report. `--arf` runs the verdict alone.
+// AI-hint: `miosd compliance-gate`: the OpenSCAP scan-only build gate of [compliance] (off by default). Counts failed rules at or above severity_gate; exits 1 on such failures and 2 when the scan or its report is missing.
 // AI-related: automation/86-oscap-compliance.sh, usr/libexec/mios/mios-oscap-gate, usr/share/mios/mios.toml [compliance]
 // AI-doc: usr/share/doc/mios/manual/automation.md
 

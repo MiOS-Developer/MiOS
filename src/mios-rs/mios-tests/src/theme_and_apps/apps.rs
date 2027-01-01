@@ -1,5 +1,5 @@
 // AI-hint: Tests of apps: finding and launching them (desktop entries, the operator's broker, Windows apps), the default app of each file type, app icons and glyphs.
-// AI-related: src/mios-rs/mios-tests/src/support.rs, tests/fixtures/app-launch/stand-ins.txt, usr/libexec/mios/mios-launch, usr/libexec/mios/mios-windows, usr/libexec/mios/mios-find, tools/native/mios-gen/src/app_preflight.rs, tests/test-app-launch-health.py
+// AI-related: src/mios-rs/mios-tests/src/support.rs, tests/fixtures/app-launch/stand-ins.txt, usr/libexec/mios/mios-launch, usr/libexec/mios/mios-windows, usr/libexec/mios/mios-find, tools/native/mios-gen/src/app_preflight.rs, src/mios-rs/mios-tests/src/theme_and_apps/portal.rs
 use super::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};

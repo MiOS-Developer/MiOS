@@ -1,4 +1,4 @@
-// AI-hint: Pure geometry + spring physics for PiP gravity (no I/O). Computes magnetic flank-rail targets packed across both rails (top/bottom rails on portrait outputs), a motion-anchored rail choice, magnet-resize against non-PiP windows, HUD avoidance/magnetism, aspect-aware size clamping with min/launch/max size magnets, the inertia or flick mass model, an exact integer fixed-point plan from natural sizes (a settled layout never moves again), and a damped-spring step. Fully unit-tested.
+// AI-hint: Geometry and spring physics of PiP gravity, without I/O: flank-rail targets, rail choice, magnet resize, HUD avoidance, size clamping, mass models, a fixed-point plan and a damped-spring step.
 // AI-related: tools/native/mios-pip-gravity/src/main.rs, usr/share/mios/mios.toml [desktop.pip_gravity]
 
 #[derive(Clone, Copy, Debug, PartialEq)]

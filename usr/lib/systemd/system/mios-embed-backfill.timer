@@ -2,7 +2,7 @@
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
 Description='MiOS' Embedding Backfill Timer
-Documentation=file:///usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py
+Documentation=file:///usr/share/doc/mios/manual/agent-pipe.md
 
 [Timer]
 OnBootSec=5min

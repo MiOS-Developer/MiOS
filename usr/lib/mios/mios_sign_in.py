@@ -1,5 +1,5 @@
 # AI-hint: ADR-0033 D2: the second factor of every MiOS sign-in, built from [security.sign_in]. It checks the settings, renders the PAM substack mios-second-factor and switches the listed services' stacks to it (reversibly), and renders the root-only TOTP files PAM reads from the store the Portal keeps. system-auth, password-auth, sudo and sshd are never touched.
-# AI-related: usr/share/mios/mios.toml [security.sign_in], usr/libexec/mios/mios-credential (sign-in), usr/lib/pam.d/mios-second-factor, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/agent-pipe/mios_pipe/approvals.py, tests/test-sign-in-pam.py, usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md
+# AI-related: usr/share/mios/mios.toml [security.sign_in], usr/libexec/mios/mios-credential (sign-in), usr/lib/pam.d/mios-second-factor, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/agent-pipe/mios_pipe/approvals.py, src/mios-rs/mios-tests/src/security_accounts/sign_in.rs, usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md
 # AI-functions: settings, substack, switch_service, totp_file, render, own_logins, cli, SignInError
 """The second factor of a MiOS sign-in: the FIDO2 key touched here, a code of the owner's authenticator app, or the
 owner's yes on another MiOS screen. Always after the password, which pam_unix checks first (requisite), so no prompt

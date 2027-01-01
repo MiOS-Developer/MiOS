@@ -1,4 +1,4 @@
-# AI-hint: Pester unit tests for build-mios.ps1 Set-MiosWslKernel -- mios.toml [wsl2.kernel] mode "kernel" on the Windows host: the MiOS WSL kernel MiOS-DEV installed is copied under %LOCALAPPDATA%\<windows_dir>\<release>\ and checked against its manifest sha256, .wslconfig kernel= / kernelModules= point at it with the prior values recorded once, -Revert (or any other mode) restores them, every other .wslconfig line is kept, a bad copy changes nothing, and mode "modules" is a no-op. Runs against TestDrive only: no .wslconfig, WSL or LOCALAPPDATA of the host is read or written.
+# AI-hint: Pester tests for build-mios.ps1 Set-MiosWslKernel ([wsl2.kernel] mode "kernel"): the kernel is copied, checked by sha256 and set in .wslconfig, -Revert restores it, a bad copy changes nothing. TestDrive only.
 # AI-related: build-mios.ps1, usr/share/mios/mios.toml [wsl2.kernel], tools/native/mios-gen/src/wsl_kernel.rs, usr/share/doc/mios/wsl-kms.md
 # AI-doc: usr/share/doc/mios/manual/tests.md
 

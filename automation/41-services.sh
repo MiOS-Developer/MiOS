@@ -39,11 +39,11 @@ _ttyd_sel="${BUILD_PROFILE_SECTIONS:-}"
 if [[ -n "${_ttyd_sel// }" && "${_ttyd_sel// }" != "*" && " ${_ttyd_sel} " != *" ${_ttyd_section} "* ]]; then
     echo "[20-services] SKIP ttyd page: [packages.${_ttyd_section}] outside profile ${MIOS_PROFILES_DEFAULT:-unknown}"
 else
-    _portal_edge="$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py"
-    _ttyd_url="$(python3 "$_portal_edge" --ttyd-url)"
+    _portal_edge=(env MIOS_TOML_ROOT="$_mios_src_root" "$_mios_src_root/tools/lib/native.sh" mios-agent-relay run mios-portal-edge)
+    _ttyd_url="$("${_portal_edge[@]}" --ttyd-url)"
     _ttyd_src="$(mktemp)"
     curl -fsSL --retry 5 --retry-delay 3 --connect-timeout 20 --max-time 120 "$_ttyd_url" -o "$_ttyd_src"
-    python3 "$_portal_edge" --ttyd-page "$_ttyd_src" --installed-version "$(rpm -q --qf '%{VERSION}' ttyd)"
+    "${_portal_edge[@]}" --ttyd-page "$_ttyd_src" --installed-version "$(rpm -q --qf '%{VERSION}' ttyd)"
     rm -f "$_ttyd_src"
     echo "[20-services] patched ttyd page baked from ${_ttyd_url}"
 fi

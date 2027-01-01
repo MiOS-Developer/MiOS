@@ -22,7 +22,7 @@ const REACHES: [&str; 4] = ["full", "partial", "none", "n/a"];
 const SCROLLBAR_STATES: [&str; 3] = ["visible", "hidden", "always"]; // WT profiles.schema.json scrollbarState enum
 const DENSITY_KEY: &str = "window.density.layout";
 const MODERN_UI_KEY: &str = "workbench.experimental.modernUI";
-const PORTAL_EDGE: &str = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py";
+const PORTAL_EDGE: &str = "src/mios-rs/mios-agent-pipe/src/routing/portal_edge.rs";
 const USAGE: &str = "usage: mios-edge-status [--root DIR] [--bootstrap DIR] [--code-server-root DIR]\n  exit 0 nothing drifted, 1 DRIFT, 2 unclassified, 3 usage error or unreadable SSOT\n";
 
 /// Terminal insets in WT order: left, top, right, bottom.
@@ -801,7 +801,7 @@ fn m_ttyd(cx: &Cx, path: &Path, p: &mut Probe) {
         Ok(src)
             if src
                 .lines()
-                .any(|l| l.starts_with("TTYD_ANCHOR = ") && l.contains(".terminal{")) => {}
+                .any(|l| l.starts_with("const TTYD_ANCHOR: &str = ") && l.contains(".terminal{")) => {}
         _ => p.drift(
             "ttyd_anchor",
             "missing",

@@ -1,5 +1,5 @@
 // AI-hint: Reports whether the kernel sees a Bluetooth radio, turns every one on or off through rfkill, and opens the desktop's Bluetooth settings panel.
-// AI-related: usr/share/applications/mios-bluetooth.desktop, usr/lib/systemd/user/mios-gnome-rfkill.service, usr/share/mios/mios.toml [desktop.topbar.commands]
+// AI-related: usr/lib/systemd/user/mios-gnome-rfkill.service, usr/share/mios/mios.toml [desktop.topbar.commands]
 use crate::support::{self, Json};
 use std::{io::Write, os::unix::process::CommandExt, path::Path, process::Command, time::Duration};
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # MIOS_APPLY_CLASS=universal
-# AI-hint: Sets executable permissions for the core mios- CLI tools, bakes the SSOT-selected native code-server (its [build.pins.code_server] digest, no REST call) with its verified workbench patches and the newest digest-verified Satty release (mios-shot's annotation editor, falling back to [build.pins.satty] by name when GitHub answers empty), and installs auxiliary scripts like mios-toggle-headless.
+# AI-hint: Sets the modes of the core mios- CLI tools, bakes the SSOT-selected code-server with its workbench patches and the newest digest-verified Satty release, and installs helper scripts.
 # AI-doc: usr/share/doc/mios/manual/automation.md
 # mios_pinned_asset sets the mios_pin_* variables.
 # shellcheck disable=SC2154

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # MIOS_APPLY_CLASS=universal
 # AI-hint: Installs cosign, renders the [security.sigstore] container policy, installs the trust anchors it names from the source tree into /usr/share/pki/containers, validates it with skopeo, and activates it in /etc/containers only in image builds.
-# AI-related: mios-cosign, usr/share/mios/mios.toml, usr/lib/containers/policy.json, usr/lib/containers/registries.d, tools/native/mios-resolver/src/sigstore.rs, tests/test-cosign-trust-anchor.sh
+# AI-related: mios-cosign, usr/share/mios/mios.toml, usr/lib/containers/policy.json, usr/lib/containers/registries.d, tools/native/mios-resolver/src/sigstore.rs, src/mios-rs/mios-tests/src/security_accounts/signatures.rs
 set -euo pipefail
 
 # shellcheck source=/dev/null

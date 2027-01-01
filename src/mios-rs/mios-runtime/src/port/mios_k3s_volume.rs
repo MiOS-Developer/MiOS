@@ -1,5 +1,5 @@
 // AI-hint: systemd generator for K3s's own volume (ADR-0032 D1.5): when mios.toml [k3s].volume names an LVM volume, writes var-lib-rancher.mount, a bind var-lib-kubelet.mount and a mios-k3s.service drop-in that needs both. An empty key writes nothing.
-// AI-related: usr/share/mios/mios.toml [k3s].volume, usr/lib/systemd/system/mios-k3s.service, usr/share/mios/k3s/README.md, src/mios-rs/mios-tests/src/k3s_and_ha/cluster.rs
+// AI-related: usr/share/mios/mios.toml [k3s].volume, usr/share/mios/k3s/README.md, src/mios-rs/mios-tests/src/k3s_and_ha/cluster.rs
 //! systemd calls `mios-k3s-volume NORMAL EARLY LATE`; the units go into NORMAL. A generator never fails the boot:
 //! whatever goes wrong is said on stderr and nothing is mounted.
 use crate::support::{at, Outcome};

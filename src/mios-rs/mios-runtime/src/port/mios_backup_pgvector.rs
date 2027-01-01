@@ -1,5 +1,5 @@
 // AI-hint: Two PostgreSQL (mios-pgvector) tools: a compressed snapshot of the database with old ones purged, and the server's files for who may connect and what they may do, from [pgvector.signin].
-// AI-related: usr/libexec/mios/db/mios-backup-pgvector.py, usr/libexec/mios/db/mios-db-signin.py, usr/share/mios/mios.toml [pgvector.signin], usr/lib/systemd/system/mios-backup-pgvector.service, usr/share/containers/systemd/mios-pgvector.container
+// AI-related: usr/libexec/mios/db/mios-backup-pgvector.py, usr/libexec/mios/db/mios-db-signin.py, usr/share/mios/mios.toml [pgvector.signin], usr/lib/systemd/system/mios-backup-pgvector.service
 use crate::{
     shared::mios_db_login,
     support::{at, run, Outcome},

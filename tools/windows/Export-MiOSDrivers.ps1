@@ -1,5 +1,5 @@
 # AI-hint: Export and stage Windows network/storage INF driver packs, then slipstream them offline with DISM /Add-Driver /Recurse.
-# AI-related: usr/share/mios/mios.toml ([windows.driver_pack]), tests/test-task-2534-dism-native-windows-driver.py
+# AI-related: usr/share/mios/mios.toml ([windows.driver_pack]), src/mios-rs/mios-tests/src/windows_and_installer/disks_and_media.rs
 <#
 .SYNOPSIS
     Export-MiOSDrivers.ps1 - stage curated INF driver packs and slipstream them into Windows media offline.

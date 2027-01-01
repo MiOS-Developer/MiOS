@@ -1,4 +1,4 @@
-// AI-hint: Fan-controller selection for ventulusd: matches the machine's hwmon chip names (/sys/class/hwmon/*/name) against [[controllers]] in mios-fanctl.toml and either names the profile to drive, keeps the fans on firmware control, or reports that no supported controller exists. Run once per start as the unit's ExecCondition, so a missing controller is one log line and a skipped unit, never a per-tick error.
+// AI-hint: Fan-controller selection for ventulusd, its ExecCondition: matches hwmon chip names against [[controllers]] in mios-fanctl.toml and names the profile to drive, or skips the unit when none is supported.
 // AI-related: /usr/share/mios/fan-control/mios-fanctl.toml, /usr/lib/systemd/system/ventulusd.service.d/10-mios.conf
 // AI-functions: hwmon_names, select, run, write_env
 

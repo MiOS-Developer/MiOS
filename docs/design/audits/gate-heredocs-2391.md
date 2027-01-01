@@ -1,11 +1,11 @@
 <!-- AI-hint: Mutation audit of the drift gate heredocs (task 2391): which checks turn red under a deliberate edit, and the follow-up for the remaining check_* subcommands. -->
-<!-- AI-related: automation/98-drift-checks.sh, tools/drift-checks.py, tests/test-task-2391-audit-remaining-gate-heredocs.py -->
+<!-- AI-related: automation/98-drift-checks.sh, tools/drift-checks.py, src/mios-rs/mios-tests/src/repo_checks/gate_shell.rs -->
 # Gate heredoc mutation audit (task 2391)
 
 Row premise (53 heredocs, 2340 lines) is stale: c315d40f6 moved the gate's Python into
 `tools/drift-checks.py`; `automation/98-drift-checks.sh` now holds two `<<'PY'` heredocs.
 Each verdict below was produced by editing a scratch copy of the tree and running the check
-(`tests/test-task-2391-audit-remaining-gate-heredocs.py`).
+(`src/mios-rs/mios-tests/src/repo_checks/gate_shell.rs`).
 
 | Check | Heredoc | Verdict | Edit that turned it red |
 |---|---|---|---|

@@ -413,7 +413,7 @@ unconsumed = [
   "scripts",                           # read only by tests/test-task-3529-script-product-path-registered.py; was credited by a read of [greenboot.required].scripts
   "security_enroll",                   # akmods_certs and audit_log reach no reader
   "supply_chain",                      # read only by tests/test-task-2145-initialize-cargo-vet-trusted.py; the Justfile reads [rust.supply_chain]
-  "typing",                            # read only by tests/test-task-1718-mypy-strict-drift-gate.py
+  "typing",                            # read only by src/mios-rs/mios-tests/src/repo_checks/lints.rs
   "unit_templates",                    # read only by tests/test-task-1998-model-templated-instance-units.py
 ]
 
@@ -455,7 +455,7 @@ max_drift = 0
 max_undeclared = 0
 # libexec binaries compiled at image build (no tracked file); the ExecStart-resolves gate
 # (mios-gate exec-start-resolves) accepts a unit pointing at one of these.
-built_libexec = ["miosd", "mios-ssh-ca", "rdp-native/mios-rdp-priv"]
+built_libexec = ["miosd", "mios-agent-relay", "mios-ssh-ca", "rdp-native/mios-rdp-priv"]
 max_undeclared_user = 0
 strict_no_write = [
   "mios-agent-share.service",
@@ -560,7 +560,7 @@ comment = "# AI-hint: Keeps the phone's Terminal tab alive while the app is off 
 ExecStart = ["", "/usr/local/bin/ttyd -i /run/ttyd/ttyd.sock -P 43200 -t disableLeaveAlert=true -W /usr/bin/setpriv --reuid=droid --regid=users --init-groups /bin/bash -l"]
 
 [units."valkey.service.d/10-mios-damaged-data.conf".Unit]
-comment = "# AI-hint: valkey keeps the history of Cockpit's metrics, a copy of pmlogger's archives. A data file that it cannot read, as after a crash, is renamed to dump.rdb.damaged and valkey starts empty instead of failing at each boot.\n# AI-related: valkey.service, pmproxy.service, tests/test-valkey-damaged-data.py"
+comment = "# AI-hint: valkey keeps the history of Cockpit's metrics, a copy of pmlogger's archives. A data file that it cannot read, as after a crash, is renamed to dump.rdb.damaged and valkey starts empty instead of failing at each boot.\n# AI-related: valkey.service, pmproxy.service, src/mios-rs/mios-tests/src/database_and_storage/upkeep.rs"
 StartLimitIntervalSec = "300"
 StartLimitBurst = "5"
 
@@ -1026,7 +1026,7 @@ OnUnitActiveSec = "12h"
 WantedBy = "timers.target"
 
 [units."mios-ssh-mesh-identity.service".Unit]
-comment = "# AI-hint: Provisions this node's mesh SSH trust at boot (mios-ssh-ca mesh-identity, idempotent; [ssh.mesh]): each SSH Guacamole session's private key in secrets.env when unset, the login's mesh SSH identity ([terminal.sessions].mesh_identity_file, made as the login), both public keys authorized for the login's sshd, and on a WSL guest seen through its Windows host the guest's own host keys trusted under its name for the web terminal hop. Never prints key material.\n# AI-related: /usr/libexec/mios/mios-ssh-ca, /usr/share/mios/mios.toml, mios-guacamole.service, sshd.service"
+comment = "# AI-hint: Provisions this node's mesh SSH trust at boot (mios-ssh-ca mesh-identity, [ssh.mesh]): the Guacamole session keys, the login's mesh identity, both authorized for its sshd, and a WSL guest's host keys. Prints no key.\n# AI-related: /usr/libexec/mios/mios-ssh-ca, /usr/share/mios/mios.toml, mios-guacamole.service, sshd.service"
 Description = "'MiOS' mesh SSH identity and Guacamole SSH key provisioning"
 Documentation = "file:///usr/libexec/mios/mios-ssh-ca"
 After = ["local-fs.target", "sshd-keygen.target"]
@@ -1057,7 +1057,7 @@ ReadWritePaths = ["/etc/mios", "/etc/ssh", "-/home", "-/var/home"]
 WantedBy = "multi-user.target"
 
 [units."mios-agent-share.service".Unit]
-comment = "# AI-hint: Serves the read-only inter-agent share ([paths].srv_agent_share_dir) on loopback as a throwaway non-root uid that refuses every symlink; the tailnet reaches it only through the [tailscale.serve.routes.agent_share] proxy.\n# AI-related: /usr/libexec/mios/mios-tailscale-sync, /usr/libexec/mios/test_mios_tailscale_sync.py, /usr/share/mios/mios.toml, mios-tailscale-sync.service"
+comment = "# AI-hint: Serves the read-only inter-agent share ([paths].srv_agent_share_dir) on loopback as a throwaway non-root uid that refuses every symlink; the tailnet reaches it only through the [tailscale.serve.routes.agent_share] proxy.\n# AI-related: /usr/libexec/mios/mios-tailscale-sync, /src/mios-rs/mios-tests/src/network_and_tailnet/tailnet.rs, /usr/share/mios/mios.toml, mios-tailscale-sync.service"
 Description = "'MiOS' read-only inter-agent share (loopback static server behind the tailnet /share/ route)"
 Documentation = "file:///usr/libexec/mios/mios-tailscale-sync"
 After = "local-fs.target systemd-tmpfiles-setup.service mios-agent-share-config.service"
@@ -1097,7 +1097,7 @@ WantedBy = "multi-user.target"
 [units."mios-podman-ps.service".Unit]
 comment = "# AI-hint: Root oneshot writing a world-readable JSON snapshot of all podman containers for non-root readers (agent-pipe, dashboard, SSH users), then, whatever podman returned, the Portal status view's deployed-spec snapshot.\n# AI-related: src/mios-rs/miosd/src/portal_spec.rs, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, mios-podman-ps.timer, mios.toml [portal.status]\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' rootful podman snapshot for the agent-pipe portal/dashboard"
-Documentation = "file:///usr/lib/mios/agent-pipe/server.py"
+Documentation = "file:///usr/share/doc/mios/manual/agent-pipe.md"
 After = "podman.socket"
 Wants = "podman.socket"
 
@@ -1285,7 +1285,7 @@ Persistent = "true"
 WantedBy = "timers.target"
 
 [units."mios-rdp-gnome.service".Unit]
-comment = "# AI-hint: Provisions GNOME remote login over RDP ([remote.gnome]) at every boot: generates the GNOME Remote Desktop handshake credentials into the root-only secrets.env when unset (never printed; `mios-rdp gnome credentials` shows them), hands them, the host TLS cert and [ports].rdp_gnome to the system daemon, records the secret-free provisioning stamp, then starts it with the remote-login-only GDM (mios-gdm-remote.service). Runs on bare metal, VMs and a WSL guest (MiOS-DEV); never in an OCI container."
+comment = "# AI-hint: Provisions GNOME remote login over RDP ([remote.gnome]) at every boot: handshake credentials in secrets.env when unset, TLS certificate and port for the system daemon, then the GDM for remote logins. Never in a container."
 Description = "MiOS GNOME remote login over RDP ([remote.gnome]: GNOME Remote Desktop system daemon + GDM)"
 Documentation = "file:///usr/libexec/mios/mios-rdp"
 # After gdm.service ([remote.gnome].console_gdm): where a GNOME desktop console starts it, it is
@@ -1589,7 +1589,7 @@ comment = "# AI-hint: Memory floor for every user slice, so the kernel reclaims 
 MemoryLow = "10G"
 
 [units."init.scope.d/10-oom-protect.conf".Scope]
-comment = "# AI-hint: Protect init.scope services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, tests/test-systemd-oomd-psi.sh\n\n"
+comment = "# AI-hint: Protect init.scope services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, src/mios-rs/mios-tests/src/units_and_boot/performance.rs\n\n"
 ManagedOOMPreference = "omit"
 
 [units."session-.scope.d/10-mios-memory.conf".Scope]
@@ -1737,10 +1737,10 @@ WantedBy = "multi-user.target"
 
 
 [units."mios-agent-pipe.service".Unit]
-comment = "# AI-hint: Systemd unit defining the agent-pipe FastAPI service which acts as a router, refiner, and critic for the Hermes gateway, routing inference requests to the llama.cpp light lane (mios-llm-light); the lane port is the single SSOT key [ports].llm_light (MIOS_PORTS_LLM_LIGHT), composed in server.py via _LIGHT_BASE.\n# AI-related: /usr/lib/mios/agent-pipe/server.py, /etc/mios/install.env, /etc/mios/agent-pipe.env, mios-pgvector, mios-passport-provision, mios-ai, mios-hermes"
-Description = "'MiOS' Agent Pipe (router + refine + critic FastAPI; fronts hermes for every gateway)"
-Documentation = "file:///usr/lib/mios/agent-pipe/server.py"
-comment2 = "# R8: NOT ordered After=mios-ai-firstboot.service. The plane needs the VENV (baked\n# into the image) + pgvector, NOT the boot-time model fetch; ordering behind\n# firstboot's multi-GB download blocked the router for the whole download. firstboot\n# `systemctl restart --no-block`s this unit once models land, so the edge is redundant."
+comment = "# AI-hint: Systemd unit defining the agent-pipe service which acts as a router, refiner, and critic for the Hermes gateway, routing inference requests to the llama.cpp light lane (mios-llm-light); the lane port is the single SSOT key [ports].llm_light (MIOS_PORTS_LLM_LIGHT), composed in the server's settings.\n# AI-related: /usr/libexec/mios/mios-agent-relay, src/mios-rs/mios-agent-pipe/src/server/run.rs, /etc/mios/install.env, /etc/mios/agent-pipe.env, mios-pgvector, mios-passport-provision, mios-ai, mios-hermes"
+Description = "'MiOS' Agent Pipe (router + refine + critic; fronts hermes for every gateway)"
+Documentation = "file:///usr/share/doc/mios/manual/agent-pipe.md"
+comment2 = "# R8: NOT ordered After=mios-ai-firstboot.service. The plane needs only its own\n# program and pgvector, NOT the boot-time model fetch; ordering behind\n# firstboot's multi-GB download blocked the router for the whole download. firstboot\n# `systemctl restart --no-block`s this unit once models land, so the edge is redundant."
 After = "mios-agent-pipe.socket network-online.target mios-pgvector.service mios-passport-provision.service mios-credential-apply.service"
 Wants = "network-online.target mios-passport-provision.service mios-credential-apply.service"
 comment3 = "# R6: the pipe touches pgvector on every route, so upgrade the DB edge from After=\n# (ordering only) to a hard Requires= -- a missing DB should hold/fail the unit."
@@ -1748,8 +1748,8 @@ Requires = "mios-pgvector.service mios-agent-pipe.socket"
 comment4 = "# R6: bound the existing Restart=on-failure so a DB-down window (many quick\n# restarts) can't trip the default 5/10s start limit and land permanently failed."
 StartLimitIntervalSec = "300"
 StartLimitBurst = "5"
-comment5 = "# The venv python is baked into the FINAL image, but on the podman-MiOS-DEV substrate it is\n# built at first boot by mios-ai-firstboot. Skip (rather than 203/EXEC-fail) until it exists."
-ConditionPathExists = "/usr/lib/mios/agents/.venv/bin/python3"
+comment5 = "# A build profile without the agent programs has no server: skip the unit instead of failing it."
+ConditionFileIsExecutable = "/usr/libexec/mios/mios-agent-relay"
 
 [units."mios-agent-pipe.service".Service]
 Type = "simple"
@@ -1781,11 +1781,11 @@ Environment = [
 comment6 = "# Socket activation owns the peer-credential UDS in this runtime directory;\n# preserve its pathname while the service restarts (systemd retains the listener)."
 RuntimeDirectory = "mios-agent-pipe"
 RuntimeDirectoryMode = "0750"
-ExecStart = "/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/server.py"
+ExecStart = "/usr/libexec/mios/mios-agent-relay run mios-agent-pipe"
 Restart = "on-failure"
 RestartSec = "5s"
 TimeoutStartSec = "60s"
-comment_stop = "# server.py drains open streams for [agent_pipe].shutdown_grace_s (20 s), then exits; leave headroom so a stop never ends in SIGABRT."
+comment_stop = "# The server drains open streams for [agent_pipe].shutdown_grace_s (20 s), then exits; leave headroom so a stop never ends in SIGABRT."
 TimeoutStopSec = "35s"
 NoNewPrivileges = "yes"
 PrivateTmp = "yes"
@@ -4735,6 +4735,12 @@ servers                 = 3
 # (two eligible machines run ONE for a new cluster), so a restart never demotes a live voter
 # and costs the cluster its quorum. "" turns the exception off.
 etcd_member_dir         = "/var/lib/rancher/k3s/server/db/etcd/member"
+# The pod and Service ranges k3s runs with (its cluster-cidr / service-cidr; these are k3s's
+# defaults). The firewalld zone mios-pods (usr/lib/firewalld/zones/mios-pods.xml) takes them as
+# its sources, and the policy mios-pods-out lets that zone start connections out through
+# [network].firewalld_default_zone, opening nothing inbound; a gate holds both files to these.
+cluster_cidr            = "10.42.0.0/16"
+service_cidr            = "10.43.0.0/16"
 
 [k3s.cluster.storage]
 
@@ -4952,7 +4958,7 @@ required_services = ["agent-pipe", "prefilter", "arbiter", "mcp", "opencode-gate
 [k3s.venv_images.services.agent-pipe]
 unit     = "mios-agent-pipe.service"
 port_key = "agent_pipe"
-exec     = ["/usr/lib/mios/agents/.venv/bin/python3", "-u", "/usr/lib/mios/agent-pipe/server.py"]
+exec     = ["/usr/libexec/mios/mios-agent-relay", "run", "mios-agent-pipe"]
 
 # Historical plan key. The model router owns this slot since the standalone
 # prefilter was retired. Do not recreate the retired listener or port.
@@ -5683,7 +5689,7 @@ surfaces = [
   { generator = "usr/libexec/mios/desktop/gpu_terminal.py", check = "check_edge_generators", output = "etc/skel/.config/alacritty/alacritty.toml" },
   { generator = "usr/libexec/mios/win/wt_profile_inject.py", check = "check_edge_generators", output = "usr/share/mios/wsl/terminal-profile.json" },
   { generator = "tools/native/mios-gen/src/terminal.rs", check = "check_edge_generators", output = "usr/share/mios/tmux/mios-theme.tmux.conf" },
-  { generator = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py", check = "check_edge_generators", output = "usr/share/mios/theme/fixtures/edge/portal-term.css, usr/share/mios/theme/fixtures/edge/ttyd-page.json" },
+  { generator = "src/mios-rs/mios-agent-pipe/src/routing/portal_edge.rs", check = "check_edge_generators", output = "usr/share/mios/theme/fixtures/edge/portal-term.css, usr/share/mios/theme/fixtures/edge/ttyd-page.json" },
   { generator = "usr/libexec/mios/win/xbox/render_spec.py", check = "check_edge_generators", output = "usr/share/mios/branding/mios-oem-logo.bmp, usr/share/mios/branding/mios-oem-logo.bmp.json" },
   { generator = "tools/native/mios-edge-status/src/main.rs", check = "check_edge_status", output = "stdout (one reach line per [theme.edge.reach] key)" },
   { generator = "tools/native/mios-gen/src/terminal.rs", check = "check_tmux_theme", output = "usr/share/mios/tmux/mios-theme.tmux.conf" },
@@ -5780,7 +5786,7 @@ consumer_exempt = [
   "usr/libexec/mios/desktop/gpu_terminal.py::check_edge_generators",
   "usr/libexec/mios/win/wt_profile_inject.py::check_edge_generators",
   "tools/native/mios-gen/src/terminal.rs::check_edge_generators",
-  "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py::check_edge_generators",
+  "src/mios-rs/mios-agent-pipe/src/routing/portal_edge.rs::check_edge_generators",
   "usr/libexec/mios/win/xbox/render_spec.py::check_edge_generators",
   "tools/native/mios-edge-status/src/main.rs::check_edge_status",
   "tools/native/mios-gen/src/terminal.rs::check_tmux_theme",
@@ -12304,7 +12310,7 @@ url = "${MIOS_MCP_GATEWAY_BACKENDS_MCP}"   # the machine's one loopback MCP endp
 # MiOS tracks the latest upstream release. The patch follows the Open WebUI image the
 # SSOT runs (`image_key`: [image.sidecars].open_webui, the floating :main), never one
 # frozen digest, and is re-cut when upstream moves (usr/share/doc/mios/owui-preload-context.md).
-# tests/test-owui-preload-context.py reads both modules out of the newest local copy of
+# src/mios-rs/mios-tests/src/mcp_and_agents/chat_tools.rs reads both modules out of the newest local copy of
 # that image (it pulls first only with MIOS_TEST_PULL_LATEST=1, so an offline CI skips),
 # records the image and module hashes it read, applies the patch exactly and runs the
 # preload contract against the patched module and, as the negative control, the original.
@@ -16592,7 +16598,7 @@ patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patc
            "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch",
            "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch",
            "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch"]
-release_tag = "mios12"
+release_tag = "mios13"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -17765,7 +17771,7 @@ manifests = ["usr/lib/mios/agent-pipe/requirements.txt"]
 
 [sbom.publish_gate]
 # AI-hint: Fail-closed PUBLISH gate (task_2155). `MIOS_SBOM_ASSERT=1 automation/90-generate-sbom.sh` exits 1 unless the image carries non-empty CycloneDX + SPDX SBOMs and every listed TSV; bake stays degrade-open. Run it only when PUBLISH == 'true'.
-# AI-related: automation/90-generate-sbom.sh, tests/test-task-2155-non-empty-sbom-fail.py
+# AI-related: automation/90-generate-sbom.sh, src/mios-rs/mios-tests/src/image_build/supply_chain.rs
 cyclonedx_glob = "mios-sbom-*.cyclonedx.json"
 spdx_glob = "mios-sbom-*.spdx.txt"
 tsvs = ["binaries.tsv", "bound-images.tsv", "models.tsv"]
@@ -19408,7 +19414,7 @@ path  = "/"
 
 # A route publishes its WHOLE upstream: each auth_probe_paths entry (ws: = a websocket
 # handshake, post: = an empty POST) must answer 401 or a login redirect anonymously, and a `credential` still on
-# the vendor default refuses it. test_mios_tailscale_sync checks the portal list against
+# the vendor default refuses it. mios-tests network_and_tailnet/tailnet.rs checks the portal list against
 # agent-pipe's route table. The Portal is published from [ports].portal_tailnet, where agent-pipe
 # asks every request for the Portal login; never from agent_pipe, which is for this machine's own programs.
 # It needs no `credential`: that login refuses a published default itself, and the owner gets in without a password.
@@ -21340,6 +21346,7 @@ no_anim             = true       # the blob's layer box moves with it: mios-shel
 # One event per ingress, not per output. Personal theme overrides stay on the device.
 event_sounds = true
 event_volume_db = -10
+notification_volume_db = -4
 event_theme = "mios-prompt-local"
 event_muted_apps = []
 event_cues = { notification = "message-new-instant", question = "dialog-question", warning = "dialog-warning", error = "dialog-error", failure = "suspend-error", logout = "service-logout", success = "complete" }
@@ -27288,7 +27295,7 @@ scaffold = true
 dest_dir = "usr/share/doc/mios/adr"
 # name_prefix on a SEQUENTIAL type is an ordinal seed, not a literal: it supplies
 # the zero-pad width and the first number ever allocated. name_ordinal_next tells
-# the scaffolder to allocate max(existing ordinal)+1 by scanning dest_dir.
+# the scaffolder to allocate the lowest unused positive ordinal in dest_dir.
 name_prefix = "0001-"
 name_ordinal_next = true
 name_suffix = ".md"
@@ -27756,7 +27763,7 @@ min_smoke_components = 24
 # from [build.toolchain].components; cargo-llvm-cov itself is `cargo install`ed.
 # A floor of 0.0 means "not yet measured": the first run on a toolchain host
 # should ratchet it.
-# AI-related: Justfile, tests/test-task-2198-cargo-llvm-cov-coverage.py
+# AI-related: Justfile, src/mios-rs/mios-tests/src/ci_and_release/workflows.rs
 [testing.rust_coverage.crates.miosd]
 workspace = "src/mios-rs"
 package   = "miosd"
@@ -33017,7 +33024,7 @@ WantedBy = 'sockets.target'
 # ADR-0033: the Portal's root-only sign-in socket, and the small root helper for sign-ins that run as the person. Both
 # ship disabled ([security.sign_in].mode = "off"); the owner enables them before switching a machine to dry-run or on.
 [units."mios-sign-in.socket".Unit]
-comment = "# AI-hint: ADR-0033 D3: the Portal's root-only socket. pam_mios_approve.so (PAM stacks of greetd, login, cockpit, mios-rdp, mios-remote-login) opens approval requests here and `mios-credential apply second_factor` asks the Portal to copy the code apps; only root can connect, and the module refuses a socket or folder anyone else could have made. Disabled by default; mios-agent-pipe.service takes it at its next start once enabled.\n# AI-related: usr/lib/mios/agent-pipe/mios_pipe/approvals.py, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py, usr/lib/systemd/system/mios-agent-pipe.service"
+comment = "# AI-hint: ADR-0033 D3: the Portal's root-only socket, where pam_mios_approve.so opens approval requests and `mios-credential apply second_factor` has the code apps copied. Disabled by default.\n# AI-related: usr/lib/mios/agent-pipe/mios_pipe/approvals.py, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py, usr/lib/systemd/system/mios-agent-pipe.service"
 Description = "'MiOS' sign-in approvals (root only)"
 Documentation = "file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
 
@@ -33078,7 +33085,7 @@ CapabilityBoundingSet = "CAP_DAC_READ_SEARCH"
 
 # The IDE's port. A socket of its own: if something else holds the port, only the IDE is missing and not the Portal.
 [units."mios-ide-web.socket".Unit]
-comment = "# AI-hint: The IDE's port ([ports].code_server), served by the Portal's process: it asks for the MiOS sign-in of an administrator and passes the request on to code-server's private socket ([ide].web_dir).\n# AI-related: /usr/lib/systemd/system/mios-agent-pipe.service, /usr/lib/mios/agent-pipe/mios_pipe/auth.py (TailnetSignIn doors), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py (doors), /usr/share/containers/systemd/users/mios-ide.container, /usr/share/mios/mios.toml [ide]"
+comment = "# AI-hint: The IDE's port ([ports].code_server), served by the Portal's process: it asks for the MiOS sign-in of an administrator and passes the request on to code-server's private socket ([ide].web_dir).\n# AI-related: /usr/lib/systemd/system/mios-agent-pipe.service, /usr/lib/mios/agent-pipe/mios_pipe/auth.py (TailnetSignIn doors), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py (doors), /usr/share/mios/mios.toml [ide]"
 Description = "'MiOS' IDE address behind the MiOS sign-in"
 Documentation = 'file:///usr/share/doc/mios/guides/ide.md'
 ConditionPathExists = '/etc/mios/blade.d/service-plane'
@@ -33095,7 +33102,7 @@ WantedBy = 'sockets.target'
 [units."mios-portal-person@.socket".Unit]
 comment = "# AI-hint: Socket of one person's own MiOS Portal ([desktop.portal.person]); the instance is the person's login. Only that person and the owner's Portal process (group mios-ai = [desktop.portal.person].front_user) may open it; mios-account-sync starts it while the person has a Linux login here and the login database gives them \"portal\".\n# AI-related: /usr/lib/systemd/system/mios-portal-person@.service, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/libexec/mios/mios-account-sync, /usr/share/mios/mios.toml [desktop.portal.person]"
 Description = "'MiOS' Portal socket of %i"
-Documentation = 'file:///usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py'
+Documentation = 'file:///usr/share/doc/mios/manual/agent-pipe.md'
 
 [units."mios-portal-person@.socket".Socket]
 comment_1 = "# [desktop.portal.person].socket with {user} = %i"
@@ -33108,13 +33115,13 @@ RemoveOnStop = 'yes'
 Service = 'mios-portal-person@%i.service'
 
 [units."mios-portal-person@.service".Unit]
-comment = "# AI-hint: One person's own MiOS Portal: the agent-pipe program run as the person's Linux account (instance = login) with MIOS_PORTAL_PERSON=1, so the Portal's apps, terminals, agents and settings act with that person's rights and files, never the owner's. It serves only the unix socket mios-portal-person@.socket hands it and admits only the person and the owner's Portal process (portal_person.PersonGate, guard_protocol). It gets no owner credential, no login-database key and no agent-pipe.env.\n# AI-related: /usr/lib/systemd/system/mios-portal-person@.socket, /usr/lib/systemd/system/mios-ttyd-person@.service, /usr/lib/mios/agent-pipe/server.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/share/mios/mios.toml [desktop.portal.person]"
+comment = "# AI-hint: One person's own MiOS Portal: the agent-pipe program under the person's Linux account (instance = login), on the socket mios-portal-person@.socket hands it, with no credential of the owner.\n# AI-related: /usr/lib/systemd/system/mios-portal-person@.socket, /usr/lib/systemd/system/mios-ttyd-person@.service, /usr/libexec/mios/mios-agent-relay, src/mios-rs/mios-agent-pipe/src/routing/portal_person.rs, /usr/share/mios/mios.toml [desktop.portal.person]"
 Description = "'MiOS' Portal of %i (runs as %i)"
-Documentation = 'file:///usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py'
+Documentation = 'file:///usr/share/doc/mios/manual/agent-pipe.md'
 Requires = 'mios-portal-person@%i.socket'
 After = 'mios-portal-person@%i.socket network-online.target'
 Wants = 'mios-ttyd-person@%i.service'
-ConditionPathExists = '/usr/lib/mios/agents/.venv/bin/python3'
+ConditionFileIsExecutable = '/usr/libexec/mios/mios-agent-relay'
 comment_1 = "# A start that keeps failing (a setting the person cannot read) stops after 5 tries in 5 minutes."
 StartLimitIntervalSec = '300'
 StartLimitBurst = '5'
@@ -33127,7 +33134,7 @@ Group = '%i'
 EnvironmentFile = '-/etc/mios/install.env'
 Environment = 'MIOS_PORTAL_PERSON=1'
 WorkingDirectory = '~'
-ExecStart = '/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/server.py'
+ExecStart = '/usr/libexec/mios/mios-agent-relay run mios-agent-pipe'
 Restart = 'on-failure'
 RestartSec = '5s'
 TimeoutStartSec = '60s'
@@ -35143,14 +35150,14 @@ ExecStart = '/usr/sbin/sysctl -w vm.min_free_kbytes=65536 vm.watermark_scale_fac
 WantedBy = 'multi-user.target'
 
 [units."mios-embed-backfill.service".Unit]
-comment = "# AI-hint: Systemd unit that runs the mios_pipe.memory.embed_backfill worker to periodically re-embed database rows with stale or missing vector versions.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+comment = "# AI-hint: Systemd unit that runs the embedding backfill to periodically re-embed database rows with stale or missing vector versions.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Embedding Backfill Worker"
-Documentation = 'file:///usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py'
+Documentation = 'file:///usr/share/doc/mios/manual/agent-pipe.md'
 comment_1 = "# R8: dropped After=mios-ai-firstboot.service -- the backfill worker needs pgvector\n# + the embedding lane (mios-llm-light), NOT the boot-time model fetch."
 After = 'mios-pgvector.service mios-llm-light.service mios-agent-pipe.service'
 Requires = 'mios-pgvector.service'
-comment_degrade_open = '# Degrade open: a profile without python3 (core) skips mios-embed-backfill.service, not 203/EXEC.'
-ConditionFileIsExecutable = '/usr/lib/mios/agents/.venv/bin/python3'
+comment_degrade_open = '# Degrade open: a profile without the agent programs skips mios-embed-backfill.service, not 203/EXEC.'
+ConditionFileIsExecutable = '/usr/libexec/mios/mios-agent-relay'
 
 [units."mios-embed-backfill.service".Service]
 Type = 'oneshot'
@@ -35158,8 +35165,7 @@ TimeoutStartSec = '300'
 Nice = '15'
 IOSchedulingClass = 'idle'
 EnvironmentFile = ['-/etc/mios/userenv.sh', '-/etc/mios/install.env']
-Environment = 'PYTHONPATH=/usr/lib/mios/agent-pipe'
-ExecStart = '/usr/lib/mios/agents/.venv/bin/python3 -u -m mios_pipe.memory.embed_backfill'
+ExecStart = '/usr/libexec/mios/mios-agent-relay run mios-embed-backfill'
 comment_1 = "\n# Low-privilege execution"
 User = 'mios-ai'
 Group = 'mios-ai'
@@ -35175,7 +35181,7 @@ WantedBy = 'multi-user.target'
 [units."mios-embed-backfill.timer".Unit]
 comment = "# AI-hint: Defines the systemd timer for the mios-embed-backfill.service, controlling the periodic execution interval (default 15m) for background embedding backfilling.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Embedding Backfill Timer"
-Documentation = 'file:///usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py'
+Documentation = 'file:///usr/share/doc/mios/manual/agent-pipe.md'
 
 [units."mios-embed-backfill.timer".Timer]
 OnBootSec = '5min'
@@ -36636,7 +36642,6 @@ ConditionPathExists = '/usr/libexec/mios/mios-policy-arbiter'
 Type = 'simple'
 User = 'mios-ai'
 Group = 'mios-ai'
-Environment = 'MIOS_AGENT_PIPE_DIR=/usr/lib/mios/agent-pipe'
 EnvironmentFile = '-/etc/mios/install.env'
 ExecStart = '/usr/libexec/mios/mios-policy-arbiter'
 Restart = 'on-failure'
@@ -37496,7 +37501,7 @@ comment = "# AI-hint: Configuration profile for disable-sshd-keygen-if-cloud-ini
 ConditionPathExists = '!/run/systemd/generator.early/multi-user.target.wants/cloud-init.target'
 
 [units."sshd.service.d/10-mios-wsl2.conf".Unit]
-comment = '# AI-hint: Configures sshd.service to only start if not in a WSL environment or if a podman-specific SSH config exists, preventing port 22 collisions with Windows host services while ensuring podman-machine functionality. Under WSL mirrored networking with [remote.transports.ssh].wsl_mirrored_drop_admin (off by default), mios-wsl-sshd-ports drops [ports].ssh from the ports of sshd (it keeps [ports].ssh_wsl and the podman machine port), since the Windows admin sshd holds [ports].ssh; otherwise it adds nothing.'
+comment = '# AI-hint: Starts sshd outside WSL, or where a podman SSH config exists, so port 22 does not collide with Windows. With [remote.transports.ssh].wsl_mirrored_drop_admin, mios-wsl-sshd-ports drops [ports].ssh from its ports.'
 ConditionVirtualization = '|!wsl'
 ConditionPathExists = '|/etc/ssh/sshd_config.d/99-podman-sshd.conf'
 [units."sshd.service.d/10-mios-wsl2.conf".Service]
@@ -37505,7 +37510,7 @@ EnvironmentFile = "-/run/mios/sshd-wsl.env"
 ExecStart = ["", "/usr/sbin/sshd -D $OPTIONS $MIOS_SSHD_PORTS"]
 
 [units."subagent.slice".Unit]
-comment = "# AI-hint: MiOS Subagent Worker Slice with active ManagedOOMMemoryPressure=kill policy (task_764).\n# AI-related: etc/systemd/oomd.conf, tests/test-systemd-oomd-psi.sh\n\n"
+comment = "# AI-hint: MiOS Subagent Worker Slice with active ManagedOOMMemoryPressure=kill policy (task_764).\n# AI-related: etc/systemd/oomd.conf, src/mios-rs/mios-tests/src/units_and_boot/performance.rs\n\n"
 Description = 'MiOS Subagent Worker Slice'
 Before = 'slices.target'
 
@@ -37515,7 +37520,7 @@ ManagedOOMMemoryPressureLimit = '50%'
 ManagedOOMPreference = 'none'
 
 [units."system.slice.d/10-oom-protect.conf".Slice]
-comment = "# AI-hint: Protect core system.slice services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, tests/test-systemd-oomd-psi.sh\n\n"
+comment = "# AI-hint: Protect core system.slice services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, src/mios-rs/mios-tests/src/units_and_boot/performance.rs\n\n"
 ManagedOOMPreference = 'omit'
 
 [units."system.slice.d/20-cpu-affinity.conf".Slice]
@@ -37618,7 +37623,7 @@ comment = '# AI-hint: Configures the XDG_RUNTIME_DIR environment variable for us
 Environment = 'XDG_RUNTIME_DIR=/run/user/%i'
 
 [units."user@.service.d/10-oom-kill.conf".Service]
-comment = "# AI-hint: Configure user@.service with ManagedOOMMemoryPressure=kill and ManagedOOMPreference=avoid (task_764).\n# AI-related: etc/systemd/oomd.conf, tests/test-systemd-oomd-psi.sh\n\n"
+comment = "# AI-hint: Configure user@.service with ManagedOOMMemoryPressure=kill and ManagedOOMPreference=avoid (task_764).\n# AI-related: etc/systemd/oomd.conf, src/mios-rs/mios-tests/src/units_and_boot/performance.rs\n\n"
 ManagedOOMMemoryPressure = 'kill'
 ManagedOOMPreference = 'avoid'
 
@@ -38085,7 +38090,7 @@ Wants = 'xdg-desktop-portal-hyprland.service'
 After = 'xdg-desktop-portal-hyprland.service'
 
 [user_units."xdg-document-portal.service.d/10-mios-restart.conf".Service]
-comment = "# AI-hint: MiOS recovery for the flatpak document portal. A second xdg-document-portal started anywhere with this\n# user's XDG_RUNTIME_DIR (a private test/nested bus) lazily unmounts $XDG_RUNTIME_DIR/doc at its startup, and the\n# primary instance exits 21 (\"Fuse filesystem unmounted\"). Restart it so the operator's /run/user/<uid>/doc comes\n# back without waiting for the next D-Bus activation. A clean exit (bus closed, SIGTERM) is not restarted.\n# AI-related: tests/test-document-portal-isolation.py, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs"
+comment = "# AI-hint: Restarts the flatpak document portal when it exits 21: a second one on the same XDG_RUNTIME_DIR unmounts $XDG_RUNTIME_DIR/doc. A clean exit is not restarted.\n# AI-related: src/mios-rs/mios-tests/src/theme_and_apps/portal.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs"
 Restart = 'on-failure'
 RestartSec = '1'
 
@@ -38196,22 +38201,22 @@ ReadWritePaths = "/var/home /home /tmp /var/tmp"
 WantedBy = "multi-user.target"
 
 [units."akmods.service.d/20-mios-runtime-writable.conf"]
-comment = "# AI-hint: Build kernel modules only when their package state and installation tree are writable.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
+comment = "# AI-hint: Build kernel modules only when their package state and installation tree are writable.\n# AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/units_and_boot/unit_rules.rs\n"
 [units."akmods.service.d/20-mios-runtime-writable.conf".Unit]
 ConditionPathIsReadWrite = ["/var", "/usr"]
 
 [units."nvidia-persistenced.service.d/20-mios-device-present.conf"]
-comment = "# AI-hint: The NVIDIA persistence daemon serves host-owned devices; VFIO guests have no host control device.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
+comment = "# AI-hint: The NVIDIA persistence daemon serves host-owned devices; VFIO guests have no host control device.\n# AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/units_and_boot/unit_rules.rs\n"
 [units."nvidia-persistenced.service.d/20-mios-device-present.conf".Unit]
 ConditionPathExists = "/dev/nvidiactl"
 
 [units."systemd-repart.service.d/20-mios-image-boot.conf"]
-comment = "# AI-hint: Automatic image partition growth belongs to an image boot, not the existing mutable development root.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
+comment = "# AI-hint: Automatic image partition growth belongs to an image boot, not the existing mutable development root.\n# AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/units_and_boot/unit_rules.rs\n"
 [units."systemd-repart.service.d/20-mios-image-boot.conf".Unit]
 ConditionPathExists = "/run/ostree-booted"
 
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf"]
-comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
+comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/units_and_boot/unit_rules.rs\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
 
@@ -38255,7 +38260,7 @@ comment = "# AI-hint: Env names intentionally derived from more than one SSOT pa
 allowed = ["MIOS_MCP_REGISTRY", "MIOS_PGVECTOR_USER", "MIOS_REPO_URL", "MIOS_USER_FULLNAME"]
 [verify_snapshot]
 # AI-hint: Isolated verification trees: tools/mios-verify-snapshot adds a detached scratch worktree at a named commit so measurements never read a tree another agent is editing.
-# AI-related: tools/mios-verify-snapshot, tests/test-task-2439-concurrent-agent-shares-this.py
+# AI-related: tools/mios-verify-snapshot, src/mios-rs/mios-tests/src/repo_checks/hygiene.rs
 root = "/var/tmp/mios-verify"
 default_ref = "HEAD"
 # Android USB tether: the CDC-NCM link every Android-node task depends on.
@@ -38285,13 +38290,13 @@ install_timeout_s = 600        # longest wait for one app install
 log_max_lines     = 200        # most log lines one call returns
 output_max_chars  = 5500       # longest element list or log; a tool result is cut at 6000 characters
 [security_enroll]
-comment = "# AI-hint: Fail-closed security-enrollment tools (mios-security-enroll: enroll-secure-boot, clevis-luks-gen, keyring-autounlock, selinux-init); each run appends one audit line, a failed security assertion exits non-zero.\n# AI-related: src/mios-rs/miosd/src/bin/mios-security-enroll.rs, tests/test-task-1698-port-security-enrollment-tools.py"
+comment = "# AI-hint: Fail-closed security-enrollment tools (mios-security-enroll: enroll-secure-boot, clevis-luks-gen, keyring-autounlock, selinux-init); each run appends one audit line, a failed security assertion exits non-zero.\n# AI-related: src/mios-rs/miosd/src/bin/mios-security-enroll.rs, src/mios-rs/mios-tests/src/security_accounts/attestation.rs"
 audit_log = "/var/log/mios/security-audit.jsonl"
 akmods_certs = ["/etc/pki/akmods/certs/akmods-ublue.der", "/etc/pki/akmods/certs/public_key.der", "/etc/pki/akmods/certs/akmods.der"]
 # AI-hint: Strict static typing frontier (mypy --strict drift-gate). `strict_files` is the include-set the
 #   gate must keep at zero errors; `next_files` is the shrink-plan queue of untyped modules, promoted one
 #   per change (move the path into strict_files AND pyproject.toml [tool.mypy].files, then annotate it).
-# AI-related: pyproject.toml, automation/98-drift-checks.sh:check_agentpipe_mypy, tests/test-task-1718-mypy-strict-drift-gate.py
+# AI-related: pyproject.toml, automation/98-drift-checks.sh, src/mios-rs/mios-tests/src/repo_checks/lints.rs
 [typing.mypy]
 strict_files = [
   "usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py",
@@ -38394,7 +38399,7 @@ blocked_aliases = [
   "MIOS_TOML",
 ]
 # AI-hint: cargo-mutants mutation testing (task_2181); survivors = behaviour no test observes.
-# AI-related: tests/test-task-2181-cargo-mutants-mutation-testing.py
+# AI-related: src/mios-rs/mios-tests/src/ci_and_release/workflows.rs
 # Scheduled only (never per-PR: mutants is slow). max_survivors is a shrink-only ratchet:
 # it may be lowered, never raised, relative to the base tree. Recipe/job read this table.
 [ci.mutants]

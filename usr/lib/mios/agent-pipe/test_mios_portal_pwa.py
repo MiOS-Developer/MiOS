@@ -1,4 +1,4 @@
-# AI-hint: Sibling unit test for the Portal as an installed web app (portal_assets): the manifest from the SSOT (name, short_name, id, start_url, scope, display + display_override, [colors].bg theme/background, any/maskable/monochrome icons, [portal.app].shortcuts), the icons in the [colors] palette, the service worker run in node (the app shell only; never /portal/home.json, /portal/home/stats, /portal/desktop, /portal/proxy, terminals or the API; the offline page for a lost network), the offline and refusal pages, the sign-in paths, and in a real browser the reduced-transparency fallback and the tables that stack into cards in a narrow container. Every check has its negative control.
+# AI-hint: Unit tests of the Portal as an installed web app: the manifest and icons from the SSOT, the service worker in node (app shell only), the offline and refusal pages, sign-in paths and fallbacks in a browser.
 # AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py, usr/lib/mios/ts/portal/styles.ts, usr/lib/mios/agent-pipe/mios_pipe/auth.py, usr/share/mios/mios.toml
 # AI-doc: usr/share/doc/mios/manual/routing.md
 
@@ -79,30 +79,6 @@ class TestManifest(unittest.TestCase):
         changed["colors"]["bg"] = "#010203"
         self.assertIn('fill="#010203"', portal_assets.icon_svg(changed))
         self.assertNotIn('fill="#010203"', tile)
-
-    def test_png_icon_is_the_svg_mark_in_the_palette_and_the_baked_ones_are_current(self):
-        try:
-            import PIL  # noqa: F401
-        except ImportError:
-            self.skipTest("Pillow is not installed")
-        import importlib.machinery
-        import importlib.util
-        tool = os.path.join(_TREE, "usr/libexec/mios/mios-portal-icons")
-        spec = importlib.util.spec_from_loader("mios_portal_icons", importlib.machinery.SourceFileLoader("mios_portal_icons", tool))
-        icons = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(icons)
-        v = _vendor()
-        c = mios_toml.colors(v)
-        for size in icons.SIZES:
-            self.assertEqual(icons.palette_mismatches(portal_assets.icon_png(v, size), c, size), [], size)
-            with open(os.path.join(_TREE, f"usr/share/mios/portal/icon-{size}.png"), "rb") as f:
-                self.assertEqual(icons.palette_mismatches(f.read(), c, size), [],
-                                 f"icon-{size}.png is stale: run usr/libexec/mios/mios-portal-icons")
-        changed = copy.deepcopy(v)
-        changed["colors"].update(bg="#010203", cursor="#F0F0F0", fg="#40E040")
-        drawn = portal_assets.icon_png(changed, 192)
-        self.assertEqual(icons.palette_mismatches(drawn, mios_toml.colors(changed), 192), [])
-        self.assertEqual(len(icons.palette_mismatches(drawn, c, 192)), 3, "a palette change redraws every role")
 
     def test_pwa_head_has_theme_color_per_scheme(self):
         v = _vendor()

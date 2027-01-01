@@ -1,4 +1,4 @@
-// AI-hint: miosd shaderglass state: per-class ShaderGlass profiles and the pane/window-state store shared by every session (reload-modify-write under a lock; the attached record per session) that survives pane restarts, supervisor restarts and every 2D/3D presentation mode -- the WineCap command channel (save/next/menu inside the ShaderGlass process), the crash-safe default-profile swap that turns ShaderGlass' "Set as default" into a per-class profile, and the attached-pane record a restarted supervisor resumes.
+// AI-hint: miosd shaderglass state: per-class ShaderGlass profiles and the pane and window state shared by every session, kept under a lock across pane and supervisor restarts; also the command channel and default-profile swap.
 // AI-related: src/mios-rs/miosd/src/shaderglass.rs, usr/share/mios/shaderglass/patches/winecap-mios-portal.patch, usr/share/mios/mios.toml [desktop.shaderglass.state]
 // AI-functions: StateCfg, Store, Attached, Command, update_json, sanitize_profile, profile_shader, windows_path, class_slug, save_profile, launch_profile, recover_default, recover_default_when_idle
 

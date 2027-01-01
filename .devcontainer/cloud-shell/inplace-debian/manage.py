@@ -94,7 +94,6 @@ export MIOS_A2A_TAILNET_DISCOVER=0
 export MIOS_MCP_TAILNET_DISCOVER=0
 export MIOS_MCP_STATE_DIR={P}/state/mcp
 export MIOS_TMUX_RUNTIME_DIR={P}/run/tmux
-export MIOS_AGENT_PIPE_PYTHON={P}/venv/bin/python
 export MIOS_TMUX_MCP_BINARY={P}/native/tmux-mcp
 export MIOS_GEN={P}/native/mios-gen
 export MIOS_NATIVE_BIN_DIR={P}/native

@@ -65,7 +65,7 @@ A freshly rendered terminal exports `MIOS_THEME_PROJECTED=1` so its pane shell
 uses the existing theme rather than rendering it again.
 
 Regression coverage includes the native session, desktop and remote-login
-unit tests; `TestTerminalRouting` in `tests/test-tmux-os.py`; the profile guard
+unit tests; the terminal routing tests in `src/mios-rs/mios-tests/src/terminal_tmux/tmux_os.rs`; the profile guard
 and environment migration tests; and the resolver's repeated-projection test
 with a negative control that recreates recursive aliases.
 

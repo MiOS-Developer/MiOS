@@ -1,5 +1,5 @@
 // AI-hint: Worker launch receipts: private atomic ledger, request validation, process and worktree identity.
-// AI-related: usr/lib/mios/mios_worker_launch.py
+// AI-related: tools/native/mios-agent-relay/src/front/mod.rs
 //! A launch receipt is not evidence of provider authentication, task acceptance, completion or a relay acknowledgement.
 use super::{common::*, headctx};
 use crate::{arr, obj};

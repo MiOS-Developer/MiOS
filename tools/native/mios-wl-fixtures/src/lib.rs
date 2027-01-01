@@ -1,6 +1,6 @@
 // AI-hint: mios-wl-fixtures library: the pure argument contract of the Wayland test clients (examples/), host-tested.
 //          mios-subsurface-churn takes <fps> <life_frames> <seconds> and is always bounded (at most 600 s).
-// AI-related: tools/native/mios-wl-fixtures/examples/mios-subsurface-churn.rs, tests/test-window-fps-live.py
+// AI-related: tools/native/mios-wl-fixtures/examples/mios-subsurface-churn.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/games/rates.rs
 // AI-functions: parse_args
 
 #![forbid(unsafe_code)]

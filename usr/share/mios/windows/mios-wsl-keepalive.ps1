@@ -1,4 +1,4 @@
-# AI-hint: Keeps MiOS-DEV running on a Windows host ([wsl2].keep_alive). WSL stops a guest about 15 seconds after the last Windows process that uses it exits, whatever its systemd services do, and nothing starts it again. -Install turns that timeout off in the account's .wslconfig, stages this script in its profile and starts it at each of its logons (HKCU\Run, no elevation); it then holds one `sleep infinity` in the guest and starts the guest again when it stops, so `wsl --shutdown` restarts it. -Uninstall undoes all of that and lasts until somebody runs -Install on Windows. To stop the guest and free its memory: -Uninstall, then `wsl --shutdown`; -Install -Distro <name> brings it back.
+# AI-hint: Keeps MiOS-DEV running on a Windows host ([wsl2].keep_alive): -Install turns off WSL's idle stop and starts this script at each logon, where it restarts a stopped guest; -Uninstall undoes that for good.
 # AI-related: usr/share/mios/mios.toml [wsl2], build-mios.ps1 (Set-MiosGuestKeepAlive), mios-wsl-keepalive.service, tests/powershell/WslKeepAlive.Tests.ps1
 # AI-doc: usr/share/doc/mios/manual/windows.md
 

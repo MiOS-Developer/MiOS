@@ -1,5 +1,5 @@
 // AI-hint: Creates, shares and reports Linux core-scheduling cookies (PR_SCHED_CORE) that keep untrusted processes off a trusted SMT sibling.
-// AI-related: automation/24-cpu-affinity.sh, tests/test-core-sched.sh, usr/lib/systemd/system/subagent.slice
+// AI-related: automation/24-cpu-affinity.sh, src/mios-rs/mios-tests/src/units_and_boot/performance.rs, usr/lib/systemd/system/subagent.slice
 use crate::support::{quiet_pipe, Outcome};
 use std::{
     collections::BTreeMap,

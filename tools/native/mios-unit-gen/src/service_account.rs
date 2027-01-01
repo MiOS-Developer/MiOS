@@ -1,4 +1,5 @@
-// AI-hint: Binds generated User=/Group= to the [services.<name>] uid/gid table (task_2004): one identity source shared with sysusers.d.
+// AI-hint: Binds generated User=/Group= to the [services.<name>] uid/gid table, the identity source shared with sysusers.d.
+// AI-related: usr/share/mios/mios.toml
 //! `[units.<n>.Service] service_account = "<services key>"` renders `User=` and
 //! `Group=` from `[services.<key>]` (user, gid). A unit that also spells `User=`,
 //! `Group=` or a uid itself, or whose `${MIOS_SERVICES_<KEY>_UID:-N}` default

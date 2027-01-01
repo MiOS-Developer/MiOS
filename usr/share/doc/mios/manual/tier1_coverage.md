@@ -69,7 +69,7 @@ Feature 35: the shipped signature policy trusts MiOS anchors for the MiOS namesp
         (skopeo) and resolves ghcr.io/mios-dev to sigstoreSigned with keys under
         /usr/share/pki/containers. Negative: the old insecureAcceptEverything
         policy is refused by the same loader. The full signed/unsigned pull
-        matrix is tests/test-cosign-trust-anchor.sh.
+        matrix is src/mios-rs/mios-tests/src/security_accounts/signatures.rs.
 
 <!-- mios-src:04ff8d961e75 from tests/e2e/tier1_coverage/test_t1_ssot.py:118-125 -->
 

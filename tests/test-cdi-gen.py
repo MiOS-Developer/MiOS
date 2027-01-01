@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Private GPU hardware for tests/test-m5-sandbox-licensing.py, the last user; the cases are in src/mios-rs/mios-tests/src/audio_video_gpu/cdi.rs and mios-runtime's mios_cdi_gen.rs.
+# AI-hint: Private GPU hardware for src/mios-rs/mios-tests/src/security_accounts/sandboxes.rs, the last user; the cases are in src/mios-rs/mios-tests/src/audio_video_gpu/cdi.rs and mios-runtime's mios_cdi_gen.rs.
 # AI-doc: usr/share/doc/mios/manual/ch20-container-device-interface-plumbing.md
-# AI-related: usr/libexec/mios/mios-cdi-gen, tests/test-m5-sandbox-licensing.py
+# AI-related: usr/libexec/mios/mios-cdi-gen, src/mios-rs/mios-tests/src/security_accounts/sandboxes.rs
 from __future__ import annotations
 
 import json

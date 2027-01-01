@@ -1,4 +1,4 @@
-# AI-hint: Portal STATIC ASSETS -- dashboard style, SVG/PNG icons in the [colors] palette (any, maskable, monochrome), the PWA web manifest from the SSOT ([portal.app] description/shortcuts, [colors].bg), the installed-app head tags, the service worker (app shell only, never signed-in data or streams; an offline page), the message-page CSS, sign-in page (a .mios-glass card on the shared Portal glass), status & goals script and iOS embed test page, split out of portal.py.
+# AI-hint: The Portal's static assets: dashboard style, icons in the [colors] palette, the web manifest ([portal.app]), the service worker, the message and sign-in pages, and the offline page.
 # AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, usr/lib/mios/agent-pipe/test_mios_portal.py, usr/share/mios/portal, usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py
 # AI-doc: usr/share/doc/mios/manual/routing.md
 

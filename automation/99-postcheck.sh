@@ -87,7 +87,7 @@ mios_postcheck_expired_password() {
 # Gate: every boot-reachable unit under root $1 (enabled links, timer/socket/path
 # triggers, Wants=/Requires= edges) can exec what it names. A unit that ships
 # enabled without its program fails 203/EXEC on every boot of every host that
-# carries it. tests/test-postcheck-unit-execs.sh sources this.
+# carries it. src/mios-rs/mios-tests/src/image_build/supply_chain.rs sources this.
 mios_postcheck_unit_execs() {
     local root="${1:-/}" miosd="" c
     for c in "${MIOS_MIOSD_BIN:-}" "${root%/}/usr/libexec/mios/miosd" /usr/libexec/mios/miosd; do

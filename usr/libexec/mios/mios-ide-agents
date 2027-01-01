@@ -1,8 +1,5 @@
 #!/bin/bash
-# AI-hint: The IDE's one agent hook. `mios-ide-agents start -- CMD...` prepares the [ide.agents] CLIs, sign-in
-# directories, local-AI config and [ide.extensions] for the IDE user, then runs CMD (the IDE server command line)
-# with the agent terminal environment; without CMD it prints the exports for an entrypoint to eval. The other
-# verbs (plan, check, env, extensions, install, update) pass through to the native implementation.
+# AI-hint: The IDE's agent hook: `start -- CMD...` prepares the [ide.agents] CLIs, sign-ins, local-AI config and extensions, then runs CMD, or prints the exports without one. Other verbs go to the native implementation.
 # AI-related: tools/native/mios-gen/src/ide_agents.rs, /usr/share/mios/mios.toml, /usr/share/doc/mios/guides/ide-agents.md
 # AI-functions: main
 

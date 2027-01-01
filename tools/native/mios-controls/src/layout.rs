@@ -1,4 +1,4 @@
-// AI-hint: mios-controls layout: the device drawings -- a full ANSI keyboard (main block, navigation cluster, numpad) with shared-border key caps, a mouse (buttons, wheel, tilt, side buttons) and a controller per family layout (face buttons, d-pad, sticks with directions, triggers, shoulders, Select/Guide/Start) -- painted into a ratatui buffer with junction-correct box drawing, plain ASCII on the Linux VT, and the hit rectangles the mouse uses; plus the key-name tables (US shifted symbols, tmux key names, Hyprland mouse codes).
+// AI-hint: mios-controls layout: draws the keyboard, mouse and per-family controller into a ratatui buffer, with plain ASCII on the Linux VT, the hit rectangles for the mouse and the key-name tables.
 // AI-related: tools/native/mios-controls/src/tui.rs, tools/native/mios-controls/src/bindmap.rs, tools/native/mios-controls/src/devices.rs (Family), tools/native/mios-resolver/src/keybindings.rs (normalize_chord)
 // AI-functions: keyboard_caps, mouse_elements, pad_elements, paint, paint_flat, key_alias, shifted, tmux_to_key, key_to_tmux, Glyphs::for_term
 use crate::devices::Family;

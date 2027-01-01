@@ -2,7 +2,7 @@
 # MIOS_APPLY_CLASS=universal
 # AI-hint: Installs the tracked systemd-resolved drop-in unchanged (host DNS stays on the discovered links) and fails the bake if a DNS= or FallbackDNS= entry would send unicast DNS into resolved's own mDNS listener.
 # AI-doc: usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md
-# AI-related: usr/lib/systemd/resolved.conf.d/10-adguard.conf, etc/systemd/resolved.conf.d/10-adguard.conf, tests/test-adguard-dns.py
+# AI-related: usr/lib/systemd/resolved.conf.d/10-adguard.conf, etc/systemd/resolved.conf.d/10-adguard.conf, src/mios-rs/mios-tests/src/network_and_tailnet/firewall.rs
 set -euo pipefail
 # shellcheck source=/dev/null
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
@@ -11,7 +11,7 @@ source "$(dirname "$0")/lib/common.sh"
 # The image build reads the tree from /ctx; a live install's tree is the root it runs in.
 if [[ -z "${CTX:-}" && "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then CTX="$(cd "$(dirname "$0")/.." && pwd)"; fi
 CTX="${CTX:-/ctx}"
-DESTDIR="${1:-}"  # the build passes none; tests/test-adguard-dns.py stages the install under a scratch root
+DESTDIR="${1:-}"  # the build passes none; src/mios-rs/mios-tests/src/network_and_tailnet/firewall.rs stages the install under a scratch root
 MDNS_PORT=5353    # the drop-in sets MulticastDNS=yes, so resolved itself answers there (RFC 6762)
 # The port of one resolved.conf server entry: ADDR[:PORT][%IFACE][#NAME], an IPv6 port as [ADDR]:PORT.
 _dns_port() {

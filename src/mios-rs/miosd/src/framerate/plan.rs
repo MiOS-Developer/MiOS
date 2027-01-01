@@ -1,7 +1,4 @@
-// AI-hint: miosd framerate, pure part: Hyprland monitors -> per-output mechanism (VRR cap, advertised-mode fallback,
-//          uncapped, excluded), nearest advertised mode or (modes = "extended-vblank") the panel's fastest EDID timing
-//          slowed to D by a longer vertical front porch (a modeline: DP-3 90 Hz), the one `hyprctl eval` chunk that sets the cap / glass / Hypr3D
-//          rates, the state file, the gaming exit hold and the modeset hysteresis. No I/O: unit-tested on fixtures.
+// AI-hint: miosd framerate, pure part: turns Hyprland monitors into a per-output mechanism (VRR cap, mode switch, extended vblank), the `hyprctl eval` chunk, the state file and the hysteresis. No I/O.
 // AI-related: src/mios-rs/miosd/src/framerate.rs, tools/native/mios-resolver/src/framerate.rs, usr/share/mios/mios.toml [desktop.framerate]
 
 use std::collections::{BTreeMap, BTreeSet};
