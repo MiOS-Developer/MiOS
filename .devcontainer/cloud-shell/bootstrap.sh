@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # AI-hint: The one MiOS cloud-environment script: runs the devcontainer ([image].ref plus wiring) under podman or docker for cloud container sessions and Cloud Shell, creates a GCE VM that boots the image, preflights disk, pulls and applies the [deployment.cloud] overlay.
 # AI-related: .devcontainer/Containerfile, .devcontainer/devcontainer.json, .devcontainer/artifact-builder/devcontainer.json, .devcontainer/cloud-shell/claude-code-cloud.sh, .devcontainer/cloud-shell/codex-cloud.sh, usr/share/mios/mios.toml
-# AI-functions: main, preflight, pull_image, status, up, enter, overlay, install_tailscale, tailnet, install_ssh_client, ssh_ca_bin, ssh_cert, render_dropin, gce_ignition, gce_up, claude_code, codex
+# AI-functions: main, preflight, pull_image, status, up, enter, overlay, install_tailscale, tailnet, install_ssh_client, native_bin, ssh_ca_bin, miosd_bin, ssh_cert, render_dropin, gce_ignition, gce_up, claude_code, codex
 #
 # Every environment runs the SAME image: .devcontainer/Containerfile is FROM
 # [image].ref and adds only container wiring, so building it is a pull of the
@@ -518,7 +518,7 @@ install_tailscale() {
 
 # The tailnet node of a host that cannot hold the image (a cloud session): a
 # userspace tailscaled on its own state directory and socket, enrolled and kept in
-# line by the image's own mios-tailscale-sync --mesh-only, which reads the vendor
+# line by miosd's own mios-tailscale-sync --mesh-only, which reads the vendor
 # SSOT plus the [deployment.cloud.overlay] drop-in as its host tier. Logged out,
 # it mints a one-use key ([tailscale.auth_key_mint]) through the egress proxy.
 # Idempotent: a running tailscaled is kept and its node only re-synced.
@@ -526,7 +526,8 @@ tailnet() {
     require_root_checkout
     [[ $EUID -eq 0 ]] || die "tailnet runs tailscaled and needs root"
     install_tailscale
-    local dir sock socks
+    local dir sock socks miosd
+    miosd="$(miosd_bin)" || exit 1
     dir="$STATE/tailscale"; sock="$dir/tailscaled.sock"
     # A unix socket path holds at most 107 bytes; past that tailscaled cannot bind it.
     (( ${#sock} <= 107 )) || die "$sock is longer than a unix socket path allows; shorten [deployment.cloud].state_directory"
@@ -545,8 +546,8 @@ tailnet() {
         log "tailscaled started (state $dir)"
     fi
     MIOS_VENDOR_TOML="$ROOT/usr/share/mios/mios.toml" MIOS_HOST_TOML="$dir/no-host.toml" \
-    MIOS_HOST_TOML_D="$dir/mios.d" \
-        "$ROOT/tools/lib/miosd.sh" mios-tailscale-sync --mesh-only "--socket=$sock"
+    MIOS_HOST_TOML_D="$dir/mios.d" MIOS_MIOSD_BIN="$miosd" \
+        bash "$ROOT/tools/lib/miosd.sh" mios-tailscale-sync --mesh-only "--socket=$sock"
 }
 
 # ssh and ssh-keygen from the distro ([deployment.cloud.ssh] names the package).
@@ -564,23 +565,31 @@ install_ssh_client() {
     fi
 }
 
-# The mios-ssh-ca client: the selected native catalog, else the installed image
-# path, else built from this checkout for the host's own target (a cloud session
-# has cargo but no MiOS image yet). Prints its path.
-ssh_ca_bin() {
-    local c
-    for c in "${MIOS_NATIVE_BIN_DIR:+$MIOS_NATIVE_BIN_DIR/mios-ssh-ca}" /usr/libexec/mios/mios-ssh-ca; do
+# A native program $1 of the workspace $2: the selected native catalog, else the
+# first of the paths after those that is there, else built from this checkout for
+# the host's own target (a cloud session has cargo but no MiOS image yet), unless
+# NATIVE_BUILD=0. Prints its path.
+native_bin() {
+    local name="$1" workspace="$2" c host target="$STATE/native-target"
+    shift 2
+    for c in "${MIOS_NATIVE_BIN_DIR:+$MIOS_NATIVE_BIN_DIR/$name}" "$@"; do
         [[ -n "$c" && -x "$c" ]] && { printf '%s\n' "$c"; return 0; }
     done
-    command -v cargo >/dev/null 2>&1 || die "no mios-ssh-ca binary and no cargo to build one"
-    local host target="$STATE/native-target"
+    [[ "${NATIVE_BUILD:-1}" != 0 ]] || return 1
+    command -v cargo >/dev/null 2>&1 || die "no $name binary and no cargo to build one"
     host="$(rustc -vV | sed -n 's/^host: //p')"
     [[ -n "$host" ]] || die "rustc names no host target"
-    log "building mios-ssh-ca for $host"
-    cargo build -q --release --locked --manifest-path "$ROOT/tools/native/Cargo.toml" \
-        -p mios-ssh-ca --target "$host" --target-dir "$target" >&2 \
-        || die "building mios-ssh-ca failed"
-    printf '%s\n' "$target/$host/release/mios-ssh-ca"
+    log "building $name for $host"
+    cargo build -q --release --locked --manifest-path "$ROOT/$workspace/Cargo.toml" \
+        -p "$name" --target "$host" --target-dir "$target" >&2 \
+        || die "building $name failed"
+    printf '%s\n' "$target/$host/release/$name"
+}
+ssh_ca_bin() { native_bin mios-ssh-ca tools/native /usr/libexec/mios/mios-ssh-ca; }
+# An earlier build is kept: it takes minutes, and every session start asks for it.
+miosd_bin() {
+    native_bin miosd src/mios-rs "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" \
+        "$STATE"/native-target/*/release/miosd
 }
 
 # This host's certificate login to every Blade ([ssh.ca]): mios-ssh-ca keeps the
@@ -625,11 +634,19 @@ claude_code() {
     install -d -m 0755 "$STATE"
     printf '%s\n' "$ROOT" > "$STATE/source-root"
     write_wrapper "$(wrapper_path)"
-    # A subshell: a node that cannot join (no API token saved yet) never stops the setup.
-    ( tailnet ) || log "tailnet not joined; every session start retries it (bootstrap.sh tailnet)"
-    # The certificate may need a build of mios-ssh-ca: in the background, off the setup budget.
-    if [[ -S "$STATE/tailscale/tailscaled.sock" ]]; then
-        setsid nohup bash "$SELF" ssh-cert >> "$STATE/ssh-cert.log" 2>&1 < /dev/null &
+    # Subshells: a node that cannot join (no API token saved yet) never stops the setup.
+    # A build of miosd or mios-ssh-ca runs in the background, off the setup budget.
+    local build=""
+    if NATIVE_BUILD=0 miosd_bin >/dev/null; then
+        ( tailnet ) || log "tailnet not joined; every session start retries it (bootstrap.sh tailnet)"
+    else
+        ( install_tailscale ) || log "tailscale not installed; bootstrap.sh tailnet retries it"
+        log "the tailnet is joined in the background, after the build of miosd"
+        build=1
+    fi
+    if [[ -n "$build" || -S "$STATE/tailscale/tailscaled.sock" ]]; then
+        setsid nohup bash -c '[[ -z "$2" ]] || bash "$1" tailnet; exec bash "$1" ssh-cert' _ "$SELF" "$build" \
+            >> "$STATE/ssh-cert.log" 2>&1 < /dev/null &
         log "ssh-cert started in the background (log: $STATE/ssh-cert.log)"
     fi
     # A subshell: a failed preflight is recorded for `status`, and the setup goes on.
