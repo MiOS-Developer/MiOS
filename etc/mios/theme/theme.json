@@ -122,6 +122,7 @@
     "clock_24h": true,
     "commands": {
       "account": "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center users",
+      "bluetooth": "/usr/libexec/mios/mios-bluetooth settings",
       "display": "/usr/bin/mios-displays gui",
       "lock": "hyprlock",
       "logout": "hyprctl dispatch 'hl.dsp.exit()'",
@@ -260,13 +261,14 @@
     "visibility": {
       "app_menu": true,
       "batteries": true,
+      "brightness": true,
       "clock": true,
       "date": false,
       "fps": false,
       "network": false,
       "notifications": true,
       "power": true,
-      "sound": false,
+      "sound": true,
       "sysmon": false,
       "workspaces": false
     },

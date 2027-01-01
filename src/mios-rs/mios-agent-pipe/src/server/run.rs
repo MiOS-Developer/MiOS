@@ -18,7 +18,7 @@ use crate::{
         config::{self, env_str, toml_section, Config},
         daemons,
     },
-    memory::{knowledge, memory},
+    memory::{knowledge, memory, pg},
     observability::audit,
     pg_events, portal_status, psi, py,
     routing::{
@@ -53,7 +53,7 @@ use axum::{
     Json, Router,
 };
 use futures_util::{
-    future::{ready, BoxFuture},
+    future::{join_all, ready, BoxFuture},
     FutureExt,
 };
 use head::{is_plainly_framed, refuse_handshake, respelled, Heads};
@@ -88,6 +88,8 @@ const HEADERS: usize = 1024;
 const THREAD_STACK: usize = 8 << 20;
 /// How long an open connection may wait for its next whole request head.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
+/// As long as the driver of the Python service waited for a cancelled statement.
+const LAST_STATEMENTS: Duration = Duration::from_secs(5);
 
 // ---- start -----------------------------------------------------------------------------------
 
@@ -293,7 +295,13 @@ async fn start(app: &Arc<App>) -> Result<Vec<ctx::Owned<()>>, String> {
 
 /// The second half. The tasks go first, so that none starts another tool server while they are closed.
 async fn stop_tasks(app: &Arc<App>, tasks: Vec<ctx::Owned<()>>) {
-    drop(tasks);
+    tasks.iter().for_each(ctx::Owned::cancel);
+    // A task lets go of its statement when it ends, which is a moment later.
+    let ended = async {
+        join_all(tasks).await;
+        pg::cancels_sent(app).await;
+    };
+    let _ = timeout(LAST_STATEMENTS, ended).await;
     psi::stop(app).await;
     app.part::<McpClientPool>().shutdown().await;
     mcp_gateway::mcp_client_shutdown(app).await;
@@ -1918,5 +1926,42 @@ mod tests {
             running.stop().await;
             assert_eq!(*asked.lock().unwrap(), asks, "cancel {cancel}");
         }
+    }
+
+    /// Apart from the others because it needs a real PostgreSQL.
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_statement_that_waits_for_a_lock_ends_with_the_server() {
+        let database = pg::testing::Database::empty("last_statement").await;
+        for sql in ["CREATE TABLE held (id int)", "BEGIN; LOCK TABLE held"] {
+            database.client.batch_execute(sql).await.unwrap();
+        }
+        let app = database.app("", &[]);
+        let (stop, stopping) = tokio::sync::oneshot::channel();
+        // A runtime of its own that does nothing once the tasks are stopped, as at the end of the process.
+        let stopped = tokio::task::spawn_blocking(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let idle = ctx::spawn_owned(std::future::pending());
+                let own = app.clone();
+                let waiting = ctx::spawn_owned(async move {
+                    pg::execute(&own, "SELECT id FROM held", &json!({})).await;
+                });
+                stopping.await.unwrap();
+                let started = Instant::now();
+                stop_tasks(&app, vec![idle, waiting]).await;
+                started.elapsed()
+            })
+        });
+        let waiting =
+            "SELECT count(*) FROM pg_locks WHERE relation = 'held'::regclass AND NOT granted";
+        database.until(waiting, 1).await;
+        stop.send(()).unwrap();
+        let took = stopped.await.unwrap();
+        assert!(took < LAST_STATEMENTS, "{took:?}");
+        database.until(waiting, 0).await;
     }
 }

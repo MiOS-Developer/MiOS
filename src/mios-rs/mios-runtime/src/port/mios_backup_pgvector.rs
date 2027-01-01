@@ -129,12 +129,10 @@ impl Backup {
     }
 
     fn write_snapshot(&self) -> Outcome<PathBuf> {
-        // An empty name would put the dump into the current directory.
-        if self.output_dir.is_empty() {
-            return Err("--output-dir is empty".into());
-        }
         let folder = Path::new(&self.output_dir);
-        fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", self.output_dir))?;
+        if !folder.is_dir() {
+            return Err("backup directory is not provisioned by tmpfiles".into());
+        }
         let stamp = chrono::Utc::now().format("%Y%m%d_%H%M%SZ");
         let target = folder.join(format!("{}_backup_{stamp}.sql.zst", self.db));
         if self.mock {
@@ -150,9 +148,15 @@ impl Backup {
             );
         }
         let mut zstd = Command::new("zstd");
-        zstd.args(["-3", "--check", "-T0", "-o"]).arg(&target);
-        pack(self.dump_command(), zstd)?;
-        Ok(target)
+        // `miosd stateful-backup` sends this folder to another machine, so only a whole dump may get the name.
+        let partial = target.with_extension("zst.partial");
+        zstd.args(["-3", "--check", "-T0", "-o"]).arg(&partial);
+        let done = pack(self.dump_command(), zstd);
+        let done = done.and_then(|()| Ok(fs::rename(&partial, &target)?));
+        if done.is_err() {
+            let _ = fs::remove_file(&partial);
+        }
+        done.map(|()| target)
     }
 }
 
@@ -192,7 +196,7 @@ fn first_of(mut from: impl Read) -> String {
     String::from_utf8_lossy(&kept).into_owned()
 }
 
-/// Remove the snapshots older than `days`; returns how many.
+/// Remove the snapshots older than `days`, and what an interrupted one left; returns how many.
 fn purge(folder: &str, days: i64) -> io::Result<usize> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -204,8 +208,9 @@ fn purge(folder: &str, days: i64) -> io::Result<usize> {
         let old = |m: fs::Metadata| {
             m.is_file() && m.mtime() as f64 + m.mtime_nsec() as f64 / 1e9 < cutoff
         };
-        if path.as_os_str().as_bytes().ends_with(b".sql.zst") && fs::metadata(&path).is_ok_and(old)
-        {
+        let name = path.as_os_str().as_bytes();
+        let ours = name.ends_with(b".sql.zst") || name.ends_with(b".sql.zst.partial");
+        if ours && fs::metadata(&path).is_ok_and(old) {
             fs::remove_file(&path)?;
             purged += 1;
         }
@@ -588,6 +593,11 @@ mod tests {
             retention_days: 7,
             mock: true,
         };
+        // tmpfiles makes the folder; a dump anywhere else would not be sent or purged.
+        let missing = backup.write_snapshot().unwrap_err().to_string();
+        assert_eq!(missing, "backup directory is not provisioned by tmpfiles");
+        assert!(!root.path().join("a").exists());
+        fs::create_dir_all(&backup.output_dir).unwrap();
         let target = backup.write_snapshot().unwrap();
         let name = target.file_name().unwrap().to_str().unwrap();
         assert!(regex::Regex::new(r"^mios_backup_\d{8}_\d{6}Z\.sql\.zst$")
@@ -596,12 +606,12 @@ mod tests {
         assert!(fs::metadata(&target).unwrap().len() > 10);
         let folder = target.parent().unwrap();
         let eight_days_ago = SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
-        for old in ["old.sql.zst", "old.txt"] {
+        for old in ["old.sql.zst", "old.sql.zst.partial", "old.txt"] {
             let file = fs::File::create(folder.join(old)).unwrap();
             file.set_modified(eight_days_ago).unwrap();
         }
         fs::create_dir(folder.join("folder.sql.zst")).unwrap();
-        assert_eq!(purge(&backup.output_dir, 7).unwrap(), 1);
+        assert_eq!(purge(&backup.output_dir, 7).unwrap(), 2);
         assert!(!folder.join("old.sql.zst").exists() && folder.join("old.txt").exists());
         assert_eq!(purge(&backup.output_dir, -1).unwrap(), 1);
         assert!(!target.exists() && folder.join("folder.sql.zst").is_dir());

@@ -3,11 +3,12 @@
 //! `miosd run mios-build-step NAME [ARGS]`; without a name it lists them.
 mod bakes;
 mod checks;
+mod compliance;
 mod devcontainer;
 mod early;
 mod firmware;
 mod hermes;
-mod media;
+pub(super) mod media;
 mod tools;
 
 pub const TOOLS: &[crate::Tool] = &[("mios-build-step", main)];
@@ -18,6 +19,7 @@ type Step = (&'static str, fn(&[String]) -> i32);
 const STEPS: &[&[Step]] = &[
     bakes::STEPS,
     checks::STEPS,
+    compliance::STEPS,
     devcontainer::STEPS,
     early::STEPS,
     firmware::STEPS,

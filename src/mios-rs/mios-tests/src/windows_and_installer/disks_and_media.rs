@@ -61,6 +61,16 @@ fn script(dir: &Path, text: &str) -> Run {
 fn field_image(dir: &Path, args: &str) -> Run {
     script(dir, &format!("bash \"$ROOT/{FIELD_IMAGE}\" {args}"))
 }
+/// Makes programs that do nothing, for all that the image builder asks for but `real`.
+fn image_programs(bin: &Path, real: &str) {
+    let needs = regex::Regex::new(r"(?m)^\s*need ([a-z].*)$").unwrap();
+    let needs = needs.captures_iter(text(FIELD_IMAGE));
+    for tool in needs.flat_map(|list| list.extract::<1>().1[0].split(' ')) {
+        if tool != real {
+            stand_in(bin, tool, "#!/bin/sh\n");
+        }
+    }
+}
 
 /// Makes a small but complete OCI archive, and links every program but the mirror tools in farm/.
 const STICK: &str = r#"
@@ -120,6 +130,35 @@ impl Stick {
         );
         self.bash(&["-c", &format!("{go} {gigabytes}")], &[])
     }
+    /// Puts the results of a build in build/; returns the archive.
+    fn release(&self) -> Got<PathBuf> {
+        for file in ["MiOS.iso", "MiOS-Xbox.iso"] {
+            write(&self.at("build/iso").join(file), file);
+        }
+        let image = format!("build/oci-archive/mios-{}.tar", text("VERSION").trim());
+        write(&self.at(&image), "");
+        fs::copy(self.at("mios.tar"), self.at(&image))?;
+        Ok(self.at(&image))
+    }
+    /// The volumes that blkid knows by a setting's label, and the folder where each is mounted.
+    fn mounts(&self, volumes: &[(&str, &str)]) {
+        let (mut devices, mut folders) = (String::new(), String::new());
+        for (number, (label, folder)) in volumes.iter().enumerate() {
+            let device = format!("/dev/fake{number}");
+            devices += &format!("'-L {}') echo {device};;\n", word(label));
+            if !folder.is_empty() {
+                folders += &format!("*' {device}') echo '{}';;\n", self.at(folder).display());
+            }
+        }
+        self.tool("blkid", &format!("case $* in\n{devices}*) exit 2;; esac"));
+        self.tool("findmnt", &format!("case $* in\n{folders}*) exit 1;; esac"));
+    }
+    fn stage_repo(&self, extra: &str, volumes: &[(&str, &str)]) -> Run {
+        let go = format!("bash \"$ROOT/installation/stage-mios-repo.sh\" {extra}");
+        let run = self.bash(&["-c", &go], volumes);
+        run.env("MIOS_BUILD_DIR", self.at("build"))
+            .env("MIOS_STAGE_REPOS", "0")
+    }
     fn manifest(&self) -> Got<Value> {
         let text = read(self.at("stick/MiOS-Data/manifest.json"))?;
         Ok(serde_json::from_str(&text)?)
@@ -152,6 +191,11 @@ impl Stick {
 }
 const REPO_MP: (&str, &str) = ("MIOS_KS_REPO_MP", "stick/MiOS-Repo");
 const DATA_MP: (&str, &str) = ("MIOS_KS_DATA_MP", "stick/MiOS-Data");
+/// A drive below the size for a data partition: its data is a folder on the Ventoy volume.
+const SMALL_DRIVE: [(&str, &str); 2] = [
+    ("field.repo_partition.label", "repo"),
+    ("field.sysrescue.ar_source_label", "field"),
+];
 fn dnf_line(mirror: PathBuf) -> String {
     let mirror = mirror.display();
     format!("repo --name=mios-field --baseurl=file://{mirror} --cost=10\n")
@@ -192,7 +236,8 @@ fn serve(dir: PathBuf) -> Got<String> {
     Ok(address)
 }
 
-/// GRUB's commands in bash, acting on the folders of the current one, each named by its label.
+/// GRUB's commands in bash, acting on the folders of the current one. Each is named by its
+/// label, or uuid-ID for a volume without one.
 const GRUB: &str = r#"
 set() { printf -v "${1%%=*}" %s "${1#*=}"; }
 search() {
@@ -207,16 +252,25 @@ search() {
     done
     return 1
 }
-probe() { [[ $2 == --label ]] && printf -v "${1#--set=}" %s "$3"; }
-loopback() { :; }; initrd() { :; }
-linux() { for arg; do [[ $arg != inst.ks=* ]] || echo "${arg#*=}"; done; }
+probe() {
+    local value
+    case $2$3 in --labeluuid-*) ;; --label*) value=$3 ;; --fs-uuid*) value=${3#uuid-} ;; esac
+    printf -v "${1#--set=}" %s "$value"
+}
+loopback() { echo "$root$2"; }; initrd() { :; }; linux() { printf '%s\n' "$@"; }
 "#;
+/// What a menu entry starts on these volumes: the ISO, then the kernel and its options.
+fn menu_entry(menu: &str, title: &str, volumes: &Path) -> Got<String> {
+    let entry = between(menu, &format!("menuentry \"{title}\" {{\n"), "\n}");
+    let entry = entry.replace("(loop)", "loop");
+    let run = run("bash").args(["-c", &(GRUB.to_owned() + &entry)]);
+    Ok(run.dir(volumes).ok()?)
+}
 /// The kickstart (inst.ks=) that the menu's rescue entry finds on these volumes.
 fn boot_entry(menu: &str, volumes: &Path) -> Got<String> {
-    let title = "\"Install MiOS from OCI archive (rescue: mios-install, offline)\" {\n";
-    let entry = between(menu, title, "\n}\n").replace("(loop)", "loop");
-    let run = run("bash").args(["-c", &(GRUB.to_owned() + &entry)]);
-    Ok(run.dir(volumes).ok()?.trim_end().into())
+    let title = "Install MiOS from OCI archive (rescue: mios-install, offline)";
+    let started = menu_entry(menu, title, volumes)?;
+    Ok(between(&started, "\ninst.ks=", "\n").into())
 }
 /// Runs installation/stage-mios-repo.sh from `root` onto two mounted volumes.
 fn stage_menu(root: &Path, repo_mp: &Path, data_mp: &Path) -> Run {
@@ -303,7 +357,13 @@ url = "SITE"
 sha256 = "ZIP"
 ca_url = "SITE/ca.cer"
 ca_sha256 = "CER"
+[field.sysrescue]
+ar_source_label = "L"
+[field.repo_partition]
+label = "R"
 [field.image]
+size_mb = 64
+repo_mb = 8
 ventoy_version = "0"
 ventoy_url = "SITE/ventoy"
 ventoy_sha256 = "ZIP"
@@ -380,12 +440,19 @@ const CASES: &[Case] = &[
         Ok(())
     }),
     ("the USB formatter refuses a system disk", || {
-        let plan = |disk| {
-            let tool = "usr/libexec/mios/deploy/usb_format.py";
+        let tool = "usr/libexec/mios/deploy/usb_format.py";
+        let plan = |disk, more: &'static str| {
             let run = run("python3").args([tool, "--mock", "--json", "--target-dev", disk]);
-            run.args("--repo-size-mb 4096 --label-repo R --label-data D --fs-data exfat".split(' '))
+            let run = run.args(
+                "--repo-size-mb 4096 --label-repo R --label-data D --fs-data exfat".split(' '),
+            );
+            run.args(more.split_whitespace())
         };
-        let done: Value = serde_json::from_str(&plan("/dev/sdb").ok()?)?;
+        // The stand-in disk has 32 GiB.
+        let done = plan("/dev/sdb", "--min-data-disk-gb 32").ok()?;
+        let done: Value = serde_json::from_str(&done)?;
+        assert_eq!(done["data_partition_skipped"], false);
+        has(&done["commands_planned"].to_string(), &["mkfs.exfat"])?;
         assert_eq!(done["status"], "success");
         assert_eq!(done["device"]["device_path"], "/dev/sdb");
         assert!(done["commands_planned"].as_array().unwrap().len() >= 4);
@@ -399,9 +466,34 @@ const CASES: &[Case] = &[
         ];
         assert_eq!(seen.collect::<Vec<_>>(), wanted);
         assert_eq!(parts[0]["start_sector"], 2048);
-        assert_eq!(parts[0]["end_sector"], 4096 * 2048 - 1);
+        assert_eq!(parts[0]["end_sector"], 2048 + 4096 * 2048 - 1);
         assert!(parts[1]["start_sector"].as_u64() > parts[0]["end_sector"].as_u64());
-        plan("/dev/nvme0n1").refused("Refusing to format potential system disk")?;
+        plan("/dev/nvme0n1", "").refused("Refusing to format potential system disk")?;
+
+        // A disk below the limit gets no data partition.
+        let least = setting(&["field", "data_partition", "min_disk_gb"]).as_integer();
+        assert!(least >= Some(512));
+        for limit in ["", "--min-data-disk-gb 33"] {
+            let small: Value = serde_json::from_str(&plan("/dev/sdb", limit).ok()?)?;
+            assert_eq!(small["data_partition_skipped"], true);
+            assert_eq!(small["layout"].as_array().unwrap().len(), 1);
+            assert_eq!(small["layout"][0]["name"], "MiOS-Repo");
+            assert_eq!(small["commands_executed"], json!([]));
+            has(&small["commands_planned"][1].to_string(), &["-h 1 "])?;
+            let commands = small["commands_planned"].to_string();
+            lacks(&commands, &["-n 2:", "mkfs.exfat", "mkfs.ext4"])?;
+        }
+        let parts = "import sys; sys.path.insert(0, 'usr/libexec/mios/deploy')
+from usb_format import *
+tool = UsbFormatEngine(target_dev='/dev/sdb', mock=True)
+for short in 0, 1:
+    size = int(sys.argv[1]) * 1024**3 - short * 512
+    disk = DeviceInfo(device_path='/dev/sdb', model='x', size_bytes=size,
+                      size_gb=512.0, is_removable=True, bus_type='usb')
+    print(len(tool.plan_layout(disk)))";
+        let least = least.unwrap().to_string();
+        let parts = run("python3").args(["-B", "-c", parts, &least]).ok()?;
+        assert_eq!(parts, "2\n1\n", "one sector short");
         Ok(())
     }),
     ("staging fills the data volume", || {
@@ -643,24 +735,25 @@ const CASES: &[Case] = &[
         assert_eq!(text(SSOT).matches(&line).count(), 1);
         let root = menu_root();
         let at = |path: &str| root.path().join(path);
-        let stage = || stage_menu(root.path(), &at("repo"), &at("data"));
+        // Each time to a new drive: a release is never staged over another.
+        let stage = |to: &str| stage_menu(root.path(), &at(to).join("repo"), &at(to).join("data"));
         for label in [shipped, "MiOS-Repo-Changed"] {
             let ssot = text(SSOT).replace(&line, &line.replace(shipped, label));
             write(&at(SSOT), &ssot);
-            stage().ok()?;
+            stage(label).ok()?;
             for menu in [
                 "repo/ventoy/mios-loopback.cfg",
                 "data/ventoy/ventoy_grub.cfg",
             ] {
-                assert!(read(at(menu))? == rendered(label), "{menu} for {label}");
+                let staged = read(at(label).join(menu))?;
+                assert!(staged == rendered(label), "{menu} for {label}");
             }
         }
         let second = repo().join("cat/loopback.cfg");
         assert!(!second.exists(), "a second template");
         fs::remove_file(at("field/loopback.cfg"))?;
-        fs::remove_dir_all(at("data"))?;
-        stage().refused("missing at field/loopback.cfg")?;
-        assert!(!at("data/ventoy/ventoy_grub.cfg").exists());
+        stage("none").refused("missing at field/loopback.cfg")?;
+        assert!(!at("none/data/ventoy/ventoy_grub.cfg").exists());
         Ok(())
     }),
     ("the boot menu finds the kickstart", || {
@@ -688,6 +781,222 @@ const CASES: &[Case] = &[
         }
         assert_eq!(boot_entry(&rendered(label), &repo().join("field"))?, "");
         Ok(())
+    }),
+    ("the menu starts the ISO from any drive", || {
+        let data = word("field.data_partition.label");
+        let menu = rendered(word("field.repo_partition.label"));
+        let iso = "/Live_Operating_Systems/MiOS.iso";
+        let install = "Install MiOS (Immutable bootc Workstation & Agentic AI OS)";
+        // The data volume, a volume with another name, and one without a name.
+        for (volume, source) in [
+            (data, format!("LABEL={data}")),
+            ("MiOS-Field", "LABEL=MiOS-Field".into()),
+            ("uuid-12AB", "UUID=12AB".into()),
+        ] {
+            let volumes = tempfile::tempdir()?;
+            write(&volumes.path().join("Other/file"), "");
+            write(&volumes.path().join(volume).join(&iso[1..]), "");
+            let started = format!("{volume}{iso}\nloop/images/pxeboot/vmlinuz\n");
+            let found = menu_entry(&menu, install, volumes.path())?;
+            assert_eq!(
+                found,
+                format!("{started}inst.stage2=hd:{source}:{iso}\nquiet\n")
+            );
+            let live = menu_entry(&menu, "MiOS Live / Rescue Environment", volumes.path())?;
+            assert_eq!(live, format!("{started}rd.live.image\nquiet\n"));
+        }
+        Ok(())
+    }),
+    ("staging never takes the Xbox ISO for the MiOS one", || {
+        let stick = Stick::new("")?;
+        stick.release()?;
+        stick
+            .stage_repo("", &[("MIOS_REPO_MP", "repo"), ("MIOS_DATA_MP", "data")])
+            .ok()?;
+        for file in ["MiOS.iso", "MiOS-Xbox.iso"] {
+            let staged = read(stick.at("data/Live_Operating_Systems").join(file))?;
+            assert_eq!(staged, file);
+        }
+        let archive = word("field.data_partition.image_archive");
+        assert!(stick.at("data").join(archive).is_file());
+        assert!(stick.at("data/manifest.json").is_file());
+
+        fs::remove_file(stick.at("build/iso/MiOS.iso"))?;
+        stick
+            .stage_repo("", &[("MIOS_REPO_MP", "repo"), ("MIOS_DATA_MP", "data-2")])
+            .ok()?;
+        let staged = names(&stick.at("data-2/Live_Operating_Systems"))?;
+        assert_eq!(staged, "MiOS-Xbox.iso");
+
+        stick.mounts(&[("field.sysrescue.ar_source_label", "")]);
+        fs::create_dir(stick.at("dry"))?;
+        let plan = stick
+            .stage_repo("--dry-run", &[("MIOS_REPO_MP", "dry")])
+            .ok()?;
+        has(&plan, &["DRY-RUN complete", "would stage"])?;
+        assert_eq!(names(&stick.at("dry"))?, "");
+        Ok(())
+    }),
+    ("staging onto a Ventoy drive keeps what is there", || {
+        let stick = Stick::new("")?;
+        let image = stick.release()?;
+        let menu = "{\"theirs\": true}\n";
+        write(&stick.at("field/ventoy/ventoy.json"), menu);
+        fs::create_dir(stick.at("repo"))?;
+        stick.mounts(&SMALL_DRIVE);
+        stick.stage_repo("", &[]).ok()?;
+        let label = word("field.data_partition.label");
+        let path = format!("{label}/{}", word("field.data_partition.image_archive"));
+        let staged = stick.at("field").join(&path);
+        let manifest = stick.at("field").join(label).join("manifest.json");
+        let record = read(&manifest)?;
+        let known: Value = serde_json::from_str(&record)?;
+        let sum = run("sha256sum").args([stick.at("mios.tar")]).ok()?;
+        let wanted = json!({"path": path, "sha256": &sum[..64]});
+        assert_eq!(known, json!({"gate_passed": true, "oci_archive": wanted}));
+        assert!(!stick.at("repo/mios-latest.tar").exists());
+        let iso = stick.at("field/Live_Operating_Systems/MiOS.iso");
+        assert!(iso.is_file());
+
+        // Another image must not land beside the first one's manifest.
+        fs::write(image, "another image")?;
+        stick
+            .stage_repo("", &[])
+            .refused("Existing Field release")?;
+        assert_eq!(fs::read(staged)?, fs::read(stick.at("mios.tar"))?);
+        assert_eq!(read(manifest)?, record);
+        assert_eq!(read(stick.at("field/ventoy/ventoy.json"))?, menu);
+        Ok(())
+    }),
+    ("a small drive installs the archive it carries", || {
+        let stick = Stick::new("")?;
+        let label = word("field.data_partition.label");
+        let archive = stick.at("field").join(label);
+        write(&archive.join("manifest.json"), "{}");
+        let archive = archive.join(word("field.data_partition.image_archive"));
+        write(&archive, "image");
+        write(&stick.at("repo/mios.toml"), text(SSOT));
+        let tree = "mkdir repo/repos; ln -s \"$ROOT\" repo/repos/MiOS";
+        stick.bash(&["-c", tree], &[]).ok()?;
+        stick.mounts(&SMALL_DRIVE);
+        stick.tool("mios-install", r#"printf '%s\n' "$@" > asked"#);
+        let asked = |disk: &str| -> Check {
+            let source = archive.display();
+            let wanted =
+                format!("disk\n--target-disk\n{disk}\n--source\noci-archive:{source}\n--dry-run\n");
+            assert_eq!(read(stick.at("asked"))?, wanted);
+            Ok(fs::remove_file(stick.at("asked"))?)
+        };
+        let go = "bash repo/repos/MiOS/tools/install.sh --target-disk /dev/sda --dry-run";
+        stick.bash(&["-c", go], &[]).ok()?;
+        asked("/dev/sda")?;
+
+        let start = "%post --nochroot --log=/var/log/mios-oci-install.log --erroronfail\n";
+        let body = between(text(OCI_KS), start, "\n%end");
+        lacks(body, &["echo \"YES\"", "TYPE,RM | awk"])?;
+        // Never the real console: without one the kickstart must not erase anything.
+        let console = "exec 3<>/dev/console";
+        has(body, &[console, "[[ -t 3 ]]", "IFS= read -r target <&3"])?;
+        let body = body.replace(console, "exec 3<>/dev/null");
+        let post = |body: &str| stick.bash(&["-c", body], &[]);
+        post(&body).refused("No interactive installer console")?;
+        assert!(!stick.at("asked").exists());
+        let answer = |disk: &str| {
+            let body = body.replace("[[ -t 3 ]]", "true");
+            let body = body.replace("IFS= read -r target <&3", &format!("target={disk}"));
+            post(&format!(
+                "bash() {{ command bash \"$@\" --dry-run; }}\n{body}"
+            ))
+        };
+        for cancelled in ["", "/dev/sda"] {
+            let done = answer(cancelled).done()?;
+            assert_eq!((done.code, stick.at("asked").exists()), (1, false));
+        }
+        answer("/dev/disk/by-id/test-drive").ok()?;
+        asked("/dev/disk/by-id/test-drive")
+    }),
+    ("the plan of a drive image writes nothing", || {
+        let dir = tempfile::tempdir()?;
+        image_programs(&dir.path().join("bin"), "");
+        for args in ["build --dry-run drive.img", "--dry-run build drive.img"] {
+            let plan = field_image(dir.path(), args).path_first(&dir.path().join("bin"));
+            let plan = plan.env("HOME", dir.path()).ok()?;
+            let labels = [
+                word("field.sysrescue.ar_source_label"),
+                word("field.repo_partition.label"),
+            ];
+            has(&plan, &labels)?;
+            has(&plan, &["VTOYEFI", "build plan verified"])?;
+            assert_eq!(names(dir.path())?, "bin", "{args}");
+        }
+        Ok(())
+    }),
+    ("the drive's start menu follows its files", || {
+        if !installed("jq") {
+            return skip("no jq");
+        }
+        let dir = tempfile::tempdir()?;
+        let at = |path: &str| dir.path().join(path);
+        let entries = setting(&["field", "image", "files"]).as_table().unwrap();
+        let isos = entries.values().filter_map(|entry| entry["path"].as_str());
+        let extra = "Live_Operating_Systems/Memtest86+.efi Live_Operating_Systems/MiOS.iso \
+            Live_Operating_Systems/MiOS-Xbox.iso ventoy/mios-oci-install.ks \
+            ventoy/mios-kickstart.cfg ventoy/sysrescue_grub.cfg ventoy/sysrescue_syslinux.cfg \
+            ventoy/theme/uefi/theme.txt";
+        for path in isos.chain(extra.split_whitespace()) {
+            write(&at(path), "x");
+        }
+        let look =
+            "bash \"$ROOT/installation/field-glass.sh\" \"$ROOT\"/usr/share/mios/ventoy/autorun .";
+        script(dir.path(), look).ok()?;
+        for path in [
+            "autorun/mios.ico",
+            "autorun/glass/Theme/PATheme.ini",
+            "autorun.inf",
+        ] {
+            assert!(at(path).is_file(), "{path}");
+        }
+        let first = "autorun/01-sysrescue-firstboot.sh";
+        write(&at(first), text(&format!("usr/share/mios/ventoy/{first}")));
+        let menu = field_image(dir.path(), "_menu .").ok()?;
+        write(&at("ventoy/ventoy.json"), &menu);
+        field_image(dir.path(), "verify .").ok()?;
+
+        let menu: Value = serde_json::from_str(&menu)?;
+        let aliases = menu["menu_alias"].to_string();
+        for image in ["MiOS.iso", "MiOS-Xbox.iso", "Memtest86+.efi"] {
+            let image = format!("\"/Live_Operating_Systems/{image}\"");
+            has(&aliases, &[&image])?;
+        }
+        let theme =
+            json!({"file": "/ventoy/theme/uefi/theme.txt", "ventoy_color": word("colors.warning")});
+        assert_eq!(menu["theme"], theme);
+        let unattended = json!([
+            {"image": "/Live_Operating_Systems/MiOS.iso", "template": "/ventoy/mios-oci-install.ks"},
+            {"image": "/Live_Operating_Systems/Fedora-Server.iso", "template": "/ventoy/mios-kickstart.cfg"},
+        ]);
+        assert_eq!(menu["auto_install"], unattended);
+        fs::remove_file(at(first))?;
+        field_image(dir.path(), "verify .").refused(first)?;
+        Ok(())
+    }),
+    ("the shipped start menu has the system's colours", || {
+        let shipped = text("usr/share/mios/ventoy/ventoy.json");
+        lacks(shipped, &["#F35C15", "#1A407F"])?;
+        let menu: Value = serde_json::from_str(shipped)?;
+        for (theme, colour) in [
+            ("theme", "warning"),
+            ("theme_uefi", "warning"),
+            ("theme_legacy", "accent"),
+        ] {
+            let wanted = word(&format!("colors.{colour}"));
+            assert_eq!(menu[theme]["ventoy_color"], wanted, "{theme}");
+        }
+        let first = "usr/share/mios/ventoy/autorun/01-sysrescue-firstboot.sh";
+        run("bash").args(["-n".into(), repo().join(first)]).ok()?;
+        let header = "if [ \"${MIOS_HEADER:-1}\" != \"0\" ]; then";
+        let beside = "\"$(basename \"$(dirname \"$0\")\")\" = \"autorun\"";
+        has(text(first), &[header, beside])
     }),
     ("verify names every missing path", || {
         if !installed("jq") {
@@ -733,13 +1042,7 @@ const CASES: &[Case] = &[
         let dir = tempfile::tempdir()?;
         let at = |path: &str| dir.path().join(path);
         // The build stops before it uses these programs; curl and sha256sum are the real ones.
-        let needs = regex::Regex::new(r"(?m)^\s*need ([a-z].*)$")?;
-        let needs = needs.captures_iter(text(FIELD_IMAGE));
-        for tool in needs.flat_map(|list| list.extract::<1>().1[0].split(' ')) {
-            if tool != "curl" {
-                stand_in(&at("bin"), tool, "#!/bin/sh\n");
-            }
-        }
+        image_programs(&at("bin"), "curl");
         let site = serve(at("site"))?;
         let mut settings = SOURCES.replace("SITE", &site);
         let mut iso = String::new();

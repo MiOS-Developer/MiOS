@@ -1,9 +1,12 @@
 // AI-hint: MCP client connections over a child process, streamable HTTP or legacy SSE, with the sandbox gatekeeper for child processes.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_transport.py, src/mios-rs/mios-agent-pipe/src/transport/mcp_transport/web.rs, src/mios-rs/mios-agent-pipe/src/transport/mcp_gateway.rs, src/mios-rs/mios-agent-pipe/src/routing/gateway_queue.rs, usr/libexec/mios/mcp-server-runner
 use crate::{
-    app::App,
+    app::{App, Part},
+    argval::strip,
     ctx::{self, Owned},
-    http, py,
+    http,
+    kernel::config,
+    py,
     transport::mcp_schema::{depth, satisfies, NESTING},
 };
 use base64::Engine;
@@ -152,6 +155,10 @@ impl McpClient {
         if let Some(open) = held.as_ref() {
             return Ok(open.clone());
         }
+        let mode = app.part::<Mode>();
+        if let Mode::Unknown(name) = &*mode {
+            return Err(unknown_mode(name));
+        }
         let session = match &self.target {
             Target::Http { url, headers, sse } => {
                 let headers = mcp_render_headers(app, headers);
@@ -174,7 +181,7 @@ impl McpClient {
                 cwd,
             } => Session::stdio(Launch::plan(app, command, args, env)?, cwd.as_deref())?,
         };
-        match session.negotiate().await {
+        match session.open(&mode).await {
             Ok(info) => Ok(held.insert((session, info)).clone()),
             Err(why) => {
                 session.end().await;
@@ -198,13 +205,15 @@ pub fn mcp_render_headers(app: &Arc<App>, values: &Value) -> Vec<(String, String
     static VARIABLE: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r"\$\{([A-Z_][A-Z0-9_]*)\}").ok());
     let render = |value: &Value| {
-        let template = py::str(value);
-        let mut text = template.clone();
-        for found in VARIABLE.iter().flat_map(|re| re.captures_iter(&template)) {
-            let value = app.env().get(&found[1]).map_or("", String::as_str);
-            text = text.replace(&found[0], value);
+        let text = py::str(value);
+        match &*VARIABLE {
+            Some(re) => re
+                .replace_all(&text, |found: &regex::Captures| {
+                    config::env_str(app, &found[1], "")
+                })
+                .into_owned(),
+            None => text,
         }
-        text
     };
     values
         .as_object()
@@ -220,6 +229,43 @@ const MODERN: &str = "2026-07-28";
 /// Revisions that open with `initialize`, oldest first.
 const HANDSHAKE: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const DISCOVER_TIMEOUT_S: f64 = 10.0;
+
+/// How a connection finds its protocol, from MIOS_MCP_PROTOCOL_VERSION or `[mcp].protocol_version`.
+enum Mode {
+    /// Nothing is configured: the newest that the server knows.
+    Auto,
+    /// "legacy": `initialize`, without asking for the modern protocol.
+    Handshake,
+    /// The modern protocol, taken for granted: the server is not asked.
+    Modern,
+    Unknown(String),
+}
+
+impl Part for Mode {
+    fn build(app: &App) -> Self {
+        let configured = config::env_set(app, "MIOS_MCP_PROTOCOL_VERSION").or_else(|| {
+            let version = config::toml_section(app, "mcp")["protocol_version"].take();
+            py::truthy(&version).then(|| py::str(&version))
+        });
+        match configured.as_deref().map(strip) {
+            None | Some("auto") => Mode::Auto,
+            Some("legacy") => Mode::Handshake,
+            Some(MODERN) => Mode::Modern,
+            Some(other) => Mode::Unknown(other.to_owned()),
+        }
+    }
+}
+
+fn unknown_mode(name: &str) -> RpcError {
+    let name = py::repr_str(name);
+    let hint = match HANDSHAKE.iter().any(|old| py::repr_str(old) == name) {
+        true => format!(" ({name} is a handshake-era version; use mode='legacy')"),
+        false => String::new(),
+    };
+    RpcError::fatal(format!(
+        "mode must be 'legacy', 'auto', or one of ['{MODERN}']; got {name}{hint}"
+    ))
+}
 /// How long a cancellation notice may take to leave.
 const NOTICE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -275,9 +321,18 @@ impl RpcError {
 type Outcome = Result<Value, RpcError>;
 
 enum Message {
-    Request { id: Value, method: String },
-    Notice { method: String },
-    Reply { id: Option<i64>, outcome: Outcome },
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    Notice {
+        method: String,
+    },
+    Reply {
+        id: Option<i64>,
+        outcome: Outcome,
+    },
 }
 
 impl Message {
@@ -314,7 +369,11 @@ impl Message {
         {
             let method = method.to_owned();
             return Some(match has_id {
-                true => Message::Request { id, method },
+                true => Message::Request {
+                    id,
+                    method,
+                    params: value["params"].take(),
+                },
                 false => Message::Notice { method },
             });
         }
@@ -333,10 +392,13 @@ impl Message {
             ("-0", "0"),
         ];
         let text = py::reworded(std::str::from_utf8(text).ok()?, &NUMBERS);
-        serde_json::from_str(&text)
-            .ok()
-            .or_else(|| nested(&text))
-            .and_then(Message::read)
+        let value = match serde_json::from_str(&text) {
+            Ok(value) => Some(value),
+            // 1e999: an infinity to Python.
+            Err(why) if why.to_string().starts_with("number out of range") => py::loads(&text).ok(),
+            Err(_) => nested(&text),
+        };
+        value.and_then(Message::read)
     }
 
     /// `parse` for a stream that many requests share. A reply that cannot be read still fails its request, which would
@@ -386,6 +448,15 @@ fn client_info() -> Value {
     json!({"name": "mios-agent-pipe", "version": "2"})
 }
 
+/// Servers may ask for input; there is no one to ask here, so the answer is `declined`.
+fn client_capabilities() -> Value {
+    json!({"elicitation": {"form": {}, "url": {}}})
+}
+
+fn declined() -> Value {
+    json!({"action": "decline"})
+}
+
 /// Puts what `version` wants on a request into its parameters; returns the HTTP headers it wants.
 fn stamp(version: &str, method: &str, params: &mut Map<String, Value>) -> Vec<(String, String)> {
     let mut headers = vec![("mcp-protocol-version".to_owned(), version.to_owned())];
@@ -395,7 +466,7 @@ fn stamp(version: &str, method: &str, params: &mut Map<String, Value>) -> Vec<(S
             json!({
                 "io.modelcontextprotocol/protocolVersion": version,
                 "io.modelcontextprotocol/clientInfo": client_info(),
-                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientCapabilities": client_capabilities(),
             }),
         );
         headers.push(("mcp-method".into(), method.into()));
@@ -455,8 +526,8 @@ impl Peer {
         }
     }
 
-    /// The answer to a server's own request. This client offers nothing but `ping`.
-    fn answer(&self, id: Value, method: &str) -> Value {
+    /// The answer to a server's own request. This client offers `ping` and declines to give input.
+    fn answer(&self, id: Value, method: &str, params: &Value) -> Value {
         let version = self.version.get().map_or(HANDSHAKE[3], String::as_str);
         let refused = match method {
             _ if version == MODERN => None,
@@ -464,7 +535,11 @@ impl Peer {
             "sampling/createMessage" => Some("Sampling not supported"),
             "roots/list" => Some("List roots not supported"),
             "elicitation/create" if HANDSHAKE[2..].contains(&version) => {
-                Some("Elicitation not supported")
+                if elicitation(params, false) {
+                    return json!({"jsonrpc": "2.0", "id": id, "result": declined()});
+                }
+                let error = json!({"code": INVALID_PARAMS, "message": "Invalid request parameters", "data": ""});
+                return json!({"jsonrpc": "2.0", "id": id, "error": error});
             }
             _ => None,
         };
@@ -482,7 +557,9 @@ impl Peer {
         match message {
             Message::Reply { id, outcome } => self.resolve(id, outcome),
             Message::Notice { method } => self.notice(&method),
-            Message::Request { id, method } => return Some(self.answer(id, &method)),
+            Message::Request { id, method, params } => {
+                return Some(self.answer(id, &method, &params))
+            }
         }
         None
     }
@@ -519,7 +596,20 @@ impl Session {
         })
     }
 
-    /// Connects by the newest protocol the server knows; what `initialize` reports about it.
+    /// Settles the protocol; what `initialize` reports about it.
+    async fn open(&self, mode: &Mode) -> Outcome {
+        match mode {
+            Mode::Modern => {
+                let _ = self.peer.version.set(MODERN.into());
+                Ok(json!({"protocolVersion": MODERN, "serverInfo": null}))
+            }
+            Mode::Handshake => self.handshake().await,
+            Mode::Auto => self.negotiate().await,
+            Mode::Unknown(name) => Err(unknown_mode(name)),
+        }
+    }
+
+    /// Connects by the newest protocol the server knows.
     async fn negotiate(&self) -> Outcome {
         let unsupported = |why: &RpcError| {
             let versions = match (&why.data["supported"], &why.data["requested"]) {
@@ -578,7 +668,7 @@ impl Session {
     async fn handshake(&self) -> Outcome {
         let params = Map::from_iter([
             ("protocolVersion".to_owned(), json!(HANDSHAKE[3])),
-            ("capabilities".to_owned(), json!({})),
+            ("capabilities".to_owned(), client_capabilities()),
             ("clientInfo".to_owned(), client_info()),
         ]);
         let result = self
@@ -753,6 +843,7 @@ impl Drop for Waiting<'_> {
 const TOOLS_CHANGED_PAGES: usize = 100;
 const MAX_KEPT_MS: u64 = 24 * 60 * 60 * 1000;
 const INPUT_ROUNDS: usize = 10;
+const FIRST_PAUSE: Duration = Duration::from_millis(50);
 
 /// What a listing said about one tool.
 struct Listed {
@@ -843,12 +934,11 @@ impl Session {
             other if !py::truthy(other) => json!({}),
             _ => return Err(RpcError::new(INVALID_PARAMS, "arguments must be an object")),
         };
-        let mut state = None;
-        let mut pause = Duration::from_millis(50);
+        // What the server wants back: answers to what it asked, and its own state.
+        let mut given = Map::new();
+        let mut pause = FIRST_PAUSE;
         for round in 0..=INPUT_ROUNDS {
-            let mut result = self
-                .call_once(name, &arguments, state.as_ref(), limit)
-                .await;
+            let mut result = self.call_once(name, &arguments, &given, limit).await;
             // The server refused the headers before doing anything: learn the current schema, try again.
             if matches!(&result, Err(why) if why.code == HEADER_MISMATCH) && self.peer.modern() {
                 let relisted = self.find_again(name);
@@ -857,9 +947,7 @@ impl Session {
                     _ => relisted.await,
                 };
                 if relisted {
-                    result = self
-                        .call_once(name, &arguments, state.as_ref(), limit)
-                        .await;
+                    result = self.call_once(name, &arguments, &given, limit).await;
                 }
             }
             let result = result?;
@@ -873,19 +961,25 @@ impl Session {
                 }
                 return Ok(shaped);
             }
-            // This client has no one to ask, so only a "come back later" can be answered.
-            let asks = match &result["inputRequests"] {
-                Value::Null => false,
-                Value::Object(asked) => !asked.is_empty(),
-                _ => true,
-            };
-            if asks || !result["requestState"].is_string() {
-                return Err(RpcError::new(INVALID_REQUEST, "the tool asks for input"));
-            }
-            state = Some(result["requestState"].clone());
-            if round < INPUT_ROUNDS {
+            let (asked, state) = input_required(&result).ok_or_else(|| {
+                RpcError::new(
+                    INVALID_REQUEST,
+                    "the tool asks for what this client cannot give",
+                )
+            })?;
+            if !asked.is_empty() {
+                pause = FIRST_PAUSE;
+            } else if round < INPUT_ROUNDS {
                 sleep(pause).await;
                 pause = (pause * 2).min(Duration::from_millis(250));
+            }
+            let answers: Map<_, _> = asked.into_iter().map(|key| (key, declined())).collect();
+            given = Map::new();
+            if !answers.is_empty() {
+                given.insert("inputResponses".into(), answers.into());
+            }
+            if let Some(state) = state {
+                given.insert("requestState".into(), state.into());
             }
         }
         Err(RpcError::new(
@@ -898,16 +992,14 @@ impl Session {
         &self,
         name: &str,
         arguments: &Value,
-        state: Option<&Value>,
+        given: &Map<String, Value>,
         limit: Option<f64>,
     ) -> Outcome {
         let mut params = Map::from_iter([
             ("name".to_owned(), json!(name)),
             ("arguments".to_owned(), arguments.clone()),
         ]);
-        if let Some(state) = state {
-            params.insert("requestState".into(), state.clone());
-        }
+        params.extend(given.clone());
         let mut headers = Vec::new();
         if self.peer.modern() {
             headers.push(("mcp-name".to_owned(), header_value(name)));

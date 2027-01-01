@@ -365,6 +365,17 @@ FIREWALL_OPEN_PORTS= FIREWALL_OPEN_UDP_PORTS=node PORTS_NODE=65536 | MIOS_PORTS_
             let (_dir, run) = bake_isolation(old, new);
             run.refused(why)?;
         }
+        // Settings that do not parse, or are gone, must not pass as settings without rules.
+        for broken in [
+            Some("[network.firewall.container_matrix\nrules = [\n"),
+            None,
+        ] {
+            let (dir, run) = bake_isolation(mode, mode);
+            let vendor = dir.path().join("usr/share/mios/mios.toml");
+            fs::remove_file(&vendor)?;
+            broken.inspect(|text| write(&vendor, text));
+            run.refused("mios.toml")?;
+        }
         Ok(())
     }),
     ("step 30 installs the DNS drop-ins unchanged", || {

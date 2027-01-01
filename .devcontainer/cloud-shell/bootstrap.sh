@@ -670,7 +670,7 @@ codex_runtime() {
                 [[ -S "$socket" ]] || continue
                 if env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH \
                     docker --host="unix://$socket" info --format '{{json .SecurityOptions}}' 2>/dev/null \
-                    | python3 -c 'import json,sys; sys.exit(0 if "name=rootless" in json.load(sys.stdin) else 1)' 2>/dev/null; then
+                    | grep -F '"name=rootless"' >/dev/null; then
                     found="$socket"; break
                 fi
             done
@@ -715,15 +715,15 @@ codex_workspace_access() {
 # A local tag alone is not publication evidence. Report the actual canonical
 # registry digest and the devcontainer ID only after the local runtime agrees.
 codex_image_receipt() {
-    local ref name dev digest image container
+    local ref name dev repo digest line digests=() image container
     ref="$(selected_ref)"; name="$(container_name)"; dev="$(need image dev_local_tag)"
-    digest="$("$RT" image inspect --format '{{json .RepoDigests}}' "$ref" | python3 -c '
-import json,re,sys
-ref=sys.argv[1].split("@",1)[0]
-repo=ref.rsplit(":",1)[0] if ":" in ref.rsplit("/",1)[-1] else ref
-values=sorted({v for v in json.load(sys.stdin) or [] if re.fullmatch(re.escape(repo)+r"@sha256:[0-9a-f]{64}", v)})
-if len(values) != 1: sys.exit(1)
-print(values[0])' "$ref")" || die "no unambiguous canonical registry digest for $ref"
+    repo="${ref%%@*}"
+    [[ "${repo##*/}" != *:* ]] || repo="${repo%:*}"
+    while IFS= read -r line; do
+        [[ "$line" == "$repo@sha256:"* && "${line#"$repo@sha256:"}" =~ ^[0-9a-f]{64}$ ]] && digests+=("$line")
+    done < <("$RT" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" | sort -u)
+    [[ "${#digests[@]}" == 1 ]] || die "no unambiguous canonical registry digest for $ref"
+    digest="${digests[0]}"
     image="$("$RT" image inspect --format '{{.Id}}' "$dev")"
     container="$("$RT" container inspect --format '{{.Image}}' "$name")"
     [[ -n "$image" && "${image#sha256:}" == "${container#sha256:}" ]] || die "devcontainer $name does not use $dev"

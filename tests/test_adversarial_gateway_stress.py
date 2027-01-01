@@ -38,6 +38,7 @@ import test_mios_chat
 import mios_compact
 import mios_tokenize
 import mios_vision
+from mios_pipe.routing import vision_context
 import mios_chat
 
 
@@ -731,7 +732,7 @@ class TestM3GateRegressions(unittest.TestCase):
             body = {"messages": [{"role": "user", "content": "hi"}],
                     "tools": ["not-a-dict", None, {"type": "function", "function": {"name": "f1"}}]}
             asyncio.run(mios_vision._client_tools_loop(body, set(), "cid"))
-            names = [mios_vision._tool_name(t) for t in captured[-1].get("tools", [])]
+            names = [vision_context._tool_name(t) for t in captured[-1].get("tools", [])]
             self.assertIn("f1", names)
         finally:
             mios_vision._client_tools_backend = orig

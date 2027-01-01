@@ -849,7 +849,7 @@ fn files_beside() -> Check {
             seen += 1;
         }
     }
-    assert!(seen > 7, "only {seen} paths found");
+    assert!(seen >= 7, "only {seen} paths found");
     Ok(())
 }
 

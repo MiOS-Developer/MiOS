@@ -109,7 +109,11 @@ impl Config {
             .and_then(|v| v.get("desktop"))
             .and_then(|v| v.get("namespace"))
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .filter(|s| {
+                !s.is_empty()
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            })
             .ok_or("[terminal.desktop].namespace must be a plain tmux -L name")?
             .to_owned();
         let tasks_file = f
@@ -428,7 +432,10 @@ fn panes(cfg: &Config) -> Result<Vec<Pane>, String> {
 }
 
 fn counts(rows: &[Pane]) -> (usize, usize) {
-    (rows.iter().filter(|p| p.role == "head").count(), rows.iter().filter(|p| p.worker).count())
+    (
+        rows.iter().filter(|p| p.role == "head").count(),
+        rows.iter().filter(|p| p.worker).count(),
+    )
 }
 
 struct Look {
@@ -441,7 +448,11 @@ struct Look {
 fn look(cfg: &Config, act: &mut Activity, now: Instant) -> Result<Look, String> {
     let panes = panes(cfg)?;
     if counts(&panes).0 != 1 {
-        return Ok(Look { head: None, prompt_pattern: None, text: String::new() });
+        return Ok(Look {
+            head: None,
+            prompt_pattern: None,
+            text: String::new(),
+        });
     }
     let workers: Vec<&Pane> = panes.iter().filter(|p| p.worker).collect();
     let mut stalled = Vec::new();
@@ -456,9 +467,13 @@ fn look(cfg: &Config, act: &mut Activity, now: Instant) -> Result<Look, String> 
             });
         }
     }
-    let h = panes.iter().find(|p| p.role == "head").ok_or("missing head")?;
+    let h = panes
+        .iter()
+        .find(|p| p.role == "head")
+        .ok_or("missing head")?;
     let prompt_pattern = tmux(&cfg.socket_name, &["capture-pane", "-p", "-t", &h.id])
-        .ok().map(|screen| prompt_is_empty(&screen, &cfg.idle_prompt));
+        .ok()
+        .map(|screen| prompt_is_empty(&screen, &cfg.idle_prompt));
     let tasks = std::fs::read_to_string(Path::new(&h.path).join(&cfg.tasks_file))
         .map(|t| open_tasks(&t, cfg.max_tasks))
         .unwrap_or_default();
@@ -490,7 +505,9 @@ async fn serve(cfg: Config) -> Result<(), String> {
         let current = panes(&cfg).ok().map(|rows| counts(&rows));
         if previous != Some(current) {
             match current {
-                Some((heads, workers)) => log(&format!("heads={heads} workers={workers} readiness=unknown")),
+                Some((heads, workers)) => log(&format!(
+                    "heads={heads} workers={workers} readiness=unknown"
+                )),
                 None => log("workspace unavailable"),
             }
             previous = Some(current);
@@ -575,7 +592,10 @@ mod tests {
         let c = Config::from_ssot(&doc).unwrap();
         let f = &doc["mcp"]["tmux"]["workspace"]["feed"];
         assert_eq!(c.enabled, f["enabled"].as_bool().unwrap());
-        assert_eq!(c.socket_name, doc["terminal"]["desktop"]["namespace"].as_str().unwrap());
+        assert_eq!(
+            c.socket_name,
+            doc["terminal"]["desktop"]["namespace"].as_str().unwrap()
+        );
         assert_eq!(
             c.target_agents as i64,
             f["target_agents"].as_integer().unwrap()
@@ -712,7 +732,14 @@ mod tests {
     fn observer_counts_changes_without_a_delivery_target() {
         let mut rows = parse_panes(&row(&pane(1), "head", false, "", false, "cli"));
         assert_eq!(counts(&rows), (1, 0));
-        rows.extend(parse_panes(&row(&pane(2), "worker", true, "pending", false, "cli")));
+        rows.extend(parse_panes(&row(
+            &pane(2),
+            "worker",
+            true,
+            "pending",
+            false,
+            "cli",
+        )));
         assert_eq!(counts(&rows), (1, 1));
         rows[1].task = "changed".into();
         assert_eq!(counts(&rows), (1, 1));
