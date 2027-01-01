@@ -609,6 +609,7 @@ class _LiveAgentPipe:
             self.send(conn, path, method, body, **headers)
             resp = conn.getresponse()
             headers = dict(reversed(resp.getheaders()))        # the first of a repeated one: a sign-in sets its cookie first
+            headers["cookies"] = [v for k, v in resp.getheaders() if k == "set-cookie"]
             return resp.status, headers, b"" if resp.status == 101 else resp.read()
         finally:
             conn.close()
@@ -956,7 +957,7 @@ def test_the_portal_is_the_login_of_other_services():
 
         # the request
         got = pipe.ask(pipe.tailnet, page(client))
-        cookie = [v for k, v in got[1].items() if k == "set-cookie"][0].partition(";")[0]
+        cookie = next((c for c in got[1]["cookies"] if c.startswith("mios_next=")), "").partition(";")[0]
         check("a program's request sends the person to the login", (got[0], got[1].get("location")) == (303, "/login"), got)
         got = pipe.ask(pipe.tailnet, "/portal/login", "POST", urlencode({"password": "planted login"}), Cookie=cookie)
         check("the login returns to that request", got[1].get("location") == page(client), got)
@@ -990,7 +991,9 @@ def test_the_portal_is_the_login_of_other_services():
         status, answer = allow(client, hosted)
         check("a website signs in with its registered callback", status == 303 and exchange(
             client, answer.get("code", ""), redirect_uri=hosted)[0] == 200, (status, answer))
-        here = json.loads(pipe.ask(pipe.tailnet, "/.well-known/oauth-authorization-server", Host="other.tail0000.ts.net")[2])
+        issuer = "/.well-known/oauth-authorization-server"
+        check("a Host that is not this machine's is refused", pipe.ask(pipe.tailnet, issuer, Host="evil.example")[0] == 403)
+        here = json.loads(pipe.ask(pipe.tailnet, issuer, Host="other.tail0000.ts.net")[2])
         check("the issuer is the configured address, whatever Host the caller sends", here.get("issuer") == pipe.PORTAL
               and here["token_endpoint"] == pipe.PORTAL + "/portal/token" and allow(client)[1].get("iss") == pipe.PORTAL, here)
         got = pipe.ask(pipe.tailnet, "/.well-known/oauth-authorization-server", Host="evil.example")

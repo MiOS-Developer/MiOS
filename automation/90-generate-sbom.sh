@@ -1,6 +1,6 @@
 #!/bin/bash
 # MIOS_APPLY_CLASS=bake-only
-# AI-hint: Runs Syft to generate CycloneDX + SPDX SBOM manifests into ${MIOS_USR_DIR}/artifacts/sbom.
+# AI-hint: Runs Syft to generate CycloneDX + SPDX SBOM manifests into ${MIOS_SHARE_DIR}/artifacts/sbom.
 # AI-doc: usr/share/doc/mios/manual/automation.md
 # Also used to attest a completed Full layer without replaying the Core phase.
 mios_scan_image_sbom() {
@@ -23,7 +23,7 @@ source "$(dirname "$0")/lib/common.sh"   2>/dev/null || true
 
 mios_log "SBOM generation"
 
-# MIOS_USR_DIR may be unset in some build contexts -> default it (was an unbound
+# MIOS_SHARE_DIR may be unset in some build contexts -> default it (was an unbound
 ARTIFACT_DIR="${MIOS_SHARE_DIR:-/usr/share/mios}/artifacts/sbom"
 if ! mkdir -p "$ARTIFACT_DIR"; then
     mios_warn "Cannot create $ARTIFACT_DIR"

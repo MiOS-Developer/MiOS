@@ -490,6 +490,27 @@ const CASES: &[Case] = &[
         },
     ),
     (
+        // Before the colon stands who starts a program: a folder there lets each program in it start any file.
+        "no folder of programs may start everything",
+        || {
+            let wide: Vec<_> = text("etc/fapolicyd/fapolicyd.rules")
+                .lines()
+                .filter(|rule| {
+                    ["allow perm=any ", "allow perm=execute "]
+                        .iter()
+                        .any(|start| rule.starts_with(start))
+                })
+                .filter_map(|rule| rule.split(" : ").next())
+                .filter(|who| {
+                    who.split(' ')
+                        .any(|word| word.starts_with("dir=") || word.starts_with("path="))
+                })
+                .collect();
+            assert_eq!(wide, [""; 0]);
+            Ok(())
+        },
+    ),
+    (
         "games and apps in the owner's home run, hidden files too",
         || {
             let mut programs: Vec<String> = [

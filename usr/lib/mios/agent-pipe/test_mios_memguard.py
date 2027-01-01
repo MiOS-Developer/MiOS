@@ -283,6 +283,10 @@ class TestSentinelSecretHygiene(unittest.TestCase):
         self.assertNotIn(self.SENTINEL_KEY, output)
         self.assertIn("[REDACTED_API_KEY]", output)
 
+    def test_password_before_a_host_with_a_dot(self):
+        """Its last part and the host look like an e-mail address; the part before must not stay."""
+        self.assertEqual(redact("db://u:x!y@host.com")[0], "db://u:[REDACTED_SECRET]@host.com")
+
     def test_sentinel_absent_on_error_path(self):
         """Negative/Error Control: Exception messages and error logs redact the sentinel."""
         import io

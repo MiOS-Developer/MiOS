@@ -323,7 +323,7 @@ pub(super) const CASES: &[Case] = &[
             ])));
             assert_eq!(
                 auth_paths("_AUTH_GATED_PREFIXES", ")"),
-                set(["/v1/", "/a2a"])
+                set(["/v1", "/a2a", "/dci", "/iostest", "/kg", "/skills"])
             );
             assert!(auth_paths("_AUTH_OPEN_PATHS", "})").contains("/v1/agents"));
             for path in PUBLIC {
@@ -337,13 +337,7 @@ pub(super) const CASES: &[Case] = &[
             // Too few probes, a new route and a probe of another method are all seen.
             let few =
                 unprobed(&routes, &set(["/", "/v1/chat/completions", "/a2a"])).join("\n") + "\n";
-            for path in [
-                "/skills/run",
-                "/dci/deliberate",
-                "/kg/lookup",
-                "/iostest",
-                "/v1",
-            ] {
+            for path in ["/skills/run", "/dci/deliberate", "/kg/lookup", "/iostest"] {
                 has(&few, &[&format!(" {path}\n")])?;
             }
             let http: BTreeSet<&str> = probes

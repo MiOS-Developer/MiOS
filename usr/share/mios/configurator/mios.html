@@ -2089,6 +2089,7 @@ fields = [
 { key = "desktop.dock.expand_min_height_px", min = 0 },
 { key = "desktop.dock.expand_max_height_px", min = 0 },
 { key = "desktop.dock.expand_min_width_px", min = 0 },
+{ key = "desktop.dock.open_specular_gain", label = "Open dock/keyboard native specular multiplier", min = 1.0, max = 1.25 },
 { key = "desktop.dock.expand_ms", label = "Dock/keyboard expand animation (ms)", min = 0, max = 2000 },
 { key = "desktop.dock.collapse_ms", label = "Dock/keyboard collapse animation (ms)", min = 0, max = 2000 },
 { key = "desktop.dock.expand_curve", label = "Dock ease-out Bezier control points [[x1,y1],[x2,y2]]" },
@@ -6980,7 +6981,7 @@ hide_hyprbars = true
 remote = "same"
 [desktop.hyprland.compositor]
 patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch", "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch", "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch", "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch", "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch"]
-release_tag = "mios9"
+release_tag = "mios12"
 [desktop.hyprland.hyprglass]
 layer_blur_fallback = false
 enabled = true
@@ -6992,6 +6993,7 @@ build_jobs = 4
 path = "/usr/lib64/mios/hyprglass.so"
 patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch", "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch", "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprglass-adaptive-budget.patch"]
 layers = []
+hud_specular_gain = 1.12
 [desktop.hyprland.hyprglass.config]
 fade_gamma = 6.0
 default_theme = "dark"
@@ -8158,6 +8160,7 @@ pull = [0.6, 0.04]
 stiffness = [0.7, 0.03]
 velocity_smoothing = 0.6
 [desktop.dock]
+open_specular_gain = 1.08
 input_state_file = "mios-shell-input.json"
 input_state_interval_ms = 250
 expand_height_fraction = 0.62

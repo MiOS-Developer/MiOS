@@ -9,6 +9,7 @@ from typing import Optional
 
 import mios_audit
 from mios_pipe.dbwrite import redacted
+from mios_pipe.dbwrite import session_literal
 
 _ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _BIDI_OVERRIDE_RE = re.compile("[\u202a-\u202e\u2066-\u2069\ufeff]")
@@ -40,7 +41,7 @@ def _emit_session_event(fields: dict, session_id: Optional[str]) -> None:
     if _db_create and _db_fire and _db_post:
         sql = _db_create("event", fields, now_fields=("ts",), _mirror=False)
         if session_id:
-            sql = sql.rstrip().rstrip(";") + f", session = {session_id};"
+            sql = sql.rstrip().rstrip(";") + f", session = {session_literal(session_id)};"
         _db_fire(_db_post(sql))
 
 def _sanitize_tool_text(s: str) -> str:

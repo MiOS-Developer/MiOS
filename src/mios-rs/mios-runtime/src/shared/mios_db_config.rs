@@ -27,7 +27,7 @@ pub const TOOLS: &[crate::Tool] = &[];
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(2);
 /// A database that gave no answer is left alone for so long: a start reads settings dozens of times.
-const ASK_AGAIN: Duration = Duration::from_secs(30);
+const RETRY: Duration = Duration::from_secs(30);
 const SETTINGS: &str =
     "SELECT scope, key, value FROM config_kv ORDER BY layer ASC, scope ASC, key ASC";
 const DOMAINS: &str = "SELECT domain, json_build_object('desc', coalesce(description, ''),
@@ -52,8 +52,8 @@ const OPTIONAL: [&str; 6] = [
 type Cached = Mutex<Option<Arc<Value>>>;
 static FILES: Cached = Mutex::new(None);
 static DATABASE: Cached = Mutex::new(None);
-/// When the database last gave no answer.
-static UNANSWERED: Mutex<Option<Instant>> = Mutex::new(None);
+/// Since when the database gives no answer.
+static SILENT: Mutex<Option<Instant>> = Mutex::new(None);
 static DIVERGENT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -87,7 +87,7 @@ pub fn record_divergence(keys: impl IntoIterator<Item = String>) {
 pub fn clear_cache() {
     *lock(&FILES) = None;
     *lock(&DATABASE) = None;
-    *lock(&UNANSWERED) = None;
+    *lock(&SILENT) = None;
 }
 
 pub fn is_db_authoritative() -> bool {
@@ -102,20 +102,28 @@ pub fn is_db_authoritative() -> bool {
     at(&files(), "ai.db_authoritative").is_none_or(|value| !off.contains(value))
 }
 
-/// The whole configuration in the database, or None when it cannot be read or is empty. One that
-/// gives no answer is asked again after ASK_AGAIN, so that a database that starts later is found.
+/// Ask the database, unless it gave no answer in the last `RETRY`.
+fn ask<T>(
+    silent: &Mutex<Option<Instant>>,
+    now: Instant,
+    read: impl FnOnce() -> Outcome<T>,
+) -> Option<T> {
+    if lock(silent).is_some_and(|since| now < since + RETRY) {
+        return None;
+    }
+    let answer = read().ok();
+    *lock(silent) = answer.is_none().then(Instant::now);
+    answer
+}
+
+/// The whole configuration in the database, or None when it cannot be read or is empty. A failure is
+/// remembered for `RETRY` only, so that a database that starts later is found.
 pub fn load_db_config() -> Option<Arc<Value>> {
     let known = lock(&DATABASE).clone();
     let data = match known {
         Some(data) => data,
         None => {
-            if lock(&UNANSWERED).is_some_and(|at| at.elapsed() < ASK_AGAIN) {
-                return None;
-            }
-            let Ok(data) = read_database().map(Arc::new) else {
-                *lock(&UNANSWERED) = Some(Instant::now());
-                return None;
-            };
+            let data = Arc::new(ask(&SILENT, Instant::now(), read_database)?);
             *lock(&DATABASE) = Some(data.clone());
             data
         }
@@ -506,10 +514,6 @@ mod tests {
                 *lock(&DIVERGENT),
             ]);
             assert_eq!(get_divergences(), lock(&DIVERGENT).len());
-            if source == "nothing" {
-                clear_cache();
-                assert!(load_db_config().is_none());
-            }
             println!("\n={said}");
             return;
         }
@@ -534,17 +538,6 @@ mod tests {
             json!([{"a": "mine", "list": [1, 2]}, {"port": 1, "token": "s3cret"}, {"level": 1},
                 [1, 2], 1, null, differ])
         };
-        // A server that hangs up. It is asked once however many settings are read, and again after clear_cache.
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = server.local_addr().unwrap().port().to_string();
-        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let count = asked.clone();
-        std::thread::spawn(move || {
-            for caller in server.incoming() {
-                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                drop(caller);
-            }
-        });
         let theirs = json!([{"a": "db", "list": [2, 1], "n": {"e": "old", "k": 1, "m": [1.0]}},
             {"port": 1}, {}, [2, 1], 1, 2, []]);
         let differ = json!(["ai.a", "ai.n", "mcp", "mons.zoom"]);
@@ -563,7 +556,7 @@ mod tests {
                 .env("MIOS_TOML_ROOT", root.path())
                 .env("XDG_CONFIG_HOME", root.path().join("home"))
                 .env("MIOS_PGVECTOR_HOST", "127.0.0.1")
-                .env("MIOS_PORTS_PGVECTOR", &port)
+                .env("MIOS_PORTS_PGVECTOR", "1")
                 .env("MIOS_TEST_ANSWER", source)
                 .envs(authoritative.map(|value| ("MIOS_DB_AUTHORITATIVE", value)))
                 .output()
@@ -572,14 +565,30 @@ mod tests {
             let line = out.lines().find_map(|line| line.strip_prefix('='));
             let said: serde_json::Value = serde_json::from_str(line.expect(&label)).unwrap();
             assert_eq!(said, expected, "{label}");
-            let asked = asked.swap(0, std::sync::atomic::Ordering::SeqCst);
-            assert_eq!(asked, if source == "nothing" { 2 } else { 0 }, "{label}");
             let log = String::from_utf8(done.stderr).unwrap();
             assert!(
                 log.contains(logged) && !log.contains("s3cret"),
                 "{label}: {log}"
             );
         }
+    }
+
+    #[test]
+    fn a_database_without_answer_is_not_asked_again_at_once() {
+        let (silent, asked) = (Mutex::new(None), std::cell::Cell::new(0));
+        let down = || -> Outcome<()> {
+            asked.set(asked.get() + 1);
+            Err("down".into())
+        };
+        for _ in 0..3 {
+            assert!(ask(&silent, Instant::now(), down).is_none());
+        }
+        assert_eq!(asked.get(), 1);
+        let later = Instant::now() + RETRY;
+        assert!(ask(&silent, later, down).is_none());
+        assert_eq!(asked.get(), 2);
+        assert_eq!(ask(&silent, later + RETRY, || Ok(7)), Some(7));
+        assert_eq!(ask(&silent, later, || Ok(8)), Some(8));
     }
 
     #[test]
