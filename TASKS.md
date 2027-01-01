@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1893 |
+| pending | 1899 |
 | in_progress | 82 |
 | completed | 1955 |
 | incomplete | 21 |
 | cancelled | 25 |
-| total | 3976 |
+| total | 3982 |
 
 48 record(s) carry at least one override.
 
@@ -4739,6 +4739,17 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3840` SIZE-01: measure core and set a shrink-only size ceiling -- pending · P2 · size S
 - `task_3845` BOOT-01: bring mios-bootstrap and -dev-loop in step with the one-core-image change -- pending · P1 · size M
 - `task_3865` IDE-01: the IDE container's PID 1 does not reap orphans, so defunct processes fill the process limit -- completed · owner mios-winget-owner · P0 · size S
+
+## desktop
+
+### No epic
+
+- `task_3977` Complete native AppDrawer contour and interaction parity beyond shared dock and OSK shell -- pending · P1 · size M
+- `task_3978` Replace remaining PanelWindow hardcoded geometry and duplicate shaped surfaces with shared design tokens -- pending · P1 · size S
+- `task_3979` Resolve remaining ApprovalPrompt ModelProvision and Search design-token violations -- pending · P1 · size S
+- `task_3980` Qualify shared theme design-token projection and optical invariants across native shell surfaces -- pending · P1 · size M
+- `task_3981` Validate shared optical geometry and specular/bevel response in ordinary layers and Hypr3D -- pending · P1 · size M
+- `task_3982` Close design-language live acceptance gaps for dock drawer keyboard and shared contour before fleet rollout -- pending · P1 · size M
 
 ## gates
 

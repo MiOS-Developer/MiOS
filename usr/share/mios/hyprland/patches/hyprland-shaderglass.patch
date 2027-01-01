@@ -74,8 +74,8 @@
 +                return error();
 +            g_pHyprRenderer->damageWindow(w, true);
 +        }
-+        return std::format("{{\"ok\":true,\"address\":\"0x{:x}\",\"pid\":{},\"preset\":\"{}\",\"enabled\":{},\"selection\":{},\"available\":{},\"policy\":\"client-radiance-before-cm-and-blur\"}}",
-+            id, pid, presetName(selectedPreset(w)), requested(w), hasSelection(w), assetReady);
++        return std::format("{{\"ok\":true,\"address\":\"0x{:x}\",\"pid\":{},\"preset\":\"{}\",\"enabled\":{},\"selection\":{},\"draws\":{},\"child_draws\":{},\"available\":{},\"policy\":\"client-radiance-before-cm-and-blur\"}}",
++            id, pid, presetName(selectedPreset(w)), requested(w), hasSelection(w), drawCount(w), drawCount(w, true), assetReady);
 +    }
 +    return error();
 +}
@@ -113,21 +113,39 @@
              return reasons;
 --- a/src/render/ElementRenderer.cpp
 +++ b/src/render/ElementRenderer.cpp
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,7 @@
++#include "../protocols/core/Subcompositor.hpp"
  #include "ElementRenderer.hpp"
 +#include "MiosShaderGlass.hpp"
 +#include "../managers/SessionLockManager.hpp"
  #include "SceneResources.hpp"
  #include "Renderer.hpp"
  #include "../layout/LayoutManager.hpp"
-@@ -326,6 +328,17 @@
+@@ -326,6 +329,39 @@
          g_pHyprRenderer->blend(false);
      else
          g_pHyprRenderer->blend(true);
 +
-+    // Scope the actual mounted main client surface only; client radiance is
-+    // shaded before the ordinary alpha/blur composition, never the backdrop.
-+    const bool miosCRT = m_data.pWindow && m_data.mainSurface && !m_data.popup && !m_data.pLS &&
++    // Firefox/Portal presents browser content as an origin-aligned child
++    // with its own buffer. Only accept a direct, full-client child above
++    // the selected root. Exclude popups, inset widgets and offscreen helpers.
++    const bool miosChild = [&]() {
++        if (!m_data.pWindow || m_data.mainSurface || m_data.popup || m_data.pLS ||
++            !m_data.surface || m_data.localPos != Vector2D{} ||
++            !MiosShaderGlass::requested(m_data.pWindow))
++            return false;
++        const auto root = m_data.pWindow->wlSurface()->resource();
++        if (!root || root == m_data.surface || m_data.surface->m_current.size != root->m_current.size)
++            return false;
++        for (const auto& ref : root->m_subsurfaces) {
++            const auto sub = ref.lock();
++            if (sub && sub->m_parent.lock() == root && sub->m_surface.lock() == m_data.surface &&
++                sub->m_position == Vector2D{} && sub->m_zIndex >= 0)
++                return true;
++        }
++        return false;
++    }();
++    const bool miosCRT = m_data.pWindow && (m_data.mainSurface || miosChild) && !m_data.popup && !m_data.pLS &&
 +        m_data.surface && ALPHA > 0.F && OVERALL_ALPHA > 0.F &&
 +        !ctx.readOnlyEffects() && ctx.m_mode == RENDER_MODE_NORMAL && !ctx.m_renderingCapture &&
 +        !ctx.m_renderingSnapshot && !ctx.m_blockSurfaceFeedback && !ctx.m_gl.fakeFrame &&
@@ -135,12 +153,17 @@
 +        g_pSessionLockManager && !g_pSessionLockManager->isSessionLocked() && MiosShaderGlass::requested(m_data.pWindow);
 +    const MiosShaderGlass::Scope crtScope(&ctx, miosCRT ? m_data.surface.get() : nullptr,
 +        miosCRT ? TEXTURE.get() : nullptr, miosCRT ? MiosShaderGlass::selectedPreset(m_data.pWindow) : MiosShaderGlass::Preset::Off);
++
++    if (miosCRT) {
++        MiosShaderGlass::drawOwner = m_data.pWindow;
++        MiosShaderGlass::childDraw = miosChild;
++    }
 
      // FIXME: This is wrong and will bug the blur out as shit if the first surface
      // is a subsurface that does NOT cover the entire frame. In such cases, we probably should fall back
 --- /dev/null
 +++ b/src/render/MiosShaderGlass.hpp
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,108 @@
 +// MiOS native per-mounted-window ShaderGlass selection. No compositor class layout changes.
 +#pragma once
 +#include "../desktop/view/window/Window.hpp"
@@ -186,10 +209,16 @@
 +    inline bool requested(const PHLWINDOW& window) {
 +        return assetReady && selectedPreset(window) != Preset::Off;
 +    }
++    // Keep plugin selection ABI intact. Count only submitted draws, never pixels.
++    struct DrawInfo { PHLWINDOWREF owner; uint64_t draws = 0, childDraws = 0; };
++    inline std::unordered_map<const Desktop::View::CWindow*, DrawInfo> drawInfo;
++    inline thread_local PHLWINDOWREF drawOwner;
++    inline thread_local bool shaderBound = false, childDraw = false;
 +    inline void erase(const PHLWINDOW& window) {
-+        if (window) { targets.erase(window.get()); selections.erase(window.get()); }
++        if (window) { drawInfo.erase(window.get()); targets.erase(window.get()); selections.erase(window.get()); }
 +    }
 +    inline void clear() {
++        drawInfo.clear();
 +        targets.clear();
 +        // Explicit per-owner Off remains meaningful for the room's default/all.
 +        std::erase_if(selections, [](const auto& e) {
@@ -203,6 +232,8 @@
 +        if (!window || !window->mapped() || static_cast<unsigned>(preset) > static_cast<unsigned>(Preset::RoomScanlinesClean)
 +            || (preset != Preset::Off && !assetReady) || (!hasSelection(window) && selections.size() >= 128))
 +            return false;
++        std::erase_if(drawInfo, [](const auto& e) { return !e.second.owner.lock(); });
++        drawInfo.erase(window.get());
 +        selections[window.get()] = {window, preset};
 +        if (preset == Preset::Off) targets.erase(window.get());
 +        else targets[window.get()] = window;
@@ -211,17 +242,32 @@
 +    inline bool set(const PHLWINDOW& window, bool enabled) {
 +        return setPreset(window, enabled ? Preset::NativeCRTGeom : Preset::Off);
 +    }
++    inline void submitted() {
++        if (!shaderBound) return;
++        if (auto w = drawOwner.lock(); w && requested(w)) {
++            auto& info = drawInfo[w.get()];
++            if (info.owner.lock() != w) info = {w, 0};
++            ++info.draws;
++            if (childDraw) ++info.childDraws;
++        }
++    }
++    inline uint64_t drawCount(const PHLWINDOW& w, bool children = false) {
++        auto i = drawInfo.find(w.get());
++        return i != drawInfo.end() && i->second.owner.lock() == w ? (children ? i->second.childDraws : i->second.draws) : 0;
++    }
 +    inline thread_local const void* surface = nullptr;
 +    inline thread_local const void* context = nullptr;
 +    inline thread_local const void* texture = nullptr;
 +    inline thread_local Preset activePreset = Preset::Off;
 +    struct Scope {
++        PHLWINDOWREF prevOwner = drawOwner;
++        bool prevBound = shaderBound, prevChild = childDraw;
 +        const void* prevSurface = surface;
 +        const void* prevContext = context;
 +        const void* prevTexture = texture;
 +        const Preset prevPreset = activePreset;
-+        Scope(const void* ctx, const void* res, const void* tex, Preset preset) { context = ctx; surface = res; texture = tex; activePreset = preset; }
-+        ~Scope() { surface = prevSurface; context = prevContext; texture = prevTexture; activePreset = prevPreset; }
++        Scope(const void* ctx, const void* res, const void* tex, Preset preset) { shaderBound = false; context = ctx; surface = res; texture = tex; activePreset = preset; }
++        ~Scope() { childDraw = prevChild; drawOwner = prevOwner; shaderBound = prevBound; surface = prevSurface; context = prevContext; texture = prevTexture; activePreset = prevPreset; }
 +        Scope(const Scope&) = delete;
 +        Scope& operator=(const Scope&) = delete;
 +    };
@@ -267,7 +313,7 @@
 +    const bool miosCRT = MiosShaderGlass::assetReady && MiosShaderGlass::context == &ctx && MiosShaderGlass::surface &&
 +        MiosShaderGlass::surface == data.surface.get() && MiosShaderGlass::texture == tex.get() && texType != TEXTURE_EXTERNAL &&
 +        !data.motionBlur.enabled && !data.finalMonitorCM &&
-+        !ctx.m_gl.applyFinalShader && !ctx.m_data.pMonitor->isMirror() && !(globalFeatures(ctx) & SH_FEAT_MIRROR) &&
++        !ctx.m_gl.applyFinalShader && !ctx.m_data.pMonitor->isMirror() &&
 +        newBox.w > 1 && newBox.h > 1 && crtUvValid &&
 +        SOURCE_IMAGE_DESCRIPTION && !SOURCE_IMAGE_DESCRIPTION->value().icc.present &&
 +        TARGET_IMAGE_DESCRIPTION && !TARGET_IMAGE_DESCRIPTION->value().icc.present &&
@@ -305,7 +351,7 @@
 
      if (!skipCM) {
          const auto settings = g_pHyprRenderer->getCMSettings(ctx, SOURCE_IMAGE_DESCRIPTION, TARGET_IMAGE_DESCRIPTION, surface.valid() ? surface.lock() : nullptr, true,
-@@ -1539,17 +1595,27 @@
+@@ -1539,17 +1595,29 @@
          }
 
          if (!shader)
@@ -326,7 +372,9 @@
 +    if (miosCRT && shader && shader->program()) {
 +        // Named uniforms deliberately avoid expanding CShader's public enum/cache layout.
 +        const auto uniform = [&](const char* name) { return glGetUniformLocation(shader->program(), name); };
-+        glUniform1i(uniform("miosFlatPreset"), static_cast<int>(MiosShaderGlass::activePreset));
++        const GLint presetLocation = uniform("miosFlatPreset");
++        MiosShaderGlass::shaderBound = presetLocation >= 0;
++        glUniform1i(presetLocation, static_cast<int>(MiosShaderGlass::activePreset));
 +        glUniform4f(uniform("miosFlatCrop"), crtUV0.x, crtUV0.y, crtUVSpan.x, crtUVSpan.y);
 +        glUniform1i(uniform("miosFlatOpaque"), tex->m_opaque ? 1 : 0);
 +        glUniform1i(uniform("miosFlatExact"), tex->m_opaque && sdr(SOURCE_IMAGE_DESCRIPTION) ? 1 : 0);
@@ -335,7 +383,30 @@
 
      if (shaderFeatures & SH_FEAT_BLUR) {
          const auto BLURUV = resolveBlurUV(newBox, data.blurredBG->m_size);
-@@ -1982,6 +2048,7 @@
+@@ -1665,6 +1733,7 @@
+         tex->setTexParameter(GL_TEXTURE_MIN_FILTER, tex->minFilter);
+     }
+
++    MiosShaderGlass::shaderBound = false;
+     auto shader = useScreenShader ? renderScreenShaderInternal(ctx) : renderToFBInternal(ctx, tex, data, tex->m_type, newBox);
+
+     shader->setUniformMatrix3fv(SHADER_PROJ, 1, GL_TRUE, glMatrix.getMatrix());
+@@ -1715,12 +1784,14 @@
+             damageClip.forEachRect([this, &ctx](const auto& RECT) {
+                 scissor(ctx, &RECT, ctx.m_data.transformDamage);
+                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++                if (MiosShaderGlass::shaderBound) MiosShaderGlass::submitted();
+             });
+         }
+     } else {
+         data.damage->forEachRect([this, &ctx](const auto& RECT) {
+             scissor(ctx, &RECT, ctx.m_data.transformDamage);
+             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++            if (MiosShaderGlass::shaderBound) MiosShaderGlass::submitted();
+         });
+     }
+
+@@ -1982,6 +2053,7 @@
                                .blurredBG        = data.blurredBG,
                                .blurAlphaMatte   = data.blurAlphaMatte,
                                .damage           = data.damage,
@@ -400,14 +471,14 @@
          // uniforms: targetPrimariesXYZ; condition: SH_FEAT_TONEMAP || SH_FEAT_SDR_MOD
 --- a/src/render/shaders/glsl/surface.frag
 +++ b/src/render/shaders/glsl/surface.frag
-@@ -18,6 +18,57 @@
+@@ -18,6 +18,56 @@
  #endif
 
  uniform float alpha;
 +#if USE_ROUNDING || USE_MIOS_CRT
 +uniform vec2 fullSize;
 +#endif
-+#if USE_MIOS_CRT && !USE_MIRROR && !USE_MOTION_BLUR
++#if USE_MIOS_CRT && !USE_MOTION_BLUR
 +uniform int miosFlatPreset;
 +uniform vec4 miosFlatCrop;
 +uniform int miosFlatOpaque;
@@ -418,9 +489,7 @@
 +#undef MIOS_NATIVE_FLAT
 +#include "cm_helpers.glsl"
 +
-+// Preserve original alpha coverage. Curvature may spatially sample opaque
-+// content only; alpha-bearing/blurred clients retain their original pixels
-+// and apply the corresponding phosphor transmission before CM and blur.
++// Preserve original alpha coverage. Curve only client color inside its crop; retain original coverage.
 +vec4 miosFlatShade(vec4 original) {
 +    vec2 uv = clamp((v_texcoord - miosFlatCrop.xy) / miosFlatCrop.zw, 0.0, 1.0);
 +    if (miosFlatPreset == 1 && miosFlatExact != 0) {
@@ -433,14 +502,15 @@
 +    float weight = miosFlatPreset == 3 ? 0.42 : (miosFlatPreset == 4 ? 0.72 : (miosFlatPreset == 5 ? 0.35 : (miosFlatPreset == 6 ? 0.55 : 0.50)));
 +    float depth = miosFlatPreset == 3 ? 0.38 : (miosFlatPreset == 4 ? 0.48 : (miosFlatPreset == 5 ? 0.18 : (miosFlatPreset == 6 ? 0.0 : 0.25)));
 +    vec3 encoded = original.rgb / max(original.a, 1e-6);
-+    if (miosFlatOpaque != 0 && curve) {
++    if (curve) {
 +        vec2 cc = uv * 2.0 - 1.0;
 +        float aspect = max(fullSize.x / max(fullSize.y, 1.0), 0.001);
 +        vec2 c_aspect = vec2(cc.x * aspect, cc.y);
 +        float r2 = dot(c_aspect, c_aspect) / (aspect * aspect);
 +        vec2 curved = cc * (1.0 + r2 / (curveRadius * curveRadius)) * 0.5 + 0.5;
 +        bool outside = any(lessThan(curved, vec2(0.0))) || any(greaterThan(curved, vec2(1.0)));
-+        encoded = outside ? vec3(0.0) : miosCRTNearest(curved).rgb;
++        vec4 sampleColor = miosCRTNearest(curved);
++        encoded = outside ? vec3(0.0) : sampleColor.rgb / (miosFlatOpaque != 0 ? 1.0 : max(sampleColor.a, 1e-6));
 +    }
 +    vec2 pixel = uv * fullSize;
 +    vec2 footprint = abs(dFdx(pixel)) + abs(dFdy(pixel));
@@ -458,7 +528,7 @@
 
  #if USE_DISCARD
  uniform bool  discardOpaque;
-@@ -33,7 +84,6 @@
+@@ -33,7 +83,6 @@
  uniform float radius;
  uniform float roundingPower;
  uniform vec2  topLeft;
@@ -466,16 +536,58 @@
  #include "rounding.glsl"
  #else
  const float radius        = 0.0;
-@@ -85,6 +135,12 @@
+@@ -85,6 +134,15 @@
  #endif
  #endif
 
-+#if USE_MIOS_CRT && !USE_MIRROR && !USE_MOTION_BLUR
++#if USE_MIOS_CRT && !USE_MOTION_BLUR
 +    // Actual pinned ShaderGlass CRT-Geom; the fixed native adapter is loaded
 +    // from the signed MiOS source asset, before existing color management.
++#if USE_MIRROR
++    vec4 miosCleanClient = pixColor;
++#endif
 +    pixColor = miosFlatShade(pixColor);
 +#endif
 +
  #if USE_DISCARD && !USE_BLUR
      if (discardOpaque && pixColor.a * alpha == 1.0)
          discard;
+@@ -122,9 +180,38 @@
+ #if USE_MIRROR
+ #if USE_CM
+     pixColor    = pixColors[0];
++#if USE_MIOS_CRT && !USE_MOTION_BLUR
++    // Preserve the original client's unmodified copy, including its own CM.
++    vec4[2] cleanColors =
++        doColorManagement(miosCleanClient, alpha, sourceTF, targetTF, convertMatrix, srcTFRange, dstTFRange, 0.0
++#if USE_ICC
++                          ,
++                          iccLut3D, iccLutSize
++#else
++#if USE_TONEMAP || USE_SDR_MOD
++                          ,
++                          targetPrimariesXYZ
++#endif
++#if USE_TONEMAP
++                          ,
++                          maxLuminance, dstMaxLuminance, dstRefLuminance, srcRefLuminance, tonemapMode
++#endif
++#if USE_SDR_MOD
++                          ,
++                          sdrSaturation, sdrBrightnessMultiplier
++#endif
++#endif
++        );
++    mirrorColor = cleanColors[1];
++#else
+     mirrorColor = pixColors[1];
++#endif
++#else
++#if USE_MIOS_CRT && !USE_MOTION_BLUR
++    mirrorColor = miosCleanClient;
+ #else
+     mirrorColor = pixColor;
++#endif
+ #endif
+ #endif
+
