@@ -11,7 +11,7 @@ import os
 import sys
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 _ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 # The settings under test are this checkout's, never those installed on the host.
@@ -113,6 +113,21 @@ class TestNativeResolverDBOverlay(unittest.TestCase):
             mios_db_config.is_db_authoritative = old_auth
             mios_db_config.load_db_config = old_load
             mios_toml.clear_cache()
+
+
+class TestDatabaseWithoutAnswer(unittest.TestCase):
+    def test_it_is_not_asked_again_at_once(self):
+        """Every read of a setting asked it again, so a program took 10 s and more to start while it was down."""
+        self.addCleanup(mios_db_config.clear_cache)
+        psycopg = MagicMock()
+        psycopg.connect.side_effect = OSError("down")
+        with patch.dict(sys.modules, {"psycopg": psycopg}):
+            mios_db_config.clear_cache()
+            self.assertEqual([mios_db_config.load_db_config() for _ in range(3)], [{}] * 3)
+            self.assertEqual(psycopg.connect.call_count, 1)
+            with patch.object(mios_db_config.time, "monotonic", return_value=mios_db_config._RETRY_AT):
+                mios_db_config.load_db_config()
+            self.assertEqual(psycopg.connect.call_count, 2)
 
 
 class TestPgEvents(unittest.TestCase):

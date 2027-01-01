@@ -11,7 +11,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # mios-gate image-equivalence reads it back from /usr/lib/mios/version and
 # /usr/lib/os-release and refuses an image whose records disagree with the
 # asserted profile (task_3465). Replaces an existing line, never duplicates it.
-# tests/test_image_equivalence_wiring.py sources this.
+# The Rust image build tests source this.
 mios_finalize_record_profile() {
     local osr="$1" profile="$2"
     [[ "$profile" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "Profile record: invalid profile name '${profile}'"

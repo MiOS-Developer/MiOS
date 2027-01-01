@@ -295,7 +295,7 @@ fn package_list(dir: &Path, mode: &str, settings: &str) -> Run {
     write(&dir.join("mios.toml"), settings);
     shell(dir, "bash automation/90-generate-sbom.sh")
         .dir(dir)
-        .env("MIOS_USR_DIR", dir)
+        .env("MIOS_SHARE_DIR", dir)
         .env("MIOS_TOML", dir.join("mios.toml"))
         .env("MIOS_VERSION_OVERRIDE", "9.9")
         .env("MIOS_SBOM_PY_FREEZE_FILE", dir.join("freeze"))
