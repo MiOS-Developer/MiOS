@@ -8440,10 +8440,6 @@ worker_panes = 4
 # Page only when geometry requires it or an operator sets visible_workers.
 empty_spawn_cell = true
 empty_spawn_cell_label = "Agents"
-# Golden ratio: the head's share (38.2%) of EVERY head/monitor split -- this
-# workspace and the Windows Terminal monitor ([terminal.desktop.layout.monitor]). The monitor
-# takes the rest: on the RIGHT in landscape, on TOP in portrait.
-desktop_head_percent = 38
 # tmux window rows exclude its status line: a 160x40 client normally owns a
 # 160x39 workspace. Head, resource and worker pane budgets stay independent.
 introduction = "Choose a head CLI. Use MiOS-MCP and tmux-mcp to coordinate visible workers."
@@ -12717,6 +12713,7 @@ mios_agent_pipe = { account = "mios-ai", services = ["mios-agent-pipe.service"],
   "SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session",
   "UPDATE (emb, emb_model, emb_version) ON verb",
   "INSERT ON config_event",                             # verb's own record of changes
+  "SELECT, INSERT ON document_mutation_receipt",
 ] }
 mios_daemon         = { account = "mios-ai", services = ["mios-daemon.service"], in = ["mios_memory"] }
 mios_skills         = { account = "mios-ai", services = ["mios-skills-miner.service"], may = ["SELECT ON skill_invocation, tool_call, event", "SELECT, INSERT, UPDATE, DELETE ON skill"] }
@@ -34661,7 +34658,7 @@ WantedBy = 'timers.target'
 comment = "# AI-hint: Sends a snapshot of the pgvector dump directory to another Blade and prunes the snapshots this Blade received ([k3s.stateful.pgvector]); writes nothing on a node with no other Blade.\n# AI-related: usr/lib/systemd/system/mios-stateful-backup-pgvector.timer, src/mios-rs/miosd/src/stateful_backup.rs, usr/share/mios/mios.toml\n\n"
 Description = 'MiOS off-Blade backup of pgvector state'
 Documentation = 'file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md'
-After = 'network-online.target mios-ssh-mesh-identity.service mios-pgvector-backup.service'
+After = 'network-online.target mios-ssh-mesh-identity.service mios-pgvector-backup.service mios-backup-pgvector.service'
 Wants = 'network-online.target'
 
 [units."mios-stateful-backup-pgvector.service".Service]
