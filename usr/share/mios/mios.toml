@@ -29851,7 +29851,7 @@ tolerance = 0.0
 # that need not: each carries the reason it was measured to fail.
 max_exempt_suites = 3
 # Shrink-only. Test-named files outside the scanned patterns that no tier runs ([ci.unclaimed]).
-max_unclaimed_suites = 16
+max_unclaimed_suites = 15
 # Harnesses, not suites. They execute the tiers rather than asserting anything
 # themselves, so they are covered without consuming the exemption ratchet.
 runners = ["tests/run-suites.sh"]
