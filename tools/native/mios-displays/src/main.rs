@@ -711,6 +711,14 @@ fn cmd_list() -> Result<Value, String> {
         json!({"remaining": p.get("deadline").and_then(Value::as_u64).map(|d| d.saturating_sub(now())),
                "token": p.get("token")})
     });
+    // The scale keys' ladder ([desktop.scaling] session_*), when the compositor takes every step of it.
+    let rung = |k: &str| {
+        at(&data, &format!("desktop.scaling.session_{k}"))
+            .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+    };
+    let range = mios_resolver::scale::any_scale(&data)
+        .then(|| Some(json!({"min": rung("min")?, "max": rung("max")?, "step": rung("step")?})))
+        .flatten();
     let options: serde_json::Map<String, Value> = ms
         .iter()
         .filter_map(|m| Some((m.name.clone(), link_of(m).ok()?["options"].take())))
@@ -719,6 +727,7 @@ fn cmd_list() -> Result<Value, String> {
         "ok": true,
         "monitors": monitors_json(&ms),
         "link_options": options,
+        "scale_range": range,
         "saved": serde_json::to_value(at(&data, "desktop.hyprland.monitors").cloned()
             .unwrap_or(toml::Value::Table(Default::default()))).map_err(|e| e.to_string())?,
         "settings": serde_json::to_value(&s).map_err(|e| e.to_string())?,
@@ -732,6 +741,7 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
     let mut change = Change {
         mode: take(&mut args, "--mode")?,
         position: take(&mut args, "--position")?,
+        any_scale: mios_resolver::scale::any_scale(&data),
         ..Default::default()
     };
     if let Some(v) = take(&mut args, "--scale")? {

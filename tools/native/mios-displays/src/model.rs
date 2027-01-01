@@ -389,6 +389,8 @@ pub struct Change {
     pub mode: Option<String>,
     pub position: Option<String>,
     pub scale: Option<f64>,
+    /// The compositor takes every 1/120 scale ([desktop.hyprland.config.debug].disable_scale_checks).
+    pub any_scale: bool,
     pub transform: Option<i64>,
     pub disabled: Option<bool>,
     pub sdr_brightness: Option<f64>,
@@ -521,7 +523,10 @@ impl Change {
             }
             rule.scale = s;
         }
-        if size.0 > 0 && !scale_ok(size.0, size.1, rule.scale) {
+        if self.any_scale {
+            // Hyprland reports two decimals and clients are told 120ths: 1.01 is 121/120.
+            rule.scale = mios_resolver::scale::of(mios_resolver::scale::nearest(rule.scale));
+        } else if size.0 > 0 && !scale_ok(size.0, size.1, rule.scale) {
             return Err(format!(
                 "scale {} gives a fractional logical size for {}x{} (Hyprland would pick another scale)",
                 rule.scale, size.0, size.1
@@ -873,6 +878,43 @@ mod tests {
         ] {
             assert!(c.validate(&mons).is_err(), "{c:?}");
         }
+    }
+
+    #[test]
+    fn every_percent_is_accepted_when_the_compositor_takes_any_scale() {
+        for percent in 67..=300 {
+            let asked = percent as f64 / 100.0;
+            let rule = change(|c| {
+                c.any_scale = true;
+                c.scale = Some(asked);
+            })
+            .validate(&hdmi())
+            .unwrap();
+            assert!(
+                (rule.scale - asked).abs() < 0.005,
+                "{percent}: {}",
+                rule.scale
+            );
+            assert!((rule.scale * 120.0 - (rule.scale * 120.0).round()).abs() < 1e-9);
+        }
+        // The range still holds, and a change of something else keeps a scale of that kind.
+        assert!(change(|c| {
+            c.any_scale = true;
+            c.scale = Some(9.0);
+        })
+        .validate(&hdmi())
+        .is_err());
+        let mut live = hdmi();
+        live[0].scale = 1.01;
+        let kept = |any_scale| {
+            change(|c| {
+                c.any_scale = any_scale;
+                c.mode = Some("1920x1080@144".into());
+            })
+            .validate(&live)
+        };
+        assert_eq!(kept(true).unwrap().scale, 121.0 / 120.0);
+        assert!(kept(false).is_err());
     }
 
     #[test]

@@ -137,6 +137,7 @@ pub mod ports;
 pub mod pressure;
 pub mod quadlets;
 pub mod render_view;
+pub mod scale;
 pub mod sigstore;
 pub mod tolerant;
 pub mod terminal_tuis;

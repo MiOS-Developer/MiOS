@@ -3986,6 +3986,7 @@ fields = [
   { key = "desktop.hyprland.placement.games.tag", label = "Resizable game rule tag" },
   { key = "desktop.hyprland.placement.games.fixed_tag", text = "Set by the placement daemon" },
   { key = "desktop.hyprland.placement.games.candidate_tag", label = "Floated game-class window candidate tag", text = "Rule; may be a dialog" },
+  { key = "desktop.hyprland.config.debug.disable_scale_checks", label = "Allow every display scale (1 % steps)" },
   { key = "desktop.hyprland.config.xwayland.force_zero_scaling", label = "XWayland reports device pixels" },
   { key = "theme.shell.top_height_px", min = 1 },
   { key = "theme.shell.top_width_px", min = 1 },
@@ -9337,12 +9338,13 @@ remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows =
 
 # Session scale: the whole session on the focused output (apps, HUD, shell) -- or the focused nested session's zoom.
 # On bypass_mod, so mios-gen marks their handles as escapes: they reach the host over captured apps and VMs (in
-# app-capture and vm-passthrough exactly the bypass_mod chords reach the host).
+# app-capture and vm-passthrough exactly the bypass_mod chords reach the host). repeat = true: a held key keeps stepping.
 [[keybindings.global.bindings]]
 id = "session-scale-up"
 label = "Scale up"
 tier = 1
 chord = "SUPER+CTRL+equal"
+repeat = true
 action = "mios:session-scale-up"
 realized_by = "hyprland"
 mouse = "SUPER+CTRL+mouse_up"
@@ -9357,6 +9359,7 @@ id = "session-scale-down"
 label = "Scale down"
 tier = 1
 chord = "SUPER+CTRL+minus"
+repeat = true
 action = "mios:session-scale-down"
 realized_by = "hyprland"
 mouse = "SUPER+CTRL+mouse_down"
@@ -16917,7 +16920,7 @@ save_tier = "host"                 # host = /etc/mios/mios.d (admin override, vi
 fallback_user_tier = true          # host write refused -> save to the user tier instead of failing
 confirm_seconds = 15               # "Keep these settings?" countdown before the automatic revert
 between_refresh_hz = [48, 72, 90, 100]   # rates offered between the display's own, inside its range, at a slower clock that leaves room for depth
-scales = [1, 1.25, 1.5, 1.75, 2]   # scale presets the UI offers; the CLI accepts any valid scale
+scales = [0.667, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3]   # scale presets the UI offers beside its 1 % slider; the CLI accepts any valid scale
 transforms = ["Normal", "90", "180", "270", "Flipped", "Flipped 90", "Flipped 180", "Flipped 270"]
 window_width_px = 760              # app window size (logical px)
 window_height_px = 700
@@ -17591,6 +17594,11 @@ disable_splash_rendering = true
 # 2 is also Hyprland 0.56's own default: the key pins the HUD contract explicitly (a changed upstream default or a
 # lower-tier override then shows here); it is not a behaviour change against the stock compositor.
 on_focus_under_fullscreen = 2
+[desktop.hyprland.config.debug]
+# true = the compositor takes every 1/120 scale, so the scale keys, the wheel and the Displays app move in 1 % steps. Left
+# on, the checks allow only scales with a whole logical size (13 between 66.7 % and 300 % at 2560x1440) and replace any
+# other. In between, the logical size is rounded: the right or bottom screen edge can be off by half a logical pixel.
+disable_scale_checks = true
 [desktop.hyprland.config.general]
 layout = "dwindle"
 allow_tearing = false
@@ -21503,8 +21511,8 @@ desktop_min_diagonal_in      = 15.0
 min_scale                    = 1.0
 max_scale                    = 3.0
 snap_step                    = 0.25        # preferred scale steps (multiple of 1/120) before the Hyprland-valid search
-session_step                 = 0.125       # SUPER+CTRL +/- and wheel: one manual step of the focused output's scale (also a nested session's zoom)
-session_min                  = 0.5         # manual scale range; the automatic policy keeps min_scale/max_scale
+session_step                 = 0.01        # SUPER+CTRL +/- and wheel: one manual step of the focused output's scale (also a nested session's zoom); 1 % needs [desktop.hyprland.config.debug].disable_scale_checks
+session_min                  = 0.667       # manual scale range; the automatic policy keeps min_scale/max_scale
 session_max                  = 3.0
 min_logical_short_px         = 360         # never scale the short side below this many logical px
 mobile_short_side_px         = 600         # logical short side below this = mobile (phone class)

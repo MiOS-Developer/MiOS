@@ -50,13 +50,15 @@ pub const TARGETS: [&str; 7] = [
 
 /// The fit scale for a viewport: the largest-fitting scale for the logical width x height, clamped, then the nearest
 /// multiple of 1/120 (Wayland fractional scale) whose logical size is whole in both axes, so the compositor never
-/// substitutes a scale of its own. Shared by the projection and its test.
+/// substitutes a scale of its own. A zoomed session under a compositor that takes any scale keeps the exact 1/120 step.
+/// Shared by the projection and its test.
 const NESTED_SCALE_LUA: &str = r#"
 local function nested_scale(w,h)
  if nested_fit.mode ~= 'fit' then return 1 end
  local s = math.min(w/nested_fit.w, h/nested_fit.h) * (nested_fit.zoom or 1)
  s = math.max(nested_fit.min, math.min(nested_fit.max, s))
  local k = math.floor(s*120+0.5)
+ if nested_fit.any and (nested_fit.zoom or 1) ~= 1 then return k/120 end
  local lo, hi = math.ceil(nested_fit.min*120), math.floor(nested_fit.max*120)
  for d = 0, 240 do
   for _, c in ipairs({k-d, k+d}) do
@@ -255,7 +257,8 @@ pub fn project_for(data: &Value, scale_mode: Option<&str>) -> Result<String, Str
         .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
         .filter(|v| *v > 0.0 && *v <= 1.0)
         .unwrap_or(0.125);
-    out+=&format!("local nested_fit={{mode='{mode}',w={width},h={height},min={smin},max={smax},zoom=1,zstep={zstep}}}\n");
+    let any = mios_resolver::scale::any_scale(data);
+    out+=&format!("local nested_fit={{mode='{mode}',w={width},h={height},min={smin},max={smax},zoom=1,zstep={zstep},any={any}}}\n");
     out += r#"
 local nested_modes = {}
 "#;
@@ -2531,6 +2534,33 @@ mod tests {
         assert!(rows[3][0] >= 0.25, "clamped low: {:?}", rows[3]);
         assert!(rows[4][0] <= 2.0, "clamped high: {:?}", rows[4]);
         assert_eq!(rows[6][0], 1.0, "native maps pixels 1:1");
+    }
+    #[test]
+    fn a_zoomed_nested_session_steps_by_one_percent_when_any_scale_is_taken() {
+        let lua = ["/usr/bin/luajit", "/usr/bin/lua"]
+            .into_iter()
+            .map(std::path::Path::new)
+            .find(|p| p.is_file())
+            .expect("a Lua interpreter");
+        let src = format!("local nested_fit={{mode='fit',w=1280,h=800,min=0.25,max=2,any=true}}\n{NESTED_SCALE_LUA}\nfor p = 100, 110 do nested_fit.zoom = p/100 io.write(math.floor(nested_scale(1280,800)*120+0.5),'\\n') end");
+        let out = std::process::Command::new(lua)
+            .arg("-e")
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let got: Vec<i64> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.parse().unwrap())
+            .collect();
+        let want: Vec<i64> = (100..=110)
+            .map(|p| mios_resolver::scale::nearest(p as f64 / 100.0))
+            .collect();
+        assert_eq!(got, want, "100 %, 101 % .. 110 %");
     }
     #[test]
     fn nested_resize_interval_is_validated() {

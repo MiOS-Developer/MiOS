@@ -2026,6 +2026,7 @@ fields = [
 { key = "desktop.hyprland.placement.games.tag", label = "Resizable game rule tag" },
 { key = "desktop.hyprland.placement.games.fixed_tag", text = "Set by the placement daemon" },
 { key = "desktop.hyprland.placement.games.candidate_tag", label = "Floated game-class window candidate tag", text = "Rule; may be a dialog" },
+{ key = "desktop.hyprland.config.debug.disable_scale_checks", label = "Allow every display scale (1 % steps)" },
 { key = "desktop.hyprland.config.xwayland.force_zero_scaling", label = "XWayland reports device pixels" },
 { key = "theme.shell.top_height_px", min = 1 },
 { key = "theme.shell.top_width_px", min = 1 },
@@ -4698,8 +4699,8 @@ bindings = [
 { id = "workspace-prev", label = "Previous workspace", tier = 1, chord = "SUPER+Prior", action = "hypr:workspace e-1", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = { chord = "touchpad:swipe:3:left", passthrough = ["vm-passthrough"] }, controller = "guide:BTN_TL", console = { tmux = "none", native = "tmux:session-prev", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
 { id = "workspace-next", label = "Next workspace", tier = 1, chord = "SUPER+Next", action = "hypr:workspace e+1", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = { chord = "touchpad:swipe:3:right", passthrough = ["vm-passthrough"] }, controller = "guide:BTN_TR", console = { tmux = "none", native = "tmux:session-next", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
 { id = "tmux-os-launcher", label = "Tmux OS launcher", tier = 1, chord = "SUPER+CTRL+Super_L", trigger = "release", action = "mios:tmux-os-launcher", realized_by = "hyprland", note = "Hold CTRL+SUPER and let go: the tmux-os launcher (the focused terminal's client, else a new terminal).", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
-{ id = "session-scale-up", label = "Scale up", tier = 1, chord = "SUPER+CTRL+equal", action = "mios:session-scale-up", realized_by = "hyprland", mouse = "SUPER+CTRL+mouse_up", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
-{ id = "session-scale-down", label = "Scale down", tier = 1, chord = "SUPER+CTRL+minus", action = "mios:session-scale-down", realized_by = "hyprland", mouse = "SUPER+CTRL+mouse_down", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "session-scale-up", label = "Scale up", tier = 1, chord = "SUPER+CTRL+equal", repeat = true, action = "mios:session-scale-up", realized_by = "hyprland", mouse = "SUPER+CTRL+mouse_up", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "session-scale-down", label = "Scale down", tier = 1, chord = "SUPER+CTRL+minus", repeat = true, action = "mios:session-scale-down", realized_by = "hyprland", mouse = "SUPER+CTRL+mouse_down", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
 { id = "session-scale-reset", label = "Scale reset", tier = 1, chord = "SUPER+CTRL+0", action = "mios:session-scale-reset", realized_by = "hyprland", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
 { id = "screenshot-region", label = "Screenshot region", tier = 1, chord = "Print", bypass = "SUPER+CTRL+Print", action = "mios:screenshot-region", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "Print stays a literal compositor bind; the bypass reaches the host over captured apps and VMs.", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
 { id = "vm-passthrough-toggle", label = "VM passthrough", tier = 2, chord = "SUPER+CTRL+p", action = "mios:toggle_vm_passthrough", realized_by = "hyprland", contexts = ["desktop-2d", "desktop-3d", "vm-passthrough"], note = "Sends the focused Looking Glass or X11 FreeRDP native escape; capture state remains client-owned.", mouse = "none", touch = "none", touchpad = "none", controller = "guide:BTN_THUMBR", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
@@ -7214,6 +7215,8 @@ vrr = 1
 disable_hyprland_logo = true
 disable_splash_rendering = true
 on_focus_under_fullscreen = 2
+[desktop.hyprland.config.debug]
+disable_scale_checks = true
 [desktop.hyprland.config.general]
 layout = "dwindle"
 allow_tearing = false
@@ -7338,7 +7341,7 @@ fragment = "50-displays.toml"
 save_tier = "host"
 fallback_user_tier = true
 confirm_seconds = 15
-scales = [1, 1.25, 1.5, 1.75, 2]
+scales = [0.667, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3]
 transforms = ["Normal", "90", "180", "270", "Flipped", "Flipped 90", "Flipped 180", "Flipped 270"]
 window_width_px = 760
 window_height_px = 700
@@ -7680,8 +7683,8 @@ desktop_min_diagonal_in = 15.0
 min_scale = 1.0
 max_scale = 3.0
 snap_step = 0.25
-session_step = 0.125
-session_min = 0.5
+session_step = 0.01
+session_min = 0.667
 session_max = 3.0
 min_logical_short_px = 360
 mobile_short_side_px = 600

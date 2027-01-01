@@ -5047,6 +5047,14 @@ assert(pcall(preview) == false)
                     }
                 }
             }
+            // A compositor that does not check scales keeps 1.01 as it is, while clients are told 121/120: put every saved
+            // scale on the grid both sides use.
+            if let Some(s) = spec.get("scale").and_then(Value::as_float) {
+                let on_grid = mios_resolver::scale::of(mios_resolver::scale::nearest(s));
+                if (on_grid - s).abs() > 1e-9 {
+                    spec.insert("scale".into(), Value::Float(on_grid));
+                }
+            }
             let mut rule = toml::map::Map::new();
             rule.insert("output".into(), Value::String(output.clone()));
             rule.extend(spec);
@@ -5075,6 +5083,8 @@ function MIOS_APPLY_MONITOR_RULE(change)
   merged.sdr_min_luminance = nil; merged.sdr_max_luminance = nil
  end
  merged.output = change.output
+ -- clients are told a scale in 120ths: the output uses the same one
+ if type(merged.scale) == "number" then merged.scale = math.floor(merged.scale * 120 + 0.5) / 120 end
  local result = hl.monitor(merged)
  mios_monitor_profiles[change.output] = mios_copy_monitor_spec(merged)
  return result

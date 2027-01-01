@@ -11,9 +11,9 @@
 use serde_json::{json, Value as Json};
 use toml::Value;
 
-/// Hyprland 0.56 keeps monitor scales on a 1/120 grid and refuses a scale whose logical size is
-/// fractional; the policy works in integer 120ths so Rust and Lua agree bit for bit.
-pub const GRID: i64 = 120;
+/// Hyprland keeps monitor scales on a 1/120 grid and, unless told otherwise (mios_resolver::scale), refuses a scale whose
+/// logical size is fractional; the policy works in integer 120ths so Rust and Lua agree bit for bit.
+pub use mios_resolver::scale::GRID;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Policy {
@@ -36,6 +36,9 @@ pub struct Policy {
     pub fallback_handheld_dpi: f64,
     pub handheld_shape_min_aspect: f64,
     pub handheld_shape_max_short_px: i64,
+    /// The compositor takes every 1/120 scale ([desktop.hyprland.config.debug].disable_scale_checks). Only an explicit
+    /// scale uses this; the automatic one still prefers a whole logical size.
+    pub any_scale: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -131,6 +134,7 @@ impl Policy {
             fallback_handheld_dpi: num("fallback_handheld_dpi", 48.0, 1200.0)?,
             handheld_shape_min_aspect: num("handheld_shape_min_aspect", 1.0, 10.0)?,
             handheld_shape_max_short_px: int("handheld_shape_max_short_px", 0, 16384)?,
+            any_scale: mios_resolver::scale::any_scale(data),
         };
         if p.min_scale > p.max_scale {
             return Err("desktop.scaling.min_scale must not exceed max_scale".into());
@@ -152,7 +156,7 @@ impl Policy {
     pub fn lua_table(&self) -> String {
         let f = |v: f64| format!("{v:?}");
         format!(
-            "{{enabled = {}, apply_local = {}, apply_remote = {}, target_dpi = {}, handheld_dpi = {}, handheld_diag = {}, desktop_diag = {}, min_scale = {}, max_scale = {}, snap_step = {}, min_short = {}, mobile_short = {}, mobile_long = {}, portrait_mobile = {}, min_phys_mm = {}, edid_tol = {}, fb_desktop_diag = {}, fb_handheld_dpi = {}, hh_aspect = {}, hh_short = {}}}",
+            "{{enabled = {}, apply_local = {}, apply_remote = {}, target_dpi = {}, handheld_dpi = {}, handheld_diag = {}, desktop_diag = {}, min_scale = {}, max_scale = {}, snap_step = {}, min_short = {}, mobile_short = {}, mobile_long = {}, portrait_mobile = {}, min_phys_mm = {}, edid_tol = {}, fb_desktop_diag = {}, fb_handheld_dpi = {}, hh_aspect = {}, hh_short = {}, any_scale = {}}}",
             self.enabled,
             self.apply_to.iter().any(|s| s == "local"),
             self.apply_to.iter().any(|s| s == "remote"),
@@ -173,6 +177,7 @@ impl Policy {
             f(self.fallback_handheld_dpi),
             f(self.handheld_shape_min_aspect),
             self.handheld_shape_max_short_px,
+            self.any_scale,
         )
     }
 }
@@ -255,12 +260,12 @@ pub fn compute(p: &Policy, i: &Input) -> Decision {
     }
     let explicit = i.explicit_scale.filter(|s| s.is_finite() && *s > 0.0);
     let (scale, k120, source) = match explicit {
-        // An operator's explicit scale is kept, but on Hyprland's terms: snapped onto the 1/120 grid
-        // and down to the nearest scale with an integral logical size (Hyprland refuses any other
-        // and substitutes its own), so `scale` and `scale_120` always describe the same value.
+        // An operator's explicit scale is kept, but on Hyprland's terms: snapped onto the 1/120 grid and, unless the
+        // compositor takes any scale, down to the nearest one with an integral logical size (it would substitute its
+        // own for any other), so `scale` and `scale_120` always describe the same value.
         Some(s) => {
             let mut ke = round_i(s * g).max(1);
-            while ke > 1 && !((w * GRID) % ke == 0 && (h * GRID) % ke == 0) {
+            while !p.any_scale && ke > 1 && !((w * GRID) % ke == 0 && (h * GRID) % ke == 0) {
                 ke -= 1;
             }
             (ke as f64 / g, ke, "explicit")
@@ -479,7 +484,7 @@ pub const LUA: &str = r#"local function mios_scale_policy(P, m)
  local scale, k120
  if ex then
   local ke = math.max(1, round_i(ex * G))
-  while ke > 1 and not ((w * G) % ke == 0 and (h * G) % ke == 0) do ke = ke - 1 end
+  while not P.any_scale and ke > 1 and not ((w * G) % ke == 0 and (h * G) % ke == 0) do ke = ke - 1 end
   scale, k120, source = ke / G, ke, "explicit"
  elseif not P.enabled then scale, k120, source = 1.0, G, "disabled"
  else scale, k120 = valid / G, valid end
@@ -739,7 +744,10 @@ mod tests {
 
     #[test]
     fn explicit_scale_snaps_to_a_hyprland_valid_scale() {
-        let p = policy();
+        let p = Policy {
+            any_scale: false,
+            ..policy()
+        };
         let base = Input {
             width: 1100,
             height: 2080,
@@ -809,6 +817,32 @@ mod tests {
         );
         assert_ne!(d.scale, 2.4);
         assert!(d.scale_120 < 288);
+    }
+
+    #[test]
+    fn an_explicit_percent_is_kept_when_the_compositor_takes_any_scale() {
+        let p = policy();
+        assert!(p.any_scale, "the vendor SSOT turns the scale checks off");
+        let at = |explicit_scale| {
+            compute(
+                &p,
+                &Input {
+                    width: 2560,
+                    height: 1440,
+                    explicit_scale,
+                    ..Default::default()
+                },
+            )
+        };
+        let d = at(Some(1.01));
+        assert_eq!(
+            (d.scale_120, d.logical_width, d.logical_height),
+            (121, 2539, 1428)
+        );
+        assert_eq!(at(Some(1.37)).scale_120, 164);
+        // The automatic scale still has a whole logical size.
+        let a = at(None);
+        assert!(mios_resolver::scale::whole(2560, 1440, a.scale_120), "{a:?}");
     }
 
     #[test]
@@ -911,6 +945,7 @@ mod tests {
         let mut q = p.clone();
         q.portrait_is_mobile = true;
         q.apply_to = vec!["local".into(), "remote".into()];
+        q.any_scale = !p.any_scale;
         let mut cases = Vec::new();
         for (w, h) in [
             (1100, 2080),

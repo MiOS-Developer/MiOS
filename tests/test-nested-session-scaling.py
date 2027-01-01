@@ -222,7 +222,7 @@ def run_layout(layout, user_before):
         name = m['name']
         saved = re.search(rf'\[desktop\.hyprland\.monitors\.{re.escape(name)}\]\s*\nscale\s*=\s*([\d.]+)', txt)
         check(f'[{layout}] output path: scale stepped live', ok and r.returncode == 0, f"{r.stdout.strip()} {r.stderr.strip()}")
-        check(f'[{layout}] output path: compositor kept the exact scale (valid grid)', saved and abs(float(saved.group(1)) - m['scale']) < 1e-6, f"saved={saved and saved.group(1)} live={m['scale']}")
+        check(f'[{layout}] output path: compositor kept the scale (it reports two decimals)', saved and abs(float(saved.group(1)) - m['scale']) < 0.006, f"saved={saved and saved.group(1)} live={m['scale']}")
         check(f'[{layout}] output path: saved privately, other tables byte-exact', txt.startswith('[identity]\nkeep = "this"\n') and (scratch_user.stat().st_mode & 0o777) == 0o600)
         explicit = n.ctl('eval', f"if not (MIOS_SCALE_EXPLICIT and MIOS_SCALE_EXPLICIT['{name}']) then error('not explicit',0) end").stdout.strip()
         check(f'[{layout}] output path: marked explicit live (policy will not revert it)', explicit == 'ok', explicit)

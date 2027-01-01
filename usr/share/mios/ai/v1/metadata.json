@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 6093,
-  "total_metadata_entries": 4549,
-  "total_hints": 4543,
-  "total_functions_indexed": 3669,
-  "total_related_links": 10169,
+  "total_files_scanned": 6094,
+  "total_metadata_entries": 4550,
+  "total_hints": 4544,
+  "total_functions_indexed": 3671,
+  "total_related_links": 10173,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -20871,7 +20871,7 @@
     },
     {
       "path": "tools/native/mios-gen/src/session_scale.rs",
-      "hint": "mios-gen session-scale up|down|reset: scales the whole session (apps, HUD, shell) on the focused output by stepping its Hyprland scale along the valid 1/120 grid, live and saved to the user tier as [desktop.hyprland.monitors.<output>].scale; when the focused window is a nested MiOS session it zooms that session instead.",
+      "hint": "mios-gen session-scale up|down|reset: scales the whole session (apps, HUD, shell) on the focused output by stepping its Hyprland scale one session_step (1 %) at a time, or to the next scale with a whole logical size when the compositor checks scales; quick presses are added up and applied together, live and saved to the user tier as [desktop.hyprland.monitors.<output>].scale; when the focused window is a nested MiOS session it zooms that session instead.",
       "related": [
         "tools/native/mios-gen/src/display_scale.rs",
         "tools/native/mios-gen/src/nested_session.rs (mios_nested_zoom)",
@@ -20881,6 +20881,8 @@
       "functions": [
         "run",
         "step_scale",
+        "enqueue",
+        "take",
         "user_tier_with_scale",
         "nested_target"
       ],
@@ -23260,6 +23262,20 @@
       "related": [
         "tools/native/mios-resolver/src/framerate.rs",
         "src/mios-rs/miosd/src/framerate.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-resolver/src/scale.rs",
+      "hint": "The output scale grid shared by the scale keys (mios-gen session-scale), the automatic scale policy and the Displays app: 1/120 steps (wp_fractional_scale_v1), which of them give a whole logical size, and whether the compositor is told to accept the others ([desktop.hyprland.config.debug].disable_scale_checks). Pure, no I/O.",
+      "related": [
+        "tools/native/mios-gen/src/session_scale.rs",
+        "tools/native/mios-gen/src/display_scale.rs",
+        "tools/native/mios-displays/src/model.rs",
+        "usr/share/mios/mios.toml [desktop.scaling]"
       ],
       "functions": [],
       "doc": null,
