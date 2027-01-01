@@ -1109,6 +1109,18 @@ pub const CASES: &[Case] = &[
             ],
         )
     }),
+    ("dictation goes only into the field it was started for", || {
+        qml_case(
+            "dictation goes only into the field it was started for",
+            &[
+                ("OskBridge", "voiceState !== \"processing\" || !msg.text", "!msg.text", "typed before Stop"),
+                ("OskBridge", "fallbackGeneration !== voiceFallbackBaseline + 1", "false", "\"0x123\" false 2"),
+                ("OskBridge", " && bridge.voiceState !== \"inserting\"", "", "about to end"),
+                ("OskBridge", " && activationGeneration === voiceGeneration", "", "into the next field"),
+                ("OskBridge", "msg.id !== voiceId || ", "", "the recording before this one is typed"),
+            ],
+        )
+    }),
     ("the accessibility reporter runs only without a keyboard on this seat and restarts ever slower", || {
         qml_case(
             "the accessibility reporter runs only without a keyboard on this seat and restarts ever slower",

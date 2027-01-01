@@ -1,6 +1,6 @@
 #!/bin/bash
 # AI-hint: Android USB tether link: status classifies attached handsets as NCM (ok) or RNDIS-only (degraded); setup_host addresses the NCM interface; every id, name and address comes from [edge.android_tether].
-# AI-related: usr/share/mios/mios.toml, usr/lib/udev/rules.d/99-mios-ncm.rules, tests/test-task-3153-usb-cdc-ncm-gadget.py
+# AI-related: usr/share/mios/mios.toml, usr/lib/udev/rules.d/99-mios-ncm.rules, src/mios-rs/mios-tests/src/phones_and_nanokvm/phones.rs
 # AI-functions: cfg_load, find_link, cmd_status, cmd_setup_host, cmd_probe_adb
 # Usage: mios-tether-android {status|setup_host|probe_adb <serial>} [--dry-run]
 # Exit: 0 ok, 1 no handset / adb_only / unknown, 2 degraded (RNDIS-only), 64 usage, 65 SSOT missing.

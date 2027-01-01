@@ -380,6 +380,19 @@ pub const CASES: &[Case] = &[
             has(&refusal, &[&format!("    {path}: Missing AI-hint header")])?;
         }
 
+        // The hints of compiled programs are read once, and again when the settings change.
+        let code = "import sys
+from mios_tools import ai_tag as t
+def read(hint):
+    open(sys.argv[1] + '/usr/share/mios/mios.toml', 'w').write(f'[aihints.a]\\npath = \"bin/a\"\\nhint = \"{hint}\"\\n')
+    found = t.sidecar_registry(sys.argv[1])
+    print(found['bin/a']['hint'], found is t.sidecar_registry(sys.argv[1]))
+read('first')
+read('second one')";
+        let hints = run("python3").args(["-c", code, root]);
+        let hints = hints.env("PYTHONPATH", repo().join("usr/lib/mios"));
+        assert_eq!(hints.ok()?, "first True\nsecond one True\n");
+
         let wrapper = run("python3").args(["usr/libexec/mios/mios-ai-tag", "--help"]);
         has(&wrapper.ok()?, &["usage: mios-ai-tag"])
     }),

@@ -12,7 +12,7 @@ function load(file, from, fakes) {
     const me = { ...fakes }, inside = code => new Function("me", `with (me) { return ${code} }`)
     for (const [, name, value] of text.matchAll(/^    property \w+ (\w+): (.*?)(?: +\/\/.*)?$/gm))
         if (!(name in me)) me[name] = inside(`(${value})`)(me)
-    for (const [, name, value] of text.matchAll(/^    (?:readonly property \w+ )?([a-z]\w*): ((?!\{).+(?:\n {8,}&&.+)*)/gm))
+    for (const [, name, value] of text.matchAll(/^    (?:readonly property \w+ )?([a-z]\w*): ((?!\{).+(?:(?:\n {8,}&&|(?<==>)\n {8,}).+)*)/gm))
         if (!(name in me) && !/^(id|serving|on(?!Phone)[A-Z]\w*)$/.test(name))
             Object.defineProperty(me, name, { get: () => inside(`(${value})`)(me), enumerable: true })
     for (const [, name, body] of text.matchAll(/^    (?:function |)(\w+)(?=\(|: \{)((?:\([^)]*\) |: )\{\n.*?^    \}|\([^\n]*?\) \{ [^\n]* \}$)/gms))
@@ -26,7 +26,7 @@ function bridge() {
     const sent = [], Hyprland = { activeToplevel: "0x123", dispatch: text => sent.push(text) }, DockLamp = { addressOf: window => window }
     const QS = { Quickshell: { env: () => "" } }
     const me = load("OskBridge", "QS.Scope {", { Hyprland, DockLamp, QS, serving: true, sent, proc: { running: true, write: line => sent.push(JSON.parse(line)) },
-        fallbackProc: { running: false }, fallbackLease: timer(), fallbackRetry: timer() })
+        fallbackProc: { running: false }, fallbackLease: timer(), fallbackRetry: timer(), sourceNodes: [], Pipewire: {}, Qt: { callLater: run => run() } })
     me.bridge = me
     me.state = values => { me.handle(JSON.stringify({ type: "state", local: true, physical_keyboard: false, ...values })); me.syncFallback() }
     return me
@@ -44,7 +44,7 @@ function phones() {
 const cases = {
     "typing needs a focused field, a visible keyboard, this seat and the same window"() {
         const link = bridge(), keyboard = load("VirtualKeyboard", "KeyboardLayout {", { Hyprland: link.Hyprland, DockLamp: link.DockLamp, imBridge: link, targetInput: null,
-            ctrlActive: false, altActive: false, superActive: false, shiftActive: false, capsActive: false })
+            ctrlActive: false, altActive: false, superActive: false, shiftActive: false, capsActive: false, micOpen: false })
         const typed = () => { link.sent.length = 0; keyboard.dispatchChar("a", "a"); keyboard.sendHyprShortcut("", "A"); return link.sent.slice() }
         const key = name => `hl.dsp.send_shortcut({mods = "", key = "${name}", window = "address:0x123"})`
         link.state({ active: true })
@@ -109,6 +109,61 @@ const cases = {
         deepEqual([link.fallbackActive, link.fallbackRetry.running, link.fallbackProc.running, link.fallbackAddress], [false, false, false, ""])
         link.fallbackExited()
         deepEqual(link.fallbackRetry.running, false, "restarts with a keyboard attached")
+    },
+    "dictation goes only into the field it was started for"() {
+        const link = bridge(), keep = fs.readFileSync(`${dir}/OskBridge.qml`, "utf8").match(/running: (bridge\.voiceBound .*?)\n        onTriggered:/s)[1]
+        const keeps = () => !!new Function("bridge", `return ${keep}`)(link)
+        const mic = (id, serial, name) => ({ ready: true, name, id, description: name,
+            properties: { "object.serial": serial, "device.id": 20, "media.class": "Audio/Source", "device.api": "alsa" } })
+        const focus = activation_generation => link.state({ available: true, active: true, voice_stream: true, voice_epoch: 2, activation_generation })
+        const report = (address, sensitive, generation) => { link.handleFallback(JSON.stringify({ address, sensitive, generation })); link.syncVoiceFocus() }
+        const hear = (state, text, id = link.voiceId) => link.handle(JSON.stringify({ type: "voice", id, state, text }))
+        const asked = () => link.sent.map(line => line.voice.action)
+        const pad = mic(157, 610, "DualSense"), other = mic(2, 22, "other")
+        link.Pipewire.defaultAudioSource = other
+        link.sourceNodes = [other, pad]
+        deepEqual(link.selectedMic.node === pad, true, "the controller's microphone comes first")
+        link.chosenName = "DualSense"; link.sourceNodes = [other]
+        deepEqual(link.selectedMic, null, "a lost microphone is replaced by another one")
+        link.sourceNodes = [mic(157, 700, "DualSense")]
+        deepEqual(link.selectedMic.serial, 700, "the same microphone came back")
+        link.sourceNodes = [other, pad]
+        link.voiceAction("record")
+        deepEqual(link.sent, [], "recorded without a field")
+        focus(7); link.keyboardVisible = true
+        link.voiceAction("record")
+        deepEqual(link.sent, [{ voice: { action: "record", id: 1, generation: 7, epoch: 2, source: [157, 610] } }])
+        hear("recording"); hear("partial", "Front")
+        deepEqual([link.voiceText, asked()], ["Front", ["record"]], "a partial result is only shown")
+        // The accessibility report of the same field may come late.
+        report("0x123", false, 1)
+        deepEqual([link.voiceFallbackGeneration, link.voiceState], [1, "recording"], "a late report of the same field ended it")
+        hear("stable", "Front")
+        deepEqual([asked().at(-1), link.voiceState, keeps()], ["insert", "recording", true], "a part was not typed while recording goes on")
+        link.voiceAction("stop"); hear("processing"); focus(8)
+        hear("final", " center"); link.cancelVoice(); hear("final", "Late")
+        deepEqual([link.voiceText, asked()], ["", ["record", "insert", "stop", "cancel"]], "typed into the next field")
+
+        link.sent.length = 0
+        link.voiceAction("record"); hear("stable", "Stale", link.voiceId - 1)
+        deepEqual(link.voiceState, "starting", "the recording before this one counts")
+        hear("recording"); hear("stable", "Stale", link.voiceId - 1)
+        deepEqual(asked(), ["record"], "the recording before this one is typed")
+        hear("final", "Early")
+        deepEqual([link.voiceState, asked()], ["recording", ["record"]], "typed before Stop")
+        link.voiceAction("stop"); hear("processing"); hear("final", "Front center"); hear("final", "Front center")
+        deepEqual(asked(), ["record", "stop", "insert"], "typed more than once")
+        deepEqual(link.sent.at(-1), { voice: { action: "insert", id: 2, generation: 8, epoch: 2 } })
+        deepEqual(keeps(), false, "still writes to the helper that is about to end")
+        report("0x123", false, 2)
+        deepEqual([link.voiceState, asked().at(-1)], ["", "cancel"], "stays armed in a new field")
+        for (const [address, sensitive, step] of [["0x456", false, 1], ["0x123", true, 1], ["", false, 1], ["0x123", false, 2]]) {
+            report("", false, link.fallbackGeneration)
+            link.voiceAction("record")
+            deepEqual(link.voiceState, "starting")
+            report(address, sensitive, link.fallbackGeneration + step)
+            deepEqual([link.voiceState, asked().at(-1)], ["", "cancel"], `goes on after the report "${address}" ${sensitive} ${step}`)
+        }
     },
     "a keyboard opened by hand keeps the controller only on the window it was opened for"() {
         const shellRoot = { oskManual: true, oskManualTarget: "0x123", oskShown: true, oskDismissed: true }

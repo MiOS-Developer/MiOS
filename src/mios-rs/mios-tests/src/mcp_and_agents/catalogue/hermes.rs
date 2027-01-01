@@ -250,7 +250,7 @@ const PATCH: &str = "automation/support/hermes-brand-patch.py";
 /// The lines of Hermes that the patch replaces, in modules small enough to run.
 const HERMES: [(&str, &str); 4] = [
     ("hermes_cli/__init__.py", ""),
-    ("hermes_cli/banner.py", r#"VERSION, RELEASE_DATE = "0.19.1", "2026.7.30"
+    ("hermes_cli/banner.py", r#"VERSION, RELEASE_DATE = "1.19.1", "2026.7.30"
 
 
 def title():
@@ -311,7 +311,7 @@ const PATCHES: &[Case] = &[
                 (
                     &json!({}),
                     json!([
-                        "Hermes Agent v0.19.1 (2026.7.30)",
+                        "Hermes Agent v1.19.1 (2026.7.30)",
                         format!("[a]model[/] [dim d]·[/] {upstream}"),
                         "⚕ m",
                         " ⚕ ",

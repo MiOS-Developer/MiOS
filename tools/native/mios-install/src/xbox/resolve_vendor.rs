@@ -457,9 +457,28 @@ pub fn resolve_lg(cfg: &Value, http: &dyn Http, kind: &str) -> Result<Value> {
             .captures_iter(&page)
             .map(|m| (m[1].to_owned(), m[2].to_owned()))
             .collect();
-        let mut builds = builds.into_iter();
-        match builds.find(|(_, hash)| commit.starts_with(hash) || hash.starts_with(&commit)) {
-            Some((aid, _)) => aid,
+        let ours = |hash: &str| commit.starts_with(hash) || hash.starts_with(&commit);
+        let named = builds.into_iter().find(|(_, hash)| ours(hash));
+        let found = match named {
+            Some((aid, _)) => Some(aid),
+            // The link of a release names no commit; the other cell of its row does.
+            None => {
+                let row = Regex::new(r"(?is)<tr\b[^>]*>.*?</tr>")?;
+                let source = Regex::new(
+                    r"(?i)https://github\.com/gnif/LookingGlass/commit/([0-9a-f]{7,40})",
+                )?;
+                let link = Regex::new(&format!("/artifact/([^/\"'<>]+)/{kind}"))?;
+                let rows = row.find_iter(&page).map(|row| row.as_str());
+                let rows = rows.filter(|row| {
+                    let mut hashes = source.captures_iter(row);
+                    hashes.any(|m| ours(&m[1].to_lowercase()))
+                });
+                let links = rows.flat_map(|row| link.captures_iter(row));
+                links.map(|m| m[1].to_owned()).min()
+            }
+        };
+        match found {
+            Some(aid) => aid,
             None => {
                 let short: String = commit.chars().take(12).collect();
                 return refuse(format!(
@@ -572,27 +591,46 @@ pub fn resolve_converter(cfg: &Value, http: &dyn Http) -> Result<Value> {
     })
 }
 
-/// The newest release of `who` and its one asset that matches the glob.
+/// The newest release of `who` and its one asset that matches the glob. With `older` a newest release without
+/// such an asset gives way to the newest stable one that has it, with its digest.
 fn newest_asset(
     cfg: &Value,
     http: &dyn Http,
     repo: &str,
     who: &str,
     asset: &Value,
+    older: bool,
 ) -> Result<(Value, Value)> {
-    let url = format!("{}/{repo}/releases/latest", github_api(cfg));
-    let release = fetch(http, &url, &GET)?.json()?;
-    if release["draft"].truthy() || release["prerelease"].truthy() {
+    let url = format!("{}/{repo}/releases", github_api(cfg));
+    let mut release = fetch(http, &format!("{url}/latest"), &GET)?.json()?;
+    let unfinished =
+        |release: &Value| release["draft"].truthy() || release["prerelease"].truthy();
+    if unfinished(&release) {
         return refuse(format!("{who} releases/latest returned a draft/prerelease"));
     }
     let form = asset.to_string();
     let named = glob(&form)?;
-    let assets = release["assets"].rows().iter();
-    let assets: Vec<_> = assets
-        .filter(|a| named.is_match(a["name"].text()))
-        .collect();
+    let matching = |release: &Value| -> Vec<Value> {
+        let assets = release["assets"].rows().iter();
+        let assets = assets.filter(|a| named.is_match(a["name"].text()));
+        assets.cloned().collect()
+    };
+    let mut assets = matching(&release);
+    if older && assets.is_empty() && !release["tag_name"].text().is_empty() {
+        let listed = fetch(http, &format!("{url}?per_page=20"), &GET)?.json()?;
+        let complete = listed.rows().iter().find_map(|release| {
+            let assets = matching(release);
+            let digest = assets.first()?["digest"].text();
+            let good = assets.len() == 1
+                && digest.starts_with("sha256:")
+                && !unfinished(release)
+                && !release["tag_name"].text().is_empty();
+            good.then(|| (release.clone(), assets))
+        });
+        (release, assets) = complete.unwrap_or((release, assets));
+    }
     let tag = release["tag_name"].text();
-    match assets[..] {
+    match &assets[..] {
         [found] if !tag.is_empty() => {
             let found = found.clone();
             Ok((release, found))
@@ -617,7 +655,7 @@ fn asset_sha256(asset: &Value, who: &str) -> Result<String> {
 pub fn resolve_winfsp(cfg: &Value, http: &dyn Http) -> Result<Value> {
     let repo = cfg["winfsp_repo"].to_string();
     let repo = repo.trim_matches('/');
-    let (release, asset) = newest_asset(cfg, http, repo, "WinFsp", &cfg["winfsp_asset"])?;
+    let (release, asset) = newest_asset(cfg, http, repo, "WinFsp", &cfg["winfsp_asset"], false)?;
     let name = asset["name"].text();
     let version = name.strip_prefix("winfsp-").unwrap_or(name);
     Ok(dict! {
@@ -715,7 +753,8 @@ pub fn resolve_github_asset(
     let repo = cfg[format!("{tool}_repo").as_str()].to_string();
     let repo = repo.trim_matches('/');
     let form = &cfg[format!("{tool}_asset").as_str()];
-    let (release, asset) = newest_asset(cfg, http, repo, repo, form)?;
+    // PowerShell publishes some releases before their Windows installer.
+    let (release, asset) = newest_asset(cfg, http, repo, repo, form, tool == "pwsh")?;
     let what = format!("{repo} {}", asset["name"].text());
     let observed = observed_ok && !asset["digest"].truthy();
     let digest = match observed {
@@ -1069,6 +1108,25 @@ mod tests {
             why(resolve_lg(&cfg, &http, "idd")),
             "no Looking Glass idd build for client commit cdba29f2aa on https://l.test/downloads"
         );
+        // A release's own link has no commit in it: its row of the table names that.
+        let row = |commit: &str, build: &str| {
+            format!("<TR class=x><td><a href=\"https://github.com/gnif/LookingGlass/commit/{commit}\">c</a></td>\n\
+                <td><a href=\"/artifact/{build}/host\">Host</a></td></TR>")
+        };
+        let page = ["<table>", &row("00000000dead", "B7-999"), &row("CDBA29F2aa77", "B8-rc1")].concat();
+        let rows = |page: &str| {
+            let to = format!("/artifact/file/host/{sha}/1/x.bin");
+            let link = "HEAD https://l.test/artifact/B8-rc1/host";
+            Fake::default()
+                .with("GET https://l.test/downloads", ("", ""), page)
+                .with(link, ("Location", &to), "")
+        };
+        let host = resolve_lg(&cfg, &rows(&page), "host").unwrap();
+        assert_eq!(host["version"].text(), "B8-rc1");
+        for (page, kind) in [(&page, "idd"), (&row("00000000dead", "B7-999"), "host")] {
+            let got = why(resolve_lg(&cfg, &rows(page), kind));
+            assert!(got.starts_with("no Looking Glass"), "{got}");
+        }
         std::fs::write(&record, r#"{"version": "B7"}"#).unwrap();
         assert_eq!(
             why(resolve_lg(&cfg, &http, "host")),
@@ -1210,6 +1268,52 @@ mod tests {
             let release = dict! {"tag_name" => "v8", flag => true, "assets" => assets};
             let release = Fake::default().json(&format!("{API}/releases/latest"), release);
             assert_eq!(why(resolve_github_asset(&cfg, &release, "x", true)), want);
+        }
+    }
+
+    #[test]
+    fn powershell_comes_from_the_newest_stable_release_with_an_installer() {
+        let cfg = |tool: &str| -> Value {
+            let rows = [("repo", "o/r"), ("asset", "P-*-x64.msi")];
+            let rows = rows.map(|(key, value)| (format!("{tool}_{key}"), value));
+            let api = ("github_api".to_owned(), "https://api.test");
+            rows.into_iter().chain([api]).collect()
+        };
+        let digest = format!("sha256:{}", "c".repeat(64));
+        let release = |tag: &str, flag: &str, digest: &str, names: &[&str]| {
+            let asset = |name: &&str| {
+                let url = format!("https://github.com/o/r/releases/download/{tag}/{name}");
+                dict! {"name" => *name, "size" => 5, "digest" => digest, "browser_download_url" => url}
+            };
+            let assets: Vec<Value> = names.iter().map(asset).collect();
+            dict! {"tag_name" => tag, flag => true, "assets" => assets}
+        };
+        let newest = release("v7.7.1", "-", &digest, &["P-7.7.1-x64.zip"]);
+        let passed_over = [
+            newest.clone(),
+            release("v7.7.0", "prerelease", &digest, &["P-7.7.0-x64.msi"]),
+            release("v7.6.13", "draft", &digest, &["P-7.6.13-x64.msi"]),
+            release("v7.6.12", "-", "", &["P-7.6.12-x64.msi"]),
+            release("v7.6.11", "-", &digest, &["P-a-x64.msi", "P-b-x64.msi"]),
+            release("", "-", &digest, &["P-x64-x64.msi"]),
+        ];
+        let good = release("v7.6.10", "-", &digest, &["P-7.6.10-x64.msi", "P-7.6.10-arm64.msi"]);
+        let http = |listed: Value| {
+            Fake::default()
+                .json(&format!("{API}/releases/latest"), newest.clone())
+                .json(&format!("{API}/releases?per_page=20"), listed)
+        };
+        let both = http([&passed_over[..], &[good]].concat().into());
+        let got = resolve_github_asset(&cfg("pwsh"), &both, "pwsh", false).unwrap();
+        let seen = ["version", "tag", "asset"].map(|key| got[key].text());
+        assert_eq!(seen, ["7.6.10", "v7.6.10", "P-7.6.10-x64.msi"]);
+        let none = "o/r latest release 'v7.7.1': expected exactly one P-*-x64.msi asset, got 0";
+        for (tool, http) in [
+            ("pwsh", http(passed_over.to_vec().into())),
+            ("pwsh", http(dict! {"message" => "no list"})),
+            ("fastfetch", both),
+        ] {
+            assert_eq!(why(resolve_github_asset(&cfg(tool), &http, tool, false)), none);
         }
     }
 
