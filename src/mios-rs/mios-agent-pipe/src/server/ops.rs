@@ -1,4 +1,4 @@
-// AI-hint: The routes server.py defines itself: CephFS and LoRA state, AST diff and review, verdict drift, the agent directory, kernel pressure, manifest retrieval, webhooks and the event stream; plus load shedding.
+// AI-hint: The routes server.py defines itself: CephFS and LoRA state, AST diff and review, verdict drift, the agent directory, kernel pressure, retrieval, webhooks and the event stream; plus load shedding.
 // AI-related: usr/lib/mios/agent-pipe/server.py, src/mios-rs/mios-agent-pipe/src/psi.rs, src/mios-rs/mios-agent-pipe/src/events.rs, src/mios-rs/mios-agent-pipe/src/manifest_rag.rs
 use crate::{
     access::authn,
@@ -6,16 +6,21 @@ use crate::{
     ast_diff::{self, TwoPeerReviewGate},
     auth, db,
     dbwrite::{self, Create},
+    error,
     events::AgentEventHub,
     federation::{a2a, a2a_client::A2aPeers},
-    http,
-    kernel::config::{cfg_bool, cfg_num, env_str, toml_section, Config},
-    manifest_rag::{self, ManifestRag, Tuning},
+    http, info,
+    kernel::{
+        config::{cfg_bool, cfg_num, env_str, toml_section, Config},
+        outbound,
+    },
+    manifest_rag::{self, ManifestRag, Retrieved, Tuning},
     observability::{drift_monitor, session_events},
     psi::{self, PsiSampler},
     py,
     routing::{
         agentreg::{AgentRegistry, Registry},
+        jsonsalvage::loads_lenient,
         reflect,
     },
     schemas::wire::{AgentDirectoryEntry, AgentDirectoryResponse, LoraLoadRequest},
@@ -259,7 +264,7 @@ async fn lora_load(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
         return refuse(400, "lora_name and lora_path are required");
     }
     if wanted.is_altered(&body) {
-        crate::error!("Failed to load LoRA adapter on heavy backend: its name is no valid text");
+        error!("Failed to load LoRA adapter on heavy backend: its name is no valid text");
         return refuse(500, "Failed to load LoRA adapter");
     }
     let request = http::post(
@@ -270,7 +275,7 @@ async fn lora_load(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
         &json!({"lora_name": wanted.lora_name, "lora_path": wanted.lora_path}),
     );
     relay(request.timeout(30.0)).await.unwrap_or_else(|why| {
-        crate::error!("Failed to load LoRA adapter on heavy backend: {why}");
+        error!("Failed to load LoRA adapter on heavy backend: {why}");
         refuse(500, "Failed to load LoRA adapter")
     })
 }
@@ -293,7 +298,7 @@ async fn lora_list(State(app): State<Arc<App>>) -> Response {
         return reply(200, json!({"adapters": [], "enabled": false}));
     }
     let adapters = heavy_adapters(&app).await.unwrap_or_else(|why| {
-        crate::error!("Failed to list LoRA adapters on heavy backend: {why}");
+        error!("Failed to list LoRA adapters on heavy backend: {why}");
         Vec::new()
     });
     reply(200, json!({"adapters": adapters, "enabled": true}))
@@ -647,6 +652,183 @@ fn directory(
 
 // Manifest retrieval
 
+/// `[agents.orchestration]`
+fn orchestration(app: &App) -> Value {
+    toml_section(app, "agents")["orchestration"].take()
+}
+
+/// `value` as "vector" or "manifest".
+fn strategy(value: &Value) -> Option<&'static str> {
+    let name = py::strip(&py::str(value)).to_lowercase();
+    ["vector", "manifest"]
+        .into_iter()
+        .find(|known| *known == name)
+}
+
+/// How to search for a question of this class: "vector" or "manifest".
+fn retrieval_strategy(table: &Value, query_class: Option<&str>) -> &'static str {
+    let usual = &table["retrieval_strategy_default"];
+    let usual = strategy(usual).unwrap_or("vector");
+    query_class
+        .and_then(|class| table["retrieval_strategy_by_query_class"].get(py::strip(class)))
+        .map_or(usual, |chosen| strategy(chosen).unwrap_or("vector"))
+}
+
+fn manifest_retrieval_enabled(app: &App, orchestration: &Value, knowledge: &Value) -> bool {
+    cfg_bool(
+        app,
+        orchestration,
+        "MIOS_AGENTS_ORCHESTRATION_MANIFEST_RETRIEVAL_ENABLE",
+        "manifest_retrieval_enable",
+        false,
+    ) && cfg_bool(
+        app,
+        knowledge,
+        "MIOS_KNOWLEDGE_MANIFEST_ENABLE",
+        "manifest_enable",
+        true,
+    )
+}
+
+/// Ask the planner model for one field of a JSON object.
+async fn ask_planner(
+    app: &Arc<App>,
+    instructions: &str,
+    question: Value,
+    schema_name: &str,
+    (field, kind): (&str, Value),
+    max_tokens: i64,
+) -> Result<Value, &'static str> {
+    let config = app.part::<Config>();
+    if config.planner_model.is_empty() || config.planner_endpoint.is_empty() {
+        return Err("no model is set");
+    }
+    let body = json!({
+        "model": config.planner_model,
+        "messages": [
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": py::dumps_utf8(&question)},
+        ],
+        "response_format": {"type": "json_schema", "json_schema": {
+            "name": schema_name, "strict": true,
+            "schema": {"type": "object", "properties": {field: kind},
+                       "required": [field], "additionalProperties": false}}},
+        "temperature": 0.0,
+        "max_tokens": max_tokens,
+        "stream": false,
+    });
+    let url = format!("{}/v1/chat/completions", config.planner_endpoint);
+    let limit = config.planner_timeout_s as f64;
+    let reply = outbound::post_json(app, &url, &body, Vec::new(), limit).await;
+    let reply = reply.map_err(|_| "the model did not answer")?;
+    if reply.status != 200 {
+        return Err("the model refused");
+    }
+    let reply = reply.json().await.map_err(|_| "the answer is not JSON")?;
+    let text = reply["choices"][0]["message"]["content"].as_str();
+    let mut found = text
+        .and_then(loads_lenient)
+        .ok_or("the answer holds no object")?;
+    Ok(found[field].take())
+}
+
+/// The configured class whose description fits the question best, as the model reads it.
+async fn classify_retrieval_query(app: &Arc<App>, table: &Value, query: &str) -> Option<String> {
+    let mapping = table["retrieval_strategy_by_query_class"].as_object()?;
+    let mut classes: Vec<&str> = mapping.keys().map(String::as_str).collect();
+    classes.retain(|class| !py::strip(class).is_empty());
+    classes.sort_unstable();
+    if classes.is_empty() {
+        return None;
+    }
+    let descriptions = &table["retrieval_query_class_descriptions"];
+    let choices: Map<String, Value> = classes
+        .iter()
+        .map(|class| {
+            let text = descriptions.get(class).map(py::str_or_empty);
+            let text = text.filter(|text| !text.is_empty());
+            (
+                (*class).into(),
+                text.unwrap_or_else(|| (*class).into()).into(),
+            )
+        })
+        .collect();
+    let mut labels = classes.clone();
+    labels.push("default");
+    let answer = ask_planner(
+        app,
+        "Classify the information need by meaning, not by matching words. \
+         Choose a configured query class only when its description fits; \
+         otherwise choose default. Return only the class label.",
+        json!({"query": query, "query_classes": choices}),
+        "retrieval_query_class",
+        ("query_class", json!({"type": "string", "enum": labels})),
+        cfg_num(
+            app,
+            table,
+            "MIOS_AGENTS_ORCHESTRATION_RETRIEVAL_CLASSIFY_MAX_TOKENS",
+            "retrieval_classify_max_tokens",
+            40,
+        ),
+    );
+    match answer.await {
+        Ok(answer) => answer
+            .as_str()
+            .filter(|class| classes.contains(class))
+            .map(Into::into),
+        Err(why) => {
+            info!("retrieval query classification unavailable; using vector: {why}");
+            None
+        }
+    }
+}
+
+/// The ids of the `(id, summary)` branches the model finds relevant, each once, in its order; never none.
+pub async fn select_branches(
+    app: &Arc<App>,
+    query: &str,
+    branches: &[(String, String)],
+) -> Result<Vec<String>, &'static str> {
+    let ids: Vec<&str> = branches.iter().map(|(id, _)| id.as_str()).collect();
+    let row = |(id, summary): &(String, String)| json!({"id": id, "summary": summary});
+    let children: Vec<Value> = branches.iter().map(row).collect();
+    let answer = ask_planner(
+        app,
+        "Choose the child document-tree branches that are relevant to the query. \
+         Use only the supplied child summaries; select up to the configured beam \
+         width, and return at least one child when uncertain. Do not answer the query.",
+        json!({"query": query, "children": children}),
+        "manifest_branch_selection",
+        (
+            "selected_ids",
+            json!({"type": "array", "items": {"type": "string", "enum": ids}, "minItems": 1}),
+        ),
+        cfg_num(
+            app,
+            &orchestration(app),
+            "MIOS_AGENTS_ORCHESTRATION_MANIFEST_SELECT_MAX_TOKENS",
+            "manifest_select_max_tokens",
+            160,
+        ),
+    );
+    let answer = answer.await?;
+    let mut chosen: Vec<String> = Vec::new();
+    for id in answer
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if ids.contains(&id) && !chosen.iter().any(|have| have == id) {
+            chosen.push(id.into());
+        }
+    }
+    if chosen.is_empty() {
+        return Err("the model chose no branch there is");
+    }
+    Ok(chosen)
+}
+
 struct Loaded {
     at: Instant,
     root: PathBuf,
@@ -680,13 +862,6 @@ fn manifest_tuning(app: &App, table: &Value) -> Tuning {
             "manifest_beam_width",
             usual.beam_width,
         ),
-        branch_ratio: cfg_num(
-            app,
-            table,
-            "MIOS_KNOWLEDGE_MANIFEST_BRANCH_RATIO",
-            "manifest_branch_ratio",
-            usual.branch_ratio,
-        ),
         max_depth: cfg_num(
             app,
             table,
@@ -710,12 +885,9 @@ async fn manifest_tree(
     table: &Value,
     tuning: Tuning,
     fresh: bool,
-) -> Result<ManifestRag, String> {
+) -> Result<ManifestRag, Response> {
     let root = [
-        app.env()
-            .get("MIOS_KNOWLEDGE_MANIFEST_ROOT")
-            .cloned()
-            .unwrap_or_default(),
+        env_str(app, "MIOS_KNOWLEDGE_MANIFEST_ROOT", ""),
         py::str_or_empty(&table["manifest_root"]),
     ]
     .into_iter()
@@ -750,7 +922,10 @@ async fn manifest_tree(
         rag
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|why| {
+        error!("the manifest tree could not be read: {why}");
+        refuse(500, "the manifest tree could not be read")
+    })
 }
 
 /// `min(50, max(1, int(asked or usual)))`; None when it is not a number.
@@ -762,33 +937,76 @@ fn top_k(asked: Option<&Value>, usual: i64) -> Option<i64> {
     Some(wanted.clamp(1, 50))
 }
 
-/// `action` "query" searches the manifest tree, "sync" mirrors it into Postgres.
-async fn retrieval_manifest(State(app): State<Arc<App>>, body: Bytes) -> Response {
-    let table = toml_section(&app, "knowledge");
-    if !cfg_bool(
-        &app,
-        &table,
-        "MIOS_KNOWLEDGE_MANIFEST_ENABLE",
-        "manifest_enable",
-        true,
-    ) {
-        return refuse(404, "manifest retrieval is disabled");
+fn asked_query(body: &Map<String, Value>) -> Result<&str, Response> {
+    match body.get("query") {
+        Some(Value::String(query)) if !py::strip(query).is_empty() => Ok(query),
+        _ => Err(refuse(400, "query must be a non-empty string")),
     }
-    let Ok(body) = object(&body) else {
-        return refuse(400, "a JSON object is required");
-    };
-    let mut tuning = manifest_tuning(&app, &table);
-    let unreadable = |why: String| {
-        crate::error!("the manifest tree could not be read: {why}");
-        refuse(500, "the manifest tree could not be read")
-    };
-    match body.get("action").map(py::str_or_empty).as_deref() {
-        None | Some("" | "query") => {}
+}
+
+fn asked_tuning(body: &Map<String, Value>, mut tuning: Tuning) -> Result<Tuning, Response> {
+    tuning.top_k = top_k(body.get("top_k"), tuning.top_k)
+        .ok_or_else(|| refuse(400, "top_k must be an integer"))?;
+    Ok(tuning)
+}
+
+/// Search the stored tree, or the one on disk when there is none: every document when `flat`, else the branches the
+/// model chooses.
+async fn manifest_query_result(
+    app: &Arc<App>,
+    table: &Value,
+    query: &str,
+    tuning: Tuning,
+    flat: bool,
+) -> Result<Retrieved, Response> {
+    if let Some(found) = manifest_rag::pg_retrieve(app, query, flat, tuning.clone()).await {
+        return Ok(found);
+    }
+    let rag = manifest_tree(app, table, tuning, false).await?;
+    let max_leaf_embeds = cfg_num(
+        app,
+        table,
+        "MIOS_KNOWLEDGE_MANIFEST_MAX_LEAF_EMBEDS",
+        "manifest_max_leaf_embeds",
+        64,
+    );
+    let (documents, mut stats) =
+        manifest_rag::aretrieve(app, &rag, query, flat, max_leaf_embeds).await;
+    stats["source"] = "manifest".into();
+    Ok((documents, stats))
+}
+
+fn retrieved(object: &str, query: &str, (documents, stats): Retrieved) -> Response {
+    reply(
+        200,
+        json!({"object": object, "query": query, "documents": documents, "stats": stats}),
+    )
+}
+
+/// `action` "query" searches the manifest tree, "sync" mirrors it into Postgres, "upsert" stores one document and the
+/// nodes above it.
+async fn retrieval_manifest(
+    State(app): State<Arc<App>>,
+    body: Bytes,
+) -> Result<Response, Response> {
+    let table = toml_section(&app, "knowledge");
+    if !manifest_retrieval_enabled(&app, &orchestration(&app), &table) {
+        return Err(refuse(404, "manifest retrieval is disabled"));
+    }
+    let body = object(&body).map_err(|_| refuse(400, "a JSON object is required"))?;
+    let tuning = manifest_tuning(&app, &table);
+    let settings = app.part::<Settings>();
+    let version = settings.emb_version.as_str();
+    let (object, done) = match body.get("action").map(py::str_or_empty).as_deref() {
+        None | Some("" | "query") => {
+            let query = asked_query(&body)?;
+            let tuning = asked_tuning(&body, tuning)?;
+            let flat = body.get("flat") == Some(&Value::Bool(true));
+            let found = manifest_query_result(&app, &table, query, tuning, flat).await?;
+            return Ok(retrieved("manifest.retrieval", query, found));
+        }
         Some("sync") => {
-            let rag = match manifest_tree(&app, &table, tuning, true).await {
-                Ok(rag) => rag,
-                Err(why) => return unreadable(why),
-            };
+            let rag = manifest_tree(&app, &table, tuning, true).await?;
             let max_embeds = cfg_num(
                 &app,
                 &table,
@@ -796,62 +1014,47 @@ async fn retrieval_manifest(State(app): State<Arc<App>>, body: Bytes) -> Respons
                 "manifest_sync_max_embeds",
                 2000,
             );
-            let settings = app.part::<Settings>();
-            let version = Some(settings.emb_version.as_str());
-            return match manifest_rag::sync_to_pg(&app, &rag, max_embeds, version).await {
-                Some(done) => reply(200, merged(json!({"object": "manifest.sync"}), done)),
-                None => refuse(503, "the database is unavailable"),
-            };
+            let done = manifest_rag::sync_to_pg(&app, &rag, max_embeds, Some(version)).await;
+            ("manifest.sync", done)
         }
-        Some(other) => return refuse(400, &format!("Unknown action: {other}")),
-    }
-    // Python also counts the four separators as white space.
-    let blank = |c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c);
-    let query = match body.get("query") {
-        Some(Value::String(query)) if !query.chars().all(blank) => query,
-        _ => return refuse(400, "query must be a non-empty string"),
+        Some("upsert") => {
+            let part = |key: &str| body.get(key).unwrap_or(&Value::Null);
+            let (nodes, leaf) = (part("nodes"), part("leaf"));
+            let done = manifest_rag::upsert_path_to_pg(&app, nodes, leaf, version).await;
+            (
+                "manifest.path_update",
+                done.map_err(|why| refuse(400, why))?,
+            )
+        }
+        Some(other) => return Err(refuse(400, &format!("Unknown action: {other}"))),
     };
-    tuning.top_k = match top_k(body.get("top_k"), tuning.top_k) {
-        Some(top_k) => top_k,
-        None => return refuse(400, "top_k must be an integer"),
+    let done = done.ok_or_else(|| refuse(503, "the database is unavailable"))?;
+    Ok(reply(200, merged(json!({"object": object}), done)))
+}
+
+/// Search every document, or walk the manifest tree when the class of the question calls for it. A question without a
+/// class gets one from the model.
+async fn retrieval(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Response> {
+    let body = object(&body).map_err(|_| refuse(400, "a JSON object is required"))?;
+    let query = asked_query(&body)?;
+    let (table, rules) = (toml_section(&app, "knowledge"), orchestration(&app));
+    let enabled = manifest_retrieval_enabled(&app, &rules, &table);
+    let query_class = match body.get("query_class") {
+        Some(Value::String(class)) => Some(class.clone()),
+        _ if enabled => classify_retrieval_query(&app, &rules, query).await,
+        _ => None,
     };
-    let flat = body.get("flat") == Some(&Value::Bool(true));
-    let stored = if flat {
-        None
+    let strategy = if enabled {
+        retrieval_strategy(&rules, query_class.as_deref())
     } else {
-        manifest_rag::pg_retrieve(&app, query, tuning.clone()).await
+        "vector"
     };
-    let (documents, stats) = match stored {
-        Some(found) => found,
-        None => {
-            let rag = match manifest_tree(&app, &table, tuning, false).await {
-                Ok(rag) => rag,
-                Err(why) => return unreadable(why),
-            };
-            let max_leaf_embeds = cfg_num(
-                &app,
-                &table,
-                "MIOS_KNOWLEDGE_MANIFEST_MAX_LEAF_EMBEDS",
-                "manifest_max_leaf_embeds",
-                64,
-            );
-            let (documents, mut stats) =
-                manifest_rag::aretrieve(&app, &rag, query, flat, max_leaf_embeds).await;
-            if let Some(stats) = stats.as_object_mut() {
-                stats.entry("source").or_insert_with(|| "manifest".into());
-            }
-            (documents, stats)
-        }
-    };
-    reply(
-        200,
-        json!({
-            "object": "manifest.retrieval",
-            "query": query,
-            "documents": documents,
-            "stats": stats,
-        }),
-    )
+    let tuning = asked_tuning(&body, manifest_tuning(&app, &table))?;
+    let flat = strategy == "vector";
+    let mut found = manifest_query_result(&app, &table, query, tuning, flat).await?;
+    found.1["strategy"] = strategy.into();
+    found.1["query_class"] = query_class.into();
+    Ok(retrieved("retrieval.results", query, found))
 }
 
 // Webhooks and the event stream
@@ -978,7 +1181,7 @@ async fn stream_events(
 }
 
 /// `/v1/storage/cephfs/{users,health}`, `/v1/inference/lora/{load,list}`, `/v1/ast/{diff,review}`,
-/// `/v1/drift`, `/v1/agents`, `/v1/system/psi`, `/v1/retrieval/manifest`, `/v1/webhooks/{source}`
+/// `/v1/drift`, `/v1/agents`, `/v1/system/psi`, `/v1/retrieval`, `/v1/retrieval/manifest`, `/v1/webhooks/{source}`
 /// and the websocket `/v1/events/ws`.
 pub fn router() -> axum::Router<Arc<App>> {
     axum::Router::new()
@@ -991,6 +1194,7 @@ pub fn router() -> axum::Router<Arc<App>> {
         .route("/v1/drift", get(drift))
         .route("/v1/agents", get(agents_directory))
         .route("/v1/system/psi", get(system_psi))
+        .route("/v1/retrieval", post(retrieval))
         .route("/v1/retrieval/manifest", post(retrieval_manifest))
         .route("/v1/webhooks/{source}", post(incoming_webhook))
         .route("/v1/events/ws", any(events_websocket))
@@ -1062,7 +1266,8 @@ mod tests {
     #[tokio::test]
     async fn every_route_answers_or_refuses_as_in_python() {
         // Load shedding.
-        let app = App::for_test("", &[]);
+        let tree_search = "[agents.orchestration]\nmanifest_retrieval_enable = true\n";
+        let app = App::for_test(tree_search, &[]);
         let layer = axum::middleware::from_fn_with_state(app.clone(), psi_shed_load_mw);
         let _: axum::Router = axum::Router::new().layer(layer);
         for (path, open) in [
@@ -1130,6 +1335,107 @@ mod tests {
         };
         let none = json!({"GET /v1/inference/lora/list": [200, {"adapters": [], "enabled": true}]});
 
+        // Retrieval over a tree of two branches: the model finds every question to be of the class "tree" and
+        // answered by the branch b, or fails when it is asked "down". No database, no embedding lane.
+        let disabled = json!([404, {"error": "manifest retrieval is disabled"}]);
+        let papers = at("papers");
+        for (path, manifest) in [
+            ("", json!({"summary": "all", "children": ["a", "b"]})),
+            (
+                "a",
+                json!({"summary": "old", "leaf_docs": [{"id": "x", "summary": "old"}]}),
+            ),
+            (
+                "b",
+                json!({"summary": "é", "leaf_docs": [{"id": "y", "summary": "new"}]}),
+            ),
+        ] {
+            std::fs::create_dir_all(papers.join(path)).unwrap();
+            let file = papers.join(path).join("manifest.json");
+            std::fs::write(file, manifest.to_string()).unwrap();
+        }
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let model = post(move |Json(body): Json<Value>| async move {
+            let question = body["messages"][1]["content"].to_string();
+            seen.lock().unwrap().push(body);
+            let content = r#"{"query_class": "tree", "selected_ids": ["b", "zz"]}"#;
+            let answer = json!({"choices": [{"message": {"content": content}}]});
+            let status = if question.contains("down") { 500 } else { 200 };
+            reply(status, answer)
+        });
+        let model = axum::Router::new().route("/v1/chat/completions", model);
+        let model = format!("http://{}", listen(model).await);
+        let planned = |tree_search: &str| {
+            let toml = "[agents.orchestration]
+                retrieval_strategy_by_query_class = { tree = 'Manifest ', other = 'vector', ' ' = 'x' }
+                retrieval_query_class_descriptions = { tree = 'Grows', other = '' }
+                manifest_select_max_tokens = 'x'
+                [knowledge]
+                manifest_root = '/absent'";
+            let env = [
+                (
+                    "MIOS_AGENTS_ORCHESTRATION_MANIFEST_RETRIEVAL_ENABLE",
+                    tree_search,
+                ),
+                (
+                    "MIOS_AGENTS_ORCHESTRATION_RETRIEVAL_CLASSIFY_MAX_TOKENS",
+                    "'41'",
+                ),
+                (
+                    "MIOS_KNOWLEDGE_MANIFEST_ROOT",
+                    &format!("'{}'", papers.display()),
+                ),
+                ("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", &model),
+                ("MIOS_AGENT_PIPE_PLANNER_MODEL", "small"),
+                ("MIOS_VERB_EMBED_URL", "http://127.0.0.1:1/"),
+                ("MIOS_PGVECTOR_HOST", "127.0.0.1"),
+                ("MIOS_PORTS_PGVECTOR", "1"),
+            ];
+            App::for_test(toml, &env)
+        };
+        // `ab` is a flat search, `b` a walk to the chosen branch and `both` a walk into every branch.
+        let found = |object: &str, query: &str, how: &str, more: Value| {
+            let old = json!({"id": "x", "summary": "old", "node": "a", "score": 0.0});
+            let new =
+                |score: f64| json!({"id": "y", "summary": "new", "node": "b", "score": score});
+            let tree = json!({"nodes_total": 3, "leaves_total": 2, "flat_tokens": 2});
+            let (documents, stats) = match how {
+                "b" => (
+                    json!([new(1.0)]),
+                    json!({
+                    "mode": "hierarchical", "nodes_visited": 2, "branches_pruned": 1, "fallback_expansions": 0,
+                    "llm_selects": 1, "llm_fallbacks": 0, "disclosed_tokens": 3, "leaves_scored": 1,
+                    "leaf_embeds": 0, "vector": false, "returned": 1, "token_savings": -0.5}),
+                ),
+                "both" => (
+                    json!([old, new(0.0)]),
+                    json!({
+                    "mode": "hierarchical", "nodes_visited": 3, "branches_pruned": 0, "fallback_expansions": 1,
+                    "llm_selects": 1, "llm_fallbacks": 1, "disclosed_tokens": 4, "leaves_scored": 2,
+                    "leaf_embeds": 0, "vector": false, "returned": 2, "token_savings": -1.0}),
+                ),
+                _ => {
+                    let documents = if query == "new" {
+                        json!([new(1.0)])
+                    } else {
+                        json!([old, new(0.0)])
+                    };
+                    let returned = documents.as_array().unwrap().len();
+                    (
+                        documents,
+                        json!({"mode": "flat", "nodes_visited": 3, "leaves_scored": 2, "disclosed_tokens": 2,
+                        "returned": returned, "token_savings": 0.0}),
+                    )
+                }
+            };
+            let stats = merged(
+                merged(tree, stats),
+                merged(json!({"source": "manifest"}), more),
+            );
+            json!([200, {"object": object, "query": query, "documents": documents, "stats": stats}])
+        };
+
         for (label, app, rows) in [
             (
                 "ceph",
@@ -1167,9 +1473,51 @@ mod tests {
             ("absent heavy lane", single("/absent"), none),
             (
                 "retrieval off",
-                App::for_test("[knowledge]\nmanifest_enable = false", &[]),
+                App::for_test("", &[]),
+                json!({"POST /v1/retrieval/manifest {}": disabled}),
+            ),
+            (
+                "retrieval off by its other switch",
+                App::for_test(
+                    &format!("{tree_search}[knowledge]\nmanifest_enable = 'off'"),
+                    &[],
+                ),
+                json!({"POST /v1/retrieval/manifest {}": disabled}),
+            ),
+            (
+                "retrieval, tree search off",
+                planned("false"),
                 json!({
-                    "POST /v1/retrieval/manifest {}": [404, {"error": "manifest retrieval is disabled"}],
+                    "POST /v1/retrieval {\"query\": \"new\", \"query_class\": \"tree\"}":
+                        found("retrieval.results", "new", "ab", json!({"strategy": "vector", "query_class": "tree"})),
+                    "POST /v1/retrieval {\"query\": \"new\"}":
+                        found("retrieval.results", "new", "ab", json!({"strategy": "vector", "query_class": null})),
+                }),
+            ),
+            (
+                "retrieval",
+                planned("true"),
+                json!({
+                    "POST /v1/retrieval/manifest {\"query\": \"new\", \"action\": \"query\"}":
+                        found("manifest.retrieval", "new", "b", json!({})),
+                    "POST /v1/retrieval/manifest {\"query\": \"new\", \"flat\": true}":
+                        found("manifest.retrieval", "new", "ab", json!({})),
+                    "POST /v1/retrieval {\"query\": \"new\", \"query_class\": \" tree\"}":
+                        found("retrieval.results", "new", "b", json!({"strategy": "manifest", "query_class": " tree"})),
+                    "POST /v1/retrieval {\"query\": \"new\", \"query_class\": 5}":
+                        found("retrieval.results", "new", "b", json!({"strategy": "manifest", "query_class": "tree"})),
+                    "POST /v1/retrieval {\"query\": \"down\", \"query_class\": \"tree\"}":
+                        found("retrieval.results", "down", "both", json!({"strategy": "manifest", "query_class": "tree"})),
+                    "POST /v1/retrieval {\"query\": \"down\"}":
+                        found("retrieval.results", "down", "ab", json!({"strategy": "vector", "query_class": null})),
+                    "POST /v1/retrieval {\"query\": 5}": [400, {"error": "query must be a non-empty string"}],
+                    "POST /v1/retrieval []": [400, {"error": "a JSON object is required"}],
+                    "POST /v1/retrieval {\"query\": \"q\", \"query_class\": \"x\", \"top_k\": \"x\"}":
+                        [400, {"error": "top_k must be an integer"}],
+                    "POST /v1/retrieval/manifest {\"action\": \"upsert\", \"nodes\": [5], \"leaf\": {}}":
+                        [400, {"error": "each node must be an object"}],
+                    "POST /v1/retrieval/manifest {\"action\": \"upsert\", \"nodes\": [{\"summary\": \"s\"}], \"leaf\": {\"doc_id\": 1, \"summary\": \"s\"}}":
+                        [503, {"error": "the database is unavailable"}],
                 }),
             ),
             (
@@ -1208,6 +1556,58 @@ mod tests {
                 same(&format!("{label}: {asked}"), &json!([status, answer]), want);
             }
         }
+        // What the model was asked: the branches three times, and the class before the branches once.
+        let asked = std::mem::take(&mut *asked.lock().unwrap());
+        let schema = |name: &str, field: &str, kind: Value| {
+            json!({"type": "json_schema", "json_schema": {"name": name, "strict": true,
+                "schema": {"type": "object", "properties": {field: kind}, "required": [field], "additionalProperties": false}}})
+        };
+        let request = |system: &str, user: &str, format: Value, max_tokens: i64| {
+            let messages =
+                json!([{"role": "system", "content": system}, {"role": "user", "content": user}]);
+            json!({"model": "small", "messages": messages, "response_format": format,
+                "temperature": 0.0, "max_tokens": max_tokens, "stream": false})
+        };
+        let class = json!({"type": "string", "enum": ["other", "tree", "default"]});
+        let class = request(
+            "Classify the information need by meaning, not by matching words. Choose a configured query class only when its description fits; otherwise choose default. Return only the class label.",
+            r#"{"query": "new", "query_classes": {"other": "other", "tree": "Grows"}}"#,
+            schema("retrieval_query_class", "query_class", class),
+            41,
+        );
+        let ids = json!({"type": "array", "items": {"type": "string", "enum": ["a", "b"]}, "minItems": 1});
+        let branches = request(
+            "Choose the child document-tree branches that are relevant to the query. Use only the supplied child summaries; select up to the configured beam width, and return at least one child when uncertain. Do not answer the query.",
+            r#"{"query": "new", "children": [{"id": "a", "summary": "old"}, {"id": "b", "summary": "é"}]}"#,
+            schema("manifest_branch_selection", "selected_ids", ids),
+            160,
+        );
+        for (label, want, times) in [("class", class, 1), ("branches", branches, 3)] {
+            let have = asked.iter().filter(|body| **body == want).count();
+            same(&format!("{label} in {asked:?}"), have, times);
+        }
+        same("questions to the model", asked.len(), 6);
+
+        let rules = json!({"retrieval_strategy_default": " MANIFEST", "retrieval_strategy_by_query_class":
+            {"a": "vector", "b": "tree", "c": false}});
+        for (rules, class, want) in [
+            (&rules, None, "manifest"),
+            (&rules, Some("nope"), "manifest"),
+            (&rules, Some("a"), "vector"),
+            (&rules, Some("b"), "vector"),
+            (&rules, Some("c"), "vector"),
+            (&json!({"retrieval_strategy_default": "x"}), None, "vector"),
+            (
+                &json!({"retrieval_strategy_by_query_class": "a"}),
+                Some("a"),
+                "vector",
+            ),
+            (&Value::Null, Some("a"), "vector"),
+        ] {
+            let label = format!("the way to search for {class:?} by {rules}");
+            same(&label, retrieval_strategy(rules, class), want);
+        }
+
         let pid = std::fs::read_to_string(at("pid")).unwrap();
         // Gone, or a zombie the runtime is about to reap.
         let state = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()));

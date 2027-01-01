@@ -1056,7 +1056,7 @@ mod tests {
 
         // Each route of the Python has one router here, and no router has another.
         let python = python_routes();
-        assert_eq!(python.len(), 155);
+        assert_eq!(python.len(), 156);
         let mut missing: BTreeSet<_> = python
             .iter()
             .map(|(method, path)| (method.clone(), filled(path, "{}")))
