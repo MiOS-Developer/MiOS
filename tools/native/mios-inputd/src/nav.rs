@@ -1960,12 +1960,12 @@ mod tests {
             "mon_console_plain",
         ] {
             let bindings = &current.controller.nav.profiles[profile];
-            assert_eq!(
-                bindings[&Input::Button(0x13b)],
-                Value::Press("key:p".into())
-            );
+            // The app's own start_action pauses it, so the profile's row does nothing.
+            assert_eq!(bindings[&Input::Button(0x13b)], Value::Press("none".into()));
             assert_eq!(bindings[&Input::Button(0x13a)].actions()[0], "key:o");
         }
+        let pause = current.controller.nav.apps["mon"].start_action.as_deref();
+        assert_eq!(pause, Some("key:p"));
         let (legacy, _) = crate::config::tests::try_fixture_mon_with(|v| {
             v["keybindings"]["global"]["controller"]["nav"]["start_options"] = false.into();
             v["keybindings"]["global"]["controller"]["nav"]["mon_tmux"]
