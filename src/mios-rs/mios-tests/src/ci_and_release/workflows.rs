@@ -612,6 +612,7 @@ fn both(tool: &str) -> [Run; 2] {
 
 const AUDIT_CARGO: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$LOG"
+case "$1" in metadata) exit "${UNLOCKED:-0}" ;; deny) exit "${DENIED:-0}" ;; esac
 [ "$2" = --version ] && { echo 'cargo-audit-audit 0.22.0'; exit; }
 [ -z "$OFFLINE" ] || { echo 'error: failed to fetch advisory database: network unavailable' >&2; exit 1; }
 for lock; do :; done
@@ -619,7 +620,24 @@ for lock; do :; done
 "#;
 /// Runs the audit over two lock files, the first with this text; returns the result and the scans made.
 fn audit(first_lock: &str, offline: &str) -> Result<(Done, Vec<String>), Box<dyn Error>> {
-    let dir = tempfile::tempdir()?;
+    let dir = audited_tree();
+    scan(&dir, first_lock, offline)
+}
+
+/// A tree whose native workspace has all its files.
+fn audited_tree() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["Cargo.toml", "Cargo.lock", "deny.toml"] {
+        write(&dir.path().join("tools/native").join(name), "");
+    }
+    dir
+}
+
+fn scan(
+    dir: &tempfile::TempDir,
+    first_lock: &str,
+    offline: &str,
+) -> Result<(Done, Vec<String>), Box<dyn Error>> {
     let at = |name: &str| dir.path().join(name);
     write(&at("a/Cargo.lock"), first_lock);
     write(&at("b/Cargo.lock"), "version = 4\n");
@@ -635,7 +653,7 @@ fn audit(first_lock: &str, offline: &str) -> Result<(Done, Vec<String>), Box<dyn
         .env("LOG", at("log"))
         .env("OFFLINE", offline)
         .done()?;
-    let log = fs::read_to_string(at("log"))?;
+    let log = fs::read_to_string(at("log")).unwrap_or_default();
     let scan = format!("audit --deny warnings --file {}/", dir.path().display());
     let scans = log.lines().filter_map(|line| line.strip_prefix(&scan));
     Ok((done, scans.map(str::to_owned).collect()))
@@ -772,7 +790,29 @@ const TOOLS: &[Case] = &[
             .env("MIOS_RUST_AUDIT_TOML", repo().join(SSOT))
             .done()?;
         assert_eq!(done.code, 2);
-        has(&done.err, &["missing src/mios-rs/Cargo.lock"])
+        has(&done.err, &["missing src/mios-rs/Cargo.lock"])?;
+        for (gone, why) in [
+            (
+                "Cargo.toml",
+                "must have Cargo.toml and committed Cargo.lock",
+            ),
+            (
+                "Cargo.lock",
+                "must have Cargo.toml and committed Cargo.lock",
+            ),
+            ("deny.toml", "deny.toml is missing"),
+        ] {
+            let dir = audited_tree();
+            fs::remove_file(dir.path().join("tools/native").join(gone))?;
+            let (done, scans) = scan(&dir, "", "")?;
+            assert_eq!((done.code, scans.len()), (1, 0), "{gone}");
+            has(&done.err, &[why])?;
+        }
+        let dir = audited_tree();
+        write(&dir.path().join("tools/native/member/Cargo.lock"), "");
+        let (done, _) = scan(&dir, "", "")?;
+        assert_eq!(done.code, 1);
+        has(&done.err, &["stray member Cargo.lock"])
     }),
     ("coverage only raises its floor", || {
         for (percent, mode, code, floor) in [

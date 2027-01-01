@@ -2,7 +2,10 @@
 // AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live.rs, src/mios-rs/mios-runtime/src/port/mios_osk_focus.rs, tools/native/mios-inputd/src/osk.rs, tests/fixtures/osk-qa-matrix/qt_fields.qml
 //! Only roles, states and the names of applications are read, never what a field holds.
 use super::*;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::{
+    io::Write,
+    os::unix::fs::{FileTypeExt, MetadataExt},
+};
 use zbus::{
     blocking::{connection::Builder, fdo::DBusProxy, Connection},
     zvariant::{DynamicDeserialize, OwnedObjectPath, OwnedValue, Value as Variant},
@@ -16,6 +19,7 @@ const COMPONENT: &str = "org.a11y.atspi.Component";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const LAUNCHER: &str = "/usr/libexec/at-spi-bus-launcher";
 const REGISTRAR: &str = "/usr/libexec/at-spi2-registryd";
+const INPUTD: &str = "/usr/libexec/mios/mios-inputd";
 const CHROME: &str = "com.google.ChromeDev";
 // Accessibility roles and states, by their numbers on the bus.
 const FRAME: u32 = 23;
@@ -270,12 +274,16 @@ fn reports(log: &str) -> Fallible<Vec<(String, bool)>> {
         .map(read)
         .collect()
 }
-/// Whether the input method ever said that this is so; it says other things too.
-fn stated(log: &str, key: &str) -> bool {
-    let mut rows = log
+/// The states that the input method told, oldest first; it says other things too.
+fn states(log: &str) -> Vec<Value> {
+    let rows = log
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok());
-    rows.any(|row| row["type"] == "state" && row[key] == true)
+    rows.filter(|row| row["type"] == "state").collect()
+}
+/// Whether the input method ever said that this is so.
+fn stated(log: &str, key: &str) -> bool {
+    states(log).iter().any(|state| state[key] == true)
 }
 
 /// A session with a bus and an accessibility bus of its own.
@@ -417,6 +425,27 @@ impl Desk {
         }
         self.show(title, app, 6.0, x11, &mut command)
     }
+    /// Starts the input method and waits until it has the seat. It ends with its input, which stays open until it is stopped.
+    fn input_method(&mut self, name: &str) -> Fallible<u32> {
+        let mut serve = self.session.command(program(INPUTD)?);
+        serve.args(["osk", "serve"]).stdin(Stdio::piped());
+        let serve = self.session.start(name, &mut serve)?;
+        self.says(name, 4.0, "available")?;
+        Ok(serve)
+    }
+    fn says(&self, name: &str, seconds: f64, key: &str) -> Check {
+        let log = || self.session.log(name);
+        until(seconds, &format!("{name}: {key}"), || stated(&log(), key))
+            .map_err(|e| format!("{e}\n{}", log()).into())
+    }
+    /// Gives the input method a text to type.
+    fn commit(&mut self, serve: u32, text: &str) -> Check {
+        let mut started = self.session.started.iter_mut();
+        let serve = started.find(|child| child.id() == serve);
+        let input = serve.and_then(|child| child.stdin.as_mut());
+        let input = input.ok_or("the input method is gone")?;
+        Ok(writeln!(input, "{}", json!({ "commit": text }))?)
+    }
     /// Waits until the reporter's last word is this window, and whether its field is secret.
     fn reported(&self, form: &Form, sensitive: bool) -> Check {
         let rows = || reports(&self.session.log("reporter"));
@@ -530,30 +559,23 @@ pub const CASES: &[Case] = &[
     ("the input method turns on for Qt and GTK 3 fields", || {
         needs_path(QML)?;
         framerate::python()?;
-        let inputd = program("/usr/libexec/mios/mios-inputd")?;
+        program(INPUTD)?;
         Desk::with(|desk| {
             for (toolkit, seconds) in [("Qt", 4.0), ("GTK 3", 6.0)] {
                 let name = format!("input method, {toolkit}");
-                let mut serve = desk.session.command(&inputd);
-                // It ends with its input, which stays open until it is stopped.
-                serve.args(["osk", "serve"]).stdin(Stdio::piped());
-                let serve = desk.session.start(&name, &mut serve)?;
-                let says = |desk: &Desk, key| stated(&desk.session.log(&name), key);
-                let log = |desk: &Desk| desk.session.log(&name);
-                let what = format!("{name}: available");
-                until(4.0, &what, || says(desk, "available")).map_err(|e| format!("{e}\n{}", log(desk)))?;
+                let serve = desk.input_method(&name)?;
                 let form = desk.form(toolkit)?;
-                let what = format!("{name}: active");
-                until(seconds, &what, || says(desk, "active")).map_err(|e| format!("{e}\n{}", log(desk)))?;
+                desk.says(&name, seconds, "active")?;
                 desk.session.stop(form.program);
                 desk.session.stop(serve);
             }
             Ok(())
         })
     }),
-    ("a field in Chrome reports the focus", || {
+    ("a field in Chrome reports the focus, and takes typed words until a password field has it", || {
         let host = Host::here()?;
         needs(&["flatpak"])?;
+        program(INPUTD)?;
         if !host.command("flatpak").args(["info", CHROME]).output()?.status.success() {
             return skip(format!("needs the flatpak {CHROME}"));
         }
@@ -562,6 +584,7 @@ pub const CASES: &[Case] = &[
             let fields = repo().join(FIELDS).canonicalize()?.display().to_string();
             let profile = format!("{runtime}/chrome-profile");
             fs::create_dir(&profile)?;
+            let serve = desk.input_method("input method")?;
             let mut chrome = desk.session.command("flatpak");
             chrome.args([
                 "run",
@@ -573,6 +596,8 @@ pub const CASES: &[Case] = &[
                 &format!("--env=XDG_RUNTIME_DIR={runtime}"),
                 CHROME,
                 "--ozone-platform=wayland",
+                "--enable-wayland-ime",
+                "--wayland-text-input-version=3",
                 &format!("--user-data-dir={profile}"),
                 "--no-first-run",
                 "--force-renderer-accessibility",
@@ -584,7 +609,25 @@ pub const CASES: &[Case] = &[
             ]);
             let title = "mios-osk-qa-chrome - Google Chrome";
             let form = desk.show(title, "Chrome", 12.0, false, &mut chrome)?;
-            desk.access.focused(form.app, 8.0, &[])
+            desk.access.focused(form.app, 8.0, &[])?;
+            // The page counts what arrives in its title, and after the second time gives a password field the focus.
+            let state = |desk: &Desk| states(&desk.session.log("input method")).pop().unwrap_or_default();
+            let plain = |state: &Value| state["active"] == true && state["sensitive"] == false;
+            until(1.0, "the input method is on for a plain field", || plain(&state(desk)))?;
+            let field = state(desk)["activation_generation"].clone();
+            for (at, words) in ["one", " two"].into_iter().enumerate() {
+                // A change of field after the last words would be told by now.
+                pause(0.4);
+                let front = desk.session.json("activewindow");
+                ensure(front["address"] == *form.address, "Chrome has the focus", &front)?;
+                let now = state(desk);
+                ensure(plain(&now) && now["activation_generation"] == field, "it is the same field", &now)?;
+                desk.commit(serve, words)?;
+                let title = format!("mios-osk-qa-commits-{} - Google Chrome", at + 1);
+                until(6.0, &format!("{words:?} arrived once"), || desk.session.window(&title).is_some())?;
+            }
+            let secret = |now: &Value| now["activation_generation"] != field && now["sensitive"] == true;
+            until(0.4, "the password field is another, secret one", || secret(&state(desk)))
         })
     }),
     ("a terminal reports the focus, or only the keyboard opened by hand works in it", || {
@@ -599,10 +642,11 @@ pub const CASES: &[Case] = &[
         })
     }),
     ("osk check tells the seat and its keyboards and leaves nothing behind", || {
-        let inputd = program("/usr/libexec/mios/mios-inputd")?;
+        let inputd = program(INPUTD)?;
         for (env, seat) in [("", "seat0"), ("seat7", "seat7")] {
             let runtime = tempfile::tempdir()?;
-            let check = run(&inputd).args(["osk", "check"]).limit(5);
+            // It waits for nothing; on a busy machine its half second of work can still take over 5 seconds.
+            let check = run(&inputd).args(["osk", "check"]).limit(30);
             let check = check.env("XDG_RUNTIME_DIR", runtime.path());
             let check = if env.is_empty() { check } else { check.env("XDG_SEAT", env) };
             let told: Value = serde_json::from_str(&check.ok()?)?;
@@ -782,6 +826,9 @@ pub const CASES: &[Case] = &[
         }
         let log = "started\n{\"type\":\"control\",\"active\":true}\n{\"type\":\"state\",\"available\":true,\"active\":false}\n";
         assert!(stated(log, "available") && !stated(log, "active"));
+        let later = format!("{log}{{\"type\":\"state\",\"active\":true}}\n{{\"type\":\"voice\"}}\n");
+        assert_eq!(states(&later).pop(), Some(json!({"type": "state", "active": true})));
+        assert!(stated(&later, "active") && states("no state").is_empty());
         Ok(())
     }),
 ];

@@ -53,6 +53,7 @@ mod pyfmt;
 mod remote_desktop;
 mod render;
 mod session_scale;
+mod shaderglass_scanlines;
 mod stream_hosts;
 mod sync;
 mod runtime_render;
@@ -1027,6 +1028,14 @@ enum Commands {
         /// Fail when the committed rule is stale instead of writing it.
         #[arg(long)]
         check: bool,
+    },
+    /// Compile the SVG scanline and mask tiles inside the CRT shader to its area formulas.
+    ShaderglassScanlines {
+        /// check, write, or print the drawings: svg (scanline), masks.
+        #[arg(default_value = "check")]
+        mode: String,
+        #[arg(long)]
+        root: Option<PathBuf>,
     },
     /// Render mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml
     /// (guacd's server-side credentials from secrets.env) and the connections.json catalog.
@@ -3296,6 +3305,18 @@ fn main() -> ExitCode {
                 })
                 .map_err(|message| (message, 1)),
             )
+        }
+        Commands::ShaderglassScanlines { mode, root } => {
+            return match shaderglass_scanlines::run(&resolve_root(root), &mode) {
+                Ok(text) => {
+                    print!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Commands::RenderUsbStorage { root, check } => {
             let r = resolve_root(root);

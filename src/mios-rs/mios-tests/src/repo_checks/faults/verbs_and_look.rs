@@ -194,7 +194,7 @@ pub const FAULTS: &[Fault] = &[
                     "\nbg          = \"#363450\"",
                     "\nbg          = \"INVALID_HEX\"",
                 )],
-                &["[colors].bg: expected #rrggbb hex color"],
+                &["malformed hex colour for [colors].bg"],
             ),
             (
                 "a hand-edited golden file",

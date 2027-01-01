@@ -223,7 +223,7 @@ fn with_usage(app: &Arc<App>, body: &[u8]) -> Option<String> {
     (data != before).then(|| py::dumps(&data))
 }
 
-/// Asks for a credential on /v1/ and /a2a when [security].api_require_auth is on.
+/// Asks for a credential on `auth_gated_prefixes` when [security].api_require_auth is on.
 pub fn inbound_auth_mw(
     State(app): State<Arc<App>>,
     request: Request,

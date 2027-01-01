@@ -241,7 +241,7 @@ pub const FAULTS: &[Fault] = &[
             (
                 "a marker only in a comment after the script's exit",
                 &[
-                    Swap(SSOT, "99-postcheck.sh:check_bound_images", "99-postcheck.sh:item14"),
+                    Swap(SSOT, "99-postcheck.sh:UNIFIED-AI-REDIRECTS", "99-postcheck.sh:item14"),
                     Append(POSTCHECK, "\n# References for laws: item14\n"),
                 ],
                 &["enforced_by names item14", "only in a comment or after"],

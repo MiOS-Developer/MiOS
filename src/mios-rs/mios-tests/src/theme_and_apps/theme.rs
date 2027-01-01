@@ -472,13 +472,10 @@ for (const key of process.argv.slice(1)) if (!pages.includes(`data-field="${key}
         Ok(())
     }),
     ("a plain render covers GTK and Qt", || {
-        let dir = tempfile::tempdir()?;
-        write(&dir.path().join(SETTINGS), VENDOR);
-        let told = json(
-            &themed("mios-theme-render", dir.path())
-                .args(["--dry-run", "--json"])
-                .ok()?,
-        );
+        // It renders browsers too, so it needs the shipped web style sheets.
+        let dir = theme_tree();
+        let plain = themed("mios-theme-render", dir.path()).args(["--dry-run", "--json"]);
+        let told = json(&plain.ok()?);
         assert_eq!(
             (&told["status"], &told["dry_run"]),
             (&"success".into(), &true.into())

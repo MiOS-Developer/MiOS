@@ -8,7 +8,7 @@
 // fallback when the plugin is not loaded.
 // AI-related: usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/hyprland/plugins/mios-wobbly/lamp.cpp,
 // usr/share/mios/hyprland/plugins/mios-wobbly/lampmath.hpp, usr/share/mios/mios.toml [desktop.hyprland.lamp],
-// /home/mios/mios-desktop-work-1/lamp-contract.md, tests/test-mios-lamp.py,
+// /home/mios/mios-desktop-work-1/lamp-contract.md, src/mios-rs/mios-tests/src/hyprland_and_3d/lamp.rs,
 // usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py, tests/test-dock-pins-sync.py
 pragma Singleton
 import QtQuick

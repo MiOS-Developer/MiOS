@@ -47,7 +47,7 @@ Inert until peers are registered in `a2a-peers.json`. The four primitives:
 
 ### mTLS transport
 - **Does:** mints a self-signed local CA + agent cert (clientAuth+serverAuth).
-- **Enable:** `tools/provision-agent-mtls.py` → `/etc/mios/mtls/`; exchange
+- **Enable:** `mios-gen provision-agent-mtls.py` → `/etc/mios/mtls/`; exchange
   `ca.crt` with peers; require client certs at the reverse proxy fronting `/a2a`
   (see `usr/share/mios/security/README.md`). Override `[security.mtls].*_file`
   for an org PKI.

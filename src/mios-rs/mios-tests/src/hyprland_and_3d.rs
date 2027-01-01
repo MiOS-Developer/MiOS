@@ -4,7 +4,7 @@ use crate::support::table;
 use std::collections::BTreeSet;
 
 mod bindings;
-mod controller;
+mod compositor;
 mod framerate;
 mod glass;
 mod lamp;
@@ -13,6 +13,7 @@ mod pip;
 mod room;
 mod room_effects;
 mod shaderglass;
+mod wallpaper;
 
 /// The part of `whole` from `start` up to the next `end`.
 fn part<'a>(whole: &'a str, start: &str, end: &str) -> &'a str {
@@ -31,7 +32,7 @@ fn hyprland_and_3d() {
     table(
         &[
             bindings::CASES,
-            controller::CASES,
+            compositor::CASES,
             framerate::CASES,
             glass::CASES,
             lamp::CASES,
@@ -39,6 +40,7 @@ fn hyprland_and_3d() {
             room::CASES,
             room_effects::CASES,
             shaderglass::CASES,
+            wallpaper::CASES,
         ]
         .concat(),
     );

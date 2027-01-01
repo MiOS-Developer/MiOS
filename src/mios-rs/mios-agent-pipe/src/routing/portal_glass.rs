@@ -334,8 +334,9 @@ fn pigment(name: &Value, alpha: f64, gain: f64, fallback: &str) -> String {
     )
 }
 
-/// One glass theme's custom properties: frost, tint, specular streak, bevel ring and rim.
-fn glass_look(look: &Value, edge_pass: &Value, edge_width: &Value) -> String {
+/// One glass theme's custom properties: frost, tint, specular streak, bevel ring and rim; `spread` is how far the rim
+/// reaches along its side.
+fn glass_look(look: &Value, edge_pass: &Value, edge_width: &Value, spread: &str) -> String {
     let gain = 1.0 + real(edge_pass, 0.0, 4.0, 0.0);
     let size = real(&look["bevel_size"], 0.0, 64.0, 0.0);
     let width = Some(real(edge_width, 0.0, 256.0, 0.0))
@@ -349,9 +350,9 @@ fn glass_look(look: &Value, edge_pass: &Value, edge_width: &Value) -> String {
     let thousandths = |v: f64| round(v * 1e3) / 1e3;
     let rim_depth = js_num(thousandths(width * 3.0));
     let rim_axes = if light_y.abs() >= light_x.abs() {
-        format!("var(--mh-rim-spread) {rim_depth}px")
+        format!("{spread} {rim_depth}px")
     } else {
-        format!("{rim_depth}px var(--mh-rim-spread)")
+        format!("{rim_depth}px {spread}")
     };
     let turn = real(&look["bevel_angle"], 0.0, 360.0, 0.0);
     let (turn_x, turn_y) = (turn * PI / 180.0).sin_cos();
@@ -431,7 +432,13 @@ fn glass_css_of(glass: &Value, style: &Value) -> String {
     css.push_str(SURFACES);
     let set = |theme: &str| Some(&glass[theme]).filter(|look| py::truthy(look));
     if let Some(dark) = set("dark") {
-        let look = |look| glass_look(look, &glass["edge_pass"], &glass["edge_width"]);
+        // A style without the key has the sheet's own two thirds.
+        let spread = if style.get("rim_spread_pct").is_some() {
+            "var(--mh-rim-spread)"
+        } else {
+            "calc(100% * 2 / 3)"
+        };
+        let look = |look| glass_look(look, &glass["edge_pass"], &glass["edge_width"], spread);
         css.push_str(&format!(
             ":root{{{};\n\
              --mh-glass:var(--mh-g-spec),linear-gradient(var(--mh-g-tint),var(--mh-g-tint)),var(--mh-fill-tint)}}\n\
@@ -695,7 +702,7 @@ made_up_px = 5
         for part in [
             "\n:root{color-scheme:dark;--mh-gap:21.5px;--mh-font-sans:Inter,\"Segoe UI\";--mh-sp-1:1px;--mh-sp-2:3px;--mh-sp-3:5px;--mh-line-height:1.5;--mh-side-width:16rem;--mh-fold-opacity:35%;--mh-rad:28px;",
             "--mh-corner-k:1.585;",
-            "--mh-g-spec:linear-gradient(213.3deg,color-mix(in srgb,var(--fg) 50%,transparent),transparent 8px),radial-gradient(ellipse var(--mh-rim-spread) 24px at 77% 8%,",
+            "--mh-g-spec:linear-gradient(213.3deg,color-mix(in srgb,var(--fg) 50%,transparent),transparent 8px),radial-gradient(ellipse calc(100% * 2 / 3) 24px at 77% 8%,",
             "--mh-g-edge:inset -1.75px -0.031px 3.5px color-mix(in srgb,var(--fg) 24%,transparent),inset 1.75px 0.031px 3.5px ",
             "--mh-g-tint:color-mix(in srgb,var(--fg,var(--bg)) 12.5%,transparent)",
         ] {
@@ -705,9 +712,17 @@ made_up_px = 5
         let mut stand_in = style.clone();
         stand_in["rad_px"] = json!(9);
         stand_in["fill_pct"] = json!(50);
+        // Lit from the side, the rim lies along the other axis.
+        let mut side = glass.clone();
+        side["dark"]["specular_angle"] = json!(90.0);
+        let mut reach = style.clone();
+        reach["rim_spread_pct"] = json!(66);
         #[rustfmt::skip]
         let whole = [
-            ("the desktop's glass", &glass, &style, "6329e11b514aa63ce7f61445d045e899cb93e47753c5a3448c81eb178dfe4dac"),
+            ("the desktop's glass", &glass, &style, "5f941fb7b10120739286d1d185e7a075661fa0c9e465c2ce0da9b46217cf8315"),
+            ("lit from the side", &side, &style, "d2dec3a29e0cae5d6c25a1f4f882ae66852b3397453fd485fd5e117c3452c183"),
+            ("the rim's reach is set", &glass, &reach, "3f6bf58f7383a93700406c97e08d4dcf8d8b0c9f90a46a111173081908390d79"),
+            ("the same from the side", &side, &reach, "3024be9f00d4c707d5ab46b0cffa9586dc1dfec662f6d0f4dd01b8bbe6a388f3"),
             ("out of range", &refused, &json!({}), "5bf9ddd25cd2e0767ca1676e5a2af7c9464bcaeca8fc8597e684e97b33ae4eb8"),
             ("only the style", &json!({}), &stand_in, "21a79c82158882141a9147d58f6753457645bd117e3bda8014caa0c4278698c6"),
         ];
@@ -873,7 +888,7 @@ const table = (id, width) => `<div style="width:${width}px"><div class="mh-wrap"
     #[tokio::test]
     async fn a_browser_gets_it_once_and_shows_what_the_person_asked_for() {
         let app = app();
-        let tag = "\"32ad688f98febb5e4b15ae8cfcdb4fc8\"";
+        let tag = "\"7a2ee0cc62839d8988516614481d7352\"";
         for (held, status) in [("\"other\"", 200), (tag, 304)] {
             let request = Request::get("/portal/glass.css").header("if-none-match", held);
             let request = request.body(Body::empty()).unwrap();

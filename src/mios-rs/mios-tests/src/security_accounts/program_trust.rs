@@ -62,7 +62,7 @@ impl Machine {
 mkdir -p "$ROOT/etc/fapolicyd/trust.d"
 for f in "$ROOT"/usr/libexec/mios/*; do
   [ "${f##*/}" = "$SKIP" ] || [ "$(head -c4 "$f" | tail -c3)" != ELF ] ||
-    echo "${f#"$ROOT"} $(stat -c %s "$f") $(sha256sum <"$f" | cut -d ' ' -f 1)"
+    echo "${f#"$ROOT"} $(stat -c %s "$f") $(sha256sum < "$f" | cut -d" " -f1)"
 done > "$ROOT/etc/fapolicyd/trust.d/mios-native"
 "#;
         stand_in(&bin, "miosd", miosd);
@@ -470,10 +470,12 @@ exit "$(cat status)"
             assert_eq!(off.code, 0);
             has(&off.err, &["scan inert"])?;
 
-            // The last step of the image build, as it stands there.
+            // The step of the image build, as it stands there.
             let image = text("Containerfile");
             has(image, &["\nARG MIOS_COMPLIANCE_OFFLINE=1\n"])?;
-            let (_, step) = image.rsplit_once("\nRUN ").unwrap();
+            let steps = image.split("\nRUN ");
+            let step = steps.filter(|step| step.contains(" oscap-im-gate "));
+            let step = step.last().unwrap().split("\n\n").next().unwrap();
             let step = step.replace("/usr/bin/miosd run ", "tools/lib/miosd.sh ");
             let step = step.replace("/usr/share/mios/mios.toml", &at("mios.toml"));
             let step = step.replace("--root / ", &format!("--root {here} "));
@@ -594,9 +596,9 @@ exit "$(cat status)"
         let machine = Machine::new();
         machine.stage().env("STATE", "disabled").ok()?;
         let manifest = machine.root().join("etc/fapolicyd/trust.d/mios-native");
-        let sum = "3bdbb4fe8397cd2b842430b39ccff01a8663c751945ef5e9a09e267fb8b1d359";
-        let line = |name: &str| format!("/usr/libexec/mios/{name} 4 {sum}\n");
-        let names = line("alpha") + &line("beta");
+        // The digest of the four bytes an ELF program starts with.
+        const ELF: &str = "3bdbb4fe8397cd2b842430b39ccff01a8663c751945ef5e9a09e267fb8b1d359";
+        let names = format!("/usr/libexec/mios/alpha 4 {ELF}\n/usr/libexec/mios/beta 4 {ELF}\n");
         assert_eq!(fs::read_to_string(manifest)?, names);
         let units = || fs::read_to_string(machine.root().join("units")).unwrap();
         has(&units(), &["enable fapolicyd.service"])?;

@@ -1,5 +1,5 @@
 // AI-hint: The Dock: pins, popups, drawer and keys, as rows of the dock_and_shell_qml table.
-// AI-related: src/mios-rs/mios-tests/src/dock_and_shell_qml.rs, src/mios-rs/mios-tests/src/support.rs, tests/fixtures/desktop-inventory.py
+// AI-related: src/mios-rs/mios-tests/src/dock_and_shell_qml.rs, src/mios-rs/mios-tests/src/support.rs
 mod live;
 
 use crate::support::*;
@@ -25,7 +25,7 @@ pub const CASES: &[Case] = &[
     ("every dock setting is on the Settings page", settings_page),
     ("app folders come from categories, with one fallback and one mesh folder", folder_groups),
     ("system apps go to their category's folder and a person's own apps stay loose", inventory),
-    ("RetroArch ships with the full system, not with core or dev", retroarch),
+    ("RetroArch ships with the full system, not with the core one", retroarch),
     ("the dock's files pass qmllint", qmllint),
     ("the session starts one packaged shell", shell_service),
     ("fifty questions at once leave the shell small", live::many_questions),
@@ -83,11 +83,20 @@ fn find(pattern: &str, text: &str) -> Vec<String> {
 
 fn logic(dir: &Path, case: &str) -> Run {
     let script = repo().join(FIXTURES).join("dock_logic.js");
-    run("node").args([script.as_os_str(), dir.as_os_str(), case.as_ref()])
+    let folders = json!(setting(&["desktop", "dock", "app_inventory", "groups"]));
+    run("node")
+        .args([script.as_os_str(), dir.as_os_str(), case.as_ref()])
+        .input(&folders.to_string())
+}
+fn inventory() -> Check {
+    need("node")?;
+    logic(&repo().join(QML), "folders").ok().map(drop)
 }
 fn dock_logic() -> Check {
     need("node")?;
-    for case in ["tiles", "popups", "input", "capture", "edge"] {
+    for case in [
+        "tiles", "popups", "motion", "layout", "input", "capture", "edge",
+    ] {
         logic(&repo().join(QML), case)
             .ok()
             .map_err(|e| format!("{case}: {e}"))?;
@@ -101,9 +110,27 @@ const BREAKS: &[(&str, &str, &str, &str, &str)] = &[
     ("tiles", "Sidebar", "property var allMinimizedTiles:", "property var allMinTiles:", "no binding readonly property var allMinimizedTiles:"),
     ("tiles", "Sidebar", "return DockLamp.minimizedForOutput(outName, monId, primary)", "return []", "stacks on its icon when"),
     ("tiles", "Sidebar", "minimizedForOutput(outName, monId, primary)", "minimizedForOutput(outName, monId, true)", "a minimized window is on its own screen's dock"),
-    ("tiles", "Sidebar", "return list\n", "list.push({ kind: \"phone\" }); return list\n", "the published places are the drawn tiles"),
+    ("tiles", "Sidebar", "descriptors[key])\n", "descriptors[key]).concat({ kind: \"phone\" })\n", "the published places are the drawn tiles"),
     ("tiles", "Sidebar", "if (looked) add(looked)\n                    // Only", "if (looked) {}\n                    // Only", "an open app that is not pinned"),
     ("popups", "DockPopup", "previewEntry === opts.entry", "false", "the same app keeps its open preview"),
+    ("popups", "DockPopup", "if (menuOpen && !opts.pinned) return", "", "a hover takes no focus from the menu"),
+    ("popups", "DockPopup", "(previewOpen || previewWin.shown) && same", "previewOpen && same", "a preview that melts away comes back"),
+    ("popups", "DockPopup", "            nextPreview = opts\n            previewOpen = false", "", "does not jump to another icon"),
+    ("popups", "DockPopup", "next.pinned || dockRoot.tilePreviewHold", "true", "the latest app that is still wanted"),
+    ("popups", "DockPopup", "Math.min(screenW - mw - edge, ", "Math.min(screenW, ", "the menu stays on the screen"),
+    ("popups", "DockPopup", "if (right > left && bottom > top) ", "", "grows from a place on its screen"),
+    ("motion", "Emerge", ", covered + step)", ")", "a late frame jumps"),
+    ("motion", "Emerge", "return cubic((lo + hi) / 2, c[1], c[3])", "return u * u", "the curve is uneven"),
+    ("motion", "Emerge", " || elapsed > span * 2", "", "does not replay lost time"),
+    ("layout", "DockLamp", "return remaining.size === 0 ? result : null", "return result", "no layout"),
+    ("layout", "DockLamp", "!next || !samePins(live, trialLayout.seed)", "!next", "pins that changed meanwhile are kept"),
+    ("layout", "DockLamp", "if (ranks) parts.pins.sort((a, b) => ranks[a] - ranks[b])", "", "below the others"),
+    ("layout", "DockLamp", "measured.x[measured.order[i]]", "i * tileBaseW", "a published place is the drawn one"),
+    ("layout", "Sidebar", "if (move && move.pin)", "if (false)", "the moved pin passes below the others"),
+    ("folders", "DockLamp", "meta && meta.bundled === true", "meta", "a person's own app stays loose"),
+    ("folders", "DockLamp", "roles.includes(r))) || fallback", "roles.includes(r)))", "in the folder for the rest"),
+    ("folders", "DockLamp", "row.roles.some(r => roles.includes(r))", "false", "by the package that brings it"),
+    ("folders", "DockLamp", "if (!group || starredIds.has(id))", "if (!group)", "a favourite is not hidden in a folder"),
     ("popups", "DockPreview", " && info.monitor >= 0", "", "no capture of a window without a screen"),
     ("popups", "Sidebar", "tilePreviewHold = appTile.allWindows.length > 0", "tilePreviewHold = true", "only an icon with windows"),
     ("popups", "SysmonDetails", "for (const r of rows)", "for (const r of [])", "the label column fits"),
@@ -122,7 +149,7 @@ fn broken_logic() -> Check {
     need("node")?;
     for &(case, file, from, to, why) in BREAKS {
         let dir = tempfile::tempdir()?;
-        let files = "AppMenu Config DockConfig DockExpanded DockHotZone DockLamp DockPopup DockPreview Sidebar SysmonDetails";
+        let files = "AppMenu Config DockConfig DockExpanded DockHotZone DockLamp DockPopup DockPreview Emerge Sidebar SysmonDetails";
         for name in files.split(' ') {
             let whole = text(&format!("{QML}/{name}.qml"));
             assert!(name != file || whole.contains(from), "{file} has no {from}");
@@ -369,7 +396,13 @@ const SOURCES: &[Contract] = &[
         "dockPopups.openContextMenu", "dockPopups.showPreview", "onPressAndHold:", "!modelData.runtimeOnly && DockLamp.isPinned",
         "phoneRect: dock.lampGeometry.phone_rect || dock.lampGeometry.minimized_slot"], &["drawerWidth", "id: phoneTile", "MIOS_DOCK_SYNTH_UNPINNED"]),
     ("Sidebar", "id: minimizedRepeater", "Connections {", &[r#"DockLamp.restore(addr, "minimized", rect)"#], &[r#""icon""#]),
-    ("Sidebar", "function buildTileDescriptors", "return list", &[], &["hoverMagScale"]),
+    ("Sidebar", "function buildTileDescriptors", "property var lampGeometry", &[], &["hoverMagScale"]),
+    // One clock moves the drawn tiles to a new order; the input region and the published places stay with the row.
+    ("Sidebar", "", "", &["rowPlan: dock.rowPlan", "DockLamp.arrangeTiles(DockLamp.activeLayout.dock", "enabled: !dock.reordering",
+        "mask: QS.Region { item: visualRect }"], &[]),
+    ("Sidebar", "function tileX(", "readonly property real tileWidth:", &[r#"property: "rowProgress""#, "const start = tileX(key)",
+        "dock.longSlide ? Easing.InOutSine : Easing.BezierSpline", "depths[key] = tileDepth(key)",
+        "DockConfig.motionDuration(DockConfig.expandMs)"], &["Process", "implicitWidth:"]),
     // The app model reads no native window property, which would be updated in the same batch.
     ("Sidebar", "property var dockApps:", "readonly property var minimizedTiles:", &["ToplevelManager.toplevels.values"],
         &["Hyprland.toplevels", "windowInfo(", "execute: function"]),
@@ -400,7 +433,8 @@ const SOURCES: &[Contract] = &[
     ("DockPopup", "ScreencopyView {", "}", &["popups.phonePreview"], &[]),
     ("DockPopup", "", "", &["Pin to dock", "Unpin from dock", r#"label: popups.menuIsStarred ? "Remove from favourites" : "Add to favourites""#,
         "onTriggered: DockLamp.toggleStar(popups.menuAppId)", "touch: Glass.touchTarget", "height: visibleItem ? popups.touch : 0",
-        "cardWidth: DockConfig.previewCardWidth", "interval: DockConfig.previewDismissMs"], &["width: Glass.control; height: Glass.control"]),
+        "cardWidth: Math.max(3 * touch + 4 * Glass.inset, Math.min(DockConfig.previewCardWidth, availableWidth - 2 * Glass.panelPad))",
+        "interval: DockConfig.previewDismissMs"], &["width: Glass.control; height: Glass.control"]),
     ("DockPopup", "component CardButton", "component SectionLabel", &["width: popups.touch", "height: popups.touch"], &[]),
     ("DockPopup", "component PreviewAction", "Text {", &["height: popups.touch"], &[]),
     ("DockExpanded", "", "", &["maximumLineCount: DockConfig.labelLines", "fontSizeMode: Text.Fit", "minimumPixelSize: DockConfig.labelMinFont",
@@ -431,12 +465,15 @@ fn sources() -> Check {
             );
         }
     }
-    // Windows are drawn by DockPreview, and all screens share one Portal client.
-    for (file, text) in [
-        ("DockPopup", "ScreencopyView {"),
-        ("PortalSession", "PortalData {"),
+    // Windows are drawn by DockPreview, all screens share one Portal client, and one clock moves all five kinds of tile.
+    for (file, text, count) in [
+        ("DockPopup", "ScreencopyView {", 1),
+        ("PortalSession", "PortalData {", 1),
+        ("Sidebar", r#"property: "rowProgress""#, 1),
+        ("Sidebar", "x: dock.tileX(slotKey)", 5),
+        ("Sidebar", "z: depth > 0 ? -1 : 0", 5),
     ] {
-        assert_eq!(code(file).matches(text).count(), 1, "{file}: {text}");
+        assert_eq!(code(file).matches(text).count(), count, "{file}: {text}");
     }
     for label in ["Window", "Effects", "Device", "Dock", "Windows"] {
         let label = format!(r#"SectionLabel\s*\{{[^}}]*text:\s*"{label}""#);
@@ -450,12 +487,34 @@ fn popup_masks() -> Check {
         mask.contains("item:")
             && !find(r"intersection:\s*QS\.Intersection\.Subtract", mask).is_empty()
     };
-    for (file, count) in [("MeltPopup", 1), ("DockPopup", 2)] {
-        let text = code(file);
-        let masks = find(r"mask:\s*QS\.Region\s*\{((?:[^{}]|\{[^{}]*\})*)\}", &text);
-        assert_eq!(masks.len(), count, "{file}");
-        assert!(masks.iter().all(|m| leaves(m)), "{file}: {masks:?}");
+    let masks = |file| {
+        find(
+            r"mask:\s*QS\.Region\s*\{((?:[^{}]|\{[^{}]*\})*)\}",
+            &code(file),
+        )
+    };
+    let shared = masks("MeltPopup");
+    assert!(shared.len() == 1 && leaves(&shared[0]), "{shared:?}");
+    let sides = ["x", "y", "width", "height"].map(|side| format!("mp.sourceRect.{side}"));
+    has(&shared[0], &sides.each_ref().map(String::as_str))?;
+    has(&shared[0], &["item: mp.passive ? null : emerge.glass"])?;
+    // Both popups of the dock are that one, grown from and placed by the same two functions.
+    let dock = code("DockPopup");
+    assert_eq!(masks("DockPopup"), [""; 0]);
+    let popups = find(r"MeltPopup\s*\{\s*id:\s*(\w+)", &dock);
+    assert_eq!(popups, ["previewWin", "menuWin"]);
+    for shared in [
+        "sourceRect: popups.originFor(",
+        "toScreenRect: popups.place(",
+        "motionSpline: popups.tileSpline",
+        "maxStepMs: popups.popupStepMs",
+    ] {
+        assert_eq!(dock.matches(shared).count(), 2, "{shared}");
     }
+    has(
+        &code("MeltPopup"),
+        &["duration: DockConfig.motionDuration(mp.duration)"],
+    )?;
     assert!(
         !leaves("item: emerge.glass"),
         "the whole glass covers the icon"
@@ -500,11 +559,50 @@ fn wrong_fallbacks(qml: &str) -> Vec<String> {
     }
     wrong
 }
+/// The same for the curve of the popups and the order of the tiles and the HUD.
+fn wrong_list_fallbacks(popup: &str, lamp: &str) -> Res<Vec<String>> {
+    let mut wrong = Vec::new();
+    let dock = json!(setting(&["desktop", "dock"]));
+    let step = find(
+        r#"DockConfig\.num\(DockConfig\.table, "popup_max_step_ms", (\d+)\)"#,
+        popup,
+    );
+    if step != [dock["popup_max_step_ms"].to_string()] {
+        wrong.push(format!("popup_max_step_ms: {step:?}"));
+    }
+    let curve = find(
+        r#"DockConfig\.spline\(DockConfig\.table, "popup_curve", (\[.*?\])\)"#,
+        popup,
+    );
+    let points = dock["popup_curve"].as_array().ok_or("no popup_curve")?;
+    let points = points.iter().flat_map(|point| point.as_array().unwrap());
+    let points = points.map(|n| n.as_f64().unwrap()).chain([1.0, 1.0]);
+    let curve: Vec<f64> = serde_json::from_str(curve.first().ok_or("no curve")?)?;
+    if curve != points.collect::<Vec<_>>() {
+        wrong.push(format!("popup_curve: {curve:?}"));
+    }
+    let schema = part(lamp, "readonly property var layoutSchema: ({", "})")?;
+    for name in ["hud", "dock"] {
+        let rows = find(&format!(r"(?s)\b{name}:\s*(\[\[.*?\]\])"), schema);
+        let rows: Value = serde_json::from_str(rows.first().ok_or("no layout")?)?;
+        if rows != dock["layout"][name] {
+            wrong.push(format!("layout.{name}: {rows}"));
+        }
+    }
+    Ok(wrong)
+}
 fn fallbacks() -> Check {
     let qml = code("DockConfig");
     assert_eq!(wrong_fallbacks(&qml), [""; 0]);
-    let wrong = wrong_fallbacks(&qml.replace(r#""expand_ms", 220"#, r#""expand_ms", 221"#));
-    assert_eq!(wrong, [r#"table.expand_ms: ["221"], shipped 220"#]);
+    let wrong = wrong_fallbacks(&qml.replace(r#""expand_ms", 260"#, r#""expand_ms", 261"#));
+    assert_eq!(wrong, [r#"table.expand_ms: ["261"], shipped 260"#]);
+    let (popup, lamp) = (code("DockPopup"), code("DockLamp"));
+    assert_eq!(wrong_list_fallbacks(&popup, &lamp)?, [""; 0]);
+    let popup = popup.replace("[0.37, ", "[0.38, ");
+    let popup = popup.replace(r#""popup_max_step_ms", "#, r#""popup_max_step_ms", 1"#);
+    let lamp = lamp.replace(r#"["clock", "date"]"#, r#"["date", "clock"]"#);
+    let wrong = wrong_list_fallbacks(&popup, &lamp)?.join("; ");
+    has(&wrong, &["popup_max_step_ms", "popup_curve", "layout.hud"])?;
     Ok(())
 }
 
@@ -553,67 +651,22 @@ fn folder_groups() -> Check {
     Ok(())
 }
 
-/// Where usr/lib/mios/desktop_inventory.py puts these apps, with the shipped folders or others.
-fn inventory() -> Check {
-    need("python3")?;
-    let dir = tempfile::tempdir()?;
-    let apps = [
-        ("user-app", "Utility;", "user", "loose"),
-        ("mios-term", "TerminalEmulator;", "source", "development"),
-        ("vendor", "WebBrowser;", "rpm", "network"),
-        ("org.libretro.RetroArch", "Game;Emulator;", "rpm", "games"),
-    ];
-    let (mut files, mut origins) = (Vec::new(), json!({}));
-    for (name, categories, origin, _) in apps {
-        let file = dir.path().join(format!("{name}.desktop"));
-        let entry =
-            format!("[Desktop Entry]\nType=Application\nName={name}\nCategories={categories}\n");
-        write(&file, &entry);
-        files.push(file);
-        origins[format!("{name}.desktop")] = json!(origin);
-    }
-    let sort = |groups: Value| {
-        let settings = json!({"desktop": {"dock": {"app_inventory": {"groups": groups}}}});
-        let ask = json!({"settings": settings, "files": files, "origins": origins, "source": ["mios-term.desktop"]});
-        run("python3")
-            .args(["-B", "tests/fixtures/desktop-inventory.py"])
-            .input(&ask.to_string())
-    };
-    let shipped = setting(&["desktop", "dock", "app_inventory", "groups"]);
-    let mut sorted: Value = serde_json::from_str(&sort(json!(shipped)).ok()?)?;
-    sorted["folders"]["loose"] = sorted["loose"].take();
-    for (folder, rows) in sorted["folders"].as_object().unwrap() {
-        let found: Vec<_> = rows
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| &row["id"])
-            .collect();
-        let wanted = apps.iter().filter(|app| app.3 == folder);
-        let wanted: Vec<_> = wanted.map(|app| format!("{}.desktop", app.0)).collect();
-        assert_eq!(json!(found), json!(wanted), "{folder}");
-    }
-    let named = json!([{"id": "system", "name": "System", "ids": ["mios-terminal"], "categories": ["System"]}]);
-    sort(named).refused("must not hardcode individual app lists")?;
-    Ok(())
-}
-
 fn retroarch() -> Check {
     let lists = |path: &[&str], name| {
         let list = setting(path).as_array().unwrap();
         list.iter().any(|one| one.as_str() == Some(name))
     };
     assert!(lists(&["packages", "gaming", "pkgs"], "retroarch"));
-    for on in [
-        ["packages", "gaming", "enable"],
-        ["profiles", "full", "all"],
-    ] {
-        assert_eq!(setting(&on).as_bool(), Some(true), "{on:?}");
-    }
-    for profile in ["core", "dev"] {
-        let sections = ["profiles", profile, "package_sections"];
-        assert!(!lists(&sections, "gaming"), "{profile}");
-    }
+    let on = setting(&["packages", "gaming", "enable"]);
+    assert_eq!(on.as_bool(), Some(true));
+    assert_eq!(setting(&["profiles", "default"]).as_str(), Some("full"));
+    assert!(!lists(&["profiles", "extras_sections"], "gaming"));
+    // Of all profiles only the full system has the games.
+    let profiles = setting(&["profiles"]).as_table().unwrap();
+    let names = profiles.iter().filter(|(_, profile)| profile.is_table());
+    let gaming = names.filter(|(name, _)| lists(&["profiles", name, "package_sections"], "gaming"));
+    let gaming: Vec<_> = gaming.map(|(name, _)| name).collect();
+    assert_eq!(gaming, ["full"]);
     Ok(())
 }
 

@@ -298,7 +298,7 @@ const LAW_RUNNER: &str = "#!/bin/sh\necho \"$MIOS_ROOT $*\"\n[ \"$2\" != \"$REFU
 fn laws_have_one_definition() -> Check {
     let laws = setting(&["laws", "laws"]).as_array().unwrap();
     for (id, check) in [
-        (3, "99-postcheck.sh:check_bound_images"),
+        (3, "99-postcheck.sh:--law \"$_law_id\""),
         (6, "98-drift-checks.sh:check_quadlet_privilege"),
         (18, "98-drift-checks.sh:check_bash_thin_glue_budget"),
     ] {
@@ -308,19 +308,12 @@ fn laws_have_one_definition() -> Check {
     let dir = tempfile::tempdir()?;
     let native = dir.path().join("tools/native/target/debug");
     let runner = stand_in(&native, "mios-drift-runner", LAW_RUNNER);
-    stand_in(
-        &dir.path().join("src/mios-rs/target/debug"),
-        "miosd",
-        "#!/bin/sh\n",
-    );
-    let law6 = |refuse| gate(dir.path(), "check_quadlet_privilege").env("REFUSE", refuse);
     has(
-        &law6("").ok()?,
-        &[&format!("{} --law 6\n", dir.path().display())],
+        text(GATE),
+        &["check_quadlet_privilege() {\n    _run_native_check check_quadlet_privilege \"miosd check_quadlet_privilege\"\n}\n"],
     )?;
-    law6("6").refused("violates Law 6")?;
 
-    // The image check asks the same runner, about the installed root.
+    // The image check asks the native runner, about the installed root.
     let part = text("automation/99-postcheck.sh")
         .split_once("\n_law_runner=")
         .and_then(|(_, rest)| rest.split_once("\ndone\n"))

@@ -7085,7 +7085,8 @@ mod tmuxos_layout_tests {
         assert!(!workspace_compact(&cfg, 192, 48).unwrap());
         assert!(workspace_compact(&cfg, w, h - 1).unwrap());
         assert!(workspace_compact(&cfg, w - 1, h).unwrap());
-        assert_eq!(vendor["btop"]["shown_boxes"].as_str(), Some("proc"));
+        let boxes = &vendor["terminal"]["desktop"]["views"]["system"]["btop"]["shown_boxes"];
+        assert_eq!(boxes.as_str(), Some("proc"));
         for (w, h) in [(w, h), (166, 41), (192, 48)] {
             let workers: Vec<_> = (3..9).map(|n| format!("%{n}")).collect();
             assert_eq!(

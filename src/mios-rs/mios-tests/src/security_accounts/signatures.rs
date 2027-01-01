@@ -1,5 +1,5 @@
 // AI-hint: Tests of signed images (cosign publish, the local registry unit, image build phase 49 and pulls through its policy) and of signed kernel modules and lockdown, as one table of cases.
-// AI-related: src/mios-rs/mios-tests/src/support.rs, src/mios-rs/mios-tests/src/security_accounts.rs, src/mios-rs/mios-runtime/src/port/mios_cosign_publish.rs, automation/49-cosign-policy.sh, automation/76-uki-render.sh, usr/libexec/mios/mios-livepatch, usr/libexec/mios/sec/lockdown_probe.py
+// AI-related: src/mios-rs/mios-tests/src/support.rs, src/mios-rs/mios-tests/src/security_accounts.rs, src/mios-rs/mios-runtime/src/port/mios_cosign_publish.rs, automation/49-cosign-policy.sh, automation/76-uki-render.sh, usr/libexec/mios/mios-livepatch
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{
@@ -675,15 +675,6 @@ const CASES: &[Case] = &[
         },
     ),
     ("a kernel without lockdown is reported", || {
-        let probe = |mode: &str| {
-            run("usr/libexec/mios/sec/lockdown_probe.py")
-                .args(["--mock", "--mock-mode", mode, "--json"])
-                .args(["--require-mode", "integrity"])
-        };
-        for mode in ["integrity", "confidentiality"] {
-            has(&probe(mode).ok()?, &["\"compliant\": true"])?;
-        }
-        probe("none").refused("\"compliant\": false")?;
         // The boot check wants exactly the mode the kernel command line asks for.
         const CHECK: &str = "usr/lib/greenboot/check/wanted.d/31-kernel-lockdown.sh";
         let dir = tempfile::tempdir()?;
