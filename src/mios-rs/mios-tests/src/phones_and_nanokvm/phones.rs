@@ -803,6 +803,35 @@ const CASES: &[Case] = &[
             Ok(())
         },
     ),
+    (
+        "the phone Blade's agent-pipe is the Rust program or none",
+        || {
+            let dir = tempfile::tempdir()?;
+            let at = dir.path().display();
+            // Its folders are in the fixture, and no sshd is started.
+            let script = text(&format!("{ARM}mios-arm-services"))
+                .replace("/usr/sbin/sshd", "true")
+                .replace(" /run/", &format!(" {at}/run/"))
+                .replace(":-/run/", &format!(":-{at}/run/"))
+                .replace(" /var/", &format!(" {at}/var/"))
+                .replace(":-/var/", &format!(":-{at}/var/"));
+            let start = |relay: &Path| {
+                run("bash")
+                    .args(["-c", &script, "mios-arm-services", "start"])
+                    .env("MIOS_ARM_AGENT_RELAY", relay)
+                    .env("MIOS_ARM_ENV_FILE", "/nonexistent")
+                    .env("MIOS_ARM_SSHD_PIDFILE", dir.path().join("sshd.pid"))
+                    .env("MIOS_PORTS_AGENT_PIPE", "1")
+            };
+            start(&dir.path().join("none")).refused("built for this processor")?;
+            let (log, id) = ("var/log/mios/agent-pipe.log", "var/run/mios-agent-pipe.pid");
+            assert!(!dir.path().join(log).exists() && !dir.path().join(id).exists());
+            let relay = stand_in(dir.path(), "relay", "#!/bin/sh\necho \"asked: $*\"\n");
+            start(&relay).refused("asked: run mios-agent-pipe\n")?;
+            assert!(dir.path().join(id).exists());
+            Ok(())
+        },
+    ),
     ("a login where ps cannot run stays silent", || {
         let line = text(PROFILE).lines().find(|l| l.starts_with("SYSDPID="));
         let script = format!(
