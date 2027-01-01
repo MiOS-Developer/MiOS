@@ -248,7 +248,7 @@ impl Adaptive {
             .clone()
             .try_into()
             .map_err(|e| format!("desktop.framerate.adaptive: {e}"))?;
-        if !matches!(a.mode.as_str(), "auto" | "native")
+        if !matches!(a.mode.as_str(), "auto" | "shadow" | "native")
             || a.scene_min_scale.is_some_and(|s| !(0.5..=1.0).contains(&s))
             || !a.preserve_native_shell
             || a.direct_scanout != "preserve"
@@ -278,6 +278,10 @@ impl Adaptive {
     }
     pub fn automatic(&self) -> bool {
         self.enabled && self.mode == "auto"
+    }
+    /// Measure and report. Only `auto` also changes quality.
+    pub fn observes(&self) -> bool {
+        self.enabled && matches!(self.mode.as_str(), "auto" | "shadow")
     }
     pub fn constrain(&self, r: &mut Rates, level: usize) {
         if !self.automatic() || level == 0 || level > 2 || r.tier == "unlocked" {

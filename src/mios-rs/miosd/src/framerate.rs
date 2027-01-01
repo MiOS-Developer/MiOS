@@ -1310,7 +1310,7 @@ impl Server {
             .policy
             .adaptive
             .as_ref()
-            .filter(|a| a.automatic() && a.sample_ms > 0 && !self.cfg.policy.unlocked)
+            .filter(|a| a.observes() && a.sample_ms > 0 && !self.cfg.policy.unlocked)
             .map(|a| Duration::from_millis(a.sample_ms));
         if self.load.as_ref().map(|l| l.every) != want {
             self.load = want.map(|every| LoadThread::start(Path::new("/proc"), every));
@@ -1778,11 +1778,19 @@ impl Server {
             .policy
             .adaptive
             .as_ref()
-            .is_some_and(|a| a.automatic())
+            .is_some_and(|a| a.observes())
             && !self.cfg.policy.unlocked
         {
+            // In shadow no band is in force, whatever the window estimate says.
+            let steers = self
+                .cfg
+                .policy
+                .adaptive
+                .as_ref()
+                .is_some_and(|a| a.automatic());
+            let band = if steers { self.pressure.level } else { 0 };
             s.adaptive = Some(
-                serde_json::json!({"version":1,"band":self.pressure.level,"last_window_miss_estimate_at_apply":self.pressure.sample,"requested_rates_accepted":self.applied.as_ref().is_some_and(|(ap,_)|ap==p),"requested_glass_scale":p.glass_scale,"requested_scene_scale":p.scene_scale.map(|v|v.0),"load":self.load.as_ref().and_then(LoadThread::fresh),"governor":self.governor.report()}),
+                serde_json::json!({"version":1,"steers":steers,"band":band,"last_window_miss_estimate_at_apply":self.pressure.sample,"requested_rates_accepted":self.applied.as_ref().is_some_and(|(ap,_)|ap==p),"requested_glass_scale":p.glass_scale,"requested_scene_scale":p.scene_scale.map(|v|v.0),"load":self.load.as_ref().and_then(LoadThread::fresh),"governor":self.governor.report()}),
             );
         }
         s.views = self.views.states();
@@ -1870,7 +1878,7 @@ async fn serve() -> Result<(), String> {
             .policy
             .adaptive
             .as_ref()
-            .filter(|a| a.automatic() && !srv.cfg.policy.unlocked && srv.hypr.is_some())
+            .filter(|a| a.observes() && !srv.cfg.policy.unlocked && srv.hypr.is_some())
             .map(|_| srv.pressure.next.unwrap_or_else(Instant::now));
         let next = [
             sample_at,
@@ -2427,6 +2435,23 @@ direct_scanout = "preserve"
         ap.constrain(&mut tier, 2);
         assert_eq!(before, (tier.desktop_hz, tier.cap_hz));
         assert!(tier.glass_fps <= 10 && tier.wallpaper_fps <= 5);
+        // Shadow watches like auto and lowers nothing. Native does neither.
+        for (mode, watches) in [("shadow", true), ("native", false)] {
+            let quiet = mios_resolver::framerate::Adaptive {
+                mode: mode.into(),
+                ..ap.clone()
+            };
+            let inputs = Inputs {
+                gaming: true,
+                on_battery: false,
+                profile: None,
+            };
+            let mut rates = c.policy.plan(&inputs, Some(144));
+            let full = rates.clone();
+            quiet.constrain(&mut rates, 2);
+            assert_eq!(rates, full, "{mode}");
+            assert_eq!((quiet.observes(), quiet.automatic()), (watches, false));
+        }
 
         let mut policy = c.policy.clone();
         policy.gaming.fullscreen_game = false;
