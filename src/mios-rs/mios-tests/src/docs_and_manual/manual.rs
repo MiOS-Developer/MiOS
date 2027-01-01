@@ -342,6 +342,11 @@ const MANUAL: &[Case] = &[
             let named = "const NAME: &str = \"tool-b\";\nconst TOOLS: &[Tool] = &[(NAME, main)];";
             write(&root.join("src/b.rs"), &source("Does B.", named));
             write(&root.join("bin/tool-c"), "#!/bin/sh\n# AI-hint: Does C.\n");
+            write(
+                &root.join("src/tool-d-program/src/main.rs"),
+                &source("Does D.", ""),
+            );
+            std::os::unix::fs::symlink("tool-d-program", root.join("bin/tool-d"))?;
             for name in ["tool-a", "tool-b", "tool-host"] {
                 std::os::unix::fs::symlink("/usr/libexec/miosd", root.join("bin").join(name))?;
             }
@@ -350,6 +355,7 @@ const MANUAL: &[Case] = &[
             manual(root, "render").ok()?;
             let page = fs::read_to_string(page)?;
             for row in [
+                "tool-d` | Does D.",
                 "tool-a` | Does A.",
                 "tool-b` | Does B.",
                 "tool-c` | Does C.",

@@ -17498,7 +17498,7 @@ disable_splash_rendering = true
 # interactive (0 would keep it hidden behind the fullscreen window, 1 would make it fullscreen). Floating windows
 # (dialogs, PiPs, pickers) open above fullscreen and maximized windows and keep them fullscreen/maximized.
 # Maximized (mode 1) windows fill the work area inside the HUD's reserved rows; only a true fullscreen window (mode 2)
-# auto-hides the status island and the dock (usr/share/mios/quickshell/EdgeReveal.qml; tests/test-shell-hud-live.py).
+# auto-hides the status island and the dock (usr/share/mios/quickshell/EdgeReveal.qml; src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell.rs).
 # 2 is also Hyprland 0.56's own default: the key pins the HUD contract explicitly (a changed upstream default or a
 # lower-tier override then shows here); it is not a behaviour change against the stock compositor.
 on_focus_under_fullscreen = 2
@@ -20884,7 +20884,7 @@ launch_mode         = "focus"            # frame-less / border-less / no-titleba
 #                                                   row starts at edge_margin_px + bar, so its raised controls tab IS the row
 #   tab offset = R + min(R, bar) / 2 + inset_px     where the controls tab's first button starts inside its window
 # tests/test-design-language.py fails when a QML surface or compositor rule hard-codes a radius, height, shadow or glass
-# parameter instead of these tokens; tests/test-design-language-live.py measures the bar row in a nested session.
+# parameter instead of these tokens; src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/design.rs measures the bar row in a nested session.
 [theme.wsl_bridge]
 # usr/libexec/mios/wsl-theme-bridge.sh: the Windows AppsUseLightTheme poll -> GNOME mapping. Read directly by the bridge.
 poll_interval_s     = 15                 # seconds between registry polls
@@ -30363,7 +30363,6 @@ unit = [
     "tests/test-task-77-lake-federation.py",
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
-    "tests/test-osk-qa-matrix.py",
     "tests/test-deliberate.py",
     "tests/test-mios-mon-shared-probe.py",
     # Verified fixture suites: no real service, device, provider or image mutation.
@@ -30467,7 +30466,6 @@ unit = [
     "tests/test-dock-catalog.py",
     "tests/test-agent-apps-launcher.py",
     "tests/test-service-families.py",
-    "tests/test-shell-reserve.py",
     "tests/test-sysmon-vfio-adversarial.py",
     "tests/test-hypr3d-crt.py",
     # Opt-in live suites (MIOS_LIVE_NESTED=1 inside a MiOS desktop session; each prints "skip:" and exits 0
@@ -30476,15 +30474,6 @@ unit = [
     "tests/test-blender-mcp-live.py",
     "tests/test-blender-mcp-real.py",
     "tests/test-mcp-federation.py",
-    "tests/test-quickshell-candidate-live.py",
-    "tests/test-shell-appmenu-live.py",
-    "tests/test-shell-hud-live.py",
-    "tests/test-appmenu-global.py",
-    "tests/test-design-language-live.py",
-    "tests/test-inputd-console-live.py",
-    "tests/test-inputd-nav-live.py",
-    "tests/test-inputd-ownership-live.py",
-    "tests/test-inputd-vpad-live.py",
     "tests/test-mios-controls-visual-live.py",
     "tests/test-tmuxos-launcher-live.py",
     "tests/test-ui-margin-unify-live.py",
@@ -38098,7 +38087,7 @@ Wants = 'xdg-desktop-portal-hyprland.service'
 After = 'xdg-desktop-portal-hyprland.service'
 
 [user_units."xdg-document-portal.service.d/10-mios-restart.conf".Service]
-comment = "# AI-hint: MiOS recovery for the flatpak document portal. A second xdg-document-portal started anywhere with this\n# user's XDG_RUNTIME_DIR (a private test/nested bus) lazily unmounts $XDG_RUNTIME_DIR/doc at its startup, and the\n# primary instance exits 21 (\"Fuse filesystem unmounted\"). Restart it so the operator's /run/user/<uid>/doc comes\n# back without waiting for the next D-Bus activation. A clean exit (bus closed, SIGTERM) is not restarted.\n# AI-related: tests/test-document-portal-isolation.py, tests/test-shell-appmenu-live.py"
+comment = "# AI-hint: MiOS recovery for the flatpak document portal. A second xdg-document-portal started anywhere with this\n# user's XDG_RUNTIME_DIR (a private test/nested bus) lazily unmounts $XDG_RUNTIME_DIR/doc at its startup, and the\n# primary instance exits 21 (\"Fuse filesystem unmounted\"). Restart it so the operator's /run/user/<uid>/doc comes\n# back without waiting for the next D-Bus activation. A clean exit (bus closed, SIGTERM) is not restarted.\n# AI-related: tests/test-document-portal-isolation.py, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs"
 Restart = 'on-failure'
 RestartSec = '1'
 

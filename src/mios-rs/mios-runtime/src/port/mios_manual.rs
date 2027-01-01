@@ -1624,6 +1624,10 @@ fn tool_sources(root: &str) -> Outcome<BTreeMap<String, String>> {
     let constant = Regex::new(r#"(?m)^(?:pub )?const ([A-Z_]+): &str = "([^"]+)";"#)?;
     let mut sources = BTreeMap::new();
     for rel in tracked(root, "*.rs") {
+        if let Some(program) = rel.strip_suffix("/src/main.rs") {
+            let program = program.rsplit('/').next().unwrap_or_default();
+            sources.entry(program.to_owned()).or_insert(rel.clone());
+        }
         let Ok(text) = fs::read_to_string(full(root, &rel)) else {
             continue;
         };
@@ -1644,7 +1648,7 @@ fn tool_sources(root: &str) -> Outcome<BTreeMap<String, String>> {
 }
 
 /// The AI-hint of every tracked file that matches a shell pattern. A link that one of this tree's
-/// programs answers to has the hint of the Rust source that registers its name.
+/// programs answers to has the hint of the Rust source that registers its name, or else the program's.
 fn index(root: &str, ssot: &Value, pattern: &str, strict: bool) -> Outcome<String> {
     if pattern.is_empty() {
         return Err("index: needs a glob, e.g. index:usr/libexec/mios/mios-*".into());
@@ -1690,7 +1694,10 @@ fn index(root: &str, ssot: &Value, pattern: &str, strict: bool) -> Outcome<Strin
                 tools = Some(tool_sources(root)?);
             }
             let name = rel.rsplit('/').next().unwrap_or_default();
-            match tools.as_ref().and_then(|tools| tools.get(name)) {
+            let program = fs::read_link(full(root, rel)).unwrap_or_default();
+            let program = program.file_name().and_then(|name| name.to_str());
+            let source = |name| tools.as_ref()?.get(name);
+            match source(name).or_else(|| source(program?)) {
                 Some(source) => source,
                 None => continue,
             }
