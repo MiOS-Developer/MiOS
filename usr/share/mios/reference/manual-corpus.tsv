@@ -1426,6 +1426,7 @@ automation/65-bake-hyprland.sh			1	3	ee573bae3b99	STAY	local-scoped		0				0
 automation/65-bake-hyprland.sh			1	12	f6fa3d4e71e3	STAY	local-scoped		0				0
 automation/65-bake-hyprland.sh			1	19	ff54e850433c	STAY	local-scoped		0				0
 automation/66-bake-quickshell.sh			1	18	10c22239d713	STAY	local-scoped		0				0
+automation/66-bake-quickshell.sh			3	51	1d8c04638f36	STAY	midsize-why		0				0
 automation/66-bake-quickshell.sh			1	10	7d1ca3ea6f72	STAY	local-scoped		0				0
 automation/66-bake-quickshell.sh			5	39	80e0e8b153b9	STAY	ai-header		0				0
 automation/66-bake-quickshell.sh			2	24	80e58318b600	STAY	local-scoped		0				0
@@ -13133,6 +13134,7 @@ tests/test-database-signin.py			1	14	18517ad11da5	STAY	local-scoped		0				0
 tests/test-database-signin.py			3	43	8ef2d7726f0c	STAY	ai-header		0				0
 tests/test-database-signin.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 tests/test-database-signin.py			1	13	a660077efa10	STAY	local-scoped		0				0
+tests/test-database-signin.py			1	18	ab1fcda16cb4	STAY	local-scoped		0				0
 tests/test-database-signin.py			1	9	c516ce312576	STAY	local-scoped		0				0
 tests/test-db.py			1	11	06735b90f94c	STAY	local-scoped		0				0
 tests/test-db.py			1	9	06be13a3af5a	STAY	local-scoped		0				0
@@ -13161,6 +13163,7 @@ tests/test-db.py			1	14	7b02e2d8ba18	STAY	local-scoped		0				0
 tests/test-db.py			3	2	87a5a9168086	STAY	midsize-why		0				0
 tests/test-db.py			1	8	89cfcd552460	STAY	local-scoped		0				0
 tests/test-db.py			1	9	8b5733983d8b	STAY	local-scoped		0				0
+tests/test-db.py			1	22	924da86ff7fa	STAY	local-scoped		0				0
 tests/test-db.py			1	10	92c1eda97395	STAY	local-scoped		0				0
 tests/test-db.py			1	14	976b2d2f5636	STAY	local-scoped		0				0
 tests/test-db.py			3	2	9b4875f1f173	STAY	midsize-why		0				0
@@ -22393,6 +22396,7 @@ tests/test-tpm2-seal.py			3	19	fabf991729d0	STAY	ai-header		0				0
 tests/test-trust-refresh-scope.py			1	5	1cfcecdc41a0	STAY	local-scoped		0				0
 tests/test-trust-refresh-scope.py			1	15	33d57cc06f18	STAY	local-scoped		0				0
 tests/test-trust-refresh-scope.py			1	12	4473d8e64496	STAY	local-scoped		0				0
+tests/test-trust-refresh-scope.py			1	19	45558d283247	STAY	local-scoped		0				0
 tests/test-trust-refresh-scope.py			1	17	561891a6d6e8	STAY	local-scoped		0				0
 tests/test-trust-refresh-scope.py			2	35	6b048a3e52cd	STAY	midsize-why		0				0
 tests/test-trust-refresh-scope.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
@@ -35821,6 +35825,7 @@ usr/lib/mios/agent-pipe/mios_pipe/redact.py			2	25	02cbb80bb994	STAY	local-scope
 usr/lib/mios/agent-pipe/mios_pipe/redact.py			2	27	0bfcfbec0105	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/redact.py			1	9	18bf677ac0c7	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/redact.py			1	7	36ce13f12db5	STAY	ai-header		0				0
+usr/lib/mios/agent-pipe/mios_pipe/redact.py			1	20	6428497f6c68	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/redact.py			1	4	6fce7c592583	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/redact.py			1	5	700f237c6f1e	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/redact.py			2	28	907f49917927	STAY	midsize-why		0				0
@@ -39323,6 +39328,7 @@ usr/lib/mios/agent-pipe/test_mios_memguard.py			2	28	7f0f0eb3ff7e	STAY	midsize-w
 usr/lib/mios/agent-pipe/test_mios_memguard.py			1	6	93c86a228452	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_memguard.py			1	10	9f238467a821	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_memguard.py			1	6	a9e0f2e8e947	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_memguard.py			1	17	ab4b8a3529c2	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_memguard.py			1	10	d4cdfbe384b2	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_memguard.py			3	18	e49af2ba2352	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/test_mios_memguard.py			4	13	f2991b241309	STAY	midsize-why		0				0
@@ -39946,6 +39952,7 @@ usr/lib/mios/agent-pipe/test_mios_sandbox.py			1	8	ae80c1d1f060	STAY	local-scope
 usr/lib/mios/agent-pipe/test_mios_sandbox.py			1	6	b0b56b8e0c9e	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_sandbox.py			1	13	b7c12ff39111	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_sandbox.py			1	11	bac0f8f62809	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_sandbox.py			1	21	bcab87789737	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_sandbox.py			1	8	be29c0a3e947	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_sandbox.py			5	22	ecb317f3d203	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/test_mios_sandbox.py			1	9	ee2e338767b4	STAY	local-scoped		0				0
@@ -40296,6 +40303,7 @@ usr/lib/mios/agent-pipe/test_mios_web_research.py			1	2	9d2beab08531	STAY	inline
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	2	a9999b789efd	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	7	aba92b82abcd	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	5	ada86f674db4	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_web_research.py			1	10	b27565a4fb59	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	4	b8af26f54159	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			1	2	bca1795ce7bd	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_web_research.py			2	10	bed0b40111c9	STAY	ai-header		0				0
@@ -40834,14 +40842,15 @@ usr/lib/mios/mios_credentials.py			3	30	f928c23c7647	STAY	midsize-why		0				0
 usr/lib/mios/mios_credentials.py			3	41	febb83012ebf	STAY	midsize-why		0				0
 usr/lib/mios/mios_credentials.py			4	58	ffb01ec163e9	MIGRATE	midsize-narrative		0				0
 usr/lib/mios/mios_db_config.py			10	50	244c93c4b94f	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:244c93c4b94f	50	0
+usr/lib/mios/mios_db_config.py			1	19	37a3ff7ac643	STAY	inline-scoped		0				0
 usr/lib/mios/mios_db_config.py			1	14	44d68417282b	STAY	ai-header		0				0
 usr/lib/mios/mios_db_login.py			2	37	3d68e673b8e6	STAY	midsize-why		0				0
 usr/lib/mios/mios_db_login.py			1	10	9f22baffe132	STAY	inline-scoped		0				0
+usr/lib/mios/mios_db_login.py			2	32	b483e07a30c0	STAY	midsize-why		0				0
 usr/lib/mios/mios_db_login.py			3	33	cfe762b3fff7	STAY	ai-header		0				0
 usr/lib/mios/mios_db_login.py			1	21	ee0c1c9e0dff	STAY	local-scoped		0				0
 usr/lib/mios/mios_db_login.py			1	10	ee12d8bdfab7	STAY	inline-scoped		0				0
 usr/lib/mios/mios_db_login.py			2	39	f8e2ae564fea	STAY	midsize-why		0				0
-usr/lib/mios/mios_db_login.py			1	15	f9177150edec	STAY	local-scoped		0				0
 usr/lib/mios/mios_db_ssot_export.py			2	26	0052a79e039a	STAY	midsize-why		0				0
 usr/lib/mios/mios_db_ssot_export.py			1	9	07751aeaa629	STAY	local-scoped		0				0
 usr/lib/mios/mios_db_ssot_export.py			1	8	12ff183c6b57	STAY	local-scoped		0				0
@@ -41008,6 +41017,7 @@ usr/lib/mios/mios_public_web.py			1	18	8fdd5dd03f81	STAY	local-scoped		0				0
 usr/lib/mios/mios_public_web.py			1	13	95348498961a	STAY	local-scoped		0				0
 usr/lib/mios/mios_public_web.py			2	27	972d8bd89adf	STAY	midsize-why		0				0
 usr/lib/mios/mios_public_web.py			1	17	ab7e93bedf4a	STAY	local-scoped		0				0
+usr/lib/mios/mios_public_web.py			1	12	bb818c973162	STAY	local-scoped		0				0
 usr/lib/mios/mios_public_web.py			1	6	bfaaa00d4170	STAY	local-scoped		0				0
 usr/lib/mios/mios_public_web.py			3	60	c2f0df4b3369	STAY	ai-header		0				0
 usr/lib/mios/mios_public_web.py			2	31	ca62f471cb43	STAY	midsize-why		0				0
