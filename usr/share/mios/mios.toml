@@ -16681,6 +16681,8 @@ patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch",   # MiO
            "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch",  # layer, popup and item passes
            "usr/share/mios/hyprland/patches/hyprglass-adaptive-budget.patch"]  # independent backdrop scale, native masks and ROI
 layers = [] # Empty whitelist applies glass to every layer-shell namespace.
+# Native HUD and dock contour only; 1.0 preserves the base preset. No change to tint or body.
+hud_specular_gain = 1.12
 [desktop.hyprland.hyprglass.config]
 # Glass pane alpha = fade ^ fade_gamma (MiOS patch). 6 keeps the full-size pane transparent while the
 # window open/close shaders ([desktop.hyprland.windowshade]) grow or collapse the window's own glass.
