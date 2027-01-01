@@ -42,6 +42,23 @@ QS.ShellRoot {
         return isFinite(value) && Math.floor(value) === value && value >= 100 && value <= 10000 ? value : 0
     }
     readonly property int feedbackTimeoutMs: Math.max(100, Math.min(250, feedbackLeaseMs))
+    // Explicit shell state over the already bounded native feedback transport.
+    readonly property real dockOpenSpecularGain: {
+        const n = Number(MiOS.DockConfig.table.open_specular_gain)
+        return MiOS.DockConfig.loaded && isFinite(n) && n >= 1 && n <= 1.25 ? n : 1
+    }
+    property string feedbackQueuedDock: "{outputs={},gain=1,lease_ms=100}"
+    onDockOpenSpecularGainChanged: if (workspaceState && captureFeedback) shellRoot.publishInputState(false)
+    function dockSpecularLua(closed) {
+        const entries = QS.Quickshell.screens.filter(s => s && typeof s.name === "string"
+            && s.name.length > 0 && s.name.length <= 128 && !/[\x00-\x1f\x7f]/.test(s.name)).map(s => {
+            const drawer = workspaceState.drawerOpen && (!workspaceState.drawerScreen || workspaceState.drawerScreen === s.name)
+            const open = !closed && (drawer || (shellRoot.oskDocks || {})[s.name] === true)
+            return "{output=" + JSON.stringify(s.name) + ",open=" + (open ? "true" : "false") + "}"
+        })
+        return "{outputs={" + entries.slice(0, 32).join(",") + "},gain=" + (feedbackLeaseMs > 0 ? dockOpenSpecularGain : 1)
+            + ",lease_ms=" + Math.max(100, feedbackLeaseMs) + "}"
+    }
     property string feedbackDesired: ""
     property string feedbackQueued: ""
     property string feedbackPending: ""
@@ -72,7 +89,7 @@ QS.ShellRoot {
                palette: feedbackPalette, bloom_px: feedbackBloom, shadow_alpha_pct: feedbackShadowAlpha}
             : {active: false}
     }
-    function feedbackLua(spec, sequence) {
+    function feedbackLua(spec, sequence, dockState) {
         const cfg = JSON.parse(spec)
         let fields = "{active=" + (cfg.active ? "true" : "false")
         if (cfg.active) fields += ",output=" + JSON.stringify(cfg.output) + ",color=" + JSON.stringify(cfg.color)
@@ -81,7 +98,9 @@ QS.ShellRoot {
             + ",bloom_px=" + cfg.bloom_px + ",shadow_alpha_pct=" + cfg.shadow_alpha_pct
         fields += "}"
         // Only a reply produced by this request carries the complete marker. An echoed expression cannot match it.
-        return "(function() local p=hl.plugin and hl.plugin.hypr3d;local room=false;"
+        return "(function() " + (dockState ? "local g=hl.plugin and hl.plugin.hyprglass;"
+            + "if g and type(g.dock_open)=='function' then pcall(g.dock_open," + dockState + ") end;" : "")
+            + "local p=hl.plugin and hl.plugin.hypr3d;local room=false;"
             + "if p then local f=p.dock_capture_feedback;"
             + "if type(f)=='function' then local ok,v=pcall(f," + fields + ");"
             + "if not ok or type(v)~='boolean' then error('MiOS capture feedback unavailable',0) end;room=v;"
@@ -106,6 +125,7 @@ QS.ShellRoot {
         if (desired !== feedbackDesired || !JSON.parse(desired).active) feedbackConfirmed = false
         feedbackDesired = desired
         feedbackQueued = desired
+        if (typeof dockSpecularLua === "function") feedbackQueuedDock = dockSpecularLua(snapshot.closed === true)
         pumpNativeFeedback()
     }
     function pumpNativeFeedback() {
@@ -116,7 +136,7 @@ QS.ShellRoot {
         captureFeedback.reply = ""
         captureFeedback.expired = false
         feedbackBusy = true
-        captureFeedback.command = ["/usr/bin/hyprctl", "eval", feedbackLua(feedbackPending, feedbackSequence)]
+        captureFeedback.command = ["/usr/bin/hyprctl", "eval", feedbackLua(feedbackPending, feedbackSequence, typeof feedbackQueuedDock === "string" ? feedbackQueuedDock : "")]
         captureFeedback.running = true
     }
     function finishNativeFeedback() {
@@ -146,6 +166,7 @@ QS.ShellRoot {
         if (!workspaceState) return
         const snapshot = workspaceState.inputSnapshot(closed)
         if (inputStatePath) inputStateFile.setText(JSON.stringify(snapshot) + "\n")
+        snapshot.closed = closed === true
         queueNativeFeedback(snapshot)
     }
     Process {
@@ -443,6 +464,7 @@ QS.ShellRoot {
     // toggle) holds it hidden until that field lets go of the input method. The bridge counts the keyboard as visible
     // only while a dock actually shows it (oskDocks), so a dock hidden by fullscreen never takes the d-pad.
     property var oskDocks: ({})
+    onOskDocksChanged: if (workspaceState && captureFeedback) shellRoot.publishInputState(false)
     property var oskIndependentDocks: ({})
     function setDockKeyboard(output, open, independent) {
         const next = Object.assign({}, oskDocks)

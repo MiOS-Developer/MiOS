@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 6072,
-  "total_metadata_entries": 4534,
-  "total_hints": 4528,
+  "total_files_scanned": 6075,
+  "total_metadata_entries": 4536,
+  "total_hints": 4530,
   "total_functions_indexed": 3662,
-  "total_related_links": 10127,
+  "total_related_links": 10135,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -14352,6 +14352,20 @@
       "hint": "Automated unit test suite for WS-AI model route table hot-reload.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_route_reload.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-rust-builder-embeds.py",
+      "hint": "Gate that every file a shipped Rust binary embeds at compile time (include_str!/include_bytes!) is copied into the Containerfile rust-builder stage, so the image build cannot fail on a file that only the repo has.",
+      "related": [
+        "Containerfile",
+        "tools/native",
+        "src/mios-rs",
+        "automation/55-native-build.sh"
       ],
       "functions": [],
       "doc": null,
@@ -51974,6 +51988,7 @@
         "/automation/66-bake-quickshell.sh",
         "/src/quickshell/check-update-groups.py",
         "/src/quickshell/patches/hyprland-event-socket-reconnect.patch",
+        "/src/quickshell/patches/hyprland-refresh-use-after-free.patch",
         "/src/quickshell/install-candidate.sh",
         "/tests/test-quickshell-candidate-install.py",
         "/tests/test-quickshell-candidate-live.py",
@@ -54624,7 +54639,7 @@
     },
     {
       "path": "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch",
-      "hint": "Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves pinned upstream final tree a5f24364a1edd9b06b064ce8ddd7f4771f3e56cc (including tile sizing and native ShaderGlass owner-window selection and local atlas curvature and inverse display-space slab contour, per-owner preset cycling and client-local SVG scanlines and unified owner toggle/off/status).",
+      "hint": "Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves pinned upstream final tree 4a799291c1e76c3dcd48911627f1da2355390dcc (including tile sizing and native ShaderGlass owner-window selection and local atlas curvature and inverse display-space slab contour, per-owner preset cycling and client-local SVG scanlines and unified owner toggle/off/status, bounded linear HDR client-local SVG CRT transmission and shared per-owner 2D-room preset identity).",
       "related": [
         "usr/share/mios/mios.toml",
         "tests/test-hypr3d-input-transitions.py",
@@ -55677,6 +55692,19 @@
       "related": [
         "usr/share/mios/mios.toml [image.sidecars] guacamole guacd [build.bake] core list",
         "automation/lib/globals.sh MIOS_GUACAMOLE_IMAGE MIOS_GUACD_IMAGE MIOS_BUILD_BAKE_CORE",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/image/romm-image-provenance-contract.xml.md",
+      "hint": "Primary-source prompt for whether the RomM container image MiOS digest-pins",
+      "related": [
+        "tools/native/mios-gen/src/k3s.rs validate_romm_policy valid_romm_digest is_romm_placeholder_digest ROMM_PLACEHOLDER_DIGEST",
+        "tools/native/mios-gen/src/main.rs",
         ".prompts/README.md"
       ],
       "functions": [],

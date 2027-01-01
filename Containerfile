@@ -48,6 +48,8 @@ ENV CARGO_TARGET_DIR=/build/tools/native/target
 COPY src/mios-rs /build/src/mios-rs
 COPY tools/native /build/tools/native
 COPY usr/share/mios/mios.toml /build/usr/share/mios/mios.toml
+COPY usr/share/mios/templates/k3s-manifest /build/usr/share/mios/templates/k3s-manifest
+COPY usr/share/mios/pki/mios-local-fleet-rpm.asc /build/usr/share/mios/pki/mios-local-fleet-rpm.asc
 # mios-ssot-walk embeds the legacy alias table at compile time.
 COPY usr/share/mios/reference/alias-derivation.tsv /build/usr/share/mios/reference/alias-derivation.tsv
 COPY automation/55-native-build.sh /build/automation/55-native-build.sh
@@ -73,7 +75,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo fetch --locked --target "$target" --manifest-path /build/tools/native/Cargo.toml && \
     cargo install --locked cargo-auditable && \
     MIOS_NATIVE_BOOTSTRAP_TARGET="$target" MIOS_NATIVE_INSTALL_ROOT=/out bash /build/automation/55-native-build.sh && \
-    test -x /out/usr/bin/mios-ssot-lint && test -x /out/usr/libexec/mios/mios-ssot-lint && \
+    test -x /out/usr/bin/mios-ssot-lint && test -L /out/usr/libexec/mios/mios-ssot-lint && \
+    test "$(readlink /out/usr/libexec/mios/mios-ssot-lint)" = /usr/bin/mios-ssot-lint && \
     install -d /out/usr/share/mios/artifacts/sbom && \
     printf '%s\t%s\t%s\n' "native-binaries" "cargo-auditable" "$(sha256sum /build/src/mios-rs/Cargo.lock | cut -d' ' -f1)" >> /out/usr/share/mios/artifacts/sbom/binaries.tsv
 

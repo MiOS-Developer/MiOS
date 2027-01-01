@@ -8,6 +8,7 @@ import hashlib
 from typing import Optional
 
 from mios_pipe.routing import replay as _replay   # task_205 intent keying
+from mios_pipe.dbwrite import session_literal
 
 RUN_TEMPLATE_ENABLE = True
 _MAX_ROWS = 500        # hard read cap; the caller's limit slices the result
@@ -90,7 +91,7 @@ def _capture_run_template(dag: dict, session_id: Optional[str]) -> None:
         _pg_mirror("run_template", dict(_row, session_id=session_id))  # WS-9c
         sql = _db_create("run_template", _row, now_fields=("ts",), _mirror=False)
         if session_id:
-            sql = sql.rstrip().rstrip(";") + f", session = {session_id};"
+            sql = sql.rstrip().rstrip(";") + f", session = {session_literal(session_id)};"
         if not _PG_PRIMARY:                      # WS-9c: pgvector mirror is primary
             _db_fire(_db_post(sql))
     except Exception:  # noqa: BLE001

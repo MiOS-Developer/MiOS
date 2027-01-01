@@ -593,10 +593,11 @@ def t_fapolicyd_rules_structure():
     with open(rules_path) as f:
         content = f.read()
 
-    _check_mcp_sandbox("fapolicyd-rules: contains /var/lib/mios/ai/ allow rule",
-          "dir=/var/lib/mios/ai/" in content)
-    _check_mcp_sandbox("fapolicyd-rules: contains /srv/ai/mcp/ allow rule",
-          "dir=/srv/ai/mcp/" in content)
+    # A dir= subject lets every program in that folder start any file; the AI folders hold no programs (operator, Jan 1).
+    _check_mcp_sandbox("fapolicyd-rules: no /var/lib/mios/ai/ folder-wide execute rule",
+          "dir=/var/lib/mios/ai/" not in content)
+    _check_mcp_sandbox("fapolicyd-rules: no /srv/ai/mcp/ folder-wide execute rule",
+          "dir=/srv/ai/mcp/" not in content)
 
     import re
     lines = [l.strip() for l in content.strip().splitlines()
