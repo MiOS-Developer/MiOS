@@ -12,8 +12,8 @@ param(
     [string[]]$LegacyMirrorTasks = @(),                # earlier registrations of it, removed here; [windows.xbox.provision] legacy_mirror_tasks
     [switch]$Force
 )
-# Operator decision 2026-10-16: trust exactly this upstream publisher certificate (CN=HostFission, Sectigo-issued,
-# valid to 2027-08-23) in LocalMachine\TrustedPublisher so the IDD's Authenticode-signed (not Microsoft-attested)
+# Operator decision: trust exactly this upstream publisher certificate (CN=HostFission, Sectigo-issued,
+# pinned by its thumbprint) in LocalMachine\TrustedPublisher so the IDD's Authenticode-signed (not Microsoft-attested)
 # driver catalogs install silently -- the same as clicking "Always trust" once. A different thumbprint (upstream
 # certificate rotation) stops provisioning and needs a new operator decision. Root store, test-signing and driver
 # signature enforcement are never touched.

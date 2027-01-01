@@ -2864,7 +2864,10 @@ mod tests {
         let unit = lines("usr/lib/systemd/system/mios-keys.service");
         for row in [
             "ExecStart=/usr/libexec/mios/mios-keys watch",
-            "ProtectSystem=full",
+            // Strict leaves these writable: the records, the status and the login message.
+            "ProtectSystem=strict",
+            "StateDirectory=mios/key-presence",
+            "RuntimeDirectory=mios-keys motd.d",
             "PrivateTmp=yes",
             "NoNewPrivileges=yes",
             "ProtectKernelModules=yes",
@@ -3203,8 +3206,10 @@ mod tests {
                 message.contains("Key watch is not running") && message.contains(reason),
                 "{message}"
             );
-            let motd = fs::read_to_string(path("run/motd.d/50-mios-keys")).unwrap();
-            assert!(motd.contains("not running"), "{motd}");
+            until("the login text says so", &|| {
+                fs::read_to_string(path("run/motd.d/50-mios-keys"))
+                    .is_ok_and(|motd| motd.contains("not running"))
+            });
             if code == 0 {
                 // SAFETY: the child is ours and not yet waited for.
                 unsafe { libc::kill(service.id() as i32, libc::SIGTERM) };

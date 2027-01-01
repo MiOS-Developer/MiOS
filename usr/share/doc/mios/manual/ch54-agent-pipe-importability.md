@@ -156,7 +156,7 @@ Both endpoints now resolve from the SSOT (`MIOS_AI_ENDPOINT` per Law 5, and
 **Why nothing caught it:** `lint-python.sh` scanned `usr/lib/mios`, `tools` and
 `usr/libexec/mios`. It never scanned `usr/share/mios`, which is where the
 runtime Python payloads that ship *into other programs* live.
-`tests/test-owui-pipe-endpoints.py` now asserts the module imports, that both
+`src/mios-rs/mios-tests/src/mcp_and_agents/chat_tools.rs` now asserts the module imports, that both
 defaults track the port SSOT, and that neither names anything in
 `[docs].retired_ports`.
 

@@ -1,7 +1,7 @@
 // AI-hint: `mios-gen dock`: the backend of the dock HUD (usr/share/mios/quickshell/Sidebar.qml, DockExpanded.qml): apps, windows, sessions and VMs, the targets a window can really go to, and moving it there.
 // AI-related: usr/share/mios/mios.toml,
 // usr/share/mios/quickshell/DockExpanded.qml, usr/share/mios/quickshell/DockConfig.qml, tools/native/mios-gen/src/nested_devices.rs,
-// usr/share/doc/mios/guides/hud.md, tests/test-dock-hud.py
+// usr/share/doc/mios/guides/hud.md, src/mios-rs/mios-tests/src/dock_and_shell_qml/dock.rs
 #[cfg(unix)]
 use mios_service_core::wayland_fd::{recv_fds, send_fds};
 use serde_json::{json, Value as Json};
@@ -197,7 +197,9 @@ pub fn targets_json(
     let (ready, none): (Vec<_>, Vec<_>) = machines.iter().partition(|m| m.refusal.is_none());
     for m in ready.into_iter().chain(none) {
         let mv = match &m.refusal {
-            Some(why) => json!({"method": "none", "live_state": false, "note": format!("Apps cannot open there: {why}")}),
+            Some(why) => {
+                json!({"method": "none", "live_state": false, "note": format!("Apps cannot open there: {why}")})
+            }
             None => json!({"method": "mesh-relaunch", "live_state": false,
                      "note": "The app closes here and opens on that machine's desktop. Only a Flatpak app installed there moves; its files stay on this machine unless the app syncs them."}),
         };
@@ -648,7 +650,8 @@ fn mesh_state(root: &Path, data: &Toml, runtime: &Path) -> Vec<Machine> {
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
-                let _ = own_process_group(&mut cmd).and_then(|()| cmd.spawn().map_err(|e| e.to_string()));
+                let _ = own_process_group(&mut cmd)
+                    .and_then(|()| cmd.spawn().map_err(|e| e.to_string()));
             }
         }
     }
@@ -666,8 +669,7 @@ fn with_answers(peers: Vec<Peer>, last: &Json) -> Vec<Machine> {
 /// Ask every machine whether a desktop is running there, all at once, and keep the answers.
 pub fn mesh_probe(root: &Path) -> Result<Json, String> {
     let data = ssot(root)?;
-    let runtime =
-        PathBuf::from(env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR missing")?);
+    let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR missing")?);
     let refused: serde_json::Map<String, Json> = thread::scope(|scope| {
         let asked: Vec<_> = mesh_machines(&data)
             .into_iter()
@@ -689,9 +691,7 @@ pub fn mesh_probe(root: &Path) -> Result<Json, String> {
     Ok(v)
 }
 fn machine_ok(m: &str) -> bool {
-    !m.is_empty()
-        && !m.starts_with('-')
-        && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    !m.is_empty() && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 /// A Flatpak application id, and nothing a shell or an option parser reads as anything else (it goes over SSH).
 fn flatpak_id_ok(id: &str) -> bool {
@@ -705,7 +705,12 @@ fn flatpak_id_ok(id: &str) -> bool {
 /// `mios-gen dock receive` on the other machine, as this account ([terminal.sessions].ssh_user when set). Tailscale SSH
 /// proves both machines and the tailnet policy decides who may sign in, so no key or password is involved. A Windows
 /// machine's guest is reached with this account's mesh identity instead, and only under a host key already trusted.
-fn mesh_argv(data: &Toml, peer: &Peer, app: Option<&str>, check: bool) -> Result<Vec<String>, String> {
+fn mesh_argv(
+    data: &Toml,
+    peer: &Peer,
+    app: Option<&str>,
+    check: bool,
+) -> Result<Vec<String>, String> {
     let user = match s(data, "terminal.sessions.ssh_user", "") {
         "" => env::var("USER").unwrap_or_default(),
         u => u.to_owned(),
@@ -720,7 +725,10 @@ fn mesh_argv(data: &Toml, peer: &Peer, app: Option<&str>, check: bool) -> Result
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     {
-        return Err(format!("cannot ask {user}@{machine} to open {:?}", app.unwrap_or_default()));
+        return Err(format!(
+            "cannot ask {user}@{machine} to open {:?}",
+            app.unwrap_or_default()
+        ));
     }
     let mut v: Vec<String> = match &peer.guest {
         None => ["tailscale", "ssh"].map(str::to_owned).into(),
@@ -738,7 +746,10 @@ fn mesh_argv(data: &Toml, peer: &Peer, app: Option<&str>, check: bool) -> Result
             }
             let mut opts = vec![
                 "BatchMode=yes".to_owned(),
-                format!("ConnectTimeout={}", n(data, "terminal.sessions.ssh_timeout_s", 3)),
+                format!(
+                    "ConnectTimeout={}",
+                    n(data, "terminal.sessions.ssh_timeout_s", 3)
+                ),
                 "StrictHostKeyChecking=yes".to_owned(),
                 format!("HostKeyAlias={alias}"),
             ];
@@ -752,7 +763,10 @@ fn mesh_argv(data: &Toml, peer: &Peer, app: Option<&str>, check: bool) -> Result
     };
     v.push(format!("{user}@{machine}"));
     v.extend(["mios-gen", "dock", "receive"].map(str::to_owned));
-    v.extend(app.iter().flat_map(|a| ["--app".to_owned(), (*a).to_owned()]));
+    v.extend(
+        app.iter()
+            .flat_map(|a| ["--app".to_owned(), (*a).to_owned()]),
+    );
     if check {
         v.push("--check".into());
     }
@@ -772,8 +786,11 @@ fn mesh_receive(data: &Toml, peer: &Peer, app: Option<&str>, check: bool) -> Res
         argv: mesh_argv(data, peer, app, check)?,
         run_as: None,
     };
-    let out = run_bounded(&inv, Instant::now() + Duration::from_millis(wait.max(0) as u64))
-        .map_err(|e| format!("{machine}: {e}"))?;
+    let out = run_bounded(
+        &inv,
+        Instant::now() + Duration::from_millis(wait.max(0) as u64),
+    )
+    .map_err(|e| format!("{machine}: {e}"))?;
     if out.status.success() {
         return serde_json::from_slice(&out.stdout)
             .map_err(|e| format!("{machine} gave no receipt: {e}"));
@@ -792,7 +809,10 @@ fn mesh_receive(data: &Toml, peer: &Peer, app: Option<&str>, check: bool) -> Res
 }
 #[cfg(not(unix))]
 fn mesh_receive(_: &Toml, peer: &Peer, _: Option<&str>, _: bool) -> Result<Json, String> {
-    Err(format!("{}: moving a window there needs a Unix host", peer.name))
+    Err(format!(
+        "{}: moving a window there needs a Unix host",
+        peer.name
+    ))
 }
 
 /// Start a Flatpak app as a unit of this account's session manager: it gets the desktop's own environment and outlives
@@ -809,7 +829,10 @@ fn open_flatpak(app: &str, on: Option<&Instance>) -> Result<String, String> {
     if let Some(me) = on {
         let socket = me.wayland.file_name().unwrap_or_default().to_string_lossy();
         cmd.arg(format!("--setenv=WAYLAND_DISPLAY={socket}"))
-            .arg(format!("--setenv=HYPRLAND_INSTANCE_SIGNATURE={}", me.signature));
+            .arg(format!(
+                "--setenv=HYPRLAND_INSTANCE_SIGNATURE={}",
+                me.signature
+            ));
     }
     let out = cmd
         .arg("--")
@@ -887,7 +910,9 @@ pub fn receive(root: &Path, app: Option<&str>, check: bool) -> Result<Json, Stri
     }
     let data = ssot(root)?;
     if get(&data, "desktop.dock.targets.mesh").and_then(Toml::as_bool) != Some(true) {
-        return Err("this machine does not take windows from others ([desktop.dock.targets].mesh)".into());
+        return Err(
+            "this machine does not take windows from others ([desktop.dock.targets].mesh)".into(),
+        );
     }
     let me = desktop_here()?;
     let Some(app) = app else {
@@ -1335,7 +1360,11 @@ mod tests {
         assert!(app_ended(app, false, Some("")));
         assert!(app_ended(app, false, Some("org.example.App.Devel\n")));
         assert!(!app_ended(app, true, Some("")));
-        assert!(!app_ended(app, false, Some("org.other.App\norg.example.App\n")));
+        assert!(!app_ended(
+            app,
+            false,
+            Some("org.other.App\norg.example.App\n")
+        ));
         assert!(!app_ended(app, false, None));
     }
 
@@ -1420,7 +1449,10 @@ mod tests {
             "google-chrome-unstable",
             &none,
         );
-        assert_eq!((c.kind, c.app_id.as_str()), ("flatpak", "com.google.ChromeDev"));
+        assert_eq!(
+            (c.kind, c.app_id.as_str()),
+            ("flatpak", "com.google.ChromeDev")
+        );
         assert_eq!(
             classify("0::/machine.slice/libpod-abc.scope", None, "x", &none).kind,
             "container"
@@ -1507,7 +1539,12 @@ mod tests {
             peer("mios-ps5.tail.ts.net.", "linux", true, blade.clone()),
             peer("mios-off.tail.ts.net.", "linux", false, blade.clone()),
             peer("mios-win.tail.ts.net.", "windows", true, blade.clone()),
-            peer("mios-host.tail.ts.net.", "windows", true, json!(["tag:mios-dev"])),
+            peer(
+                "mios-host.tail.ts.net.",
+                "windows",
+                true,
+                json!(["tag:mios-dev"]),
+            ),
             peer("phone.tail.ts.net.", "linux", true, Json::Null),
             peer("cloud.tail.ts.net.", "linux", true, json!(["tag:mios"])),
             peer("-oProxyCommand=x.tail.ts.net.", "linux", true, blade),
@@ -1521,8 +1558,14 @@ mod tests {
             name: "mios-host".into(),
             guest: Some("mios-host-dev".into()),
         };
-        assert_eq!(machines_of(&peers, &hosts, &guests, "-dev"), [host, linux("mios-ps5")]);
-        assert_eq!(machines_of(&peers, &hosts, &guests, ""), [linux("mios-ps5")]);
+        assert_eq!(
+            machines_of(&peers, &hosts, &guests, "-dev"),
+            [host, linux("mios-ps5")]
+        );
+        assert_eq!(
+            machines_of(&peers, &hosts, &guests, ""),
+            [linux("mios-ps5")]
+        );
         assert!(machines_of(&peers, &[], &guests, "-dev").is_empty());
     }
 
@@ -1531,13 +1574,21 @@ mod tests {
         let data: Toml = toml::from_str("[ports]\nssh_wsl = 22\n[terminal.sessions]\nssh_user = \"user\"\nmesh_identity_file = \"~/.ssh/k\"\nknown_hosts_file = \"/etc/ssh/known\"\n").unwrap();
         let ps5 = linux("mios-ps5");
         assert_eq!(
-            mesh_argv(&data, &ps5, Some("org.gnome.Loupe"), true).unwrap().join(" "),
+            mesh_argv(&data, &ps5, Some("org.gnome.Loupe"), true)
+                .unwrap()
+                .join(" "),
             "tailscale ssh user@mios-ps5 mios-gen dock receive --app org.gnome.Loupe --check"
         );
         for bad in ["org.x;reboot", "org.x $(id)", "--root=.x", "loupe", ""] {
             assert!(mesh_argv(&data, &ps5, Some(bad), false).is_err(), "{bad}");
         }
-        assert!(mesh_argv(&data, &linux("-oProxyCommand"), Some("org.gnome.Loupe"), false).is_err());
+        assert!(mesh_argv(
+            &data,
+            &linux("-oProxyCommand"),
+            Some("org.gnome.Loupe"),
+            false
+        )
+        .is_err());
         assert_eq!(
             mesh_argv(&data, &ps5, None, true).unwrap().join(" "),
             "tailscale ssh user@mios-ps5 mios-gen dock receive --check"

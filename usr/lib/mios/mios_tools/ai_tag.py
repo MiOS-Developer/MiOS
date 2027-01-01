@@ -2,7 +2,7 @@
 # AI-related: mios-codebase-index, mios-bootstrap, mios-llm-light (port key `llm_light`)
 """'MiOS' AI-tagger -- a rich, agent-useful AI header on every file.
 
-Goal (operator 2026-06-13): every file in both MiOS repos carries a header that
+Goal (operator): every file in both MiOS repos carries a header that
 is descriptive of its USE + PURPOSE, the RELATED files/services it touches, and
 the FUNCTIONS/entrypoints it defines -- so an agent knows what a file is for, what
 it depends on, and what it exposes, without reading the whole thing.

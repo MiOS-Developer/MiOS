@@ -526,7 +526,7 @@ fn remember(args: &[String], db: &str, endpoint: &str) -> (i32, String) {
 fn remember_command(args: &[String], db: &str, endpoint: &str) -> Result<(i32, String), i32> {
     const USAGE: &str = "mios-remember {add,list,forget,rollback,update} ...";
     let table = setting("MIOS_AGENT_MEMORY_TABLE", "agent_memory");
-    let model = setting("MIOS_RAG_EMBED_MODEL", "nomic-embed-text");
+    let model = setting("MIOS_AI_EMBED_MODEL", "nomic-embed-text");
     let (command, args) = args
         .split_first()
         .map_or(("", args), |(command, rest)| (command.as_str(), rest));

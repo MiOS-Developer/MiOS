@@ -107,7 +107,7 @@ ostree creates the descriptor and measures its digest when it deploys the image.
 
 1. **Verify After Deploying**: Run `mios-boot-chain-verify report` on the booted host.
 2. **Preserve Immutability**: Do not enable a transient root on production nodes.
-3. **Automated Testing**: `tests/test-boot-chain-verify.py` and `tests/test-task-1644-port-composefs-verity-miosd.py` cover the checks and the bake step.
+3. **Automated Testing**: `src/mios-rs/mios-tests/src/units_and_boot/boot_trust.rs` and the tests in `src/mios-rs/miosd/src/seal_composefs.rs` cover the checks and the bake step.
 
 #### Boot Chain Verification (task_3245)
 
@@ -152,4 +152,4 @@ mios-boot-chain-verify uki-verify --uki /boot/EFI/Linux/mios.efi --cert other.cr
 mios-boot-chain-verify objects --image image.cfs --basedir objects/
 ```
 
-`tests/test-boot-chain-verify.py` runs both with real tools (the system `ukify`, `sbsign`, `sbverify`, `mkcomposefs`) on unprivileged files, and the per-boundary verdict logic over fixture hosts.
+`src/mios-rs/mios-tests/src/units_and_boot/boot_trust.rs` runs both with real tools (the system `ukify`, `sbsign`, `sbverify`, `mkcomposefs`) on unprivileged files, and the per-boundary verdict logic over fixture hosts.

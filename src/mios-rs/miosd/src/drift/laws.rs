@@ -198,6 +198,11 @@ impl Check for QuadletPrivilegeCheck {
             let policy = ssot(ctx)?;
             let root = strings(&policy, "security.privileged_quadlets.root")?;
             let exempt = strings(&policy, "security.privileged_quadlets.no_group_delegate")?;
+            // Units of another user that carry more than the default; never a pass to run as root.
+            let elevated = match at(&policy, "security.privileged_quadlets.elevated") {
+                Ok(_) => strings(&policy, "security.privileged_quadlets.elevated")?,
+                Err(_) => Vec::new(),
+            };
             let mut paths = files(&ctx.root, "usr/share/containers/systemd")?;
             if ctx.root.join("etc/containers/systemd").exists() {
                 paths.extend(files(&ctx.root, "etc/containers/systemd")?);
@@ -222,7 +227,8 @@ impl Check for QuadletPrivilegeCheck {
                 let label = ini(&body, "Container", "SecurityLabelDisable");
                 let privileged =
                     privileged_flag.is_match(&body) || label.as_deref() == Some("true");
-                if !is_root && privileged && !root.iter().any(|s| s == name) {
+                let listed = root.iter().chain(&elevated).any(|s| s == name);
+                if !is_root && privileged && !listed {
                     errors.push(format!(
                         "{path}: --privileged or SecurityLabelDisable=true without a roster entry"
                     ));
@@ -560,6 +566,7 @@ struct ClosureReads {
     python: regex::Regex,
     shell: regex::Regex,
     supplied: regex::Regex,
+    handed: regex::Regex,
 }
 
 impl ClosureReads {
@@ -570,6 +577,7 @@ impl ClosureReads {
             supplied: closure_regex(
                 r"EDGENAME\+?=|\$\{NAME:?[=-]|\b(?:read|local|declare|readonly|typeset|unset)\b[^\n;|&]*?\bNAMEEDGE",
             )?,
+            handed: closure_regex(r#"\.env\(SPACE*"NAME""#)?,
         })
     }
 
@@ -818,6 +826,14 @@ fn closure_env_names(printed: &str) -> Result<HashSet<String>, String> {
         .collect())
 }
 
+/// The names a native program puts in the environment of a child it starts:
+/// `.env("X", ..)` outside the file's own tests.
+fn closure_handed(reads: &ClosureReads, text: &str) -> HashSet<String> {
+    let code = text.split("\n#[cfg(test)]").next().unwrap_or("");
+    let found = reads.handed.captures_iter(code);
+    found.map(|name| name[1].to_owned()).collect()
+}
+
 /// Walks the tree as it is on disk, untracked files included. Returns each
 /// referenced-but-unemitted name with its first location, and the number of
 /// files read.
@@ -834,6 +850,7 @@ fn closure_referenced(
         .map(String::as_str)
         .collect();
     let mut missing = std::collections::BTreeMap::new();
+    let mut handed = HashSet::new();
     let mut scanned = 0;
     let mut pending = vec![(root.to_path_buf(), String::new())];
     while let Some((directory, relative)) = pending.pop() {
@@ -894,8 +911,10 @@ fn closure_referenced(
                 continue;
             }
             let path = join(name);
+            let is_rust = name.ends_with(".rs");
             if CLOSURE_EMITTERS.iter().any(|e| path.ends_with(e))
-                || !(name == "Justfile"
+                || !(is_rust
+                    || name == "Justfile"
                     || name == ".env.mios"
                     || CLOSURE_SUFFIXES.iter().any(|s| name.ends_with(s)))
             {
@@ -913,6 +932,10 @@ fn closure_referenced(
             let bytes = fs::read(&file).map_err(|e| format!("{path}: {e}"))?;
             scanned += 1;
             let text = closure_decode(&bytes);
+            if is_rust {
+                handed.extend(closure_handed(reads, &text));
+                continue;
+            }
             let is_python = name.ends_with(".py");
             let own = if is_python {
                 HashSet::new()
@@ -937,6 +960,7 @@ fn closure_referenced(
             }
         }
     }
+    missing.retain(|name, _| !handed.contains(name));
     Ok((missing, scanned))
 }
 
@@ -1173,6 +1197,8 @@ mod tests {
             Put("usr/share/containers/systemd/r.container", "[Service]\nDelegate=yes\n"),
             Put("usr/share/containers/systemd/users/free.container", "[Container]\nUser=9\n"),
         ];
+        const ELEVATED: super::table::Edit =
+            Sub(SSOT, "no_group", "elevated = [\"a.container\"]\nno_group");
         let policy = "[agent_pipe.council]\ndiversity_gate = false\ndiversity_threshold = 0.9\naggregator_bypass = false\naggregator_bypass_threshold = 0.9\n";
         let council = [
             Put(SSOT, policy),
@@ -1260,6 +1286,9 @@ mod tests {
                 ("--privileged under another user", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nPodmanArgs=--pull=never --privileged\n")], Err(&["a.container: --privileged or SecurityLabelDisable=true without a roster entry"])),
                 ("no SELinux label under another user", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nSecurityLabelDisable = true\n")], Err(&["a.container: --privileged or SecurityLabelDisable=true without a roster entry"])),
                 ("privileged and listed", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nPodmanArgs=--privileged\n"), Sub(SSOT, "\"r.container\"", "\"r.container\", \"a.container\"")], Ok("3 subject")),
+                ("no SELinux label, listed as elevated", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nSecurityLabelDisable=true\n"), ELEVATED], Ok("3 subject")),
+                ("no SELinux label, another unit elevated", &[Sub("usr/share/containers/systemd/users/free.container", "User=9\n", "User=9\nSecurityLabelDisable=true\n"), ELEVATED], Err(&["free.container: --privileged or SecurityLabelDisable=true without a roster entry"])),
+                ("root, listed only as elevated", &[Sub("usr/share/containers/systemd/a.container", "User=9", "User=0"), ELEVATED], Err(&["a.container: User=0 runs as root without a roster entry"])),
                 ("another option and a kept label", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nPodmanArgs=--privileged-not\nSecurityLabelDisable=false\n")], Ok("3 subject")),
                 ("no roster", &[Put(SSOT, "[security]\n")], Err(&["SSOT security.privileged_quadlets.root is missing"])),
                 ("no SSOT", &[Gone(SSOT)], Err(&["mios.toml: No such file"])),
@@ -1416,6 +1445,11 @@ mod tests {
                 Put("probe-xx.sh", "$MIOS_NOT_PROBE\n"),
                 Put("a.ps1", "$MIOS_WINDOWS\n"),
             ], Err(&["probe-xx.sh:1: MIOS_NOT_PROBE ", "tests/a.sh:1: MIOS_TESTS ", "found 2"])),
+            ("a native program hands a name to the child it starts", &[
+                Put(PROBE, "echo $MIOS_A\necho $MIOS_B\necho $MIOS_C\n"),
+                Put("tools/a.rs", "fn main() {\n    run.env(\"MIOS_A\", \"1\").env(\"OTHER\", \"MIOS_B\");\n}\n#[cfg(test)]\nmod tests { fn t() { run.env(\"MIOS_B\", \"1\"); } }\n"),
+                Put("tools/tests/b.rs", "fn t() { run.env(\"MIOS_C\", \"1\"); }\n"),
+            ], Err(&[": MIOS_B referenced", ": MIOS_C referenced", "found 2"])),
             // A linked file is read, a linked directory is not entered.
             ("links", &[
                 Put(".git/x.sh", "echo $MIOS_THROUGH_DIR_LINK\n"),

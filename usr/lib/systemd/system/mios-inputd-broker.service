@@ -24,6 +24,7 @@ ProtectHome=read-only
 PrivateTmp=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
+CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX
 SystemCallFilter=@system-service
 

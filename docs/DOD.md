@@ -36,7 +36,7 @@ bash tests/run-suites.sh gate     # the drift gate
 
 ```bash
 python3 -m pip install --ignore-installed PyJWT -r usr/lib/mios/agent-pipe/requirements.txt pyflakes
-apt-get install -y bubblewrap     # tests/test-sandbox-seccomp.sh refuses to run unsandboxed
+apt-get install -y bubblewrap     # src/mios-rs/mios-tests/src/security_accounts/sandboxes.rs refuses to run unsandboxed
 ```
 
 With both in place `tests/run-suites.sh unit` is **574 passed, 0 failed** locally, matching CI.

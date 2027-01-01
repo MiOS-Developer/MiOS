@@ -117,6 +117,14 @@ pub const FAULTS: &[Fault] = &[
             ("one read in tools", &[Write("tools/probe.sh", READS_PROBE)], &[NOT_EMITTED]),
             ("one read in usr/libexec/mios", &[Write("usr/libexec/mios/probe.sh", READS_PROBE)], &[NOT_EMITTED]),
             (
+                "one only a Rust test hands over",
+                &[
+                    Write("automation/probe.sh", READS_PROBE),
+                    Write("src/mios-rs/a/src/a.rs", "fn b() {}\n#[cfg(test)]\nfn a() {\n    c.env(\"MIOS_NEVER_EMITTED_PROBE\", \"1\");\n}\n"),
+                ],
+                &[NOT_EMITTED],
+            ),
+            (
                 "a name taken off the ledger",
                 &[Swap(CLOSURE, "MIOS_LISTED_PROBE\ttools/known.sh:1\n", "")],
                 &["tools/known.sh:1: MIOS_LISTED_PROBE referenced but not emitted or on closure ledger"],

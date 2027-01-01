@@ -1,5 +1,5 @@
 <!-- AI-hint: How a NanoKVM's AI Mode panel is driven from the MiOS SSOT: the [nanokvm] tables, what mios-nanokvm-render renders into /etc/mios/nanokvm-ai.json on the device (endpoints, models, design-language geometry, glass, motion, Portal links), the hard rule that AI Mode never opens or switches the KVM video stream (frames come from the device's built-in MCP screenshot tool), and how the Portal shows NanoKVM devices.
-     AI-related: usr/libexec/mios/mios-nanokvm-render, usr/share/mios/mios.toml [nanokvm] [nanokvm.ai_mode] [nanokvm.ai_mode.layout], tests/test-nanokvm-render.py, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py -->
+     AI-related: usr/libexec/mios/mios-nanokvm-render, usr/share/mios/mios.toml [nanokvm] [nanokvm.ai_mode] [nanokvm.ai_mode.layout], src/mios-rs/mios-runtime/src/port/mios_nanokvm_render.rs, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py -->
 # NanoKVM AI Mode
 
 A NanoKVM is a MiOS Node of role "device": it runs no MiOS image, so MiOS renders

@@ -1,5 +1,5 @@
 // AI-hint: The Portal's Settings page at work (usr/lib/mios/ts/portal/setpage.ts) with keys and clicks in a small document: a value that is not allowed stays and is named, what somebody else changed is not overwritten unseen, what another file decides is said, and the keyboard keeps its place.
-// AI-related: /usr/lib/mios/ts/portal/setpage.ts, /tests/portal-home/page.ts, /tests/test-portal-home.sh
+// AI-related: /usr/lib/mios/ts/portal/setpage.ts, /tests/portal-home/page.ts, /src/mios-rs/mios-tests/src/portal/build_and_launch.rs
 // AI-functions: settings, open
 
 import { test } from "node:test";

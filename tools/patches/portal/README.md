@@ -66,21 +66,7 @@ this tree's `portal_app.py`. The regressions below read them as text.
 
 Regressions (synthetic frames, rotation, iframe reconnect, display
 replacement; not proof of a live stream or touch input):
-`usr/lib/mios/agent-pipe/test_mios_portal_ios_viewer.py` and
-`usr/lib/mios/agent-pipe/test_mios_guac_mobile_fill.py`.
-
-## Private phone mode planning (source-only reference)
-
-`phone_mode.py` plans a capped, aspect-matched private desktop mode from a
-measured phone viewport. Nothing applies the planned mode.
-
-No route, executable, privileged helper or runtime configuration installs
-the module. A caller that applies a mode would first need to authenticate the owner,
-confirm the private binding and supply a trusted admission fence covering
-all direct and browser desktop connections; WayVNC's lock-free client
-list cannot provide that fence, and a Portal-local mutex is not enough.
-
-Run `python3 -m unittest discover -s tools/patches/portal -p 'test_*.py'`.
+the phone viewer rows of `src/mios-rs/mios-tests/src/portal/served_pages.rs`.
 
 ## Guacamole tunnel backpressure trace
 

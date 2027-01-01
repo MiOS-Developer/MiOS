@@ -1298,6 +1298,17 @@ pub fn bound_images(root: &Path) -> Result<(usize, Vec<String>), String> {
     Ok((count, errors))
 }
 
+/// Whether `root` is a source tree that no build has bound images in: its bindings directory holds
+/// only the tracked .gitkeep, which the image build removes.
+pub fn is_source_tree(root: &Path) -> bool {
+    let names = fs::read_dir(root.join(BINDINGS)).map(|entries| {
+        entries
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<Result<Vec<_>, _>>()
+    });
+    matches!(names, Ok(Ok(names)) if names == [".gitkeep"])
+}
+
 /// Every `*.container` under `dir`, at any depth and through linked directories.
 /// One that cannot be listed is an error, not an empty answer.
 fn quadlets(dir: &Path) -> Result<Vec<PathBuf>, String> {

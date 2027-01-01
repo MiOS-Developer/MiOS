@@ -83,7 +83,7 @@ impl Machine {
         stand_in(&dir.path().join("bin"), "toml-get", TOML_GET);
         fs::create_dir(dir.path().join("etc")).unwrap();
         let mut conf = settings().clone();
-        conf.retain(|table, _| ["storage", "versions", "image", "blade"].contains(&table));
+        conf.retain(|table, _| ["storage", "versions", "image", "blade", "ports"].contains(&table));
         let at = |name: &str| format!("{}/{name}", dir.path().display());
         let path = std::env::var("PATH").unwrap();
         let mut env = vec![("PATH".into(), format!("{}:{path}", at("bin")))];
@@ -900,6 +900,10 @@ esac"#,
                 "deploy --fsid f5 --name osd.0 --skip-firewalld --config-json -",
                 "deploy --fsid f5 --name mds.cephfs.b550 --skip-firewalld --config-json -",
                 "MemoryMax=4G",
+                &format!(
+                    "ceph config set mgr mgr/dashboard/ssl_server_port {}\n",
+                    setting(&["ports", "ceph_dashboard"])
+                ),
                 r#"--remove-rich-rule=rule family="ipv4" source address="192.0.2.99" service name="ceph" accept"#,
             ],
         )?;

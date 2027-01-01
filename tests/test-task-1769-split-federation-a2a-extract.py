@@ -53,7 +53,8 @@ def _reference(base, auth):
         "defaultOutputModes": ["text/plain"], "skills": skills,
         "x-mios": {
             "openai_chat_completions": f"{base}/v1/chat/completions",
-            "mcp_server": "mios-mcp-server (stdio JSON-RPC 2.0, spec 2025-06-18; "
+            "mcp_server": "mios-mcp-server (stdio JSON-RPC 2.0, spec "
+                          "2025-06-18; "
                           "tool catalog via this server's /v1/verbs)",
             "verb_catalog_size": 3, "stateTransitionHistory": True, "contextSharing": True,
             "discovery": {

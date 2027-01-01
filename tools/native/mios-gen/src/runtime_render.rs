@@ -29,7 +29,9 @@ fn substitute(text: &str, merged: &toml::Value) -> Result<String, String> {
                 lookup(base).unwrap_or_default()[1..].to_string()
             }
             _ => lookup(tok)
-                .ok_or_else(|| format!("unknown theme/dotfile token @MIOS:{tok}@ (not in [colors])"))?
+                .ok_or_else(|| {
+                    format!("unknown theme/dotfile token @MIOS:{tok}@ (not in [colors])")
+                })?
                 .to_string(),
         };
         out.push_str(&text[last..whole.start()]);
@@ -80,8 +82,15 @@ pub fn render_prompt(root: &Path, merged: &toml::Value, remote: bool) -> Result<
             .ok_or("missing [theme.prompt]")?,
     )
     .map_err(|e| e.to_string())?;
-    let mode = s(&settings, if remote { "remote_glyph_mode" } else { "glyph_mode" })
-        .map_err(|_| "[theme.prompt] glyph modes must be strings".to_string())?;
+    let mode = s(
+        &settings,
+        if remote {
+            "remote_glyph_mode"
+        } else {
+            "glyph_mode"
+        },
+    )
+    .map_err(|_| "[theme.prompt] glyph modes must be strings".to_string())?;
     if !matches!(mode, "auto" | "nerd" | "ascii") {
         return Err("[theme.prompt] glyph modes must be auto, nerd or ascii".into());
     }
@@ -89,9 +98,15 @@ pub fn render_prompt(root: &Path, merged: &toml::Value, remote: bool) -> Result<
         .pointer_str(&["theme", "font", "family"])
         .ok_or("missing [theme.font].family")?;
     if mode == "ascii" || (mode == "auto" && (remote || !family.to_lowercase().contains("nerd"))) {
-        let a = settings.get("ascii").ok_or("missing [theme.prompt.ascii]")?;
+        let a = settings
+            .get("ascii")
+            .ok_or("missing [theme.prompt.ascii]")?;
         let (leader, closer, sep) = (s(a, "leader")?, s(a, "closer")?, s(a, "separator")?);
-        let (branch, commit, change) = (s(a, "git_branch")?, s(a, "git_commit")?, s(a, "git_change")?);
+        let (branch, commit, change) = (
+            s(a, "git_branch")?,
+            s(a, "git_commit")?,
+            s(a, "git_change")?,
+        );
         let blocks = prompt
             .get_mut("blocks")
             .and_then(Value::as_array_mut)
@@ -102,9 +117,19 @@ pub fn render_prompt(root: &Path, merged: &toml::Value, remote: bool) -> Result<
                 .and_then(Value::as_array_mut)
                 .ok_or("prompt block lacks segments")?;
             for seg in segments {
-                let obj = seg.as_object_mut().ok_or("prompt segment must be an object")?;
-                let style = obj.get("style").and_then(Value::as_str).unwrap_or("").to_string();
-                let kind = obj.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+                let obj = seg
+                    .as_object_mut()
+                    .ok_or("prompt segment must be an object")?;
+                let style = obj
+                    .get("style")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let kind = obj
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 if style == "powerline" {
                     obj.insert("style".into(), "plain".into());
                     obj.shift_remove("powerline_symbol");
