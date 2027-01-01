@@ -88,6 +88,8 @@ macro_rules! reads {
 const DEAD: Do = Append(SSOT, "[dead_tbl]\nunused_key = \"nothing reads this\"\n");
 const DEAD_SAID: &str = "SSOT table [dead_tbl] has no access-shaped consumer";
 
+const Q17: &str = "Q17 vendor posture must keep all three prompt-injection modes in audit and provenance_taint=true";
+
 pub const FAULTS: &[Fault] = &[
     Fault {
         check: "check_task_ids",
@@ -456,7 +458,22 @@ pub const FAULTS: &[Fault] = &[
             (
                 "a control against prompt injection that ships switched off",
                 &[Swap(SSOT, "\nquarantine_mode", "\n# quarantine_mode")],
-                &["Q17 vendor posture must keep all three prompt-injection modes in audit and provenance_taint=true"],
+                &[Q17],
+            ),
+            (
+                "the same, enforcing a rule nobody has measured",
+                &[Swap(SSOT, "\nrule_of_two_mode = \"audit\"", "\nrule_of_two_mode = \"enforce\"")],
+                &[Q17],
+            ),
+            (
+                "the same, with callers not checked",
+                &[Swap(SSOT, "\nprincipal_bind_mode  = \"audit\"", "\nprincipal_bind_mode  = \"\"")],
+                &[Q17],
+            ),
+            (
+                "the same, with text from outside not marked",
+                &[Swap(SSOT, "\nprovenance_taint = true", "\nprovenance_taint = \"true\"")],
+                &[Q17],
             ),
         ],
     },
