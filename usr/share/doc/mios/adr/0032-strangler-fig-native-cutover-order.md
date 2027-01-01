@@ -15,17 +15,14 @@ superseded_by: []
 ---
 # ADR-0032: Strangler-Fig Native Cutover Control Plane & Order
 
-- **Status:** Accepted
-- **Date:** 2026-12-25
-- **Task:** `task_1641`
+## Status
+
+accepted -- 2026-12-25 (`task_1641`).
 
 ## Context
 
 `automation/build.sh` and the numbered `automation/NN-*.sh` phases are being
 ported incrementally to static Rust binaries (`tools/native/`, `src/mios-rs/`).
-Without a per-phase A/B toggle and an explicit dependency order, any regression
-during cutover forces a full commit revert and ports risk landing before their
-shared prerequisites.
 
 ## Decision
 
@@ -44,6 +41,17 @@ shared prerequisites.
 2. **Cutover Dependency Order:**
    Ports must land strictly in dependency order:
    `error model -> config resolver -> shared libs -> host-tool sandbox -> renderers -> postcheck -> orchestrator`.
+
+## Rationale
+
+Without a per-phase toggle a regression during cutover forces a full commit
+revert. Without an order, a port can land before the shared parts it needs.
+
+## Consequences
+
+Each phase keeps its bash body until its port has replaced it, so both are
+maintained for that time. A missing binary stops the build instead of hiding
+behind the bash body.
 
 ## Cutover Tracking Table
 

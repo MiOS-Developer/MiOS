@@ -1,3 +1,5 @@
+// AI-hint: Tests of how the Portal home page asks each service if it answers.
+// AI-related: src/mios-rs/mios-agent-pipe/src/routing/portal_home/probes.rs
 use super::super::{home_config, ssot_facts};
 use super::*;
 use axum::{routing::get, Router};
