@@ -52,6 +52,9 @@ While `[desktop.framerate.adaptive]` runs, the daemon also works out what a gove
 reports: `adaptive.governor` in the state file stands beside `adaptive.band`, which is the band in force, and each step
 it would take is logged with `shadow:`.
 
+`mode = "auto"` also applies the bands. `mode = "shadow"` measures and reports and changes nothing: `adaptive.steers` is
+false and `adaptive.band` stays 0. `mode = "native"` does neither.
+
 - **Budget:** the time for one frame at the requested rate. A view paced at 90 on a 144 Hz display gets 11.11 ms, and the
   display keeps 144 Hz.
 - **Evidence:** the GPU times and timeline of `hyprctl mios-pacing status`. A sample older than `observation_ms`, a
@@ -68,6 +71,33 @@ it would take is logged with `shadow:`.
   `gpu_budget_fraction`, the cheapest first. With no local output on, the remote outputs are the live ones.
 
 The record does not yet name the effect scope (off, one window or the whole canvas). ShaderGlass still owns that choice.
+
+## HDR, depth and refresh on each output
+
+Every output gets the best mode that is verified as a whole: resolution, refresh, bit depth, chroma, primaries and transfer
+function on the same link at the same time. Two separate maxima never add up to a mode. There is no fixed MiOS ceiling, and no
+monitor value is written into the source.
+
+- **Profile:** one profile for each output holds refresh, depth, primaries, transfer function, reference white and peak
+  luminance. It is worked out again on hotplug, on a mode change and when a window moves to another output. User
+  preferences win.
+- **Fallback:** when the wanted mode does not fit, the best stable mode that fits is used and each compromise is reported. An
+  unsupported mode is never forced.
+- **Handoffs:** native HDR passes through the Ship and 2Ship renderers, the 2D desktop, the 3D room, glass, ShaderGlass,
+  extensions, HUD, wallpaper, neural scaling and frame generation. Processing is linear and high precision, with one
+  conversion for each path. A gamma table, stretched SDR or a nested game compositor does not count as native HDR.
+- **Evidence:** a 10-bit framebuffer, an FP16 buffer or an HDR badge on the monitor does not prove the depth on the cable.
+  Report it as measured only when the driver or the display states the depth of the running signal.
+- **Kept apart:** real and generated frame rate, GPU time, pacing and latency. Also mastering peak, panel peak, sustained
+  brightness and reference white.
+
+`mios-displays link [OUTPUT]` is the first check. It reads the EDID of an HDMI display and gives, for each advertised timing,
+the depth that fits the link. The source counts as HDMI 2.1 only when the kernel lists a mode that HDMI 2.0 cannot carry. The
+result is calculated, so `measured_wire_depth` is null. Compression is not assumed, and DisplayPort is not modelled yet.
+
+On the reference machine this explains the missing 240 Hz mode: the display's 2560x1440 timing at 239.97 Hz needs
+1056.75 MHz, and the HDMI 2.0 output stops at 600 MHz. At 143.99 Hz (593.75 MHz) only 8 bits fit in full chroma. The display's own
+HDMI 2.1 input would carry 12 bits at 239.97 Hz.
 
 ## Living wallpaper
 

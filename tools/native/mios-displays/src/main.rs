@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod link;
 mod model;
 
 use model::{Change, Monitor, Rule};
@@ -32,6 +33,8 @@ USAGE:
     mios-displays suggest                    Recommended mode/refresh/scale per output, computed from
                                              what each output reports (native size, highest refresh,
                                              EDID physical size vs [desktop.displays.setup].reference_dpi)
+    mios-displays link [OUTPUT]              Color depth each advertised HDMI timing can really carry, from
+                                             the EDID and the link (read only, calculated, not measured)
     mios-displays gui [--setup]              Open the Displays app ([desktop.displays].ui); --setup opens
                                              the guided first-logon mode with the recommendation preselected
     mios-displays firstrun                   Once per user (marker [desktop.displays.setup].marker under
@@ -71,6 +74,7 @@ fn run(mut args: Vec<String>) -> Result<Value, String> {
         "save" => cmd_save(args),
         "gui" => cmd_gui(args),
         "suggest" => cmd_suggest(),
+        "link" => cmd_link(args),
         "firstrun" => cmd_firstrun(),
         "setup-done" => cmd_setup_done(),
         other => Err(format!("unknown command {other:?}; see --help")),
@@ -209,6 +213,55 @@ fn monitors() -> Result<Vec<Monitor>, String> {
                 .any(|p| !p.is_empty() && m.name.starts_with(p.as_str()))
         })
         .collect())
+}
+
+/// The EDID the kernel read from the display on connector `name`.
+fn edid_of(name: &str) -> Result<Vec<u8>, String> {
+    let dir = Path::new("/sys/class/drm");
+    let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for e in entries.flatten() {
+        let file = e.file_name();
+        let connector = file.to_string_lossy().into_owned();
+        if connector.split_once('-').is_some_and(|(_, n)| n == name) {
+            let path = e.path().join("edid");
+            let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if !bytes.is_empty() {
+                return Ok(bytes);
+            }
+        }
+    }
+    Err(format!("{name}: no EDID"))
+}
+
+fn cmd_link(mut args: Vec<String>) -> Result<Value, String> {
+    let only = (!args.is_empty()).then(|| args.remove(0));
+    no_extra(&args)?;
+    let all = monitors()?;
+    if let Some(o) = only.as_ref().filter(|o| !all.iter().any(|m| m.name == **o)) {
+        return Err(format!("unknown output {o:?}"));
+    }
+    let outputs: Vec<Value> = all
+        .iter()
+        .filter(|m| only.as_ref().is_none_or(|o| *o == m.name))
+        .map(|m| {
+            if !m.name.starts_with("HDMI-") {
+                return json!({"name": m.name, "error": "only HDMI links are modelled"});
+            }
+            let sink = match edid_of(&m.name).and_then(|e| link::Sink::from_edid(&e)) {
+                Ok(s) => s,
+                Err(e) => return json!({"name": m.name, "error": e}),
+            };
+            let modes = m.modes();
+            let listed = |t: &link::Timing| {
+                modes.iter().any(|o| {
+                    (o.width, o.height) == (t.width, t.height) && (o.refresh - t.hz()).abs() < 0.05
+                })
+            };
+            json!({"name": m.name, "framebuffer_bpc": m.bitdepth, "refresh_hz": m.refresh,
+                "link": link::report(&sink, listed)})
+        })
+        .collect();
+    Ok(json!({"ok": true, "outputs": outputs}))
 }
 
 fn eval(lua: &str) -> Result<(), String> {
