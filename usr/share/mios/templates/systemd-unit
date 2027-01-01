@@ -10,8 +10,7 @@ Wants=network.target
 Type=simple
 User=mios-{{name}}
 Group=mios-{{name}}
-WorkingDirectory=/usr/lib/mios/agent-pipe
-ExecStart=/usr/bin/python3 -m mios_pipe.{{name}}
+ExecStart=/usr/bin/miosd run mios-{{name}}
 Restart=on-failure
 RestartSec=5s
 

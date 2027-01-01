@@ -455,7 +455,7 @@ max_drift = 0
 max_undeclared = 0
 # libexec binaries compiled at image build (no tracked file); the ExecStart-resolves gate
 # (mios-gate exec-start-resolves) accepts a unit pointing at one of these.
-built_libexec = ["miosd", "mios-ssh-ca", "rdp-native/mios-rdp-priv"]
+built_libexec = ["miosd", "mios-agent-relay", "mios-ssh-ca", "rdp-native/mios-rdp-priv"]
 max_undeclared_user = 0
 strict_no_write = [
   "mios-agent-share.service",
@@ -1097,7 +1097,7 @@ WantedBy = "multi-user.target"
 [units."mios-podman-ps.service".Unit]
 comment = "# AI-hint: Root oneshot writing a world-readable JSON snapshot of all podman containers for non-root readers (agent-pipe, dashboard, SSH users), then, whatever podman returned, the Portal status view's deployed-spec snapshot.\n# AI-related: src/mios-rs/miosd/src/portal_spec.rs, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, mios-podman-ps.timer, mios.toml [portal.status]\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' rootful podman snapshot for the agent-pipe portal/dashboard"
-Documentation = "file:///usr/lib/mios/agent-pipe/server.py"
+Documentation = "file:///usr/share/doc/mios/manual/agent-pipe.md"
 After = "podman.socket"
 Wants = "podman.socket"
 
@@ -1737,10 +1737,10 @@ WantedBy = "multi-user.target"
 
 
 [units."mios-agent-pipe.service".Unit]
-comment = "# AI-hint: Systemd unit defining the agent-pipe FastAPI service which acts as a router, refiner, and critic for the Hermes gateway, routing inference requests to the llama.cpp light lane (mios-llm-light); the lane port is the single SSOT key [ports].llm_light (MIOS_PORTS_LLM_LIGHT), composed in server.py via _LIGHT_BASE.\n# AI-related: /usr/lib/mios/agent-pipe/server.py, /etc/mios/install.env, /etc/mios/agent-pipe.env, mios-pgvector, mios-passport-provision, mios-ai, mios-hermes"
-Description = "'MiOS' Agent Pipe (router + refine + critic FastAPI; fronts hermes for every gateway)"
-Documentation = "file:///usr/lib/mios/agent-pipe/server.py"
-comment2 = "# R8: NOT ordered After=mios-ai-firstboot.service. The plane needs the VENV (baked\n# into the image) + pgvector, NOT the boot-time model fetch; ordering behind\n# firstboot's multi-GB download blocked the router for the whole download. firstboot\n# `systemctl restart --no-block`s this unit once models land, so the edge is redundant."
+comment = "# AI-hint: Systemd unit defining the agent-pipe service which acts as a router, refiner, and critic for the Hermes gateway, routing inference requests to the llama.cpp light lane (mios-llm-light); the lane port is the single SSOT key [ports].llm_light (MIOS_PORTS_LLM_LIGHT), composed in the server's settings.\n# AI-related: /usr/libexec/mios/mios-agent-relay, src/mios-rs/mios-agent-pipe/src/server/run.rs, /etc/mios/install.env, /etc/mios/agent-pipe.env, mios-pgvector, mios-passport-provision, mios-ai, mios-hermes"
+Description = "'MiOS' Agent Pipe (router + refine + critic; fronts hermes for every gateway)"
+Documentation = "file:///usr/share/doc/mios/manual/agent-pipe.md"
+comment2 = "# R8: NOT ordered After=mios-ai-firstboot.service. The plane needs only its own\n# program and pgvector, NOT the boot-time model fetch; ordering behind\n# firstboot's multi-GB download blocked the router for the whole download. firstboot\n# `systemctl restart --no-block`s this unit once models land, so the edge is redundant."
 After = "mios-agent-pipe.socket network-online.target mios-pgvector.service mios-passport-provision.service mios-credential-apply.service"
 Wants = "network-online.target mios-passport-provision.service mios-credential-apply.service"
 comment3 = "# R6: the pipe touches pgvector on every route, so upgrade the DB edge from After=\n# (ordering only) to a hard Requires= -- a missing DB should hold/fail the unit."
@@ -1748,8 +1748,8 @@ Requires = "mios-pgvector.service mios-agent-pipe.socket"
 comment4 = "# R6: bound the existing Restart=on-failure so a DB-down window (many quick\n# restarts) can't trip the default 5/10s start limit and land permanently failed."
 StartLimitIntervalSec = "300"
 StartLimitBurst = "5"
-comment5 = "# The venv python is baked into the FINAL image, but on the podman-MiOS-DEV substrate it is\n# built at first boot by mios-ai-firstboot. Skip (rather than 203/EXEC-fail) until it exists."
-ConditionPathExists = "/usr/lib/mios/agents/.venv/bin/python3"
+comment5 = "# A build profile without the agent programs has no server: skip the unit instead of failing it."
+ConditionFileIsExecutable = "/usr/libexec/mios/mios-agent-relay"
 
 [units."mios-agent-pipe.service".Service]
 Type = "simple"
@@ -1781,11 +1781,11 @@ Environment = [
 comment6 = "# Socket activation owns the peer-credential UDS in this runtime directory;\n# preserve its pathname while the service restarts (systemd retains the listener)."
 RuntimeDirectory = "mios-agent-pipe"
 RuntimeDirectoryMode = "0750"
-ExecStart = "/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/server.py"
+ExecStart = "/usr/libexec/mios/mios-agent-relay run mios-agent-pipe"
 Restart = "on-failure"
 RestartSec = "5s"
 TimeoutStartSec = "60s"
-comment_stop = "# server.py drains open streams for [agent_pipe].shutdown_grace_s (20 s), then exits; leave headroom so a stop never ends in SIGABRT."
+comment_stop = "# The server drains open streams for [agent_pipe].shutdown_grace_s (20 s), then exits; leave headroom so a stop never ends in SIGABRT."
 TimeoutStopSec = "35s"
 NoNewPrivileges = "yes"
 PrivateTmp = "yes"
@@ -4735,6 +4735,12 @@ servers                 = 3
 # (two eligible machines run ONE for a new cluster), so a restart never demotes a live voter
 # and costs the cluster its quorum. "" turns the exception off.
 etcd_member_dir         = "/var/lib/rancher/k3s/server/db/etcd/member"
+# The pod and Service ranges k3s runs with (its cluster-cidr / service-cidr; these are k3s's
+# defaults). The firewalld zone mios-pods (usr/lib/firewalld/zones/mios-pods.xml) takes them as
+# its sources, and the policy mios-pods-out lets that zone start connections out through
+# [network].firewalld_default_zone, opening nothing inbound; a gate holds both files to these.
+cluster_cidr            = "10.42.0.0/16"
+service_cidr            = "10.43.0.0/16"
 
 [k3s.cluster.storage]
 
@@ -4952,7 +4958,7 @@ required_services = ["agent-pipe", "prefilter", "arbiter", "mcp", "opencode-gate
 [k3s.venv_images.services.agent-pipe]
 unit     = "mios-agent-pipe.service"
 port_key = "agent_pipe"
-exec     = ["/usr/lib/mios/agents/.venv/bin/python3", "-u", "/usr/lib/mios/agent-pipe/server.py"]
+exec     = ["/usr/libexec/mios/mios-agent-relay", "run", "mios-agent-pipe"]
 
 # Historical plan key. The model router owns this slot since the standalone
 # prefilter was retired. Do not recreate the retired listener or port.
@@ -5683,7 +5689,7 @@ surfaces = [
   { generator = "usr/libexec/mios/desktop/gpu_terminal.py", check = "check_edge_generators", output = "etc/skel/.config/alacritty/alacritty.toml" },
   { generator = "usr/libexec/mios/win/wt_profile_inject.py", check = "check_edge_generators", output = "usr/share/mios/wsl/terminal-profile.json" },
   { generator = "tools/native/mios-gen/src/terminal.rs", check = "check_edge_generators", output = "usr/share/mios/tmux/mios-theme.tmux.conf" },
-  { generator = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py", check = "check_edge_generators", output = "usr/share/mios/theme/fixtures/edge/portal-term.css, usr/share/mios/theme/fixtures/edge/ttyd-page.json" },
+  { generator = "src/mios-rs/mios-agent-pipe/src/routing/portal_edge.rs", check = "check_edge_generators", output = "usr/share/mios/theme/fixtures/edge/portal-term.css, usr/share/mios/theme/fixtures/edge/ttyd-page.json" },
   { generator = "usr/libexec/mios/win/xbox/render_spec.py", check = "check_edge_generators", output = "usr/share/mios/branding/mios-oem-logo.bmp, usr/share/mios/branding/mios-oem-logo.bmp.json" },
   { generator = "tools/native/mios-edge-status/src/main.rs", check = "check_edge_status", output = "stdout (one reach line per [theme.edge.reach] key)" },
   { generator = "tools/native/mios-gen/src/terminal.rs", check = "check_tmux_theme", output = "usr/share/mios/tmux/mios-theme.tmux.conf" },
@@ -5780,7 +5786,7 @@ consumer_exempt = [
   "usr/libexec/mios/desktop/gpu_terminal.py::check_edge_generators",
   "usr/libexec/mios/win/wt_profile_inject.py::check_edge_generators",
   "tools/native/mios-gen/src/terminal.rs::check_edge_generators",
-  "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py::check_edge_generators",
+  "src/mios-rs/mios-agent-pipe/src/routing/portal_edge.rs::check_edge_generators",
   "usr/libexec/mios/win/xbox/render_spec.py::check_edge_generators",
   "tools/native/mios-edge-status/src/main.rs::check_edge_status",
   "tools/native/mios-gen/src/terminal.rs::check_tmux_theme",
@@ -16593,7 +16599,7 @@ patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patc
            "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch",
            "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch",
            "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch"]
-release_tag = "mios12"
+release_tag = "mios13"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -21336,6 +21342,7 @@ no_anim             = true       # the blob's layer box moves with it: mios-shel
 # One event per ingress, not per output. Personal theme overrides stay on the device.
 event_sounds = true
 event_volume_db = -10
+notification_volume_db = -4
 event_theme = "mios-prompt-local"
 event_muted_apps = []
 event_cues = { notification = "message-new-instant", question = "dialog-question", warning = "dialog-warning", error = "dialog-error", failure = "suspend-error", logout = "service-logout", success = "complete" }
@@ -27284,7 +27291,7 @@ scaffold = true
 dest_dir = "usr/share/doc/mios/adr"
 # name_prefix on a SEQUENTIAL type is an ordinal seed, not a literal: it supplies
 # the zero-pad width and the first number ever allocated. name_ordinal_next tells
-# the scaffolder to allocate max(existing ordinal)+1 by scanning dest_dir.
+# the scaffolder to allocate the lowest unused positive ordinal in dest_dir.
 name_prefix = "0001-"
 name_ordinal_next = true
 name_suffix = ".md"
@@ -32981,7 +32988,7 @@ WantedBy = 'sockets.target'
 [units."mios-portal-person@.socket".Unit]
 comment = "# AI-hint: Socket of one person's own MiOS Portal ([desktop.portal.person]); the instance is the person's login. Only that person and the owner's Portal process (group mios-ai = [desktop.portal.person].front_user) may open it; mios-account-sync starts it while the person has a Linux login here and the login database gives them \"portal\".\n# AI-related: /usr/lib/systemd/system/mios-portal-person@.service, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/libexec/mios/mios-account-sync, /usr/share/mios/mios.toml [desktop.portal.person]"
 Description = "'MiOS' Portal socket of %i"
-Documentation = 'file:///usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py'
+Documentation = 'file:///usr/share/doc/mios/manual/agent-pipe.md'
 
 [units."mios-portal-person@.socket".Socket]
 comment_1 = "# [desktop.portal.person].socket with {user} = %i"
@@ -32994,13 +33001,13 @@ RemoveOnStop = 'yes'
 Service = 'mios-portal-person@%i.service'
 
 [units."mios-portal-person@.service".Unit]
-comment = "# AI-hint: One person's own MiOS Portal: the agent-pipe program under the person's Linux account (instance = login), on the socket mios-portal-person@.socket hands it, with no credential of the owner.\n# AI-related: /usr/lib/systemd/system/mios-portal-person@.socket, /usr/lib/systemd/system/mios-ttyd-person@.service, /usr/lib/mios/agent-pipe/server.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/share/mios/mios.toml [desktop.portal.person]"
+comment = "# AI-hint: One person's own MiOS Portal: the agent-pipe program under the person's Linux account (instance = login), on the socket mios-portal-person@.socket hands it, with no credential of the owner.\n# AI-related: /usr/lib/systemd/system/mios-portal-person@.socket, /usr/lib/systemd/system/mios-ttyd-person@.service, /usr/libexec/mios/mios-agent-relay, src/mios-rs/mios-agent-pipe/src/routing/portal_person.rs, /usr/share/mios/mios.toml [desktop.portal.person]"
 Description = "'MiOS' Portal of %i (runs as %i)"
-Documentation = 'file:///usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py'
+Documentation = 'file:///usr/share/doc/mios/manual/agent-pipe.md'
 Requires = 'mios-portal-person@%i.socket'
 After = 'mios-portal-person@%i.socket network-online.target'
 Wants = 'mios-ttyd-person@%i.service'
-ConditionPathExists = '/usr/lib/mios/agents/.venv/bin/python3'
+ConditionFileIsExecutable = '/usr/libexec/mios/mios-agent-relay'
 comment_1 = "# A start that keeps failing (a setting the person cannot read) stops after 5 tries in 5 minutes."
 StartLimitIntervalSec = '300'
 StartLimitBurst = '5'
@@ -33013,7 +33020,7 @@ Group = '%i'
 EnvironmentFile = '-/etc/mios/install.env'
 Environment = 'MIOS_PORTAL_PERSON=1'
 WorkingDirectory = '~'
-ExecStart = '/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/server.py'
+ExecStart = '/usr/libexec/mios/mios-agent-relay run mios-agent-pipe'
 Restart = 'on-failure'
 RestartSec = '5s'
 TimeoutStartSec = '60s'
@@ -35045,14 +35052,14 @@ ExecStart = '/usr/sbin/sysctl -w vm.min_free_kbytes=65536 vm.watermark_scale_fac
 WantedBy = 'multi-user.target'
 
 [units."mios-embed-backfill.service".Unit]
-comment = "# AI-hint: Systemd unit that runs the mios_pipe.memory.embed_backfill worker to periodically re-embed database rows with stale or missing vector versions.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+comment = "# AI-hint: Systemd unit that runs the embedding backfill to periodically re-embed database rows with stale or missing vector versions.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Embedding Backfill Worker"
-Documentation = 'file:///usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py'
+Documentation = 'file:///usr/share/doc/mios/manual/agent-pipe.md'
 comment_1 = "# R8: dropped After=mios-ai-firstboot.service -- the backfill worker needs pgvector\n# + the embedding lane (mios-llm-light), NOT the boot-time model fetch."
 After = 'mios-pgvector.service mios-llm-light.service mios-agent-pipe.service'
 Requires = 'mios-pgvector.service'
-comment_degrade_open = '# Degrade open: a profile without python3 (core) skips mios-embed-backfill.service, not 203/EXEC.'
-ConditionFileIsExecutable = '/usr/lib/mios/agents/.venv/bin/python3'
+comment_degrade_open = '# Degrade open: a profile without the agent programs skips mios-embed-backfill.service, not 203/EXEC.'
+ConditionFileIsExecutable = '/usr/libexec/mios/mios-agent-relay'
 
 [units."mios-embed-backfill.service".Service]
 Type = 'oneshot'
@@ -35060,8 +35067,7 @@ TimeoutStartSec = '300'
 Nice = '15'
 IOSchedulingClass = 'idle'
 EnvironmentFile = ['-/etc/mios/userenv.sh', '-/etc/mios/install.env']
-Environment = 'PYTHONPATH=/usr/lib/mios/agent-pipe'
-ExecStart = '/usr/lib/mios/agents/.venv/bin/python3 -u -m mios_pipe.memory.embed_backfill'
+ExecStart = '/usr/libexec/mios/mios-agent-relay run mios-embed-backfill'
 comment_1 = "\n# Low-privilege execution"
 User = 'mios-ai'
 Group = 'mios-ai'
@@ -35077,7 +35083,7 @@ WantedBy = 'multi-user.target'
 [units."mios-embed-backfill.timer".Unit]
 comment = "# AI-hint: Defines the systemd timer for the mios-embed-backfill.service, controlling the periodic execution interval (default 15m) for background embedding backfilling.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Embedding Backfill Timer"
-Documentation = 'file:///usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py'
+Documentation = 'file:///usr/share/doc/mios/manual/agent-pipe.md'
 
 [units."mios-embed-backfill.timer".Timer]
 OnBootSec = '5min'
@@ -36538,7 +36544,6 @@ ConditionPathExists = '/usr/libexec/mios/mios-policy-arbiter'
 Type = 'simple'
 User = 'mios-ai'
 Group = 'mios-ai'
-Environment = 'MIOS_AGENT_PIPE_DIR=/usr/lib/mios/agent-pipe'
 EnvironmentFile = '-/etc/mios/install.env'
 ExecStart = '/usr/libexec/mios/mios-policy-arbiter'
 Restart = 'on-failure'

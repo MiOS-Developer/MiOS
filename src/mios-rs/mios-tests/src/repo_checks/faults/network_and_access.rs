@@ -315,7 +315,7 @@ const EDGE_FILES: &[&str] = &[
     LOGO,
     LOGO_FACTS,
     "usr/lib/mios/mios_toml.py",
-    "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py",
+    "src/mios-rs/mios-agent-pipe/src/routing/portal_edge.rs",
     "usr/libexec/mios/desktop/gpu_terminal.py",
     "usr/libexec/mios/ux/wm_config_gen.py",
     "usr/libexec/mios/win/wt_profile_inject.py",
@@ -340,8 +340,9 @@ fn render_edges(tree: &Tree) -> Check {
             .args(write),
         native("mios-install").args(["run", "render_spec.py", "--write-oem-logo"]),
         native("mios-gen").args(["render-tmux-theme"]).args(write),
-        run("python3")
-            .args(["usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py"])
+        native("mios-agent-relay")
+            .args(["run", "mios-portal-edge"])
+            .env("MIOS_TOML_ROOT", root)
             .args(write),
     ] {
         run.env("MIOS_NATIVE_BIN_DIR", programs())
