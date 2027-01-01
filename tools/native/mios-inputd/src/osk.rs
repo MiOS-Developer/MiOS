@@ -727,10 +727,10 @@ impl Dictation {
             .ok_or(std::io::ErrorKind::PermissionDenied)?;
         let (node, serial) = target.source.filter(|(node, serial)| *node > 0 && *serial > 0)
             .ok_or(std::io::ErrorKind::InvalidInput)?;
-        let mut child = Command::new("/usr/bin/python3")
+        let mut child = Command::new("/usr/libexec/mios/mios-agent-relay")
             .env("MIOS_OSK_SOURCE", format!("{node}:{serial}"))
             .env("MIOS_OSK_COMPOSITOR_PID", compositor.pid.to_string())
-            .args(["-I", "-B", "/usr/lib/mios/agent-pipe/mios_audio_stream.py", "dictate"])
+            .args(["run", "mios-audio-stream", "dictate"])
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
