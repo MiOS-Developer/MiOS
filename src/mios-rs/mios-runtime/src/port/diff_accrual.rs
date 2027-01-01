@@ -367,8 +367,13 @@ fn accrue(args: &Args) -> Outcome<String> {
     if args.on("json") {
         return Ok(envelope([("status", text("ok")), ("ledger", ledger)]));
     }
+    let done = if args.on("dry_run") {
+        "Dry run, no ledger written"
+    } else {
+        "Accrued ledger written"
+    };
     Ok(format!(
-        "[diff-accrual] Accrued ledger written: {total} changes (Safe: {}, High-Risk: {}, Review: {})\n",
+        "[diff-accrual] {done}: {total} changes (Safe: {}, High-Risk: {}, Review: {})\n",
         counts[0], counts[1], counts[2]
     ))
 }
@@ -684,6 +689,11 @@ mod tests {
         let (dirs, ledger) = (at("s"), at("new/ledger.json"));
         let accrue = ["accrue", "--snapshots-dir", &dirs, "--out", &ledger];
         let status = ["status", "--ledger", &ledger];
+        let dry = [&accrue[..], &["--dry-run"]].concat();
+        assert_eq!(
+            call(&dry).unwrap().0,
+            "[diff-accrual] Dry run, no ledger written: 2 changes (Safe: 1, High-Risk: 1, Review: 0)\n"
+        );
         assert_eq!(call(&status).unwrap().1, 1, "no ledger yet");
         assert_eq!(
             call(&accrue).unwrap().0,

@@ -2486,7 +2486,6 @@ windows_shared = [
   "mios-browser",
   "mios-comment-lex",
   "mios-drift-runner",
-  "mios-diff-accrue",
   "mios-edge-status",
   "mios-hardcode-lint",
   "mios-render-quadlets",
@@ -2630,7 +2629,7 @@ compat_dirs = []
 
 [build.native.categories.services]
 # Service-facing programs; systemd Type= independently defines their lifecycle.
-binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec", "mios-diff-accrue"]
+binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec"]
 install_dir = "/usr/libexec/mios"
 expose_bin = false
 compat_dirs = []
@@ -19803,7 +19802,7 @@ pending = ["portal", "forge", "open-webui", "guacamole", "agent-share"]
 portal      = "k3s-replicas"
 forge       = "pinned-restore"
 open-webui  = "k3s-replicas"
-code-server = "k3s-replicas"
+code-server = "per-blade"
 guacamole   = "k3s-replicas"
 cockpit     = "per-blade"
 ttyd        = "per-blade"
@@ -28035,7 +28034,6 @@ grandfathered = [
   "tools/check-testhygiene.py",
   "tools/ci-suites.py",
   "tools/provision-agent-mtls.py",
-  "usr/bin/mios",
   "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py",
   "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_config.py",
   "usr/lib/mios/agent-pipe/test_mios_config.py",
@@ -31034,6 +31032,7 @@ branding               = { images = "all" }
 "theme.wallpaper.linux_runner"      = "the Linux QML wallpaper host"
 "theme.wallpaper.linux_host"        = "the Linux QML wallpaper host"
 "theme.wallpaper.linux_web_host"    = "the Linux QML wallpaper host"
+"theme.surface_gate"                = "a check of the source tree when MiOS is built; no image reads it"
 "theme.wallpaper.hdr_policy"        = "Linux native HDR wallpaper host policy; MiOS-Xbox renders Windows wallpaper"
 "theme.wallpaper.hdr_exposure"      = "Linux native HDR wallpaper diffuse exposure; MiOS-Xbox renders Windows wallpaper"
 "theme.wallpaper.linux_hdr_runner"  = "the Linux native HDR wallpaper host"
