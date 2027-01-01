@@ -79,6 +79,18 @@ QS.ShellRoot {
             label: o.width + " × " + o.height + "  ·  " + Math.round(o.refresh_hz) + " Hz  ·  up to " + o.bpc + "-bit"
         })).filter(o => o.value)
     }
+    // The deepest full-chroma output the link carries in `mode`; 0 when it is not known.
+    function linkDepth(m, mode) {
+        const o = (linkOptions[m.name] || []).find(o => sizeOf(mode) === o.width + "x" + o.height && Math.abs(Number(rateOf(mode)) - o.refresh_hz) < 0.05)
+        return o ? o.bpc : 0
+    }
+    // Depths to offer: what the link carries, never below what HDR needs, and always the one in use.
+    function depths(m, mode) {
+        const hdr = value(m.name, "color_mode") === "HDR"
+        const most = linkDepth(m, mode) || m.bitdepth
+        return [8, 10, 12, 16].filter(d => d === m.bitdepth || (d <= most && (!hdr || d >= 10)))
+            .map(d => ({ value: d, label: d + "-bit" }))
+    }
     function refresh() { run(["list"], "list") }
 
     function applyEdits() {
@@ -97,6 +109,7 @@ QS.ShellRoot {
             if (e.transform !== undefined) args.push("--transform", String(e.transform))
             if (e.position !== undefined) args.push("--position", e.position)
             if (e.color_mode !== undefined) args.push("--color-mode", String(e.color_mode).toLowerCase())
+            if (e.bitdepth !== undefined) args.push("--bitdepth", String(e.bitdepth))
             if (e.sdr_brightness !== undefined) args.push("--sdr-brightness", String(e.sdr_brightness))
             cmds.push(args)
         }
@@ -457,7 +470,20 @@ QS.ShellRoot {
                         visible: options.length > 0
                         options: root.tradeOffs(parent.m)
                         current: parent.mode
-                        onChosen: v => root.edit(parent.m.name, "mode", v)
+                        onChosen: v => {
+                            root.edit(parent.m.name, "mode", v)
+                            const deepest = root.depths(parent.m, v).filter(d => d.value <= root.linkDepth(parent.m, v)).pop()
+                            if (deepest) root.edit(parent.m.name, "bitdepth", deepest.value)
+                        }
+                    }
+
+                    Label { text: "Color depth"; color: theme.subtle; visible: colorDepth.visible }
+                    Chooser {
+                        id: colorDepth
+                        visible: options.length > 1
+                        options: root.depths(parent.m, parent.mode)
+                        current: root.value(parent.m.name, "bitdepth")
+                        onChosen: v => root.edit(parent.m.name, "bitdepth", v)
                     }
 
                     Label { text: "Resolution"; color: theme.subtle }

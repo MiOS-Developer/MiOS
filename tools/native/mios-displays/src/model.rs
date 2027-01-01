@@ -32,8 +32,11 @@ impl HdrMapping {
     }
 }
 
+/// The depth an output's buffer carries. Hyprland reports the buffer, not the link: 16 bits per channel is how both a
+/// 12-bit and a 16-bit rule scan out, so it reads as 12, the least either asks for.
 fn format_bitdepth(format: &str) -> u8 {
     match format {
+        "XRGB16161616" | "ARGB16161616" | "XBGR16161616" | "ABGR16161616" => 12,
         "XRGB2101010" | "ARGB2101010" | "XBGR2101010" | "ABGR2101010" => 10,
         "XRGB8888" | "ARGB8888" | "XBGR8888" | "ABGR8888" => 8,
         _ => 0,
@@ -60,10 +63,20 @@ fn hdr_hardware_capable(v: &Value) -> bool {
     hdr && (bt2020 || chroma_bt2020)
 }
 
+/// The depths a monitor rule can ask for, and the ones PQ needs.
+pub const DEPTHS: [u8; 4] = [8, 10, 12, 16];
+pub fn hdr_depth(bitdepth: u8) -> bool {
+    bitdepth >= 10 && DEPTHS.contains(&bitdepth)
+}
+/// Whether an output showing `live` is what a rule asking for `wanted` looks like.
+pub fn same_depth(live: u8, wanted: u8) -> bool {
+    live.min(12) == wanted.min(12)
+}
+
 pub fn active_color_mode(cm: &str, bitdepth: u8) -> &'static str {
-    if matches!(cm, "hdr" | "hdredid") && bitdepth == 10 {
+    if matches!(cm, "hdr" | "hdredid") && hdr_depth(bitdepth) {
         "HDR"
-    } else if cm == "srgb" && matches!(bitdepth, 8 | 10) {
+    } else if cm == "srgb" && DEPTHS.contains(&bitdepth) {
         "SDR"
     } else {
         "unknown"
@@ -147,7 +160,7 @@ impl Monitor {
         let color_management = s("colorManagementPreset");
         let bitdepth = format_bitdepth(&s("currentFormat"));
         let hdr_capable = hdr_hardware_capable(v);
-        let active_hdr = matches!(color_management.as_str(), "hdr" | "hdredid") && bitdepth == 10;
+        let active_hdr = active_color_mode(&color_management, bitdepth) == "HDR";
         // Volatile values are current-mode readback only. They never synthesize
         // an inactive HDR preset while the compositor is in SDR.
         let hdr = active_hdr
@@ -304,6 +317,7 @@ pub struct Change {
     pub disabled: Option<bool>,
     pub sdr_brightness: Option<f64>,
     pub color_mode: Option<String>,
+    pub bitdepth: Option<u8>,
 }
 
 /// A fully resolved monitor rule, ready to project.
@@ -467,8 +481,33 @@ impl Change {
                 rule.bitdepth = settings.bitdepth;
             } else {
                 rule.color_management = "srgb".into();
-                rule.bitdepth = if m.bitdepth == 10 { 10 } else { 8 };
+                rule.bitdepth = m.bitdepth.max(8);
             }
+        }
+        if let Some(depth) = self.bitdepth {
+            if !DEPTHS.contains(&depth) {
+                return Err(format!(
+                    "invalid bit depth {depth}: expected 8, 10, 12 or 16"
+                ));
+            }
+            match active_color_mode(&rule.color_management, rule.bitdepth) {
+                "unknown" => {
+                    return Err(
+                        "cannot change bit depth while the active compositor mode is unknown"
+                            .into(),
+                    )
+                }
+                "HDR" if !hdr_depth(depth) => {
+                    return Err("HDR needs at least 10 bits per channel".into())
+                }
+                "HDR" => {
+                    if let Some(hdr) = rule.hdr.as_mut() {
+                        hdr.bitdepth = depth;
+                    }
+                }
+                _ => {}
+            }
+            rule.bitdepth = depth;
         }
         if let Some(b) = self.sdr_brightness {
             if !b.is_finite() || !(HDR_SDR_BRIGHTNESS_MIN..=HDR_SDR_BRIGHTNESS_MAX).contains(&b) {

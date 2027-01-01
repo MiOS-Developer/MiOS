@@ -85,6 +85,10 @@ monitor value is written into the source.
   the output. An 8-bit copy turned linear 3.0 into 1.0 and 0.0012 into 0 on b550.
 - **Glass and room limits:** the compositor's linear HDR buffer counts 1.0 as 80 nits and holds colours outside sRGB as negative
   values. Glass and the 3D room limit light to the output's peak in that unit. Glass adds no light above its backdrop.
+- **Output depth:** a monitor rule's `bitdepth` can be 8, 10, 12 or 16. Above 10 the compositor scans out from 16 bits per
+  channel and lets the link go that deep. If the output refuses, it falls back to 10 bits, then 8. The Displays app and
+  `mios-displays apply OUTPUT --bitdepth N` can ask for it, and the app offers only depths the link carries. Both go back
+  on their own when the compositor does not reach it. Hyprland reports the buffer, so a 16-bit buffer reads back as 12-bit.
 - **Profile:** one profile for each output holds refresh, depth, primaries, transfer function, reference white and peak
   luminance. It is worked out again on hotplug, on a mode change and when a window moves to another output. User
   preferences win.

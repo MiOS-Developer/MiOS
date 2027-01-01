@@ -21,7 +21,7 @@ const USAGE: &str = "mios-displays -- MiOS monitor settings backend (Hyprland, S
 USAGE:
     mios-displays list                       Outputs, modes, saved SSOT layout, settings (JSON)
     mios-displays apply OUTPUT [--mode WxH@Hz|preferred|highres|highrr] [--position XxY|auto]
-                     [--scale S] [--transform 0-7] [--color-mode hdr|sdr] [--sdr-brightness 0.5-2] [--enable|--disable] [--confirm SECS]
+                     [--scale S] [--transform 0-7] [--color-mode hdr|sdr] [--bitdepth 8|10|12|16] [--sdr-brightness 0.5-2] [--enable|--disable] [--confirm SECS]
                                              Validate and apply live; reverts after SECS
                                              (default [desktop.displays].confirm_seconds; 0 = no timer)
                                              unless `confirm` runs first
@@ -327,7 +327,7 @@ fn shows(m: &Monitor, r: &Rule) -> bool {
         }
     }
     if model::active_color_mode(&r.color_management, r.bitdepth) != "unknown"
-        && (m.color_management != r.color_management || m.bitdepth != r.bitdepth)
+        && (m.color_management != r.color_management || !model::same_depth(m.bitdepth, r.bitdepth))
     {
         return false;
     }
@@ -338,7 +338,7 @@ fn shows(m: &Monitor, r: &Rule) -> bool {
             .as_ref()
             .zip(r.hdr.as_ref())
             .is_some_and(|(actual, wanted)| {
-                actual.bitdepth == wanted.bitdepth
+                model::same_depth(actual.bitdepth, wanted.bitdepth)
                     && actual.cm == wanted.cm
                     && (actual.sdr_brightness - wanted.sdr_brightness).abs() < 0.001
                     && (actual.sdr_saturation - wanted.sdr_saturation).abs() < 0.001
@@ -654,7 +654,7 @@ fn hdr_mapping_from_toml(profile: &toml::Value) -> Option<model::HdrMapping> {
         number("sdr_max_luminance")?,
     );
     (matches!(cm, "hdr" | "hdredid")
-        && bitdepth == 10
+        && u8::try_from(bitdepth).is_ok_and(model::hdr_depth)
         && [brightness, saturation, minimum, maximum]
             .iter()
             .all(|value| value.is_finite()))
@@ -707,6 +707,9 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
         change.transform = Some(v.parse().map_err(|_| format!("invalid transform {v:?}"))?);
     }
     change.color_mode = take(&mut args, "--color-mode")?;
+    if let Some(v) = take(&mut args, "--bitdepth")? {
+        change.bitdepth = Some(v.parse().map_err(|_| format!("invalid bit depth {v:?}"))?);
+    }
     if let Some(v) = take(&mut args, "--sdr-brightness")? {
         change.sdr_brightness = Some(
             v.parse()
@@ -1059,14 +1062,17 @@ fn merged_fragment(
                 && current
                     .get("bitdepth")
                     .and_then(toml::Value::as_integer)
-                    .is_some_and(|v| matches!(v, 8 | 10));
+                    .is_some_and(|v| u8::try_from(v).is_ok_and(|v| model::DEPTHS.contains(&v)));
             if active_sdr
                 && !current.contains_key("hdr_preset")
                 && old
                     .get("cm")
                     .and_then(toml::Value::as_str)
                     .is_some_and(|cm| matches!(cm, "hdr" | "hdredid"))
-                && old.get("bitdepth").and_then(toml::Value::as_integer) == Some(10)
+                && old
+                    .get("bitdepth")
+                    .and_then(toml::Value::as_integer)
+                    .is_some_and(|v| u8::try_from(v).is_ok_and(model::hdr_depth))
             {
                 let mut preset = toml::map::Map::new();
                 for key in [
@@ -1842,6 +1848,39 @@ mod save_tests {
     }
 
     /// The real projection over a temp host tier, using the workspace mios-gen.
+    #[test]
+    fn a_deep_color_request_is_applied_read_back_and_bounded() {
+        let output = |format: &str| {
+            model::Monitor::from_json(&json!({
+                "name": "TEST-12", "width": 2560, "height": 1440, "refreshRate": 60.0, "x": 0, "y": 0,
+                "scale": 1.0, "colorManagementPreset": "hdr", "currentFormat": format,
+                "sdrBrightness": 1.0, "sdrSaturation": 1.0, "sdrMinLuminance": 0.2, "sdrMaxLuminance": 200,
+                "availableModes": ["2560x1440@60.00"], "hardwareDetails": {"hdr": true, "bt2020": true}
+            }))
+            .unwrap()
+        };
+        let ask = |bitdepth| Change {
+            output: "TEST-12".into(),
+            bitdepth: Some(bitdepth),
+            ..Default::default()
+        };
+        let ten = output("XRGB2101010");
+        let rule = ask(12).validate(&[ten.clone()]).unwrap();
+        assert!(model::lua_rule(&rule).contains("bitdepth = 12, cm = \"hdr\""));
+        // A compositor that stays at 10 or drops to 8 bits has not done what was asked, so the change reverts.
+        assert!(!shows(&ten, &rule));
+        assert!(!shows(&output("XRGB8888"), &rule));
+        let deep = output("XBGR16161616");
+        assert!(shows(&deep, &rule));
+        assert_eq!(model::active_color_mode("hdr", deep.bitdepth), "HDR");
+        assert_eq!(Rule::of(&deep).bitdepth, 12);
+        assert!(shows(&deep, &ask(16).validate(&[ten.clone()]).unwrap()));
+        assert!(!shows(&deep, &ask(10).validate(&[deep.clone()]).unwrap()));
+        for refused in [0, 8, 11, 14] {
+            assert!(ask(refused).validate(&[ten.clone()]).is_err(), "{refused}");
+        }
+    }
+
     #[test]
     fn real_projection_renders_the_staged_candidate() {
         let mut saved = Monitors::new();
