@@ -30372,14 +30372,11 @@ unit = [
     "tests/test-theme-merge.py",
     "tests/test-cdi-gen.py",
     "tests/test-cdi-device-isolate.sh",
-    "tests/test_image_equivalence_wiring.py",
-    "tests/test-core-is-devcontainer.py",
     "tests/test-audio-stream-whisper.py",
     "tests/test-audio-tts-piper.py",
     "tests/test-mesh-distributor.py",
     "tests/test-task-failover.py",
     "tests/test-pipewire-aec.py",
-  "tests/test-strangler-control.sh",
     "tests/test-workspace-supervision.py",
     "tests/test-workspace-peer.py",
     "tests/test-agent-pipe-lane-hint-render.py",
@@ -30460,7 +30457,6 @@ unit = [
     "tests/test-notify-island.py",
     "tests/test-crawl4ai-arch-fallback.py",
     "tests/test-boot02-oscap-im-gate.py",
-    "tests/test-native-builder-target.py",
     "tests/test-account-identity.py",
     "tests/test-dock-catalog.py",
     "tests/test-agent-apps-launcher.py",
@@ -30522,7 +30518,6 @@ unit = [
     "tests/test-task-3562-agent-pipe-dispatch-validates.py",
     "tests/test-task-3576-metal-gpus-assigned-class.py",
     "tests/test-task-3578-gpu-co-tenancy-vllm.py",
-    "tests/test-task-3811-package-host-venv-services.py",
     "tests/test-task-926-policy-arbiter-default.py",
     "tests/test-task-928-put-gbnf-compiler-dispatch.py",
     "tests/test-task-943-anchor-stopwords-multilingual.py",
@@ -31084,7 +31079,7 @@ equal = [["theme.cursor_windows.base_size", "theme.cursor_linux.size"]]   # shar
 # the IDE all run it ([image].core_ref). The full MiOS OCI image is built on it and adds only
 # the desktop, the apps and the users ([profiles.full.adds]). Extras are in neither image.
 # Every package section and phase is in exactly one of: [profiles.core], [profiles.full.adds],
-# [profiles].extras_*, [profiles].non_image_sections (tests/test-core-is-devcontainer.py).
+# [profiles].extras_*, [profiles].non_image_sections (src/mios-rs/mios-tests/src/image_build/core_image.rs).
 # A profile selects phases from [build.phases].list and sections from [packages]; `extends`
 # unions a parent's selection. `floor` is the profile every other one must contain. Read by
 # `miosd build --list --profile`; gate: check_profile_integrity.
@@ -31162,7 +31157,7 @@ phases           = [
 
 # The full image is the core image plus [profiles.full.adds], and nothing else. The two lists
 # here are what the builder reads; they must equal the union of the adds tables below
-# (tests/test-core-is-devcontainer.py), which say what kind each addition is. End state, not
+# (src/mios-rs/mios-tests/src/image_build/core_image.rs), which say what kind each addition is. End state, not
 # built yet (task 3834): this image is built FROM the core image with a run of the added phases only.
 [profiles.full]
 summary = "the core image plus the desktop, the apps and the users"

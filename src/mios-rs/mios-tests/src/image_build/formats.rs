@@ -1,5 +1,5 @@
 // AI-hint: Tests of what the image ships as: the declared formats, the disk layout, the ISO and WSL recipes, deltas, the smoke checks and the Justfile recipes that build them.
-// AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-wsl-export, tests/bake-smoke.sh, Justfile
+// AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-wsl-export, Justfile
 use crate::support::*;
 use regex::Regex;
 use std::{fs, path::Path};
@@ -29,7 +29,7 @@ fn with(base: &Value, path: &[&str], new: Option<Value>) -> Value {
 }
 
 /// The shipped setting has no problem, and each planted change has the named one.
-fn both_ways(
+pub(super) fn both_ways(
     shipped: &Value,
     problems: fn(&Value) -> Vec<String>,
     planted: &[(&[&str], Option<Value>, &str)],
@@ -48,7 +48,7 @@ fn both_ways(
     Ok(())
 }
 
-fn strings(list: &Value) -> Vec<&str> {
+pub(super) fn strings(list: &Value) -> Vec<&str> {
     let list = list.as_array().unwrap().iter();
     list.map(|item| item.as_str().unwrap()).collect()
 }
@@ -214,23 +214,6 @@ fn wsl_export(dir: &Path, verb: &str, files: &[&str]) -> Run {
         .args([verb])
         .args(files.iter().map(|name| dir.join(name)))
         .args(["--toml", TOML])
-}
-
-/// `tests/bake-smoke.sh` against an image that has everything but `missing`.
-fn smoke(profile: &str, missing: &str) -> Run {
-    let dir = tempfile::tempdir().unwrap().keep();
-    stand_in(
-        &dir,
-        "podman",
-        "#!/bin/sh\n[ \"$1\" = image ] && exit 0\nfor last; do :; done\ncase \"$last\" in *SMOKE_RUN_PASS*) echo SMOKE_RUN_PASS; exit 0;; esac\n[ -z \"$LACKS\" ] || [ \"$last\" != \"$LACKS\" ]\n",
-    );
-    stand_in(&dir, "sudo", "#!/bin/sh\nexec \"$@\"\n");
-    let clean = r#"bash tests/bake-smoke.sh img "$0"; code=$?; rm -r "$1"; exit $code"#;
-    run("bash")
-        .args(["-c", clean, profile])
-        .args([&dir])
-        .path_first(&dir)
-        .env("LACKS", missing)
 }
 
 const FORMATS: &[Case] = &[
@@ -733,7 +716,8 @@ const FORMATS: &[Case] = &[
 
         let core = gate("core").ok()?;
         assert!(core.starts_with("[image-equivalence] clean"), "{core}");
-        lacks(&core, &["section:devcontainer"])?;
+        // The development tools are in the one core image, so the full image on top has them too.
+        has(&core, &["section:devcontainer "])?;
         let floor = Regex::new(r"floor (\d+) probe")?;
         let floor: u32 = floor.captures(&core).ok_or("no floor")?[1].parse()?;
         assert!(floor >= 24, "{core}");
@@ -785,25 +769,6 @@ const FORMATS: &[Case] = &[
             1,
             "floor: usr/libexec/mios/mios-doctor missing",
         )
-    }),
-    ("the smoke test asserts a profile's components", || {
-        let dev = setting(&["profiles", "dev", "extends"]);
-        assert_eq!(strings(dev), ["core"]);
-        for (asked, profile) in [("full", "full"), ("dev", "dev"), ("cloud", "core")] {
-            let said = smoke(asked, "").ok()?;
-            has(&said, &[&format!("profile {profile} components present")])?;
-        }
-        for program in ["just", "gh"] {
-            let done = smoke("dev", &format!("command -v {program}")).done()?;
-            assert_eq!(done.code, 1, "{done:?}");
-            has(
-                &done.err,
-                &[&format!("MISSING (profile dev) commands: {program}")],
-            )?;
-        }
-        let done = smoke("zz-planted", "").done()?;
-        assert_eq!(done.code, 2, "{done:?}");
-        has(&done.err, &["zz-planted"])
     }),
     ("Nix keeps its store on /var", || {
         // The builder's accounts and the read-only root need these exact lines.

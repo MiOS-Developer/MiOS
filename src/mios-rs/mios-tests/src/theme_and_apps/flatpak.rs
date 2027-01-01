@@ -19,10 +19,18 @@ impl Tree {
 const FLATPAK: &str = r#"#!/bin/bash
 echo "$*" >> "$DIR/log"
 case "$1" in
-    remote-list) printf 'flathub\thttps://example.invalid\nfedora\toci+https://example.invalid\n' |
-        if [[ "$*" == *name,url* ]]; then cat; else cut -f1; fi ;;
-    remote-modify) ;;
-    remote-add) exit 7 ;;
+    remote-list)
+        {
+            printf 'flathub\thttps://example.invalid\n'
+            [[ -n ${FRESH:-} && ! -e added ]] || printf 'fedora\toci+https://example.invalid\n'
+        } | if [[ "$*" == *name,url* ]]; then cat; else cut -f1; fi ;;
+    remote-modify) [[ -z ${NO_ENABLE:-} || "$*" != *fedora ]] ;;
+    remote-add)
+        [[ -n ${FRESH:-} && "$*" == *"fedora oci+https://registry.fedoraproject.org" ]] || exit 7
+        touch added ;;
+    remote-info)
+        [[ -e added && -z ${NO_METADATA:-} && "$*" == *"--show-runtime fedora org.gnome."* ]] || exit 1
+        echo "org.fedoraproject.Platform/x86_64/$FRESH" ;;
     install)
         dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
             org.freedesktop.DBus.ListNames >/dev/null || exit 1
@@ -31,7 +39,7 @@ case "$1" in
             org.flatpak.Authenticator.Oci | grep -q true; then
             echo 'no OCI authenticator on the bus'; exit 1
         fi
-        if [[ "$*" == *"${BROKEN:-nothing}" ]]; then echo 'bsdtar: planted diagnostic'; exit 1; fi ;;
+        if [[ "$*" == *${BROKEN:-nothing} ]]; then echo 'bsdtar: planted diagnostic'; exit 1; fi ;;
     *) exit 1 ;;
 esac
 "#;
@@ -57,6 +65,13 @@ sed "s|/usr/libexec/flatpak-oci-authenticator|$DIR/bin/authenticator|" "$REPO/$b
 change() { cp $bake old; sed -i "$1" $bake; ! cmp -s old $bake || { echo "no such line: $1"; exit 99; }; }
 export MIOS_USR_DIR="$DIR/lib" MIOS_SHARE_DIR="$DIR/a share"
 export MIOS_DESKTOP_FLATPAKS=fedora:org.gnome.Epiphany,com.google.ChromeDev
+# No extra data here, so the host's kernel settings stay as they are mounted.
+printf '#!/bin/sh\necho rw\n' > bin/findmnt; chmod +x bin/findmnt
+# A new system without Fedora's remote, which offers the runtime on this branch.
+fresh() {
+    export FRESH=$1 MIOS_DESKTOP_FLATPAKS=fedora:org.gnome.Epiphany,fedora:org.gnome.Other
+    export MIOS_DESKTOP_RUNTIME_PRESEED=fedora:org.fedoraproject.Platform
+}
 "#;
 const BAKED: &str = r#"
 bash $bake 2>&1; code=$?
@@ -64,7 +79,7 @@ cat log lib/state/flatpak-bake.env 2>/dev/null
 if [ -e pid ] && kill -0 "$(cat pid)" 2>/dev/null; then echo LEFT RUNNING; fi
 exit $code"#;
 
-/// What a choice or a fault does: ends well or badly | what is said and called | the change.
+/// What a choice or a fault does: ends well or badly | what is said and called, or never with "no" | the change.
 const BAKES: &str = r#"
 good | OK 2 refs installed, 0 failed & BAKE_INSTALLED=2 & flathub com.google.ChromeDev |
 good | fedora org.gnome.Epiphany & OK 2 refs installed, 0 failed | export DBUS_SESSION_BUS_ADDRESS=unix:path=/none/bus
@@ -75,16 +90,16 @@ bad | require flatpak-oci-authenticator and gdbus | chmod -x bin/authenticator
 bad | did not register on the private session bus | export NO_NAME=1; change 's/--timeout 15/--timeout 1/'
 bad | bsdtar: planted diagnostic & ERROR 1 refs installed, 1 failed & BAKE_FAILED=1 | export BROKEN=ChromeDev
 bad | --if-not-exists gnome-nightly | export MIOS_DESKTOP_FLATPAKS=gnome-nightly:org.gnome.Nautilus.Devel
+good | fedora runtime/org.fedoraproject.Platform/x86_64/f45 & OK 2 refs installed, 0 failed | fresh f45
+good | fedora runtime/org.fedoraproject.Platform/x86_64/f46 & OK 2 refs installed, 0 failed | fresh f46
+good | runtime metadata unavailable; application install will decide & no fedora runtime/ & OK 2 refs installed, 0 failed | fresh f45; export NO_METADATA=1
+good | Platform/x86_64/f45 install returned non-zero & OK 2 refs installed, 0 failed | fresh f45; export BROKEN=/f45
+bad | ERROR 0 refs installed, 2 failed | fresh f45; export BROKEN='org.gnome.*'
+bad | remote setup failed; application install will decide | fresh f45; export NO_ENABLE=1
 "#;
 
 fn bake() -> Check {
-    needs(&[
-        "dbus-run-session",
-        "dbus-send",
-        "gdbus",
-        "findmnt",
-        "python3",
-    ])?;
+    needs(&["dbus-run-session", "dbus-send", "gdbus", "python3"])?;
     for [end, says, change] in rows(BAKES) {
         let t = Tree::new();
         t.program("flatpak", FLATPAK);
@@ -93,8 +108,14 @@ fn bake() -> Check {
         let told = format!("{says}: {change}: {}{}", done.out, done.err);
         assert_eq!(done.code == 0, end == "good", "{told}");
         for say in says.split(" & ") {
-            assert!(done.out.contains(say), "{told}");
+            let (wanted, say) = match say.strip_prefix("no ") {
+                Some(say) if end == "good" => (false, say),
+                _ => (true, say),
+            };
+            assert_eq!(done.out.contains(say), wanted, "{told}");
         }
+        // Two apps that need one runtime install it once.
+        assert!(done.out.matches("fedora runtime/").count() < 2, "{told}");
         let never = if end == "good" { "ERROR" } else { "\nOK " };
         lacks(&done.out, &["LEFT RUNNING", never])?;
     }
@@ -465,7 +486,12 @@ fn one_browser() -> Check {
         assert!(kind("apps", "id", id).any(|app| word(app, "role") == Some("browser")));
         has(&apps, &[id])?;
     }
-    lacks(&apps, &[PORTAL, "org.chromium.Chromium"])
+    // Zen is retired: nothing installs, lists or starts it.
+    let zen = "app.zen_browser.zen";
+    assert!(
+        kind("apps", "id", zen).next().is_none() && desktop["launchers"].get("mios-zen").is_none()
+    );
+    lacks(&apps, &[PORTAL, "org.chromium.Chromium", zen])
 }
 
 const RESOLVERS: &str = r#"
