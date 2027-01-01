@@ -34,6 +34,7 @@ for svc in "${SERVICES[@]}"; do
     path="${dir}/${DROPIN_NAME}"
     install -d -m 0755 "${dir}"
     cat > "${path}" <<'EOF'
+# AI-hint: Keeps the service from starting on a kernel without an nvidia module.
 [Service]
 ExecCondition=/bin/bash -c 'grep -Eq "(^|/)nvidia\\.ko(\\.[xz]z|\\.zst)?:" /lib/modules/$(uname -r)/modules.dep'
 EOF
@@ -42,6 +43,7 @@ EOF
     # conditions also keeps real WSL dxg devices independent of Linux modules.
     if [[ "$svc" == nvidia-cdi-refresh ]]; then
         cat > "$path" <<'EOF'
+# AI-hint: Runs the CDI refresh only where the NVIDIA driver owns the card.
 [Service]
 ExecCondition=
 ExecCondition=/usr/libexec/mios/mios-cdi-gen --check-nvidia-owner

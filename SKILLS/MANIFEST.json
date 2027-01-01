@@ -631,8 +631,8 @@
     {
       "path": "definitions/desktop-control/SKILL.md",
       "source": "/usr/share/mios/hermes/skills/desktop-control/SKILL.md",
-      "sha256": "9c61921a0e69d0cfe417b31505ed952528bfc95222c0cd325fe0a6e636b3c4db",
-      "bytes": 6672,
+      "sha256": "9d786ab559cc2733e1751dad156dbe47e6907f0fffbb92f1ce9cffd0a783b1fa",
+      "bytes": 6546,
       "kind": "instruction-skill"
     },
     {
