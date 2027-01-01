@@ -58,8 +58,10 @@ pub fn evaluate(xml: &str, gate: &str) -> Result<Verdict, String> {
 
 /// Every failed rule in the report, or an error string for input that is not well-formed XML.
 pub fn failures(xml: &str) -> Result<Vec<Failure>, String> {
-    let mut options = ParsingOptions::default();
-    options.allow_dtd = true;
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
     let report = Document::parse_with_options(xml, options).map_err(|e| e.to_string())?;
     let named = |name: &'static str| {
         let all = report.descendants();
