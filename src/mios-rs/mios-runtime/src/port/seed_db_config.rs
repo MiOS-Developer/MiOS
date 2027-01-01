@@ -7,7 +7,7 @@ use crate::{
 use postgres::{types::ToSql, Statement};
 use serde_json::{json, Map, Value as Json};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
     time::Duration,
@@ -202,11 +202,11 @@ pub fn load(path: &str) -> Outcome<Table> {
     mios_resolver::merge::normalize_mons_layer(&mut data);
     check_secret_list(&data).map_err(|e| format!("{path}: {e}"))?;
     let secret = mios_resolver::names::secret_paths(&data);
-    let Value::Table(mut data) = data else {
-        return Err(format!("{path}: not a table").into());
-    };
-    withhold(&mut data, "", &secret);
-    Ok(data)
+    mios_resolver::names::withhold(&mut data, "", &secret);
+    match data {
+        Value::Table(data) => Ok(data),
+        _ => Err(format!("{path}: not a table").into()),
+    }
 }
 
 /// The resolver takes a malformed list for an empty or shorter one, which would store the credentials.
@@ -226,16 +226,6 @@ fn check_secret_list(data: &Value) -> Outcome<()> {
     sound
         .then_some(())
         .ok_or_else(|| "[security.secret_keys].keys or .paths is not a list of names".into())
-}
-
-fn withhold(table: &mut Table, prefix: &str, secret: &BTreeSet<String>) {
-    table.retain(|key, value| {
-        let path = format!("{prefix}{key}");
-        if let Value::Table(inner) = value {
-            withhold(inner, &format!("{path}."), secret);
-        }
-        !secret.contains(&path)
-    });
 }
 
 #[derive(serde::Deserialize)]
@@ -624,8 +614,9 @@ mod tests {
             a = 1
             [security.secret_keys]
             keys = ["MIOS_PORTAL_PASSWORD", "MIOS_VERBS_LOGIN_TOKEN"]
-            paths = ["portal.secret"]
+            paths = ["portal.secret", "portal.people.password", "portal.absent.password"]
             [portal]
+            people = [{ name = "a", password = "hunter2" }, [{ password = "hunter2" }], 3]
             secret = "hunter2"
             password = "hunter2"
             title = "Portal"
@@ -644,11 +635,12 @@ mod tests {
         found.sort_by_key(|row| (row.0, row.1));
         // What config_kv_rows() and verb_kv_rows() of the Python return for this file.
         let secret_keys = json!({"keys": ["MIOS_PORTAL_PASSWORD", "MIOS_VERBS_LOGIN_TOKEN"],
-            "paths": ["portal.secret"]});
+            "paths": ["portal.secret", "portal.people.password", "portal.absent.password"]});
         assert_eq!(
             found,
             [
                 ("mons", "zoom", json!(1.0)),
+                ("portal", "people", json!([{"name": "a"}, [{}], 3])),
                 ("portal", "title", json!("Portal")),
                 (
                     "routing",

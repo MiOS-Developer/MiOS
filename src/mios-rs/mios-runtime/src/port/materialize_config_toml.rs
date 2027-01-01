@@ -665,7 +665,49 @@ fn carry_secrets(config: &mut Table, previous: &Table) -> Outcome<usize> {
             node.insert((*leaf).into(), (*value).clone());
         }
     }
-    Ok(found.len())
+    let mut count = found.len();
+    for path in &listed[1] {
+        for (key, old) in previous {
+            let Some(rest) = path.strip_prefix(key).and_then(|at| at.strip_prefix('.')) else {
+                continue;
+            };
+            if let Some(new) = config.get_mut(key) {
+                count += carry_rows(new, old, &rest.split('.').collect::<Vec<_>>());
+            }
+        }
+    }
+    Ok(count)
+}
+
+/// The same for a path that goes through a list of tables. Rows are told apart by their name: a
+/// credential must not end up in another row.
+fn carry_rows(new: &mut Value, old: &Value, path: &[&str]) -> usize {
+    match (new, old, path) {
+        (Value::Object(new), Value::Object(old), [key, rest @ ..]) => {
+            match (new.get_mut(*key), old.get(*key)) {
+                (Some(new), Some(old)) => carry_rows(new, old, rest),
+                _ => 0,
+            }
+        }
+        (Value::Array(new), Value::Array(old), [parents @ .., leaf]) => {
+            let mut count = 0;
+            for new in new {
+                let same = |old: &&Value| old["name"].is_string() && old["name"] == new["name"];
+                let Some(old) = old.iter().find(same) else {
+                    continue;
+                };
+                if let ([], Some(value), Some(row)) = (parents, old.get(leaf), new.as_object_mut())
+                {
+                    row.insert((*leaf).into(), value.clone());
+                    count += 1;
+                } else {
+                    count += carry_rows(new, old, path);
+                }
+            }
+            count
+        }
+        _ => 0,
+    }
 }
 
 fn kind(value: Option<&Value>) -> &'static str {
@@ -1071,6 +1113,18 @@ k = 1
         let mut by_path = object(json!({"security": paths}));
         assert_eq!(carry_secrets(&mut by_path, &file).unwrap(), 1);
         assert_eq!(by_path["auth"], json!({"deep": {"n": 1}}));
+        // In a list of tables each credential returns to the row of its name, and only to that one.
+        let paths = json!({"secret_keys": {"paths": ["web.people.token"]}});
+        let row = |name: &str, token: &str| json!({"name": name, "token": token});
+        let file =
+            object(json!({"web": {"people": [row("a", "1"), row("b", "2"), {"token": "3"}]}}));
+        let people = json!([{"name": "b"}, {"name": "c"}, {}]);
+        let mut rows = object(json!({"security": paths, "web": {"people": people}}));
+        assert_eq!(carry_secrets(&mut rows, &file).unwrap(), 1);
+        assert_eq!(
+            rows["web"]["people"],
+            json!([row("b", "2"), {"name": "c"}, {}])
+        );
         config.insert("security".into(), rule(json!("MIOS_AUTH_DEEP_TOKEN")));
         assert!(carry_secrets(&mut config, &file).is_err());
     }
