@@ -697,6 +697,16 @@ pub fn secret_projection(merged: &Value) -> (BTreeSet<String>, BTreeSet<String>)
     (paths, names)
 }
 
+/// Every dotted path whose value is a secret: those of `secret_projection`, and `[security.secret_keys].paths`.
+pub fn secret_paths(merged: &Value) -> BTreeSet<String> {
+    let mut paths = secret_projection(merged).0;
+    let list = ["security", "secret_keys", "paths"];
+    let list = list.iter().try_fold(merged, |at, key| at.get(key));
+    let list = list.and_then(Value::as_array).into_iter().flatten();
+    paths.extend(list.filter_map(Value::as_str).map(str::to_owned));
+    paths
+}
+
 /// mios_toml.py's key transform for these families: upper-case, '.' and '-' to '_'.
 fn py_key(rest: &str) -> String {
     rest.to_uppercase().replace(['.', '-'], "_")
