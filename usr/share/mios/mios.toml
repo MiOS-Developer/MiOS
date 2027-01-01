@@ -2679,9 +2679,8 @@ unreachable = []
 # fails the gate. At 130 against an actual 42 it had 88 files of slack
 # and could not catch a regression until 88 files had degraded.
 # Header-free prompts, fixtures, vendored files and generated artifacts are
-# excluded by the native classifier. The remaining taggable source census
-# leaves one untagged file; the check fails above AND below this number.
-max_untagged = 1
+# excluded by the native classifier. The check fails above AND below this number.
+max_untagged = 0
 max_unconforming = 0
 # Shrink-only ceiling on the live entry count of
 # usr/share/mios/templates/conformance-grandfathered.list (check_grandfather_ceiling).
@@ -6996,7 +6995,6 @@ oversize = [
 "usr/lib/mios/mios_credentials.py" = 2360
 "usr/lib/mios/mios_toml.py" = 1696
 "usr/libexec/mios/mios-ipkvm-manager" = 923
-"usr/libexec/mios/mios-portal-probe" = 922
 "usr/libexec/mios/mios-shadow-test" = 1055
 "usr/libexec/mios/mios-socket-swap" = 964
 
@@ -30428,7 +30426,6 @@ unit = [
     "tests/test-task-1788-type-golden-kv-cache.py",
     "tests/test-task-2190-shared-golden-output-normalizer.py",
     "tests/test-task-2265-implement-blade-workload-mobility.py",
-    "tests/test-task-2278-prove-bake-plan-against.py",
     "tests/test-task-240-task-model-embedding-mios.py",
     "tests/test-task-2494-agent-pipe-server-has.py",
     "tests/test-task-281-bypass-live.py",
@@ -30454,6 +30451,7 @@ unit = [
     "tests/test-task-3159-consult-policy-arbiter-default.py",
     "tests/test-task-3416-conform-mcp-transport-negotiation.py",
     "tests/test-task-3795-portal-status-spec-writer.py",
+    "usr/libexec/mios/test_mios_cli.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
