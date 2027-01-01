@@ -1,5 +1,5 @@
 // AI-hint: The mios-mon entry: picks the workspace view its arguments ask for and runs the agent client chooser.
-// AI-related: usr/libexec/mios/mios-mon.py, usr/lib/mios/mios_agent_tui.py, tools/native/mios-mon/src/feed.rs, tools/native/mios-mon/src/sys/mod.rs
+// AI-related: usr/libexec/mios/mios-mon.py, tools/native/mios-mon/src/feed.rs, tools/native/mios-mon/src/sys/mod.rs
 use crate::{config, feed, panel, selector, snapshot, sys, theme::GlyphMode, workspace};
 use crossterm::{
     event::{

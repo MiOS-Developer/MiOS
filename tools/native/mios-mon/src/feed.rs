@@ -1,5 +1,5 @@
 // AI-hint: Collects the agents, system, build and flash rows the workspace monitor draws, in the same process.
-// AI-related: usr/libexec/mios/mios-mon.py, usr/lib/mios/mios_agent_tui.py, usr/lib/mios/mios_build_activity.py, tools/native/mios-mon/src/workspace.rs, tools/native/mios-mon/src/logs.rs, tools/native/mios-mon/src/sys/mod.rs
+// AI-related: usr/libexec/mios/mios-mon.py, tools/native/mios-mon/src/workspace.rs, tools/native/mios-mon/src/logs.rs, tools/native/mios-mon/src/sys/mod.rs
 use crate::{
     at, logs,
     sys::{self, stop_signal, Halt, Stop},
@@ -1323,11 +1323,7 @@ impl Collector {
             let info = self
                 .stdout(&["podman", "info", "--format", "json"], 2)
                 .unwrap_or_default();
-            let info: Value = serde_json::from_str(&info).unwrap_or_default();
-            self.engine = (
-                info["host"].is_object() && truthy(&info["host"]),
-                Some(Instant::now()),
-            );
+            self.engine = (engine_ready(&info), Some(Instant::now()));
         }
         let engines = [("wsl-engine", wsl), ("podman-machine", self.engine.0)];
         rows.extend(engines.map(|(name, up)| Service {
@@ -1354,6 +1350,11 @@ impl Collector {
         }
         self.git.0.clone()
     }
+}
+/// Whether `podman info` described its host.
+fn engine_ready(info: &str) -> bool {
+    let info: Value = serde_json::from_str(info).unwrap_or_default();
+    info["host"].is_object() && truthy(&info["host"])
 }
 /// How often [terminal.desktop.views] asks VIEW to be read; None when it is not a positive number of seconds.
 pub fn interval(config: &toml::Value, view: &str, default: f64) -> Option<Duration> {
@@ -1470,7 +1471,9 @@ pub fn shared_probe(
 }
 /// This user's private probe cache, or None without a trustworthy runtime directory.
 pub fn probe_directory() -> Option<PathBuf> {
-    let base = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    probe_directory_in(std::env::var_os("XDG_RUNTIME_DIR")?.as_ref())
+}
+fn probe_directory_in(base: &Path) -> Option<PathBuf> {
     if !base.is_absolute() || !base.is_dir() {
         return None;
     }
@@ -1621,10 +1624,11 @@ fn registry_responding(port: u16) -> bool {
             TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), limit)?;
         let until = Instant::now() + limit;
         stream.set_write_timeout(Some(limit))?;
-        write!(
-            stream,
+        // In one piece: a server may answer and close after its first read.
+        let request = format!(
             "HEAD /v2/ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept-Encoding: identity\r\n\r\n"
-        )?;
+        );
+        stream.write_all(request.as_bytes())?;
         let (mut reply, mut chunk) = (Vec::new(), [0; 1024]);
         while !reply.windows(4).any(|w| w == b"\r\n\r\n") && reply.len() < 65536 {
             // A zero timeout is an error, which ends the wait at the deadline.
@@ -1925,6 +1929,16 @@ mod tests {
         ] {
             put(at("bin").join(name), &format!("#!/bin/sh\n{body}\n"), 0o755);
         }
+        // None of these is a build log, whatever the pattern says; the one named outright is.
+        let logs = at("logs/mios-a-build");
+        put(logs.join("credentials.txt"), "never", 0o600);
+        fs::create_dir(logs.join("build-directory.log")).unwrap();
+        std::os::unix::fs::symlink("gone", logs.join("build-dead.log")).unwrap();
+        put(at("custom.log"), "", 0o600);
+        File::open(at("custom.log"))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_796_000_000))
+            .unwrap();
         fs::create_dir(at("cwd/.git")).unwrap();
         fs::create_dir(at("run")).unwrap();
         let out = Command::new(std::env::current_exe().unwrap())
@@ -1952,6 +1966,7 @@ mod tests {
                 ("MIOS_ROOT", PathBuf::new()),
                 ("MIOS_VENDOR_TOML", at("mios.toml")),
                 ("MIOS_FEED_PROBE", at("request")),
+                ("MIOS_BUILD_LOG", at("custom.log")),
             ])
             .output()
             .unwrap();
@@ -1961,7 +1976,8 @@ mod tests {
                 .find_map(|l| l.strip_prefix(key))
                 .unwrap_or_else(|| panic!("{out}"))
         };
-        let log = at("logs/mios-a-build/build-1.log").display().to_string();
+        let [log, custom] =
+            ["logs/mios-a-build/build-1.log", "custom.log"].map(|l| at(l).display().to_string());
         let mut frame: Value = serde_json::from_str(line("frame ")).unwrap();
         for name in ["model", "second_disk"] {
             frame.as_object_mut().unwrap().remove(name).unwrap();
@@ -2038,7 +2054,8 @@ mod tests {
                     {"id": unit, "name": format!("PS5 · {host}"), "kind": "Build", "state": "running", "task": "03:05:00  ERROR  missing executable tool.x"},
                     {"id": format!("{unit}/0"), "name": "03:05:00  ERROR  missing executable tool.x", "kind": "Event", "state": "failed"},
                     {"id": format!("{unit}/1"), "name": "03:01:40  RUN  44/84 stages", "kind": "Event", "state": ""},
-                    {"id": log, "name": "build-1.log", "kind": "Log", "task": "2 KiB", "state": "Dec 11 17:40"}],
+                    {"id": log, "name": "build-1.log", "kind": "Log", "task": "2 KiB", "state": "Dec 11 17:40"},
+                    {"id": custom, "name": "custom.log", "kind": "Log", "task": "0 KiB", "state": "Nov 30 03:53"}],
                 "rows": [
                     {"id": "r-two", "kind": "Worker", "name": "blade2  ›  free text", "remote": true, "state": "unknown", "task": ""},
                     {"id": "r-one", "kind": "Worker", "name": "blade2  ›  task_2", "remote": true, "state": "running", "task": ""},
@@ -2109,6 +2126,30 @@ mod tests {
             let relay = json!({"observation": {"refresh_s": given}});
             assert_eq!(refresh(&relay).as_secs_f64(), seconds, "{relay}");
         }
+        for (info, ready) in [
+            (r#"{"host":{"arch":"amd64"}}"#, true),
+            (r#"{"host":{}}"#, false),
+            ("{}", false),
+            ("[]", false),
+            ("invalid", false),
+        ] {
+            assert_eq!(engine_ready(info), ready, "{info}");
+        }
+        for (poll, seconds) in [
+            ("45", Some(45.0)),
+            ("0.5", Some(0.5)),
+            ("0", None),
+            ("-1", None),
+            ("inf", None),
+            ("nan", None),
+            ("'x'", None),
+        ] {
+            let text = format!("terminal.desktop.views.logs.poll_s = {poll}");
+            let config = toml::from_str(&text).unwrap();
+            let got = interval(&config, "logs", 30.0).map(|t| t.as_secs_f64());
+            assert_eq!(got, seconds, "{poll}");
+            assert!(interval(&config, "agents", 30.0).is_some());
+        }
         for (message, now, kept) in [
             ("FAILED  image attempt 1/3", 110.0, true),
             ("FAILED  image attempt 1/3", 125.0, false),
@@ -2134,6 +2175,7 @@ mod tests {
             ),
             ("[RUN] 12345/2 x", None),
             ("VERIFIED-LOCAL-IMAGE x", None),
+            ("[2/3] stage unrelated", None),
         ] {
             assert_eq!(event(line).as_deref(), shown, "{line}");
         }
@@ -2446,6 +2488,21 @@ mod tests {
             assert!(frame["listeners"].is_array());
             feed.wish.now.store(true, Relaxed);
         }
+
+        // Probes are shared only through a directory of this user alone.
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("mios-mon");
+        for base in ["", "relative/runtime", "/nonexistent"] {
+            assert_eq!(probe_directory_in(base.as_ref()), None, "{base}");
+        }
+        assert_eq!(probe_directory_in(dir.path()), Some(shared.clone()));
+        let mode = fs::metadata(&shared).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(probe_directory_in(dir.path()), None);
+        fs::rename(&shared, dir.path().join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink("elsewhere", &shared).unwrap();
+        assert_eq!(probe_directory_in(dir.path()), None);
 
         // Dashboards share one probe per interval.
         let dir = tempfile::tempdir().unwrap();

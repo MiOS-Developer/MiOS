@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: LIVE opt-in test (MIOS_LIVE_NESTED=1) of the caller's Blender Lab MCP inside an owned nested MiOS PiP session: the installed Blender GUI runs as a Wayland client of the nested compositor with its add-on bridge on a private loopback port, and the actual mios-mcp-server federates [mcp.servers.blender] for MCP round trips (scene summary, in-process Wayland/session facts, window screenshot); the round-trip session lists from the cached catalog and starts blmcp on its first call. Negative controls: before Blender starts and after it exits the same tool returns a connection error. Primary compositor: read-only queries only.
-# AI-related: tests/test-blender-mcp-real.py, usr/lib/mios/mios_mcp_federation.py, tools/native/mios-agent-relay/src/front/federation.rs, usr/share/doc/mios/blender-mcp.md, tools/native/mios-gen/src/nested_session.rs
+# AI-related: tests/test-blender-mcp-real.py, tools/native/mios-agent-relay/src/front/federation.rs, usr/share/doc/mios/blender-mcp.md, tools/native/mios-gen/src/nested_session.rs
 
 import asyncio
 import atexit
@@ -54,9 +54,9 @@ def sh(args, env=None, timeout=30):
 
 
 def main():
-    spec, row = real.caller_blender()
+    spec = real.caller_blender()
     if spec is None:
-        print(f"SKIP no caller-owned [mcp.servers.{real.SERVER_ID}] ({(row or {}).get('status', 'absent')})")
+        print(f"SKIP no caller-owned [mcp.servers.{real.SERVER_ID}]")
         return 0
     blender = spec.env.get("BLENDER_PATH")
     port = real.free_port()
@@ -120,7 +120,7 @@ def main():
 
         # Spawn budget: the first door cached the catalog, so this session lists
         # blender_* from the cache and starts blmcp on its first call only.
-        cache = OUT / real.fed.load_config(real.tomllib.loads(real.SSOT.read_text()))["log_directory"] / f"{spec.id}.tools.json"
+        cache = OUT / real.LOG_DIRECTORY / f"{spec.id}.tools.json"
         check("spawn budget: catalog cached by the first session (0600)",
               cache.is_file() and cache.stat().st_mode & 0o777 == 0o600)
         names, (summary, facts, shot) = door([

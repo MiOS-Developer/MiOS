@@ -1,5 +1,5 @@
-// AI-hint: Tests of the Python check programs still run by the gate, of the residual-placeholder check, the monitor's collectors and two promises of the hand-written docs.
-// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, tools/drift-checks.py, tools/check-docs.py, tools/check-runtime.py, tools/check-testhygiene.py, usr/libexec/mios/mios-mon.py, automation/98-drift-checks.sh
+// AI-hint: Tests of the Python check programs still run by the gate, of the residual-placeholder check and two promises of the hand-written docs.
+// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, tools/drift-checks.py, tools/check-docs.py, tools/check-runtime.py, tools/check-testhygiene.py, automation/98-drift-checks.sh
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{fs, os::unix::fs::symlink, path::Path};
@@ -27,8 +27,7 @@ fn checkout(files: &[(&str, &str)]) -> tempfile::TempDir {
 
 /// What `code` prints as JSON, with FILE loaded as the module `m`.
 fn module(file: &str, code: &str) -> Result<Value, Box<dyn std::error::Error>> {
-    // Without pip the monitor cannot start an install of its missing display packages.
-    let load = "import importlib.util as u, json, os, sys\nsys.modules['pip'] = None\n\
+    let load = "import importlib.util as u, json, os, sys\n\
                 s = u.spec_from_file_location('m', sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)\n";
     let program = run("python3").args(["-c", &format!("{load}{code}"), file]);
     Ok(serde_json::from_str(
@@ -406,96 +405,6 @@ fn a_unit_may_not_keep_a_placeholder() -> Check {
     Ok(())
 }
 
-/// The monitor's collectors: a name, Python run in its module, and the JSON it prints. D is an empty folder and the
-/// whole PATH, `program` puts a shell script in it, `config` replaces the settings.
-const MONITOR: &[(&str, &str, &str)] = &[
-    (
-        "ports follow the layers and the stack offset",
-        r#"
-import mios_toml
-layers = '[ports]\nstack_id = 1\nllm_light = 1\nadguard_dns = 53\n[ports.categories.ai]\nbase = 32000\nstride = 10\nmembers = ["llm_light"]', '[ports.categories.ai]\nbase = 33000', '[ports.categories.ai]\nbase = 34000'
-config(mios_toml.load_merged(layers=[save(str(i), text) for i, text in enumerate(layers)]))
-m.listening_tcp_ports = lambda: {44000}
-show([s for s in m.get_services() if s[0] != 'wsl-engine'])"#,
-        r#"[["llm_light", 44000, true], ["adguard_dns", 53, false], ["podman-machine", 0, false]]"#,
-    ),
-    (
-        "nothing is healthy without ports or a Windows host",
-        "m.IS_WINDOWS = True; config({}); show(m.get_services())",
-        r#"[["wsl-engine", 0, false], ["podman-machine", 0, false]]"#,
-    ),
-    (
-        "only a successful WSL listing counts",
-        r#"
-def listed(body): program('wsl.exe', body); return sorted(m.running_wsl_distros())
-show([listed(r"printf 'M\000i\000O\000S\000\n\000'"), listed('echo MiOS'), listed('echo ERROR: listing failed; exit 1')])"#,
-        r#"[["MiOS"], ["MiOS"], []]"#,
-    ),
-    // Each layer is read, then removed, from the strongest down.
-    (
-        "on Windows user beats host beats vendor, and fragments beat their file",
-        r#"
-names = 'usr/share/mios/mios.toml', 'usr/lib/mios/mios.d/10-theme.toml', 'etc/mios/mios.toml', 'etc/mios/mios.d/10-theme.toml', 'user/mios.toml', 'user/mios.d/10-theme.toml'
-files = [save(name, f"[colors]\nbg = '#{i:06x}'") for i, name in enumerate(names)]
-m.IS_WINDOWS = True; m.__file__ = D + '/usr/libexec/mios/mios-mon.py'
-m.layer_paths = lambda: [files[0], '/etc/mios/mios.toml', files[4]]
-def strongest(file): bg = m.monitor_config()['colors']['bg']; os.remove(file); return int(bg[1:])
-show([strongest(file) for file in reversed(files)])"#,
-        "[5, 4, 3, 2, 1, 0]",
-    ),
-    (
-        "the engine is online only after a good host answer",
-        r#"
-def online(body): program('podman', body); return m.engine_online(force=True)
-good = """echo '{"host":{"arch":"amd64"}}'"""
-show([m.engine_online(force=True)] + [online(b) for b in (good, good + '; exit 1', 'echo {}', 'echo []', 'echo invalid', 'exec /bin/sleep 9')])"#,
-        "[false, true, false, false, false, false, false]",
-    ),
-    (
-        "a disabled or invalid port is not even tried",
-        r#"
-tried = []
-def closed(*a, **k): tried.append(a); raise OSError('closed')
-m.socket.create_connection = closed
-opened = lambda *ports: [any(m.check_port('127.0.0.1', p) for p in ports), len(tried)]
-show(opened(None, 0, -1, True, '42', 65536) + opened(44000))"#,
-        "[false, 0, false, 2]",
-    ),
-    // The function is only defined where the display packages are installed, so it is read from the source.
-    (
-        "colours and transparency follow the settings on every platform",
-        r#"
-import ast
-node = [n for n in ast.walk(ast.parse(open(m.__file__).read())) if getattr(n, 'name', '') == 'load_ssot_colors']
-exec(compile(ast.Module(node, []), 'm', 'exec'), m.__dict__)
-def clear(windows, **theme):
-    m.IS_WINDOWS = windows; config({'colors': {'bg': '#102030', 'surface': '#203040'}, 'theme': theme})
-    colours, clear = m.load_ssot_colors(); return clear, colours['bg'], colours['surface']
-got = [clear(True, acrylic=True, opacity=75), clear(False, acrylic=True, opacity=75), clear(False, acrylic=False, opacity=75), clear(False, acrylic=True, opacity=100), clear(False)]
-show([[g[0] for g in got], sorted({g[1:] for g in got})])"#,
-        r##"[[true, true, false, false, false], [["#102030", "#203040"]]]"##,
-    ),
-];
-fn the_monitor_reports_what_is_there() -> Check {
-    const HELP: &str = "D = os.environ['PATH'] = os.environ['D']
-def save(name, text):
-    path = f'{D}/{name}'; os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, 'w') as f: f.write(text)
-    return path
-def program(name, body): os.chmod(save(name, '#!/bin/sh\\n' + body), 0o755)
-def config(data): m.monitor_config = lambda: data
-def show(value): print(json.dumps(value))
-";
-    for (name, code, want) in MONITOR {
-        let dir = tempfile::tempdir()?;
-        let folder = dir.path().display();
-        let code = format!("os.environ['D'] = '{folder}'\n{HELP}{code}");
-        let got = module("usr/libexec/mios/mios-mon.py", &code)?;
-        assert_eq!(got, serde_json::from_str::<Value>(want)?, "{name}");
-    }
-    Ok(())
-}
-
 fn the_docs_use_the_name_mios_field() -> Check {
     // Left out: pages distilled from source comments, and the record of the rename with its title.
     let distilled = regex::Regex::new(r"/manual/(root\.md|deploy\.md|installation\.md|_harvest/)")?;
@@ -591,10 +500,6 @@ pub const CASES: &[Case] = &[
     (
         "a unit may not keep a placeholder",
         a_unit_may_not_keep_a_placeholder,
-    ),
-    (
-        "the monitor reports what is there",
-        the_monitor_reports_what_is_there,
     ),
     (
         "docs: MiOS-Cat is called MiOS-Field",

@@ -8011,7 +8011,6 @@ mod border_policy_tests {
             "worker_panes": 4,
             "window_name": "MiOS AI",
             "workers_window_name": "MiOS AI Workers",
-            "tui_python": "/usr/bin/python3",
             "resource_command": "sleep 3600",
             "head_percent": 38,
             "desktop_head_percent": 38,
