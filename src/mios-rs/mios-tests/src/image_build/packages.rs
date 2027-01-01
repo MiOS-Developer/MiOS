@@ -729,7 +729,7 @@ case "$RESOLVER" in failed) exit 1 ;; empty) ;; *) echo "${RESOLVER:-$2}" ;; esa
             "/usr/libexec/mios/mios-bake-plan",
             &format!("{at}/bin/resolver"),
         )
-        .replace("/usr/bin/mios-toml-get", &format!("{at}/bin/toml-get"));
+        .replace("/usr/bin/mios-toml-get", "$MIOS_TOML_GET");
     let script = format!(
         r#"record_version() {{ printf '%s|%s|%s\n' "$@" >> {at}/versions; }}
 _finding() {{ echo "$*" >&2; }}
@@ -743,6 +743,7 @@ _post_image_digests"#
         .env("RESOLVER", resolver)
         .env("DIGEST", DIGEST)
         .env("ASKED", dir.path().join("asked"))
+        .env("MIOS_TOML", dir.path().join("mios.toml"))
         .done()?;
     let versions = fs::read_to_string(dir.path().join("versions")).unwrap_or_default();
     Ok((done, versions, lines(&dir.path().join("asked"))))

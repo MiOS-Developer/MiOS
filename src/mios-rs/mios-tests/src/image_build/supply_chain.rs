@@ -318,7 +318,7 @@ fn kargs_calls(calls: &mut Calls, dir: &Path) {
         (
             "10-type.toml",
             "match-architectures = ['x86_64']",
-            not_strings,
+            "10-type.toml: mios-toml-get: kargs is not set",
         ),
     ] {
         calls.fail(root(calls, false, file, content, ""), why);

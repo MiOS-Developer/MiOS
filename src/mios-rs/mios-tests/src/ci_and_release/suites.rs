@@ -949,7 +949,14 @@ const NATIVE_CASES: &[Case] = &[
         let (root, bins) = (dir.path(), dir.path().join("native tools"));
         // The script refuses any MIOS_* setting but its own, so none of the caller's may stay.
         let sync = |settings: &[(&str, &Path)]| {
-            let run = run("env").args(["-u", "MIOS_MIOSD_BIN", "-u", "MIOS_NATIVE_BIN_DIR"]);
+            let run = run("env").args([
+                "-u",
+                "MIOS_MIOSD_BIN",
+                "-u",
+                "MIOS_NATIVE_BIN_DIR",
+                "-u",
+                "MIOS_TOML_GET",
+            ]);
             let settings = settings
                 .iter()
                 .map(|(name, value)| format!("{name}={}", value.display()));
