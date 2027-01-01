@@ -149,8 +149,11 @@ pub fn compile_template(
                 return Some(format!("TOML Parse Error: {}", e));
             }
         }
-        "yaml" => {
-            if let Err(e) = serde_yaml::from_str::<serde_yaml::Value>(&rendered) {
+        "yaml" | "k3s-manifest" => {
+            // A manifest holds several documents.
+            let parsed = serde_yaml::Deserializer::from_str(&rendered)
+                .try_for_each(|one| <serde_yaml::Value as serde::Deserialize>::deserialize(one).map(drop));
+            if let Err(e) = parsed {
                 return Some(format!("YAML Parse Error: {}", e));
             }
         }

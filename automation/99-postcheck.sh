@@ -167,7 +167,7 @@ mios_postcheck_sbom_publish() {
 # declares for its recorded profile via the native mios-gate binary (task_3465).
 # The record is required: 88-finalize writes it, and an environment default
 # would let an image with no record pass as whatever profile the build assumed.
-# tests/test_image_equivalence_wiring.py sources this.
+# The Rust image build tests source this.
 mios_postcheck_image_equivalence() {
     local root="${1:-/}" gate="" c rec line recorded=""
     if [[ -n "${POSTCHECK_GATE_BIN:-}" ]]; then

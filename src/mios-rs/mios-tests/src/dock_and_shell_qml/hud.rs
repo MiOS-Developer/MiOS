@@ -41,7 +41,7 @@ fn logic(suite: &str, more: &str) -> Check {
 }
 
 /// The theme files the shell reads, made from this tree's settings and an optional host layer.
-fn theme(host: &str) -> Result<(Value, String), Box<dyn Error>> {
+pub fn theme(host: &str) -> Result<(Value, String), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let at = |name: &str| tmp.path().join(name);
     write(&at("host.toml"), host);

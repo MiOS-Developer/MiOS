@@ -11,6 +11,8 @@ use std::{
 };
 
 const DRIVER: &str = "usr/libexec/mios/mios-build-driver";
+/// What every builder starts: the driver's own composition of core and full.
+const COMPOSE: &str = "mios-build-driver --compose";
 const LOGS: &str = r#"for _n in log ok step skip warn err; do
     eval "mios_$_n() { printf '%s %s\n' ${_n^^} \"\$*\"; }"
 done
@@ -124,7 +126,7 @@ fn recipes() -> Vec<(&'static str, &'static str)> {
                 &justfile[c.get(0).unwrap().end()..end],
             )
         })
-        .filter(|(_, body)| body.contains("_gh_tok=\"") && body.contains("podman build"))
+        .filter(|(_, body)| body.contains("_gh_tok=\"") && body.contains(COMPOSE))
         .collect()
 }
 
@@ -235,7 +237,10 @@ const SOURCES: &[Case] = &[
     }),
     ("just hands token and people over as secrets", || {
         let names: Vec<_> = recipes().iter().map(|r| r.0).collect();
-        assert_eq!(names, ["build", "build-logged", "build-verbose"]);
+        assert_eq!(names, ["build"]);
+        for other in ["\nbuild-logged: artifact\n", "\nbuild-verbose: artifact\n"] {
+            has(part(text("Justfile"), other, "\n\n"), &["just build"])?;
+        }
         let argument = Regex::new(r"build-arg[^\n]*(GITHUB|GH)_TOKEN").unwrap();
         for (name, body) in recipes() {
             let show =
@@ -258,14 +263,14 @@ const SOURCES: &[Case] = &[
                 assert_eq!(run("sh").args(["-c", &script]).ok()?, want, "{name}");
             }
 
-            let bake = part(body, "podman build", "-t {{LOCAL}}");
+            let bake = part(body, COMPOSE, "MIOS_BAKE_BOUND_IMAGES=");
             has(bake, &["$_gh_secret"])?;
             lacks(bake, &["mios_user_password_hash"])?;
             assert!(
                 !argument.is_match(bake),
                 "{name}: a token is no build argument"
             );
-            assert!(body.find("_gh_secret=") < body.find("podman build"));
+            assert!(body.find("_gh_secret=") < body.find(COMPOSE));
         }
         Ok(())
     }),
@@ -304,7 +309,7 @@ const SOURCES: &[Case] = &[
             ("usr/libexec/mios/mios-toml-get", "#!/bin/sh\necho registry.example/base:1\n"),
             ("tools/stage-portal.sh", "mkdir \"$(dirname \"$0\")/../.staged-portal\"\n"),
             ("usr/lib/mios/mios_access.py", "print([])\n"),
-            ("bin/sudo", "#!/bin/bash\n[ \"$1\" = podman ] || exec \"$@\"\n\
+            ("bin/sudo", "#!/bin/bash\n[[ $* = *--compose* ]] || exec \"$@\"\n\
                           ls -d .git .staged-portal Containerfile && printf '%s\\n' \"$@\" > \"$CALLS\"\n"),
             ("bin/podman", "#!/bin/sh\n"),
             ("Containerfile", "ARG BASE_IMAGE\n"),
@@ -349,13 +354,159 @@ const SOURCES: &[Case] = &[
             has(
                 &root.calls(),
                 &[
-                    "\nBASE_IMAGE=registry.example/base:1\n",
+                    "MIOS_BASE_IMAGE=registry.example/base:1\nbash\n./usr/libexec/mios/mios-build-driver\n--compose\npair\npodman\nlocalhost/mios:latest\n",
                     "\nid=mios_rpm_signing_key,src=/key\n",
                     "\nid=mios_people,src=",
                     "\nid=mios_github_token,src=",
                 ],
             )?;
             lacks(&root.calls(), &[TOKEN])?;
+        }
+        Ok(())
+    }),
+    (
+        "full is built on the core image that was just built",
+        || {
+            let revision = |host: &Composer| host.0.git(&["rev-parse", "HEAD"]);
+            let host = Composer::new()?;
+            let keys = "--secret id=mios_rpm_signing_key,src=/key --secret id=other,src=/o \
+                    --build-arg MIOS_BAKE_BOUND_IMAGES=1 --network=host";
+            host.run("", &format!("pair podman out:1 {keys}")).ok()?;
+            let calls = host.0.calls();
+            let builds: Vec<_> = calls.lines().filter(|c| c.starts_with("build ")).collect();
+            let [core, full] = builds[..] else {
+                panic!("{calls}");
+            };
+            let same = format!(
+            "--build-arg BASE_IMAGE=base:1 --build-arg MIOS_PROFILES_DEFAULT=core --build-arg MIOS_SOURCE_REVISION={}",
+            revision(&host)?
+        );
+            // Core needs no release key and bakes no images.
+            has(
+                core,
+                &[
+                    "--target core",
+                    &same,
+                    "id=other",
+                    "--network=host",
+                    "MIOS_BAKE_BOUND_IMAGES=0",
+                ],
+            )?;
+            lacks(
+                core,
+                &[
+                    "mios_rpm_signing_key",
+                    "MIOS_BAKE_BOUND_IMAGES=1",
+                    "CORE_IMAGE",
+                ],
+            )?;
+            let parent = format!("--pull=never --build-arg CORE_IMAGE={}", "c".repeat(64));
+            has(
+                full,
+                &[
+                    "--target full",
+                    &same.replace("=core", "=full"),
+                    &parent,
+                    keys,
+                ],
+            )?;
+            lacks(full, &["MIOS_BAKE_BOUND_IMAGES=0"])?;
+            let tags = |name: &str| host.0.read(&format!("images/{name}"));
+            assert_eq!(
+                (tags("core:1"), tags("out:1")),
+                ("c".repeat(64) + "\n", "f".repeat(64) + "\n")
+            );
+
+            // Each later stage reuses that core, and a changed source needs a new one.
+            host.run("", "full podman out:2").ok()?;
+            host.0.commit("Containerfile", "FROM other\n")?;
+            host.run("", "full podman out:3")
+                .refused("Run just build-core")?;
+
+            // CI names the core that it verified by its digest.
+            let host = Composer::new()?;
+            host.run("", "core podman core:1").ok()?;
+            fs::remove_dir_all(host.0.at("state"))?;
+            let digest = format!("sha256:{}", "d".repeat(64));
+            let digest = format!("full podman out:1 --build-arg CORE_MANIFEST_DIGEST={digest}");
+            host.run("", &digest).ok()?;
+            has(
+                &host.0.calls(),
+                &[&format!(
+                    "image inspect --format {{{{.ID}}}} name@sha256:{}",
+                    "d".repeat(64)
+                )],
+            )
+        },
+    ),
+    ("a wrong parent or option stops the composition", || {
+        // What is odd about the host | the call after a good core build | why it is refused
+        for (odd, call, why) in [
+            ("", "full podman core:1", ""),
+            ("", "core podman out:1", ""),
+            ("", "other podman out:1", "Unknown MiOS image stage"),
+            (
+                "",
+                "full podman out:1 --tag x",
+                "Reserved image composition option: --tag",
+            ),
+            (
+                "",
+                "full podman out:1 --target=core",
+                "Reserved image composition option: --target",
+            ),
+            (
+                "",
+                "full podman out:1 --build-arg BASE_IMAGE=x",
+                "selected by the driver",
+            ),
+            (
+                "",
+                "full podman out:1 --build-arg MIOS_PROFILES_DEFAULT=core",
+                "selected by the driver",
+            ),
+            (
+                "",
+                "full podman out:1 --build-arg CORE_MANIFEST_DIGEST=latest",
+                "",
+            ),
+            ("", "full podman out:1 --build-arg CORE_IMAGE=other", ""),
+            (
+                "echo changed >> Containerfile",
+                "full podman out:1",
+                "requires a clean source revision",
+            ),
+            (
+                "printf '%064d\\n' 0 > images/core:1",
+                "full podman out:1",
+                "no longer points at the verified",
+            ),
+            (
+                "export LABELS='full x 1'",
+                "full podman out:1",
+                "Wrong Core parent",
+            ),
+            (
+                "export LAYERS=no",
+                "full podman out:1",
+                "Core image has no layers",
+            ),
+            (
+                "export LAYERS=lost",
+                "full podman out:1",
+                "lost or rewrote Core layers",
+            ),
+            ("export BUILT='core x'", "full podman out:1", ""),
+        ] {
+            let host = Composer::new()?;
+            host.run("", "core podman core:1").ok()?;
+            host.run(odd, call)
+                .refused(why)
+                .map_err(|e| format!("{odd} {call}: {e}"))?;
+            assert!(
+                !host.0.at("images/out:1").exists(),
+                "{odd} {call}: it was tagged"
+            );
         }
         Ok(())
     }),
@@ -431,7 +582,8 @@ fn flatpak_bake(
         &format!("#!/bin/sh\necho rw,nosuid\nexit {findmnt}\n"),
     );
     let flatpak = format!(
-        "#!/bin/bash\necho \"$*\" >> \"$CALLS\"\n[[ $1 == remote-list ]] || exit 0\n\
+        "#!/bin/bash\necho \"$*\" >> \"$CALLS\"\n[[ $1 != remote-info ]] || {{ [[ $* == 'remote-info --system --show-runtime fedora org.gnome.Epiphany' ]] && echo org.fedoraproject.Platform/x86_64/f45; exit; }}\n\
+         [[ $1 == remote-list ]] || exit 0\n\
          [[ -z '{broken}' || $* != *'{broken}' ]] || exit 1\n[[ $* == *name,url* ]] && cut=1- || cut=1\n\
          printf '{remotes}' | cut -f $cut\n"
     );
@@ -455,6 +607,53 @@ fn flatpak_bake(
         .done()
         .unwrap();
     (done, root.calls())
+}
+
+/// A checkout with the real driver and an image engine that only remembers names, labels and layers.
+struct Composer(Root);
+impl Composer {
+    fn new() -> Result<Composer, Box<dyn Error>> {
+        const ENGINE: &str = r#"#!/bin/bash
+cd "$ROOT"; echo "$*" >> "$CALLS"
+core=$(printf 'c%.0s' {1..64}) full=$(printf 'f%.0s' {1..64})
+if [ "$1" = tag ]; then echo "${2#sha256:}" > "images/$3"; exit; fi
+if [ "$1" = build ]; then
+    while [ $# -gt 0 ]; do case "$1" in --target) id=${!2}; shift ;; --iidfile) echo "sha256:$id" > "$2"; shift ;; esac; shift; done
+    exit
+fi
+case "$5" in name@*) id=$core ;; *:1) id=$(cat "images/$5") ;; *) id=${5#sha256:} ;; esac
+revision=$(git rev-parse HEAD)
+case "$4 $id" in
+    "{{.ID}} "*) echo "sha256:$id" ;;
+    *containers.bootc*) echo "${LABELS:-core $revision 1}" ;;
+    *Labels*" $core") echo "core $revision" ;;
+    *Labels*) echo "${BUILT:-full $revision}" ;;
+    *Layers*" $core") [ "$LAYERS" = no ] || printf 'a\nb\n\n' ;;
+    *Layers*) [ "$LAYERS" = lost ] && printf 'a\nx\nc\n\n' || printf 'a\nb\nc\n\n' ;;
+esac
+"#;
+        const GETTER: &str = "#!/bin/sh\ncase \"$*\" in *core_local_tag) echo core:1;; *base) echo base:1;; *name) echo name;; esac\n";
+        let root = Root::new();
+        root.program(
+            "bin/podman",
+            &ENGINE.replace(
+                "id=${!2}",
+                "id=$([ $2 = core ] && echo $core || echo $full)",
+            ),
+        );
+        root.program("usr/libexec/mios/mios-toml-get", GETTER);
+        root.put(DRIVER, text(DRIVER));
+        root.git(&["init", "-q", "."])?;
+        root.put(".git/info/exclude", "/bin\n/state\n/images\n/calls\n/tmp\n");
+        fs::create_dir(root.at("images"))?;
+        root.commit("Containerfile", "FROM scratch\n")?;
+        Ok(Composer(root))
+    }
+    fn run(&self, odd: &str, call: &str) -> Run {
+        let script = format!("{odd}\nexec bash {DRIVER} --compose {call}");
+        let run = self.0.bash(&script).path_first(&self.0.at("bin"));
+        run.env("XDG_STATE_HOME", self.0.at("state"))
+    }
 }
 
 const IMAGE_STAGES: &[Case] = &[
@@ -763,14 +962,13 @@ const IMAGE_STAGES: &[Case] = &[
         has(
             &done.out,
             &[
-                "[runtime] Installing org.fedoraproject.Platform",
+                "[runtime] Installing runtime/org.fedoraproject.Platform/x86_64/f45",
                 "[application] Installing org.gnome.Epiphany",
             ],
         )?;
         let installs: Vec<_> = calls.lines().filter(|c| c.starts_with("install")).collect();
         let refs = [
-            "fedora org.fedoraproject.Platform",
-            "fedora org.fedoraproject.Platform",
+            "fedora runtime/org.fedoraproject.Platform/x86_64/f45",
             "fedora org.gnome.Epiphany",
             "flathub org.gnome.Loupe",
         ];
@@ -1139,8 +1337,14 @@ semodule_package() { touch "$2"; }
         let builder =
             "printf '%s\\n' \"$@\" >> \"$CALLS\"\ntest -f \"$2/Dockerfile\" && test -f \"$3\"\n";
         root.put("usr/libexec/mios/57-mios-sys-build.sh", builder);
-        let bake = root.stage(stage, "log() { :; }\npodman() { return 99; }", false);
-        bake.env("CTX", root.at("ctx")).ok()?;
+        let bake = || {
+            let bake = root.stage(stage, "log() { :; }\npodman() { return 99; }", false);
+            bake.env("CTX", root.at("ctx"))
+        };
+        // An image that bakes no containers leaves this one out too.
+        bake().ok()?;
+        assert!(!root.at("calls").exists());
+        bake().env("MIOS_BAKE_BOUND_IMAGES", "1").ok()?;
         let want = format!(
             "--coderun-sandbox\n{}\n{}\n",
             context.display(),

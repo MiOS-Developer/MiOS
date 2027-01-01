@@ -16,6 +16,7 @@ from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_lanes_resolver import _pick_inference_backend, _inference_headers
 from mios_pipe.routing import consensus as _consensus
 from mios_hitlflow import _recent_reflections
+from mios_pipe.dbwrite import session_literal
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -102,7 +103,7 @@ async def _inline_satisfaction_check(
     sql = (
         f"SELECT ts, tool, args, result_preview, success, "
         f"exit_code, latency_ms FROM tool_call "
-        f"WHERE session = {session_id} "
+        f"WHERE session = {session_literal(session_id)} "
         f"  AND ts > time::now() - 5m "
         f"ORDER BY ts ASC;"
     )
@@ -341,7 +342,7 @@ async def _recent_tool_history(session_id: Optional[str],
     sql = (
         f"SELECT ts, tool, args, success, "
         f"result_preview, exit_code "
-        f"FROM tool_call WHERE session = {session_id} "
+        f"FROM tool_call WHERE session = {session_literal(session_id)} "
         f"ORDER BY ts DESC LIMIT {int(limit)};"
     )
     r = await _db_read(sql, pg_sql=(

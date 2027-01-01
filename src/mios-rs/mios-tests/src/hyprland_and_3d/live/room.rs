@@ -188,7 +188,7 @@ fn wraps_once([ahead, strip]: &[Vec<f64>; 2]) -> Check {
     ensure(good, "the wallpaper goes round once", seen)
 }
 
-fn number(of: &Value, key: &str) -> f64 {
+pub(super) fn number(of: &Value, key: &str) -> f64 {
     of[key].as_f64().unwrap_or(f64::NAN)
 }
 /// Degrees between a direction and the way from one place to another, and the metres between them.
@@ -234,7 +234,8 @@ fn change(s: &Session, key: &str, value: f64) -> Check {
     let plan = plan.set(table, key, &format!("{value:?}"));
     Ok(fs::write(file, plan.settings)?)
 }
-fn settled(room: &Value) -> bool {
+/// Whether the room is open and has finished opening.
+pub(super) fn settled(room: &Value) -> bool {
     room["owns_input"] == true && room["view_morph"] == 0
 }
 /// Waits for the room to be as wanted.
@@ -698,7 +699,7 @@ impl Pip<'_> {
     }
 }
 /// Every value it had in this time.
-fn sampled(seconds: f64, value: impl Fn() -> f64) -> Vec<f64> {
+pub(super) fn sampled<T>(seconds: f64, value: impl Fn() -> T) -> Vec<T> {
     let (start, mut values) = (Instant::now(), Vec::new());
     while start.elapsed().as_secs_f64() < seconds {
         values.push(value());
