@@ -38,5 +38,6 @@ WantedBy=multi-user.target
 
 [Service]
 Delegate=yes
+EnvironmentFile=-/etc/mios/install.env
 Restart=always
 RestartSec=10s

@@ -455,7 +455,7 @@ max_drift = 0
 max_undeclared = 0
 # libexec binaries compiled at image build (no tracked file); the ExecStart-resolves gate
 # (mios-gate exec-start-resolves) accepts a unit pointing at one of these.
-built_libexec = ["miosd", "mios-ssh-ca", "rdp-native/mios-rdp-priv"]
+built_libexec = ["miosd", "mios-ssh-ca", "mios-inputd", "rdp-native/mios-rdp-priv"]
 max_undeclared_user = 0
 strict_no_write = [
   "mios-agent-share.service",
@@ -518,10 +518,11 @@ Restart = "on-failure"
 RestartSec = 10
 StateDirectory = "mios/key-presence"
 StateDirectoryMode = "0755"
-RuntimeDirectory = "mios-keys"
+# motd.d: the login message, which other programs also write to.
+RuntimeDirectory = "mios-keys motd.d"
 RuntimeDirectoryMode = "0755"
 RuntimeDirectoryPreserve = "yes"
-ProtectSystem = "full"
+ProtectSystem = "strict"
 ProtectHome = "read-only"
 PrivateTmp = "yes"
 NoNewPrivileges = "yes"
@@ -534,6 +535,11 @@ RestrictRealtime = "yes"
 RestrictSUIDSGID = "yes"
 LockPersonality = "yes"
 SystemCallArchitectures = "native"
+SystemCallFilter = "@system-service"
+SystemCallErrorNumber = "EPERM"
+# setpriv and runuser (another login, its PAM session), stopping that child, the sessions' lock screens, `wall`. logind
+# locks and powers off for root by its UID.
+CapabilityBoundingSet = "CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE CAP_SYS_RESOURCE CAP_KILL CAP_SYS_PTRACE CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH"
 MemoryMax = "256M"
 
 [units."mios-keys.service".Install]
@@ -5994,6 +6000,8 @@ elevated = [
   "mios-login-vote.container",              # host network
   "mios-agent-bridge.container",            # host network: serves on the host's loopback
   "mios-llm-igpu.container",                # host network + the iGPU render node
+  "mios-ide.container",                     # the operator's rootless user: reads the whole system and talks to their podman socket, both outside container_t; host network
+  "mios-sunshine.container",                # the operator's rootless user: Wayland, PipeWire and D-Bus sockets of the session, outside container_t; GPU, uinput, host network
 ]
 # Units legitimately without Group=/Delegate=yes (Law 6 exempt from those two keys only).
 no_group_delegate = [
@@ -6031,13 +6039,6 @@ baseline = [
   "mios-agents.service",
   "mios-attest.service",
   "mios-cockpit-link.service",
-  "mios-cdi-detect.service",
-  "mios-gpu-amd.service",
-  "mios-gpu-detect.service",
-  "mios-gpu-intel.service",
-  "mios-gpu-nvidia.service",
-  "mios-gpu-pv-detect.service",
-  "mios-gpu-status.service",
   "mios-compositor.service",
   "mios-cron-director.service",
   "mios-daemon.service",
@@ -24019,6 +24020,7 @@ Volume = [
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-adguard.Service]
+EnvironmentFile = "-/etc/mios/install.env"
 NFTSet = "cgroup:inet:mios_isolation:svc_adguard"
 Delegate = "yes"
 Restart = "on-failure"
@@ -24055,6 +24057,7 @@ Volume = [
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-headscale.Service]
+EnvironmentFile = "-/etc/mios/install.env"
 NFTSet = "cgroup:inet:mios_isolation:svc_headscale"
 ExecCondition = "/usr/libexec/mios/mios-headscale-firstboot --enabled-check"
 Delegate = "yes"
@@ -24094,6 +24097,7 @@ Volume = [
 WantedBy = "multi-user.target"
 
 [containers.mios-radosgw.Service]
+EnvironmentFile = "-/etc/mios/install.env"
 Delegate = "yes"
 Restart = "always"
 RestartSec = "10s"
@@ -24379,6 +24383,7 @@ Volume = [
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-forgejo-runner.Service]
+EnvironmentFile = "-/etc/mios/install.env"
 Delegate = "yes"
 Restart = "on-failure"
 RestartSec = "15s"
@@ -24458,6 +24463,7 @@ User = "${MIOS_GUACD_UID:-811}"
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-guacd.Service]
+EnvironmentFile = "-/etc/mios/install.env"
 NFTSet = "cgroup:inet:mios_isolation:svc_guacd"
 Delegate = "yes"
 Restart = "on-failure"
@@ -24490,6 +24496,7 @@ Volume = [
 WantedBy = "multi-user.target"
 
 [containers.mios-k3s.Service]
+EnvironmentFile = "-/etc/mios/install.env"
 Delegate = "yes"
 # Same as k3s.service: an etcd voter wins CPU and disk against the desktop and installs.
 CPUWeight = "1000"
@@ -24746,6 +24753,7 @@ Volume = ["${MIOS_LLAMACPP_MODELS_DIR}:/models:ro"]
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-llm-igpu.Service]
+EnvironmentFile = "-/etc/mios/install.env"
 ExecStopPost = "-/usr/bin/miosd security gpu-wipe"
 Delegate = "yes"
 Restart = "on-failure"
@@ -24927,6 +24935,7 @@ Volume = ["/var/lib/mios/node:/var/lib/mios/node:Z,U", "/etc/machine-id:/etc/mac
 WantedBy = ""
 
 [containers.mios-node-container.Service]
+EnvironmentFile = "-/etc/mios/install.env"
 Delegate = "yes"
 Restart = "always"
 StateDirectory = "mios/node"
@@ -25203,6 +25212,7 @@ Volume = [
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-pxe-hub.Service]
+EnvironmentFile = "-/etc/mios/install.env"
 Delegate = "yes"
 Restart = "on-failure"
 RestartSec = "10"
@@ -25407,6 +25417,7 @@ User = "0"
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-webtools-redis.Service]
+EnvironmentFile = "-/etc/mios/install.env"
 NFTSet = "cgroup:inet:mios_isolation:svc_webtools_redis"
 Delegate = "yes"
 Restart = "on-failure"
@@ -25443,6 +25454,7 @@ User = "${MIOS_OTELCOL_UID:-829}"
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-otelcol.Service]
+EnvironmentFile = "-/etc/mios/install.env"
 NFTSet = "cgroup:inet:mios_isolation:svc_otelcol"
 Delegate = "yes"
 Restart = "on-failure"
@@ -25634,6 +25646,7 @@ Volume = [
 WantedBy = "graphical-session.target"
 
 [containers.mios-sunshine.Service]
+EnvironmentFile = "-/etc/mios/install.env"
 Delegate = "yes"
 # The image is local: a host that was not installed from the baked system image has to build it once.
 ExecStartPre = ["/usr/bin/mkdir -p %h/.config/sunshine/cache", "-/usr/bin/miosd build-if-missing sunshine"]
@@ -25748,6 +25761,7 @@ seat_side = [
   "mios-selkies",               # a-la-carte NVENC desktop stream of the seat's own session ([remote.selkies])
   "mios-llm-igpu",              # in-VM iGPU lane on the guest's own render node ([llamacpp.igpu])
   "mios-keys",                  # trusted USB keys: screens lock, the 48-hour rule; preset off until a key is enrolled ([security.keys])
+  "mios-inputd-broker",         # opens the controllers in the person's hands for the session at this machine's seat
   "mios-compositor",            # priority, cores and graphics memory of the compositors on this machine ([desktop.compositor])
 ]
 
@@ -27951,9 +27965,9 @@ window_chars = 90
 external_units = [
   "virtnodedevd.service", "virtstoraged.service", "virtnetworkd.service", "virtqemud.service", "pacemaker.service", "libvirtd.service", "libvirtd.socket", "cockpit.socket", "corosync.service",
   # systemd's own targets and services
-  "audit-rules.service", "basic.target", "cryptsetup.target", "getty-pre.target", "getty@tty1.service", "graphical-session.target", "graphical.target", "halt.target", "kexec.target", "local-fs.target", "modprobe@cdc_acm.service", "multi-user.target", "network-online.target", "network-pre.target", "network.target", "poweroff.target", "reboot.target", "shutdown.target", "slices.target", "swap.target", "sysinit.target", "system-update.target",
+  "audit-rules.service", "basic.target", "cryptsetup.target", "getty-pre.target", "getty@tty1.service", "graphical-session.target", "graphical.target", "halt.target", "kexec.target", "local-fs.target", "modprobe@cdc_acm.service", "multi-user.target", "network-online.target", "network-pre.target", "network.target", "poweroff.target", "reboot.target", "shutdown.target", "slices.target", "swap.target", "sysinit.target", "system-update.target", "systemd-udevd.service",
   # distribution packages
-  "akmods.service", "ceph.target", "console-login-helper-messages.service", "dbus.service", "display-manager.service", "dnf5-offline-transaction.service", "greetd.service", "hermes-agent.service", "ostree-prepare-root.service", "ostree-remount.service", "pcsd.service", "podman-restart.service", "podman.service", "sshd-keygen.target", "wslg-wayland.service", "wslg-x11.service",
+  "akmods.service", "ceph.target", "console-login-helper-messages.service", "dbus.service", "display-manager.service", "dnf5-offline-transaction.service", "gdm.service", "greetd.service", "hermes-agent.service", "ostree-prepare-root.service", "ostree-remount.service", "pcsd.service", "podman-restart.service", "podman.service", "sshd-keygen.target", "wslg-wayland.service", "wslg-x11.service",
 ]
 # Regexes for known findings accepted as baseline. Each is a real defect worth
 # fixing; remove the entry when the unit is fixed (the gate then ratchets).
@@ -32951,7 +32965,7 @@ StandardError = "journal"
 User = "root"
 StateDirectory = "mios/sign-in-helper"
 StateDirectoryMode = "0700"
-RuntimeMaxSec = "900"
+TimeoutStartSec = "900"
 NoNewPrivileges = "yes"
 PrivateTmp = "yes"
 PrivateNetwork = "yes"
@@ -32970,6 +32984,7 @@ Documentation = 'file:///usr/share/doc/mios/guides/ide.md'
 ConditionPathExists = '/etc/mios/blade.d/service-plane'
 
 [units."mios-ide-web.socket".Socket]
+EnvironmentFile = '-/etc/mios/install.env'
 ListenStream = '${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_CODE_SERVER:-8900}'
 Backlog = '128'
 Service = 'mios-agent-pipe.service'
@@ -35129,6 +35144,7 @@ Type = 'simple'
 CacheDirectory = 'mios/finetune'
 User = "${MIOS_IDENTITY_USERNAME}"
 Group = "${MIOS_IDENTITY_USERNAME}"
+EnvironmentFile = '-/etc/mios/install.env'
 Environment = ['HF_HOME=%C/mios/finetune', 'MIOS_FINETUNE_SERVE_PORT=${MIOS_PORTS_FINETUNE_SERVE:-11438}']
 ExecStart = '/var/lib/mios/finetune/venv/bin/python /usr/libexec/mios/mios-finetune-serve'
 Restart = 'on-failure'
@@ -40444,6 +40460,7 @@ ProtectHome = "read-only"
 PrivateTmp = "yes"
 RestrictSUIDSGID = "yes"
 LockPersonality = "yes"
+CapabilityBoundingSet = ""
 RestrictAddressFamilies = "AF_UNIX"
 SystemCallFilter = "@system-service"
 [units."mios-inputd-broker.service".Install]

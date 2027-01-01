@@ -198,6 +198,11 @@ impl Check for QuadletPrivilegeCheck {
             let policy = ssot(ctx)?;
             let root = strings(&policy, "security.privileged_quadlets.root")?;
             let exempt = strings(&policy, "security.privileged_quadlets.no_group_delegate")?;
+            // Units of another user that carry more than the default; never a pass to run as root.
+            let elevated = match at(&policy, "security.privileged_quadlets.elevated") {
+                Ok(_) => strings(&policy, "security.privileged_quadlets.elevated")?,
+                Err(_) => Vec::new(),
+            };
             let mut paths = files(&ctx.root, "usr/share/containers/systemd")?;
             if ctx.root.join("etc/containers/systemd").exists() {
                 paths.extend(files(&ctx.root, "etc/containers/systemd")?);
@@ -222,7 +227,8 @@ impl Check for QuadletPrivilegeCheck {
                 let label = ini(&body, "Container", "SecurityLabelDisable");
                 let privileged =
                     privileged_flag.is_match(&body) || label.as_deref() == Some("true");
-                if !is_root && privileged && !root.iter().any(|s| s == name) {
+                let listed = root.iter().chain(&elevated).any(|s| s == name);
+                if !is_root && privileged && !listed {
                     errors.push(format!(
                         "{path}: --privileged or SecurityLabelDisable=true without a roster entry"
                     ));
@@ -1173,6 +1179,7 @@ mod tests {
             Put("usr/share/containers/systemd/r.container", "[Service]\nDelegate=yes\n"),
             Put("usr/share/containers/systemd/users/free.container", "[Container]\nUser=9\n"),
         ];
+        const ELEVATED: Edit = Sub(SSOT, "no_group", "elevated = [\"a.container\"]\nno_group");
         let policy = "[agent_pipe.council]\ndiversity_gate = false\ndiversity_threshold = 0.9\naggregator_bypass = false\naggregator_bypass_threshold = 0.9\n";
         let council = [
             Put(SSOT, policy),
@@ -1260,6 +1267,9 @@ mod tests {
                 ("--privileged under another user", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nPodmanArgs=--pull=never --privileged\n")], Err(&["a.container: --privileged or SecurityLabelDisable=true without a roster entry"])),
                 ("no SELinux label under another user", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nSecurityLabelDisable = true\n")], Err(&["a.container: --privileged or SecurityLabelDisable=true without a roster entry"])),
                 ("privileged and listed", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nPodmanArgs=--privileged\n"), Sub(SSOT, "\"r.container\"", "\"r.container\", \"a.container\"")], Ok("3 subject")),
+                ("no SELinux label, listed as elevated", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nSecurityLabelDisable=true\n"), ELEVATED], Ok("3 subject")),
+                ("no SELinux label, another unit elevated", &[Sub("usr/share/containers/systemd/users/free.container", "User=9\n", "User=9\nSecurityLabelDisable=true\n"), ELEVATED], Err(&["free.container: --privileged or SecurityLabelDisable=true without a roster entry"])),
+                ("root, listed only as elevated", &[Sub("usr/share/containers/systemd/a.container", "User=9", "User=0"), ELEVATED], Err(&["a.container: User=0 runs as root without a roster entry"])),
                 ("another option and a kept label", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nPodmanArgs=--privileged-not\nSecurityLabelDisable=false\n")], Ok("3 subject")),
                 ("no roster", &[Put(SSOT, "[security]\n")], Err(&["SSOT security.privileged_quadlets.root is missing"])),
                 ("no SSOT", &[Gone(SSOT)], Err(&["mios.toml: No such file"])),
