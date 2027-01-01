@@ -1,5 +1,5 @@
 // AI-hint: Check that the [units] projection's debt register is real, sorted and shrinking, and that the unit generator finds no drift.
-// AI-related: usr/share/mios/mios.toml, tools/native/mios-unit-gen/src/main.rs, tests/drift-gate-negatives.sh
+// AI-related: usr/share/mios/mios.toml, tools/native/mios-unit-gen/src/main.rs, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs
 use super::support::{at, executable, repr, ssot, Check, Ctx};
 use std::collections::BTreeSet;
 use std::path::{absolute, Path, PathBuf};

@@ -1,94 +1,7 @@
-// AI-hint: Self-test, negative test coverage, and hermeticity checks for miosd drift runner.
-// AI-related: tests/drift-gate-negatives.sh, .github/workflows/mios-ci.yml
+// AI-hint: Refuses a committed setting that lets the drift gate pass with findings.
+// AI-related: .github/workflows/mios-ci.yml
 
 use super::{Check, DriftCtx, Verdict};
-use std::collections::BTreeSet;
-
-pub struct NegativeTestCoverageCheck;
-impl Check for NegativeTestCoverageCheck {
-    fn id(&self) -> &'static str {
-        "check_negative_test_coverage"
-    }
-    fn describe(&self) -> &'static str {
-        "Assert every defined check has a negative test in drift-gate-negatives.sh or an exemption"
-    }
-    fn run(&self, ctx: &DriftCtx) -> Verdict {
-        super::audit::verdict(negative_coverage(ctx))
-    }
-}
-
-const CHECKS_SH: &str = "automation/98-drift-checks.sh";
-const NEGATIVES_SH: &str = "tests/drift-gate-negatives.sh";
-const EXEMPT: &str = "testing.negative_coverage_exempt";
-
-/// The required set is every check DEFINED in the gate script, not only those main()
-/// dispatches: a check nobody calls yet must not dodge its negative test.
-fn negative_coverage(ctx: &DriftCtx) -> super::audit::Audit {
-    let read = |path: &str| {
-        std::fs::read(ctx.root.join(path))
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .map_err(|e| format!("{path}: {e}"))
-    };
-    let names = |pattern: &str, text: &str| -> Result<BTreeSet<String>, String> {
-        let pattern = regex::Regex::new(pattern).map_err(|e| e.to_string())?;
-        Ok(pattern
-            .captures_iter(text)
-            .filter_map(|c| c.get(1).map(|m| m.as_str().to_owned()))
-            .collect())
-    };
-    let covered = names(r"(check_[a-z0-9_]+)\b", &read(NEGATIVES_SH)?)?;
-    let defined = names(
-        r"(?m)^(check_[a-z0-9_]+)\(\)\s*\{",
-        &read(CHECKS_SH)?.replace('\r', "\n"),
-    )?;
-    let doc = super::audit::ssot(ctx)?;
-    let register = super::audit::at(&doc, EXEMPT).ok();
-    let exempt: BTreeSet<String> = match register.and_then(|r| r.get("exempt")) {
-        Some(_) => super::audit::strings(&doc, &format!("{EXEMPT}.exempt"))?
-            .into_iter()
-            .collect(),
-        None => BTreeSet::new(),
-    };
-
-    let mut errors = Vec::new();
-    if defined.is_empty() {
-        errors.push(format!(
-            "no check_*() definitions found in {CHECKS_SH}; an empty required set proves nothing"
-        ));
-    }
-    match register
-        .and_then(|r| r.get("max_exempt"))
-        .and_then(toml::Value::as_integer)
-    {
-        None => errors.push(format!(
-            "[{EXEMPT}].max_exempt is missing; the exemption roster needs a shrink-only ceiling"
-        )),
-        Some(ceiling) if i64::try_from(exempt.len()).map_or(true, |held| held > ceiling) => errors
-            .push(format!(
-            "exemption roster holds {} checks, above its shrink-only ceiling max_exempt={ceiling}",
-            exempt.len()
-        )),
-        Some(_) => {}
-    }
-    for check in exempt.difference(&defined) {
-        errors.push(format!(
-            "exempt entry '{check}' is not a defined check; remove it from the roster"
-        ));
-    }
-    for check in &defined {
-        if !exempt.contains(check) && !covered.contains(check) {
-            errors.push(format!(
-                "Required check '{check}' has no negative test in {NEGATIVES_SH} and is not exempt"
-            ));
-        }
-    }
-    // An empty required set already has its own finding above.
-    super::audit::finish(
-        defined.len().max(1),
-        errors,
-        "defined drift checks with a negative test or an exemption",
-    )
-}
 
 pub struct SoftModeNotCommittedCheck;
 impl Check for SoftModeNotCommittedCheck {
@@ -258,45 +171,6 @@ mod tests {
                 ),
             ],
             &rows,
-        );
-    }
-
-    #[test]
-    fn every_defined_check_needs_a_negative_test_or_an_exemption() {
-        const TOML: &str = "usr/share/mios/mios.toml";
-        const PASS: &str = "[PASS] defined drift checks with a negative test or an exemption: 2 subject(s) examined";
-        const NO_CEILING: &str = "[FAIL] [testing.negative_coverage_exempt].max_exempt is missing; the exemption roster needs a shrink-only ceiling";
-        let roster = |exempt: &str| {
-            format!("[testing.negative_coverage_exempt]\nmax_exempt = 1\nexempt = [{exempt}]\n")
-        };
-        run_rows(
-            &NegativeTestCoverageCheck,
-            &[
-                (CHECKS_SH, Some("check_alpha() {\n  :\n}\ncheck_beta()  {\n  :\n}\nmain() {\n  _run_check check_alpha\n}\n")),
-                (NEGATIVES_SH, Some("test_a() {\n check_alpha\n check_beta\n}\n")),
-                (TOML, Some(&roster(""))),
-            ],
-            &[
-                ("every check has a negative test", &[], PASS),
-                ("the uncovered check is exempt",
-                 &[(NEGATIVES_SH, Some("check_alpha\n")), (TOML, Some(&roster("\"check_beta\"")))], PASS),
-                // check_beta is defined but never dispatched, and check_beta_x is another name.
-                ("uncovered and not exempt", &[(NEGATIVES_SH, Some("check_alpha\ncheck_beta_x\n"))],
-                 "[FAIL] Required check 'check_beta' has no negative test in tests/drift-gate-negatives.sh and is not exempt"),
-                ("roster above its ceiling",
-                 &[(NEGATIVES_SH, Some("")), (TOML, Some(&roster("\"check_alpha\", \"check_beta\"")))],
-                 "[FAIL] exemption roster holds 2 checks, above its shrink-only ceiling max_exempt=1"),
-                ("ceiling missing", &[(TOML, Some(&roster("").replace("max_exempt = 1\n", "")))], NO_CEILING),
-                ("ceiling is not a number", &[(TOML, Some(&roster("").replace("= 1", "= \"1\"")))], NO_CEILING),
-                ("no exemption table", &[(TOML, Some("[meta]\n"))], NO_CEILING),
-                ("exempt entry is no check", &[(TOML, Some(&roster("\"check_gone\"")))],
-                 "[FAIL] exempt entry 'check_gone' is not a defined check; remove it from the roster"),
-                ("no definitions", &[(CHECKS_SH, Some("echo\n"))],
-                 "[FAIL] no check_*() definitions found in automation/98-drift-checks.sh; an empty required set proves nothing"),
-                ("negative tests missing", &[(NEGATIVES_SH, None)], "[FAIL] tests/drift-gate-negatives.sh: OS ERROR"),
-                ("gate script missing", &[(CHECKS_SH, None)], "[FAIL] automation/98-drift-checks.sh: OS ERROR"),
-                ("SSOT missing", &[(TOML, None)], "[FAIL] usr/share/mios/mios.toml: OS ERROR"),
-            ],
         );
     }
 }

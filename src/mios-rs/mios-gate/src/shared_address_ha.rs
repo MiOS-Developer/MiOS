@@ -1,5 +1,5 @@
 // AI-hint: Asserts every shared svc: name in [tailscale.services] declares one availability mode in [tailscale.availability], that the records its mode needs exist, and that the pending list is exactly the names whose mode is not delivered yet.
-// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh, docs/design/doc-k3s-fleet-conversion.md
+// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs, docs/design/doc-k3s-fleet-conversion.md
 
 use crate::Report;
 use std::collections::BTreeSet;

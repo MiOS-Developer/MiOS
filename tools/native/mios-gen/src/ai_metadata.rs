@@ -1,5 +1,5 @@
 // AI-hint: Native AI header metadata catalog (usr/share/mios/ai/v1/metadata.json): the AI-hint/AI-related/AI-functions/AI-doc headers of every tracked regular file in the bytes of Python's json.dumps (indent=2, ensure_ascii).
-// AI-related: usr/lib/mios/mios_comments.py (tracked_file_modes), usr/share/mios/ai/v1/metadata.json, usr/share/mios/mios.toml [generation.sync], automation/98-drift-checks.sh (check_ai_metadata_fresh), tests/golden/README.md, tools/native/mios-gen/src/pyfmt.rs
+// AI-related: tools/native/mios-resolver/src/comments.rs (tracked_file_modes), usr/share/mios/ai/v1/metadata.json, usr/share/mios/mios.toml [generation.sync], automation/98-drift-checks.sh (check_ai_metadata_fresh), tests/golden/README.md, tools/native/mios-gen/src/pyfmt.rs
 // AI-functions: tracked_file_modes, extract, catalog, render, diff_entries, run
 //
 // The reading rules: the first 8192 characters
@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::Command;
 
 const CATALOG: &str = "usr/share/mios/ai/v1/metadata.json";
-/// mios_comments._SKIP_DIRS: never descended by the index-less walk.
+/// As in mios_resolver::comments: never descended by the index-less walk.
 const SKIP_DIRS: &[&str] = &[
     ".git",
     "target",
@@ -187,7 +187,7 @@ fn extract(p: &Patterns, content: &str, rel: &str) -> Option<Value> {
     Some(Value::Object(entry))
 }
 
-/// mios_comments.tracked_file_modes: the git index (stage 0 only) of a
+/// As mios_resolver::comments::tracked_file_modes: the git index (stage 0 only) of a
 /// checkout, else a walk of a standalone fixture that never follows links.
 pub fn tracked_file_modes(root: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut modes = BTreeMap::new();

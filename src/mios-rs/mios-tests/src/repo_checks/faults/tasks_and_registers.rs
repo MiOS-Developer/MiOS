@@ -2,6 +2,8 @@
 // AI-related: src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs, automation/98-drift-checks.sh
 use super::*;
 
+const FAULT_LIST: &str = "src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs";
+const FAULT_TOPIC: &str = "src/mios-rs/mios-tests/src/repo_checks/faults/probe.rs";
 const SSOT: &str = "usr/share/mios/mios.toml";
 const POSTCHECK: &str = "automation/99-postcheck.sh";
 const STORE: &str = "tasks.jsonl";
@@ -92,6 +94,33 @@ const Q17: &str = "Q17 vendor posture must keep all three prompt-injection modes
 
 pub const FAULTS: &[Fault] = &[
     Fault {
+        check: "check_negative_coverage",
+        base: Files(&[]),
+        setup: &[
+            Write(SSOT, "[testing.negative_coverage_exempt]\nmax_exempt = 1\nexempt = [\"check_b\"]\n"),
+            Write("automation/98-drift-checks.sh", "main() {\n    _run_check check_a\n    _run_check check_b\n}\n"),
+            Write(FAULT_LIST, "\n    probe::FAULTS,\n"),
+            Write(FAULT_TOPIC, "pub const FAULTS: &[Fault] = &[Fault { check: \"check_a\", rows: &[(\"x\", &[], &[\"why\"])] }];\n"),
+        ],
+        rows: &[
+            (
+                "a check that a row only accepts",
+                &[Swap(FAULT_TOPIC, "&[\"why\"]", "&[]")],
+                &["check_a: no planted fault in src/mios-rs/mios-tests/src/repo_checks/faults turns it red"],
+            ),
+            (
+                "a topic that is not in the table",
+                &[Write(FAULT_LIST, "mod probe;\n")],
+                &["faults/probe.rs: its FAULTS are not in the table of mod.rs"],
+            ),
+            (
+                "a longer list of exemptions",
+                &[Swap(SSOT, "\"check_b\"", "\"check_b\", \"check_c\"")],
+                &["holds 2 checks, above its shrink-only ceiling max_exempt=1", "'check_c' is no check"],
+            ),
+        ],
+    },
+    Fault {
         check: "check_task_ids",
         base: Files(&[SSOT, RECORD]),
         setup: &[Write(STORE, "")],
@@ -172,7 +201,7 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_no_new_task_tests",
-        base: Whole,
+        base: Files(&[SSOT]),
         setup: &[],
         rows: &[
             (
@@ -710,26 +739,14 @@ fn legacy_archive() -> Check {
         &Files(&[]),
         &[&[Write("old.txt", "old\n"), Write("kept.txt", "kept\n")]],
     )?;
-    let commit = || {
-        let who = [
-            "-c",
-            "user.name=A",
-            "-c",
-            "user.email=a@localhost",
-            "-c",
-            "commit.gpgsign=false",
-        ];
-        tree.git(&["add", "-A", "-f"])?;
-        tree.git(&[&who[..], &["commit", "-qm", "a"]].concat())
-    };
-    commit()?;
+    commit(&tree)?;
     let since = tree.git(&["rev-parse", "HEAD"])?;
     fs::remove_file(tree.root().join("old.txt"))?;
     tree.put(SSOT, &policy(since.trim()))?;
-    commit()?;
+    commit(&tree)?;
     let build = run(programs().join("mios-gen")).args(["archive", "--root"]);
     build.args([tree.root()]).ok()?;
-    commit()?;
+    commit(&tree)?;
     plants(
         &tree,
         "check_legacy_archive",

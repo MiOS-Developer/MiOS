@@ -72,7 +72,7 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_manual_generated",
-        base: Whole,
+        base: Rendered,
         setup: &[],
         rows: &[
             (
@@ -116,19 +116,6 @@ pub const FAULTS: &[Fault] = &[
             "a pruned comment its document does not hold",
             &[Append(LEDGER, "gone.sh\t1\t2\t2\t40\tfeedfacecafe\tMIGRATE\tmidsize-narrative\t\t0\tusr/share/doc/mios/manual.md\tmios-src:feedfacecafe\t40\t1\n")],
             &["lost: pruned block feedfacecafe (gone.sh) no longer lands in usr/share/doc/mios/manual.md"],
-        )],
-    },
-    Fault {
-        check: "check_comment_lex_equivalence",
-        base: Files(&["tools/check-docs.py", "usr/lib/mios/mios_comments.py", "tools/lib/native.sh"]),
-        setup: &[],
-        rows: &[(
-            "a native lexer that finds no comment",
-            &[
-                Program("bin/mios-comment-lex", "#!/bin/sh\necho '[]'\n"),
-                Env("MIOS_NATIVE_BIN_DIR", "<root>/bin"),
-            ],
-            &["1 files lex differently:", "tools/lib/native.sh: ", " vs 0 native blocks"],
         )],
     },
     Fault {
@@ -350,17 +337,42 @@ true
         red(&tree, "check_manpages", &["1 verb man page(s) carry only the stub description, over the [docs].max_stub_verb_pages ceiling of 0"])
     }),
     (
-        "check_comment_lex_equivalence: no native lexer where every tool is required",
+        "check_comment_lex_equivalence: a lexer that finds no comment, and none at all",
         || {
-            // Not Tree::gate, which skips a case when a program is not built.
-            let tree = Tree::new(
-                &Files(&["tools/check-docs.py", "usr/lib/mios/mios_comments.py"]),
-                &[],
+            let mut tree = Tree::new(&Files(&["tools/lib/native.sh"]), &[])?;
+            const CHECK: &str = "check_comment_lex_equivalence";
+            green(&tree, CHECK, "both comment lexers agree on 1 ")?;
+            let bin = tree.root().join("bin");
+            fs::create_dir(&bin)?;
+            symlink(programs().join("mios-gate"), bin.join("mios-gate"))?;
+            tree.env
+                .push(("MIOS_NATIVE_BIN_DIR", bin.display().to_string()));
+            green(&tree, CHECK, "SKIPPED: mios-comment-lex")?;
+            tree.make(
+                &Program("bin/mios-comment-lex", "#!/bin/sh\necho '[]'\n"),
+                false,
             )?;
+            let says = [
+                "1 files lex differently:",
+                "tools/lib/native.sh: ",
+                " vs 0 native blocks",
+            ];
+            red(&tree, CHECK, &says)?;
+            tree.make(
+                &Program("bin/mios-comment-lex", "#!/bin/sh\nexit 3\n"),
+                false,
+            )?;
+            red(
+                &tree,
+                CHECK,
+                &["native lexer execution failed: exit status: 3"],
+            )?;
+            fs::remove_file(bin.join("mios-comment-lex"))?;
+            // Not Tree::gate, which skips a case when a program is not built.
             let gate = run("bash")
-                .args([GATE, "check_comment_lex_equivalence"])
+                .args([GATE, CHECK])
                 .env("MIOS_DRIFT_CHECK_ROOT", tree.root())
-                .env("MIOS_NATIVE_BIN_DIR", tree.root())
+                .env("MIOS_NATIVE_BIN_DIR", bin)
                 .env("MIOS_DRIFT_REQUIRE_TOOLS", "1");
             let said =
                 gate.refused("mios-comment-lex is not built, so the lexers were never compared")?;

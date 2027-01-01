@@ -5,7 +5,7 @@ use crate::pyfmt;
 use clap::Parser;
 use mios_resolver::layers;
 use regex::Regex;
-use serde::de::{Deserializer, Error, MapAccess, Visitor};
+use serde::de::{Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 use std::path::{Component, Path, PathBuf};
 
@@ -45,35 +45,61 @@ const ANSI: [&str; 8] = [
     "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
 ];
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Catalog {
-    version: Value,
-    view_box: Value,
-    stroke_width: Value,
-    #[serde(deserialize_with = "unique_keys")]
-    glyphs: Map<String, Value>,
+/// JSON that refuses an object key given twice.
+struct Unique(Value);
+
+impl<'de> serde::Deserialize<'de> for Unique {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Visit;
+        impl<'de> Visitor<'de> for Visit {
+            type Value = Unique;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON")
+            }
+            fn visit_unit<E>(self) -> Result<Unique, E> {
+                Ok(Unique(Value::Null))
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_f64<E>(self, value: f64) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Unique, A::Error> {
+                let mut list = Vec::new();
+                while let Some(Unique(item)) = items.next_element()? {
+                    list.push(item);
+                }
+                Ok(Unique(list.into()))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut items: A) -> Result<Unique, A::Error> {
+                let mut map = Map::new();
+                while let Some((key, Unique(value))) = items.next_entry::<String, Unique>()? {
+                    if map.contains_key(&key) {
+                        return Err(A::Error::custom(format!("duplicate key: {key}")));
+                    }
+                    map.insert(key, value);
+                }
+                Ok(Unique(map.into()))
+            }
+        }
+        from.deserialize_any(Visit)
+    }
 }
 
-fn unique_keys<'de, D: Deserializer<'de>>(d: D) -> Result<Map<String, Value>, D::Error> {
-    struct Unique;
-    impl<'de> Visitor<'de> for Unique {
-        type Value = Map<String, Value>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("an object of glyphs")
-        }
-        fn visit_map<A: MapAccess<'de>>(self, mut items: A) -> Result<Self::Value, A::Error> {
-            let mut map = Map::new();
-            while let Some((key, value)) = items.next_entry::<String, Value>()? {
-                if map.contains_key(&key) {
-                    return Err(A::Error::custom(format!("duplicate key: {key}")));
-                }
-                map.insert(key, value);
-            }
-            Ok(map)
-        }
-    }
-    d.deserialize_map(Unique)
+struct Catalog {
+    view_box: Value,
+    stroke_width: Value,
+    glyphs: Map<String, Value>,
 }
 
 /// Whether one command letter has its arguments, exactly once.
@@ -132,23 +158,28 @@ fn glyph_ok(token: &Regex, name: &str, paths: &Value) -> bool {
 
 fn load(root: &Path) -> Result<Catalog, String> {
     let text = support::text(&root.join(CATALOG))?;
-    let data: Catalog = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let stroke = data.stroke_width.as_f64();
-    // serde also reads a struct from an array of its fields.
-    if !text.trim_start().starts_with('{')
-        || data.version.as_i64() != Some(1)
-        || !pyfmt::py_eq(&data.view_box, &json!([0, 0, 24, 24]))
+    let Unique(data) = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let four_keys = data.as_object().is_some_and(|d| d.len() == 4) && data.get("glyphs").is_some();
+    let stroke = data["strokeWidth"].as_f64();
+    if !four_keys
+        || data["version"].as_i64() != Some(1)
+        || !pyfmt::py_eq(&data["viewBox"], &json!([0, 0, 24, 24]))
         || !stroke.is_some_and(|n| (1.0..=3.0).contains(&n))
     {
         return Err("expected v1, a 24×24 viewBox and a 1–3 px stroke".into());
     }
-    if !REQUIRED.iter().all(|name| data.glyphs.contains_key(*name)) {
-        return Err("required application glyphs missing".into());
-    }
+    let glyphs = data["glyphs"]
+        .as_object()
+        .filter(|glyphs| REQUIRED.iter().all(|name| glyphs.contains_key(*name)))
+        .ok_or("required application glyphs missing")?;
     let token = Regex::new(TOKEN).map_err(|e| e.to_string())?;
-    match data.glyphs.iter().find(|(n, p)| !glyph_ok(&token, n, p)) {
+    match glyphs.iter().find(|(n, p)| !glyph_ok(&token, n, p)) {
         Some((name, _)) => Err(format!("invalid application glyph: {name}")),
-        None => Ok(data),
+        None => Ok(Catalog {
+            view_box: data["viewBox"].clone(),
+            stroke_width: data["strokeWidth"].clone(),
+            glyphs: glyphs.clone(),
+        }),
     }
 }
 
@@ -178,7 +209,7 @@ fn outputs(root: &Path) -> Result<Vec<(String, String)>, String> {
         result.push((
             format!("{XDG}/mios-app-{name}-symbolic.svg"),
             format!(
-                "<!-- Generated by tools/render-application-glyphs.py; do not edit. -->\n\
+                "<!-- Generated by mios-gen render-application-glyphs.py; do not edit. -->\n\
                  <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" {attrs} stroke=\"#2e3436\">{body}</svg>\n"
             ),
         ));
@@ -188,7 +219,7 @@ fn outputs(root: &Path) -> Result<Vec<(String, String)>, String> {
     result.push((
         WEB.into(),
         format!(
-            "// AI-hint: The Portal's action glyphs as inline SVG. Generated by tools/render-application-glyphs.py; do not edit.\n\
+            "// AI-hint: The Portal's action glyphs as inline SVG. Generated by mios-gen render-application-glyphs.py; do not edit.\n\
              const GLYPHS = {};\n\
              export type ApplicationGlyph = keyof typeof GLYPHS;\n\
              export function applicationGlyph(name: ApplicationGlyph): string {{ return GLYPHS[name]; }}\n",
@@ -198,15 +229,15 @@ fn outputs(root: &Path) -> Result<Vec<(String, String)>, String> {
     result.push((
         PIPE.into(),
         format!(
-            "# Generated by tools/render-application-glyphs.py; do not edit.\nMIC_ACTIVE_GLYPH = {mic}\n"
+            "# Generated by mios-gen render-application-glyphs.py; do not edit.\nMIC_ACTIVE_GLYPH = {mic}\n"
         ),
     ));
     result.push((
         CRATE.into(),
         format!(
             "// AI-hint: The microphone icon shown in the browser desktop's toolbar while the microphone is in use.\n\
-             // AI-related: usr/share/mios/theme/application-glyphs.json, tools/render-application-glyphs.py\n\
-             // Generated by tools/render-application-glyphs.py; do not edit.\n\
+             // AI-related: usr/share/mios/theme/application-glyphs.json, tools/native/mios-gen/src/port/glyphs.rs\n\
+             // Generated by mios-gen render-application-glyphs.py; do not edit.\n\
              pub const MIC_ACTIVE_GLYPH: &str = r#\"{raw}\"#;\n"
         ),
     ));
@@ -443,7 +474,7 @@ mod tests {
         assert!(write_glyphs(dir.path(), true).unwrap().is_empty());
         assert_eq!(
             std::fs::read_to_string(dir.path().join(PIPE)).unwrap(),
-            "# Generated by tools/render-application-glyphs.py; do not edit.\n\
+            "# Generated by mios-gen render-application-glyphs.py; do not edit.\n\
              MIC_ACTIVE_GLYPH = '<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke-width=\"1.75\" \
              stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\" aria-hidden=\"true\" \
              focusable=\"false\"><path d=\"M9 6A3 3 0 0 1 15 6Z\"/><path d=\"M1 1\"/></svg>'\n"
@@ -477,9 +508,27 @@ mod tests {
             refused(|d| d["glyphs"]["mic"] = json!([])),
             "invalid application glyph: mic"
         );
-        let twice = r#"{"version":1,"viewBox":0,"strokeWidth":1,"glyphs":{"mic":[],"mic":[]}}"#;
-        let error = serde_json::from_str::<Catalog>(twice).err().unwrap();
-        assert!(error.to_string().starts_with("duplicate key: mic"));
+        assert_eq!(refused(|d| d["extra"] = json!(1)), shape);
+        assert_eq!(
+            refused(|d| drop(d.as_object_mut().unwrap().remove("glyphs"))),
+            shape
+        );
+        assert_eq!(
+            refused(|d| d["glyphs"] = Value::Null),
+            "required application glyphs missing"
+        );
+        for (twice, key) in [
+            (r#"{"version":1,"version":1}"#, "version"),
+            (r#"{"glyphs":{"mic":[],"mic":[]}}"#, "mic"),
+        ] {
+            let dir = tree(|_| ());
+            std::fs::write(dir.path().join(CATALOG), twice).unwrap();
+            let error = load(dir.path()).err().unwrap();
+            assert!(
+                error.starts_with(&format!("duplicate key: {key}")),
+                "{error}"
+            );
+        }
     }
 
     #[test]

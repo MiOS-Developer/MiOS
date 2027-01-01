@@ -2909,6 +2909,17 @@ for line in sys.stdin:
             mcp_client_shutdown(&app).await;
         }
 
+        let app = host.app("[mcp]\nagents = 'near'", &locked[..1]);
+        let body = ask("/agent list", json!({})).to_string();
+        let (_, text) = send(&app, CHAT, "", &body).await;
+        let failed =
+            json!({"error": "node-local agent command failed; inspect the private service status"});
+        assert_eq!(
+            answer(&text),
+            py::dumps(&failed),
+            "settings that are no table"
+        );
+
         // A server reached over the network is not this node's own.
         let table = "[mcp.agents]\nenabled = true\ncommand_server = 'near'";
         let app = host.app(table, &locked[..1]);
