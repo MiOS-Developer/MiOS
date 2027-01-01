@@ -122,7 +122,7 @@ type Operation = (
     &'static [&'static str],
 );
 const OPERATIONS: [Operation; 12] = [
-    ("command", "Parse /agent commands with the native relay and reuse its tools. List/status are read-only; send requires the caller's existing private lease. Spawn/stop remain unavailable until the native lifecycle contract is installed. Never place credentials in command text.", &["command"], &["agent_id", "token", "message_id"]),
+    ("command", "Run an /agent command through the native relay. List and status only read; send needs the caller's existing private lease. Spawn and stop stay unavailable until the native lifecycle contract is installed. Never put credentials in the text.", &["command"], &["agent_id", "token", "message_id"]),
     ("register", "Register this running session with a workspace role (head, worker or operator); keep the returned lease private and refresh it with receive calls. An agent_id names a session, not an installed CLI.", &["agent_id", "kind"], &["role", "workspace_id", "label", "token", "parent_agent_id", "session_name", "node"]),
     ("list", "List registered live agent sessions with their roles, workspaces and pending message counts. Not A2A model services.", &[], &[]),
     ("observe", "Read the human-observable agent/tmux snapshot: registrations, message receipts, pane metadata; never leases, credentials, bodies or terminal text. A pane is no proof of relay use. scope=global adds MiOS-MCP sources; local avoids recursion.", &[], &["scope"]),
@@ -181,7 +181,8 @@ fn static_hints(name: &str) -> Option<Json> {
         | "mios_tmux_pane_state"
         | "mios_tmux_watch_pane"
         | "mios_tmux_list_slots" => obj! { "readOnlyHint" => true, "openWorldHint" => false },
-        "mios_agent_register"
+        "mios_agent_command"
+        | "mios_agent_register"
         | "mios_agent_send"
         | "mios_agent_receive"
         | "mios_agent_lease"

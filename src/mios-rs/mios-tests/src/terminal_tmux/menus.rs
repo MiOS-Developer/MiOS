@@ -498,9 +498,24 @@ fn desktop_problems(data: &Value) -> Vec<String> {
             }
         }
     }
-    let workspace = &data["mcp"]["tmux"]["workspace"];
-    if layout.get("head_percent").is_some() && workspace.get("head_percent").is_some() {
-        wrong.push("head_percent is set twice".into());
+    // The keys these tables took over; one left at its old place would set the same thing twice.
+    for (table, names) in [
+        ("", "dashboard btop"),
+        ("keybindings", "socket_name terminal_session"),
+        ("terminal", "monitor socket_root start_directory default_action"),
+        ("terminal.windows", "socket_name session_name"),
+        ("mcp.agents.observation", "window_name"),
+        ("mcp.tmux.workspace", "layout head_percent desktop_head_percent desktop_min_columns desktop_min_rows \
+            portrait_ratio_percent minimum_head_rows worker_layout worker_min_columns worker_min_rows \
+            workers_window_name window_name"),
+    ] {
+        let mut keys = table.split('.').filter(|key| !key.is_empty());
+        let old = keys.try_fold(data, |at, key| at.get(key));
+        for name in names.split_whitespace() {
+            if old.is_some_and(|old| old.get(name).is_some()) {
+                wrong.push(format!("{table}.{name} moved"));
+            }
+        }
     }
     wrong
 }
@@ -517,13 +532,13 @@ fn the_terminal_desktop_tables_agree() -> Check {
     let desktop = &mut data["terminal"]["desktop"];
     let order = desktop["layout"]["views_order"].as_array_mut().unwrap();
     order.push("ghost".into());
-    let layout = desktop["layout"].as_table_mut().unwrap();
-    layout.insert("head_percent".into(), 38.into());
     desktop["env"].as_table_mut().unwrap().remove("vm");
+    let workspace = data["mcp"]["tmux"]["workspace"].as_table_mut().unwrap();
+    workspace.insert("head_percent".into(), 38.into());
     let wrong = [
         "views.ghost has no table",
         "env.vm has no table",
-        "head_percent is set twice",
+        "mcp.tmux.workspace.head_percent moved",
     ];
     assert_eq!(desktop_problems(&data), wrong);
     let terminal = data["terminal"].as_table_mut().unwrap();

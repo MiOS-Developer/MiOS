@@ -73,7 +73,10 @@ fn merged_for_caller(root: Option<&Path>) -> Value {
         Err(strict) => match mios_resolver::resolve_merged_readable(root, false) {
             Ok((merged, refused)) => {
                 for path in refused {
-                    eprintln!("mios-toml-get: skipped {} (not readable by this account)", path.display());
+                    eprintln!(
+                        "mios-toml-get: skipped {} (not readable by this account)",
+                        path.display()
+                    );
                 }
                 merged
             }
@@ -99,7 +102,8 @@ fn load_file(name: &str) -> Result<Value, String> {
             serde_json::from_str(text).map_err(|e| format!("cannot parse {name}: {e}"))?;
         Ok(from_json(json))
     } else {
-        text.parse().map_err(|e| format!("cannot parse {name}: {e}"))
+        text.parse()
+            .map_err(|e| format!("cannot parse {name}: {e}"))
     }
 }
 
@@ -114,9 +118,11 @@ fn from_json(json: serde_json::Value) -> Value {
         },
         serde_json::Value::String(s) => Value::String(s),
         serde_json::Value::Array(items) => Value::Array(items.into_iter().map(from_json).collect()),
-        serde_json::Value::Object(map) => {
-            Value::Table(map.into_iter().map(|(key, value)| (key, from_json(value))).collect())
-        }
+        serde_json::Value::Object(map) => Value::Table(
+            map.into_iter()
+                .map(|(key, value)| (key, from_json(value)))
+                .collect(),
+        ),
     }
 }
 
@@ -151,7 +157,9 @@ fn strict_mode(data: &Value, mode: &str, args: &[String]) -> Result<String, Stri
     let mut out = String::new();
     if mode == "--lines" {
         match node {
-            Value::Array(items) => items.iter().for_each(|v| out += &(format_scalar(Some(v)) + "\n")),
+            Value::Array(items) => items
+                .iter()
+                .for_each(|v| out += &(format_scalar(Some(v)) + "\n")),
             Value::Table(table) => table.keys().for_each(|key| out += &format!("{key}\n")),
             _ => return Err(format!("{path} is neither a list nor a table")),
         }
@@ -166,10 +174,16 @@ fn strict_mode(data: &Value, mode: &str, args: &[String]) -> Result<String, Stri
         return Ok(format!("{count}\n"));
     }
     let rows: Vec<(String, &Value)> = match node {
-        Value::Array(items) => items.iter().enumerate().map(|(i, v)| (i.to_string(), v)).collect(),
-        Value::Table(table) => {
-            table.iter().filter(|(_, v)| v.is_table()).map(|(k, v)| (k.clone(), v)).collect()
-        }
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (i.to_string(), v))
+            .collect(),
+        Value::Table(table) => table
+            .iter()
+            .filter(|(_, v)| v.is_table())
+            .map(|(k, v)| (k.clone(), v))
+            .collect(),
         _ => return Err(format!("{path} is neither a list nor a table")),
     };
     let mut keys = Vec::new();
@@ -187,9 +201,7 @@ fn strict_mode(data: &Value, mode: &str, args: &[String]) -> Result<String, Stri
         return Err("--rows needs at least one key".into());
     }
     for (name, row) in rows {
-        let fits = |(key, value): &(&str, &str)| {
-            matches!(walk(row, &format!("{key}?")), Ok(Some(v)) if format_scalar(Some(v)) == *value)
-        };
+        let fits = |(key, value): &(&str, &str)| matches!(walk(row, &format!("{key}?")), Ok(Some(v)) if format_scalar(Some(v)) == *value);
         if !wanted.iter().all(fits) {
             continue;
         }
@@ -228,7 +240,13 @@ fn written(mode: &str, stdin: &str, args: &[String]) -> Result<String, String> {
     }
     if mode == "--percent" {
         let kept = |byte: &u8| byte.is_ascii_alphanumeric() || b"_.-~/".contains(byte);
-        let byte = |byte: u8| if kept(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") };
+        let byte = |byte: u8| {
+            if kept(&byte) {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        };
         return Ok(stdin.bytes().map(byte).collect());
     }
     let mut pairs = Vec::new();
@@ -236,7 +254,8 @@ fn written(mode: &str, stdin: &str, args: &[String]) -> Result<String, String> {
         let (key, value) = pair.split_once('=').ok_or(format!("{pair} has no ="))?;
         pairs.push(match key.strip_suffix(':') {
             Some(key) => {
-                let value: serde_json::Value = serde_json::from_str(value).map_err(|e| format!("{key}: {e}"))?;
+                let value: serde_json::Value =
+                    serde_json::from_str(value).map_err(|e| format!("{key}: {e}"))?;
                 format!("{}: {}", ascii_json(&key.into()), ascii_json(&value))
             }
             None => format!("{}: {}", ascii_json(&key.into()), ascii_json(&value.into())),
@@ -253,7 +272,11 @@ pub fn run(args: &[String]) -> Result<String, (String, u8)> {
 
     let failed = |e: String| (format!("mios-toml-get: {e}\n"), 1);
     if matches!(args[0].as_str(), "--quote" | "--percent" | "--object") {
-        let stdin = if args[0] == "--object" { Ok(String::new()) } else { std::io::read_to_string(std::io::stdin()) };
+        let stdin = if args[0] == "--object" {
+            Ok(String::new())
+        } else {
+            std::io::read_to_string(std::io::stdin())
+        };
         let stdin = stdin.map_err(|e| failed(e.to_string()))?;
         return written(&args[0], &stdin, &args[1..]).map_err(failed);
     }
@@ -280,7 +303,10 @@ pub fn run(args: &[String]) -> Result<String, (String, u8)> {
     let root_env = env::var("MIOS_TOML_ROOT").ok();
     let root_path = root_env.as_ref().map(Path::new);
 
-    let strict = matches!(rest[0].as_str(), "--value" | "--lines" | "--rows" | "--count");
+    let strict = matches!(
+        rest[0].as_str(),
+        "--value" | "--lines" | "--rows" | "--count"
+    );
 
     let data = if let Some(name) = from {
         load_file(name).map_err(failed)?
@@ -346,109 +372,97 @@ pub fn run(args: &[String]) -> Result<String, (String, u8)> {
     }
 }
 
-fn render_hermes_thin_client(src_yaml: &str, endpoint: &str, model: &str) -> String {
-    let ep = endpoint.trim_end_matches('/');
-    let mut out: Vec<String> = Vec::new();
-    let mut section = "";
-    let mut in_fallback = false;
-    let mut saw_model = false;
-    let mut saw_toolsets = false;
-    let mut saw_custom_providers = false;
-    let mut has_orchestrator_provider = false;
-
-    for raw in src_yaml.lines() {
-        let trimmed = raw.trim();
-        let is_top = !raw.is_empty() && !raw.starts_with(' ') && !raw.starts_with('#');
-        if is_top {
-            if section == "custom_providers" && !has_orchestrator_provider {
-                out.push("  - name: mios-orchestrator".to_string());
-                out.push(format!("    base_url: {ep}"));
-                out.push("    api_key: \"\"".to_string());
-                has_orchestrator_provider = true;
-            }
-            in_fallback = false;
-            if trimmed.starts_with("model:") {
-                section = "model";
-                saw_model = true;
-                out.push("model:".to_string());
-                out.push("  provider: custom:mios-orchestrator".to_string());
-                out.push(format!("  default: {model}"));
-                out.push(format!("  base_url: {ep}"));
-                out.push("  api_key: \"\"".to_string());
-                continue;
-            } else if trimmed.starts_with("toolsets:") {
-                section = "toolsets";
-                saw_toolsets = true;
-                out.push("toolsets: []".to_string());
-                continue;
-            } else if trimmed.starts_with("custom_providers:") {
-                section = "custom_providers";
-                saw_custom_providers = true;
-                out.push("custom_providers:".to_string());
-                continue;
-            } else if trimmed.starts_with("mcp_servers:") {
-                section = "mcp_servers";
-            } else {
-                section = "";
-            }
-        } else {
-            if section == "model" {
-                if trimmed.starts_with("fallback_model:") {
-                    in_fallback = true;
-                    continue;
-                }
-                if in_fallback {
-                    continue;
-                }
-                if trimmed.starts_with("provider:")
-                    || trimmed.starts_with("default:")
-                    || trimmed.starts_with("base_url:")
-                    || trimmed.starts_with("api_key:")
-                {
-                    continue;
-                }
-            } else if section == "toolsets" {
-                continue;
-            } else if section == "custom_providers" {
-                if trimmed.contains("mios-orchestrator") {
-                    has_orchestrator_provider = true;
-                }
-            } else if section == "mcp_servers" && trimmed.starts_with("enabled:") {
-                continue;
-            }
+/// LINES without the settings NAMES that stand DEPTH deep below the block's first line, and without what is below them.
+fn without_settings<'a>(lines: &[&'a str], depth: usize, names: &[&str]) -> Vec<&'a str> {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let (mut levels, mut dropped, mut kept) = (Vec::new(), None, Vec::new());
+    for &line in lines {
+        let at = indent(line);
+        let item = line.trim_start().starts_with("- ");
+        if dropped.is_some_and(|top| at > top || at == top && item) || line.trim().is_empty() {
+            continue;
         }
-        out.push(raw.to_string());
+        levels.retain(|level| *level < at);
+        let name = line.trim_start().split(':').next().unwrap_or("");
+        let drop = levels.len() == depth && names.contains(&name);
+        dropped = drop.then_some(at);
+        levels.push(at);
+        if !drop {
+            kept.push(line);
+        }
     }
+    kept
+}
 
-    if section == "custom_providers" && !has_orchestrator_provider {
-        out.push("  - name: mios-orchestrator".to_string());
-        out.push(format!("    base_url: {ep}"));
-        out.push("    api_key: \"\"".to_string());
-        has_orchestrator_provider = true;
+/// The Hermes settings of one person, as a thin client of the orchestrator at ENDPOINT: tools and the fallback model
+/// belong to the server, and the shipped MCP servers stay on. Every other line stays as it is written.
+fn render_hermes_thin_client(source: &str, endpoint: &str, model: &str) -> String {
+    let endpoint = endpoint.trim_end_matches('/');
+    let chosen = format!(
+        "model:\n  provider: custom:mios-orchestrator\n  default: {model}\n  base_url: {endpoint}\n  api_key: \"\""
+    );
+    let lines: Vec<&str> = source.lines().collect();
+    let (mut out, mut seen) = (Vec::new(), Vec::new());
+    // A list may stand at the margin below its name, so an item does not begin a new setting.
+    for block in lines.chunk_by(|_, next| next.is_empty() || next.starts_with([' ', '#', '-'])) {
+        let name = block[0].split(':').next().unwrap_or("");
+        seen.push(name);
+        match name {
+            "model" => {
+                let set = [
+                    "provider",
+                    "default",
+                    "base_url",
+                    "api_key",
+                    "fallback_model",
+                ];
+                out.push(chosen.clone());
+                out.extend(own(without_settings(&block[1..], 0, &set)));
+            }
+            "custom_providers" => {
+                out.push("custom_providers:".into());
+                out.extend(own(block[1..].to_vec()));
+                let names = || {
+                    block[1..]
+                        .iter()
+                        .map(|line| line.trim_start_matches([' ', '-']))
+                };
+                if !names().any(|line| line.replace(['"', '\''], "") == "name: mios-orchestrator") {
+                    let item = block[1..]
+                        .iter()
+                        .find(|line| line.trim_start().starts_with('-'));
+                    out.push(provider(
+                        item.map_or("  ", |line| &line[..line.find('-').unwrap()]),
+                        endpoint,
+                    ));
+                }
+            }
+            "toolsets" => out.push("toolsets: []".into()),
+            "mcp_servers" => out.extend(own(without_settings(block, 2, &["enabled"]))),
+            _ => out.extend(own(block.to_vec())),
+        }
     }
-    if !saw_model {
-        out.push("model:".to_string());
-        out.push("  provider: custom:mios-orchestrator".to_string());
-        out.push(format!("  default: {model}"));
-        out.push(format!("  base_url: {ep}"));
-        out.push("  api_key: \"\"".to_string());
+    for (name, text) in [
+        ("model", chosen),
+        (
+            "custom_providers",
+            format!("custom_providers:\n{}", provider("  ", endpoint)),
+        ),
+        ("toolsets", "toolsets: []".into()),
+    ] {
+        if !seen.contains(&name) {
+            out.push(text);
+        }
     }
-    if !saw_custom_providers {
-        out.push("custom_providers:".to_string());
-        out.push("  - name: mios-orchestrator".to_string());
-        out.push(format!("    base_url: {ep}"));
-        out.push("    api_key: \"\"".to_string());
-    } else if !has_orchestrator_provider {
-        out.push("  - name: mios-orchestrator".to_string());
-        out.push(format!("    base_url: {ep}"));
-        out.push("    api_key: \"\"".to_string());
-    }
-    if !saw_toolsets {
-        out.push("toolsets: []".to_string());
-    }
-    let mut rendered = out.join("\n");
-    rendered.push('\n');
-    rendered
+    out.join("\n") + "\n"
+}
+
+fn own(lines: Vec<&str>) -> impl Iterator<Item = String> + '_ {
+    lines.into_iter().map(str::to_string)
+}
+
+fn provider(indent: &str, endpoint: &str) -> String {
+    format!("{indent}- name: mios-orchestrator\n{indent}  base_url: {endpoint}\n{indent}  api_key: \"\"")
 }
 
 fn run_hermes_config(data: &Value, args: &[String]) -> Result<String, (String, u8)> {
@@ -655,27 +669,87 @@ mod tests {
             ("--count none", Err("none is not set")),
             ("--count a.on", Err("a.on is neither a list nor a table")),
             ("--rows repo", Err("--rows needs at least one key")),
-            ("--rows repo name --where off", Err("--where needs KEY=VALUE")),
+            (
+                "--rows repo name --where off",
+                Err("--where needs KEY=VALUE"),
+            ),
         ] {
             let words: Vec<String> = call.split(' ').map(str::to_string).collect();
             let got = strict_mode(&data, &words[0], &words[1..]);
-            assert_eq!(got, want.map(str::to_string).map_err(str::to_string), "{call}");
+            assert_eq!(
+                got,
+                want.map(str::to_string).map_err(str::to_string),
+                "{call}"
+            );
         }
     }
 
     #[test]
     fn text_is_written_as_python_does() {
         for (mode, stdin, args, want) in [
-            ("--quote", "a \"b\"\n\t\u{8}\u{1}é😀", &[][..], Ok("\"a \\\"b\\\"\\n\\t\\b\\u0001\\u00e9\\ud83d\\ude00\"\n")),
+            (
+                "--quote",
+                "a \"b\"\n\t\u{8}\u{1}é😀",
+                &[][..],
+                Ok("\"a \\\"b\\\"\\n\\t\\b\\u0001\\u00e9\\ud83d\\ude00\"\n"),
+            ),
             ("--percent", "a b/é?~\n", &[], Ok("a%20b/%C3%A9%3F~%0A")),
-            ("--object", "", &["app=x=1", "é=", "n:=[2, true]"], Ok("{\"app\": \"x=1\", \"\\u00e9\": \"\", \"n\": [2,true]}\n")),
+            (
+                "--object",
+                "",
+                &["app=x=1", "é=", "n:=[2, true]"],
+                Ok("{\"app\": \"x=1\", \"\\u00e9\": \"\", \"n\": [2,true]}\n"),
+            ),
             ("--object", "", &[], Ok("{}\n")),
             ("--object", "", &["app"], Err("app has no =")),
-            ("--object", "", &["n:=x"], Err("n: expected value at line 1 column 1")),
+            (
+                "--object",
+                "",
+                &["n:=x"],
+                Err("n: expected value at line 1 column 1"),
+            ),
         ] {
             let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
             let got = written(mode, stdin, &args);
-            assert_eq!(got, want.map(str::to_string).map_err(str::to_string), "{mode} {args:?}");
+            assert_eq!(
+                got,
+                want.map(str::to_string).map_err(str::to_string),
+                "{mode} {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_persons_hermes_is_a_thin_client_of_the_orchestrator() {
+        let model = "model:\n  provider: custom:mios-orchestrator\n  default: m\n  base_url: http://e/v1\n  api_key: \"\"\n";
+        let row = "- name: mios-orchestrator\n  base_url: http://e/v1\n  api_key: \"\"\n";
+        let indented =
+            "  - name: mios-orchestrator\n    base_url: http://e/v1\n    api_key: \"\"\n";
+        let rest = "agent:\n  enabled: 'off'\n";
+        for (source, want) in [
+            // As the gateway's own settings are written: the items of a list start at the margin.
+            (
+                format!(
+                    "model:\n  provider: local\n  fallback_model:\n    provider: x\n  context_length: 5\n\
+                     custom_providers:\n- name: other\n  base_url: u\ntoolsets:\n- hermes-cli\nmcp_servers:\n  mios:\n    \
+                     enabled: false\n    env:\n      enabled: 'off'\n{rest}"
+                ),
+                format!(
+                    "{model}  context_length: 5\ncustom_providers:\n- name: other\n  base_url: u\n{row}toolsets: []\n\
+                     mcp_servers:\n  mios:\n    env:\n      enabled: 'off'\n{rest}"
+                ),
+            ),
+            (
+                format!("custom_providers:\n  - base_url: u\n    name: other\n{rest}"),
+                format!("custom_providers:\n  - base_url: u\n    name: other\n{indented}{rest}{model}toolsets: []\n"),
+            ),
+            (
+                "custom_providers:\n- name: \"mios-orchestrator\"\n  base_url: kept\ntoolsets: []\nmodel: old\n".into(),
+                format!("custom_providers:\n- name: \"mios-orchestrator\"\n  base_url: kept\ntoolsets: []\n{model}"),
+            ),
+            (String::new(), format!("{model}custom_providers:\n{indented}toolsets: []\n")),
+        ] {
+            assert_eq!(render_hermes_thin_client(&source, "http://e/v1/", "m"), want, "{source}");
         }
     }
 }

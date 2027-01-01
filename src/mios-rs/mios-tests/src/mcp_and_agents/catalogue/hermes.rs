@@ -146,7 +146,12 @@ const SOULS: &[Case] = &[
         || {
             let boot = text("usr/libexec/mios/mios-hermes-firstboot");
             lacks(boot, &["v[\"enabled\"] = False"])?;
-            assert_eq!(boot.matches("v.pop(\"enabled\", None)").count(), 2);
+            // The gateway's own settings here, and a person's by the settings reader.
+            assert_eq!(boot.matches("v.pop(\"enabled\", None)").count(), 1);
+            has(
+                boot,
+                &["/usr/libexec/mios/mios-toml-get hermes-config \\\n           --src \"$HERMES_DATA_CFG\" --dst \"$_u_cfg\""],
+            )?;
             has(
                 text("usr/libexec/mios/mios-hermes-soul-sync"),
                 &["mios-hermes-surface.py"],
