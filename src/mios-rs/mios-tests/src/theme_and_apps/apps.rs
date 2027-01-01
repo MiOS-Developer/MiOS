@@ -549,8 +549,16 @@ fn desktop_programs() -> Check {
             assert!(pinned.contains(&app["id"].as_str().unwrap()), "{app}");
         }
     }
-    let stage = "install_packages \"steam\"\ninstall_packages \"docgen\"\ninstall_packages \"nut\"";
-    has_lines(text("automation/21-virt.sh"), stage)
+    // Both image phases that install apps share one list, with a transaction for each section.
+    let share = "    mios_install_desktop_apps";
+    has_lines(text("automation/57-gnome.sh"), share)?;
+    let virt = share.to_owned() + "\ninstall_packages \"nut\"";
+    has_lines(text("automation/21-virt.sh"), &virt)?;
+    let each = "    install_packages \"steam\"\n    install_packages \"docgen\"";
+    let (_, shared) = text("automation/lib/packages.sh")
+        .split_once("\nmios_install_desktop_apps() {\n")
+        .unwrap();
+    has_lines(shared.split("\n}\n").next().unwrap(), each)
 }
 
 const THEME: &str = "MIOS_THEME_OUT_DIR=@/theme MIOS_DOTFILES_RENDER=@/render MIOS_VENDOR_TOML=REPO/usr/share/mios/mios.toml MIOS_HOST_TOML=@/host.toml MIOS_USER_TOML=/absent MIOS_DB_AUTHORITATIVE=0 MIOS_THEME_JSON=@/theme/theme.json MIOS_ICON_DIR=@/icons";

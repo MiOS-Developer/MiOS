@@ -27,9 +27,9 @@
 // AI-related: usr/share/mios/quickshell/Theme.qml, usr/share/mios/quickshell/MeltPopup.qml,
 // usr/share/mios/quickshell/Emerge.qml, usr/share/mios/quickshell/Mobile.qml, usr/share/mios/quickshell/Glass.qml,
 // usr/share/mios/quickshell/ControlsTab.qml, usr/share/mios/quickshell/ControlDot.qml,
-// usr/share/mios/quickshell/Sysmon.qml, usr/share/mios/quickshell/SysmonItems.qml, usr/share/mios/quickshell/SysmonDetails.qml,
+// usr/share/mios/quickshell/Sysmon.qml, usr/share/mios/quickshell/SysmonDetails.qml,
 // usr/share/mios/mios.toml [desktop.topbar] [desktop.topbar.sysmon] [desktop.mobile] [desktop.hyprland.hyprbars],
-// tests/test-island-sysmon.py
+// src/mios-rs/mios-tests/src/dock_and_shell_qml/islands.rs
 import QtQuick
 import QtQuick.Controls
 import Quickshell as QS
