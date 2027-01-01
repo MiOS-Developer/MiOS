@@ -657,9 +657,9 @@ fn templates_both() -> Check {
         for taken in words::<4>("adr/0001-a.md adr/0003-c.md steps/01-a.sh steps/03-c.sh") {
             write(&dir.path().join(taken), "");
         }
-        for line in "adr x adr/0002-x.md
+        for line in "adr x adr/0004-x.md
             adr 0040-x adr/0040-x.md
-            automation-step x steps/02-x.sh
+            automation-step x steps/04-x.sh
             yaml x fixed/0012-x.yaml
             bash x fixed/070-x
             python-tool x bin/tool-x
@@ -917,7 +917,8 @@ fn projectors() -> Check {
     assert_eq!(scripts, files(r"^usr/libexec/mios/materialize-[^/]*\.py$"));
     let gate = text("automation/98-drift-checks.sh").replace('_', "-");
     for (name, row) in rows {
-        let keys: Vec<&str> = row.as_table().unwrap().keys().map(String::as_str).collect();
+        let mut keys: Vec<&str> = row.as_table().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
         let known = "db_tables drift_check drift_command emits rust_category script";
         assert_eq!(keys.join(" "), known, "{name}");
         setting(&["rust", "categories", value(row, "rust_category")]);

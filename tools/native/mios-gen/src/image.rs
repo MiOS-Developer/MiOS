@@ -276,6 +276,9 @@ pub mod cargo_manifests {
         opt-level = 3\n\
         [profile.dev.package.miniz_oxide]\n\
         opt-level = 3\n\
+        # Its tests draw thousands of frames, which takes over half an hour unoptimized.\n\
+        [profile.dev.package.mios-mons]\n\
+        opt-level = 2\n\
         [profile.dev.package.regex-automata]\n\
         opt-level = 3\n\
         [profile.dev.package.regex-syntax]\n\
@@ -645,9 +648,8 @@ pub mod cargo_manifests {
             assert!(rendered.contains("    \"crate-b\",\n"));
             assert!(rendered.contains("version = \"0.3.0\"\n"));
             assert!(rendered.contains("resolver = \"2\"\n"));
-            assert!(rendered.contains(
-                "[workspace.lints.clippy]\nunwrap_used = \"deny\"\npanic = \"deny\"\n"
-            ));
+            assert!(rendered
+                .contains("[workspace.lints.clippy]\nunwrap_used = \"deny\"\npanic = \"deny\"\n"));
         }
 
         #[test]

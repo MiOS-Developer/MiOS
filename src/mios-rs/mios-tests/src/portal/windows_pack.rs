@@ -606,7 +606,8 @@ pub const CASES: &[Case] = &[
             let doc = read_json(&spec)?;
             same("schema", &doc["schema"], &json!("mios.status.spec.v1"))?;
             same("changed files", &doc["git_dirty"], &dirty)?;
-            let boot: Vec<_> = doc["bootc"].as_object().unwrap().keys().cloned().collect();
+            let mut boot: Vec<_> = doc["bootc"].as_object().unwrap().keys().cloned().collect();
+            boot.sort_unstable();
             let want = "booted_digest booted_image rollback_image staged_image state";
             same("boot fields", boot.join(" "), want)?;
         }

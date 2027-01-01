@@ -1456,30 +1456,17 @@ fn resolve_name(
     Ok(final_name)
 }
 
-/// Lowest unused ordinal in `dest_dir`. The listing IS the allocation record,
-/// so it cannot drift the way a hand-bumped `name_prefix` did. Missing or empty
-/// yields 1. Twin of `next_ordinal` in usr/libexec/mios/mios-new.
+/// One more than the highest `width`-digit ordinal in `dest_dir`; the listing is the record.
+/// Twin of `next_ordinal` in mios-runtime's mios_new.
 fn next_ordinal(dest_dir: &std::path::Path, width: usize) -> u32 {
-    let mut used = std::collections::HashSet::new();
-    if let Ok(entries) = std::fs::read_dir(dest_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let digits: String = name.chars().take(width).collect();
-            if digits.len() == width
-                && digits.chars().all(|c| c.is_ascii_digit())
-                && name.chars().nth(width) == Some('-')
-            {
-                if let Ok(n) = digits.parse::<u32>() {
-                    used.insert(n);
-                }
-            }
-        }
-    }
-    let mut n = 1;
-    while used.contains(&n) {
-        n += 1;
-    }
-    n
+    let entries = std::fs::read_dir(dest_dir).into_iter().flatten().flatten();
+    let used = entries.filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        let (digits, _) = name.split_once('-')?;
+        let whole = digits.len() == width && digits.bytes().all(|byte| byte.is_ascii_digit());
+        whole.then(|| digits.parse::<u32>().ok())?
+    });
+    used.max().unwrap_or(0) + 1
 }
 
 fn run_scaffold(type_name: &str, name: &str) -> Result<(), Box<dyn std::error::Error>> {
