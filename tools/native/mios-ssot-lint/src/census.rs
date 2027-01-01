@@ -68,7 +68,7 @@ fn read_lines(path: &Path) -> BTreeSet<String> {
         .collect()
 }
 
-/// The quoted strings of the array `key` in `[section]` of mios.toml.
+/// The quoted strings of the array at the dotted `path` of mios.toml.
 fn read_list(text: &str, path: &str) -> BTreeSet<String> {
     let (section, key) = path.rsplit_once('.').unwrap_or_default();
     let header = format!("[{section}]");

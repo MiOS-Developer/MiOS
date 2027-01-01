@@ -862,7 +862,9 @@ fn anywhere_patterns(table: &str, keys: &[String]) -> Vec<Regex> {
         format!(r#"toml[-_]get\s+["']?{t}[.\s"']"#),
         format!(r#"toml[-_]value\S*\s+["']?{t}["'.\s]"#),
         // mios-toml-get's own modes, also behind a shell function that names the file to read
-        format!(r#"(?m)(?:toml[-_]get|TOML_GET|_get)\b[^\n]*\s--(?:value|lines|rows|count|dump|section|vendor)\s+["']?{t}[."'\s]"#),
+        format!(
+            r#"(?m)(?:toml[-_]get|TOML_GET|_get)\b[^\n]*\s--(?:value|lines|rows|count|dump|section|vendor)\s+["']?{t}[."'\s]"#
+        ),
         format!(r#"-Section\s+["']{t}(?:\.[a-z0-9_]+)?["']"#),
         format!(r#"startswith\(\s*["']{t}\."#),
         format!(r"\\\[{t}\\\]"),
@@ -1254,7 +1256,11 @@ mod tests {
 
         // the pattern hits: whether a file is an SSOT reader, header comparisons, identifier boundaries
         let header = anywhere_patterns("namespace_census", &[]);
-        let getter = |line: &str| anywhere_patterns("sbom", &[]).iter().any(|p| p.is_match(line));
+        let getter = |line: &str| {
+            anywhere_patterns("sbom", &[])
+                .iter()
+                .any(|p| p.is_match(line))
+        };
         for (name, hit, want) in [
             (
                 "the native resolver marks an SSOT reader",

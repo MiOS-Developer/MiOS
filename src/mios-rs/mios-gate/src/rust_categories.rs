@@ -104,9 +104,13 @@ fn other_binaries(root: &Path, name: &str) -> BTreeSet<String> {
                 .filter_map(|bin| bin.get("name")?.as_str().map(str::to_string)),
         );
         let files = std::fs::read_dir(home.join("src/bin"));
-        found.extend(files.into_iter().flatten().flatten().filter_map(|file| {
-            Some(file.path().file_stem()?.to_str()?.to_string())
-        }));
+        found.extend(
+            files
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|file| Some(file.path().file_stem()?.to_str()?.to_string())),
+        );
     }
     found
 }

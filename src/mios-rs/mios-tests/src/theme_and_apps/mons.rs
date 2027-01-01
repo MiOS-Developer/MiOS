@@ -15,10 +15,34 @@ const KEY_RELEASE: &str = "\x1b[113;1:3u";
 /// Name, TERM, renderer, glyph class and size.
 const PROFILES: [(&str, &str, &str, &str, [i64; 2]); 5] = [
     ("linux-vt-ascii", "linux", "ascii", "ascii", [80, 24]),
-    ("utf8-half-block", "xterm-256color", "half-block", "half-block", [100, 40]),
-    ("utf8-braille", "xterm-256color", "braille", "braille", [100, 40]),
-    ("short-wide-pane", "xterm-256color", "braille", "none", [120, 3]),
-    ("zero-size-pane", "xterm-256color", "braille", "none", [0, 0]),
+    (
+        "utf8-half-block",
+        "xterm-256color",
+        "half-block",
+        "half-block",
+        [100, 40],
+    ),
+    (
+        "utf8-braille",
+        "xterm-256color",
+        "braille",
+        "braille",
+        [100, 40],
+    ),
+    (
+        "short-wide-pane",
+        "xterm-256color",
+        "braille",
+        "none",
+        [120, 3],
+    ),
+    (
+        "zero-size-pane",
+        "xterm-256color",
+        "braille",
+        "none",
+        [0, 0],
+    ),
 ];
 
 /// Plays a sample game in a terminal of its own: waits for the first screen, types `keys`, then `quit`.
