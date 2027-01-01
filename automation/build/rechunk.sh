@@ -19,6 +19,15 @@ setting() { "$(dirname "$0")/../../tools/lib/native.sh" mios-toml-get --from "$M
 RECHUNK_MAX_LAYERS=$(setting build.rechunk_max_layers 67)
 TARGET_IMAGE="${MIOS_IMAGE_NAME:-$(setting image.local_tag localhost/mios:latest)}"
 
+# A composed Full image is already in its publication layout. Rechunking
+# across the parent boundary would invalidate the verified layer prefix.
+parent="$(podman image inspect --format '{{index .Config.Labels "io.mios.core.id"}}' "$TARGET_IMAGE")"
+if [[ "$parent" == sha256:* ]]; then
+    podman tag "$TARGET_IMAGE" "${TARGET_IMAGE}-rechunked"
+    echo "Retained Core layers for ${TARGET_IMAGE}"
+    exit 0
+fi
+
 SRC_DIGEST=$(podman inspect "${TARGET_IMAGE}" --format '{{.Digest}}' 2>/dev/null || echo "")
 
 if [[ -n "$SRC_DIGEST" ]]; then

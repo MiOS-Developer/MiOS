@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Tree-Sitter / AST semantic merge resolver for multi-agent git conflicts across Python, TOML, JSON, and Shell.
-# AI-related: usr/libexec/mios/git/ast_merge.py, tests/test-ast-merge.py, usr/libexec/mios/git/reconcile_dag.py
+# AI-related: usr/libexec/mios/git/ast_merge.py, tests/test-ast-merge.py
 """AST Semantic Merge Resolver for Multi-Agent Git Conflicts (task_499).
 
 Performs 3-way abstract syntax tree (AST) semantic merge resolution across

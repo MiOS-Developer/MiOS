@@ -1245,6 +1245,39 @@ mod standardize_docs {
             .expect("Failed to run clean final check");
         assert!(clean_output.status.success());
     }
+
+    #[test]
+    fn test_standardize_docs_check_empty_scope_fails_could_not_run() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let missing = dir.path().join("nonexistent");
+
+        let out = Command::new(bin())
+            .arg("standardize-docs")
+            .arg("--root")
+            .arg(&missing)
+            .arg("--check")
+            .output()
+            .expect("execute mios-gen standardize-docs --check on nonexistent root");
+
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 (could not run), got {:?}\nstdout: {}\nstderr: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("could not run"),
+            "stderr should report could-not-run: {stderr}"
+        );
+        assert!(
+            stderr.contains(&missing.display().to_string()),
+            "stderr should name the root {}: {stderr}",
+            missing.display()
+        );
+    }
 }
 
 mod sync_wiki {

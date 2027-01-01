@@ -40,6 +40,14 @@
     <string name="action_cancel">Cancel</string>
     <string name="omnibox_title">Navigate</string>
     <string name="tools_title">MiOS AI Mode</string>
+    <string name="tools_tailscale_boot">Tailscale at startup</string>
+    <string name="vpn_setup_steps">In Android VPN settings, tap the gear beside Tailscale and enable Always-on VPN. Leave “Block connections without VPN” unchanged. Choosing Tailscale replaces the current VPN for this profile.\n\nCheck that Android shows Tailscale as connected and always on, then return and retry Portal Home.</string>
+    <string name="vpn_open_settings">VPN settings</string>
+    <string name="vpn_manual_settings">Open Settings → Network &amp; internet → VPN.</string>
+    <string name="vpn_offline_hint">Check the connection in Tools → Tailscale at startup, then retry Portal Home.</string>
+    <string name="keyboard_portal_key">Portal</string>
+    <string name="return_to_terminal">Return to Terminal</string>
+    <string name="tools_terminal_beside">Open Terminal beside Portal</string>
     <string name="tools_ai_chat">AI Mode</string>
     <string name="tools_bookmark_add">Bookmark page</string>
     <string name="tools_bookmark_remove">Remove bookmark</string>
@@ -174,4 +182,7 @@
     <string name="portal_media_permission_granted">Access allowed. Tap Start to begin this session.</string>
     <string name="portal_media_permission_denied">Access denied. No capture started.</string>
     <string name="portal_media_unavailable">Device unavailable. Check Android privacy controls or choose a different camera.</string>
+    <string name="desktop_pip">PiP</string>
+    <string name="desktop_pip_description">Open desktop in picture-in-picture</string>
+    <string name="desktop_pip_unavailable">Picture-in-picture is unavailable for this desktop</string>
 </resources>

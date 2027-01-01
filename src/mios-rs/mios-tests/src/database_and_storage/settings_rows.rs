@@ -1,5 +1,5 @@
 // AI-hint: Tests of the programs that fill, read, migrate, repair and back up PostgreSQL, against a stand-in server on loopback.
-// AI-related: src/mios-rs/mios-tests/src/database_and_storage.rs, usr/libexec/mios/seed-db-config.py, usr/libexec/mios/materialize-config-toml.py, usr/libexec/mios/db/mios-db-migrate.py, installation/mios-install.sh
+// AI-related: src/mios-rs/mios-tests/src/database_and_storage.rs, usr/libexec/mios/seed-db-config.py, usr/libexec/mios/materialize-config-toml.py, installation/mios-install.sh
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{
@@ -867,100 +867,6 @@ fn installer_credential() -> Check {
     Ok(())
 }
 
-fn migrations() -> Check {
-    let dir = tempfile::tempdir()?;
-    let (sql, bin) = (dir.path().join("sql"), dir.path().join("bin"));
-    let ledger = dir.path().join("ledger");
-    fs::write(&ledger, "")?;
-    // The client runs a whole migration or none of it, and the ledger holds what was committed.
-    let client = r#"#!/bin/sh
-for sql; do :; done
-printf '%s\n' "$sql" >> 'LEDGER.log'
-case "$sql" in
-*"FROM schema_version"*) cat 'LEDGER' ;;
-*BROKEN*) echo 'syntax error' >&2; exit 1 ;;
-*BEGIN\;*COMMIT\;*) printf '%s\n' "$sql" |
-    sed -n "s/^VALUES (\([0-9]*\), '\(.*\)', '\(.*\)', now(), 0, 'applied')\$/\1\t\2\t\3\tnow\t0\tapplied/p" >> 'LEDGER' ;;
-esac
-"#;
-    stand_in(
-        &bin,
-        "psql",
-        &client.replace("LEDGER", &ledger.display().to_string()),
-    );
-    let program = |folder: &Path, line: &str| {
-        run(repo().join("usr/libexec/mios/db/mios-db-migrate.py"))
-            .args(["--json", "--dir"])
-            .args([folder])
-            .args(line.split_whitespace())
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .path_first(&bin)
-    };
-    let states = || -> Outcome<Vec<(String, String)>> {
-        let rows: Vec<Value> = serde_json::from_str(&program(&sql, "--status").ok()?)?;
-        let word = |value: &Value| value.as_str().unwrap().to_owned();
-        let row = |row: &Value| (word(&row["filename"]), word(&row["state"]));
-        Ok(rows.iter().map(row).collect())
-    };
-    let named = |state: &str, names: &[&str]| -> Vec<(String, String)> {
-        let row = |name: &&str| (name.to_string(), state.to_owned());
-        names.iter().map(row).collect()
-    };
-    let [one, two, ten] = ["0001_init.sql", "0002_add_field.sql", "0010_indexes.sql"];
-    write(&sql.join(ten), "CREATE INDEX i ON users(name);");
-    write(&sql.join(two), "ALTER TABLE users ADD email text;");
-    write(&sql.join(one), "CREATE TABLE users (id int);");
-    write(&sql.join("notes.txt"), "no migration");
-    assert_eq!(states()?, named("pending", &[one, two, ten]));
-    let plan: Value = serde_json::from_str(&program(&sql, "--dry-run").ok()?)?;
-    let details = plan["applied_details"].as_array().unwrap();
-    assert!(details.len() == 3 && details.iter().all(|row| row["status"] == "dry_run"));
-    assert_eq!(fs::read_to_string(&ledger)?, "");
-
-    let done: Value = serde_json::from_str(&program(&sql, "").ok()?)?;
-    assert_eq!(
-        (&done["status"], &done["total_applied"]),
-        (&json!("completed"), &json!(3))
-    );
-    assert_eq!(states()?, named("applied", &[one, two, ten]));
-    let sum = run("sha256sum").args([sql.join(one)]).ok()?;
-    let recorded = fs::read_to_string(&ledger)?;
-    assert!(
-        recorded.starts_with(&format!("1\tinit\t{}\t", &sum[..64])),
-        "{recorded}"
-    );
-
-    // A failed migration is not recorded, and the one before it stays.
-    write(&sql.join("0011_good.sql"), "CREATE TABLE good (id int);");
-    write(&sql.join("0012_bad.sql"), "BROKEN;");
-    program(&sql, "").fails(
-        "0012_bad.sql failed: psql execution error (code 1): syntax error. Transaction ROLLED BACK",
-    )?;
-    let mut want = named("applied", &[one, two, ten, "0011_good.sql"]);
-    want.extend(named("pending", &["0012_bad.sql"]));
-    assert_eq!(states()?, want);
-
-    // A migration edited after it was applied stops the next run before anything is sent.
-    write(&sql.join(one), "CREATE TABLE users (id int); -- edited");
-    write(&sql.join("0012_bad.sql"), "CREATE TABLE next (id int);");
-    program(&sql, "").fails("checksum mismatch on previously applied migration(s): 1_init")?;
-    assert_eq!(states()?[0].1, "checksum_mismatch");
-    lacks(
-        &fs::read_to_string(dir.path().join("ledger.log"))?,
-        &["TABLE next"],
-    )?;
-
-    // The shipped ones are in order, and each has a number of its own.
-    let shipped = "usr/share/mios/postgres/migrations";
-    let done: Value = serde_json::from_str(&program(&repo().join(shipped), "--mock").ok()?)?;
-    let done = done["applied_details"].as_array().unwrap();
-    let found: Vec<_> = done.iter().map(|row| row["filename"].as_str()).collect();
-    let tracked = files(&format!("^{shipped}/.*\\.sql$"));
-    let tracked: Vec<_> = tracked.iter().map(|path| path.rsplit('/').next()).collect();
-    assert!(found == tracked && found.len() >= 3, "{found:?}");
-    Ok(())
-}
-
 const LOGIN: &str = "--db mios --host 127.0.0.1 --port 5432 --user postgres";
 
 fn upkeep_client() -> Check {
@@ -1113,7 +1019,6 @@ pub(super) const CASES: &[Case] = &[
         "the installer keeps passwords private",
         installer_credential,
     ),
-    ("migrations apply once and whole", migrations),
     ("the ledger reports what it holds", ledger_reports),
     ("upkeep uses only the shared client", upkeep_client),
     ("upkeep signs in as the settings say", upkeep_settings),

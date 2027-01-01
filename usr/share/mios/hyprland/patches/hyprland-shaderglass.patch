@@ -1,0 +1,351 @@
+diff -ruN old/src/desktop/view/window/Window.cpp new/src/desktop/view/window/Window.cpp
+--- a/src/desktop/view/window/Window.cpp	2026-12-31 20:14:31.839816274 -0500
++++ b/src/desktop/view/window/Window.cpp	2026-12-31 20:14:32.043677824 -0500
+@@ -5,6 +5,7 @@
+ #include <hyprutils/animation/AnimatedVariable.hpp>
+ 
+ #include "../Group.hpp"
++#include "../../../render/MiosShaderGlass.hpp"
+ 
+ #if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+ #include <sys/types.h>
+@@ -1611,6 +1612,7 @@
+ }
+ 
+ void CWindow::unmapWindow() {
++    Render::MiosShaderGlass::erase(m_self.lock());
+     LOG(Log::DEBUG, "{:c} unmapped", m_self.lock());
+ 
+     static auto PEXITRETAINSFS = CConfigValue<Config::INTEGER>("misc:exit_window_retains_fullscreen");
+diff -ruN old/src/ipc/s1/Commands.cpp new/src/ipc/s1/Commands.cpp
+--- a/src/ipc/s1/Commands.cpp	2026-12-31 20:14:31.836103959 -0500
++++ b/src/ipc/s1/Commands.cpp	2026-12-31 20:23:32.614553938 -0500
+@@ -1,4 +1,6 @@
+ #include "Commands.hpp"
++#include "../../render/MiosShaderGlass.hpp"
++#include <charconv>
+ #include "../../desktop/view/window/WindowFullscreenPolicy.hpp"
+ #include "../../desktop/view/window/WindowGroupMembership.hpp"
+ #include "../../desktop/view/window/WindowPresentation.hpp"
+@@ -2080,7 +2082,42 @@
+     };
+ }
+ 
++// Scoped socket command: no arbitrary shaders, paths, or app-wide selection.
++static std::string miosShaderGlassRequest(const IPC::Socket1::SRequest& request) {
++    std::istringstream args(request.command);
++    std::string command, action, address, pidText, preset, excess;
++    args >> command >> action >> address >> pidText;
++    const auto error = [] { return std::string{"{\"ok\":false,\"error\":\"invalid or stale mounted window/preset\"}"}; };
++    if (command != "mios-shaderglass" || (action != "set" && action != "status") || !address.starts_with("0x") || address.size() <= 2)
++        return error();
++    if (action == "set") {
++        if (!(args >> preset) || (preset != "crt-geom" && preset != "off"))
++            return error();
++    }
++    if (args >> excess)
++        return error();
++    uintptr_t id = 0;
++    int pid = 0;
++    const auto [ap, ae] = std::from_chars(address.data() + 2, address.data() + address.size(), id, 16);
++    const auto [pp, pe] = std::from_chars(pidText.data(), pidText.data() + pidText.size(), pid);
++    if (ae != std::errc{} || ap != address.data() + address.size() || pe != std::errc{} || pp != pidText.data() + pidText.size() || pid <= 0)
++        return error();
++    for (const auto& w : Desktop::viewState()->windows()) {
++        if (!w || reinterpret_cast<uintptr_t>(w.get()) != id || !w->mapped() || w->backend().pid() != pid)
++            continue;
++        if (action == "set") {
++            if ((preset == "crt-geom" && w->isHidden()) || !Render::MiosShaderGlass::set(w, preset == "crt-geom"))
++                return error();
++            g_pHyprRenderer->damageWindow(w, true);
++        }
++        return std::format("{{\"ok\":true,\"address\":\"0x{:x}\",\"pid\":{},\"preset\":\"{}\",\"available\":{},\"policy\":\"opaque-sdr-main-surface-before-cm\"}}",
++                           id, pid, Render::MiosShaderGlass::requested(w) ? "crt-geom" : "off", Render::MiosShaderGlass::assetReady);
++    }
++    return error();
++}
++
+ void IPC::Socket1::registerBuiltinCommands(CSocket1& socket) {
++    socket.registerCommand(SCommand{.name = "mios-shaderglass", .match = COMMAND_MATCH_PREFIX, .handler = [](const SRequest& request) { return SResponse{miosShaderGlassRequest(request)}; }});
+     socket.registerCommand(legacyCommand("workspaces", COMMAND_MATCH_EXACT, workspacesRequest));
+     socket.registerCommand(legacyCommand("workspacerules", COMMAND_MATCH_EXACT, workspaceRulesRequest));
+     socket.registerCommand(legacyCommand("activeworkspace", COMMAND_MATCH_EXACT, activeWorkspaceRequest));
+diff -ruN old/src/output/Monitor.cpp new/src/output/Monitor.cpp
+--- a/src/output/Monitor.cpp	2026-12-31 20:14:31.842403805 -0500
++++ b/src/output/Monitor.cpp	2026-12-31 20:14:32.041411761 -0500
+@@ -1,4 +1,5 @@
+ #include "Monitor.hpp"
++#include "../render/MiosShaderGlass.hpp"
+ #include "../desktop/view/window/WindowEffectsController.hpp"
+ #include "../desktop/view/window/WindowPresentation.hpp"
+ #include "../helpers/MiscFunctions.hpp"
+@@ -1889,7 +1890,7 @@
+         return reasons;
+     }
+ 
+-    if (!m_solitaryClient->canBeTorn())
++    if (!m_solitaryClient->canBeTorn() || Render::MiosShaderGlass::requested(m_solitaryClient.lock()))
+         reasons |= TC_WINDOW;
+ 
+     return reasons;
+@@ -1972,7 +1973,7 @@
+         return reasons;
+     }
+ 
+-    if (PCANDIDATE->effects().blocksDirectScanout()) {
++    if (PCANDIDATE->effects().blocksDirectScanout() || Render::MiosShaderGlass::requested(PCANDIDATE)) {
+         reasons |= DS_BLOCK_TRANSFORM;
+         if (!full)
+             return reasons;
+diff -ruN old/src/render/ElementRenderer.cpp new/src/render/ElementRenderer.cpp
+--- a/src/render/ElementRenderer.cpp	2026-12-31 20:14:31.827297520 -0500
++++ b/src/render/ElementRenderer.cpp	2026-12-31 20:14:31.912052182 -0500
+@@ -1,4 +1,6 @@
+ #include "ElementRenderer.hpp"
++#include "MiosShaderGlass.hpp"
++#include "../managers/SessionLockManager.hpp"
+ #include "SceneResources.hpp"
+ #include "Renderer.hpp"
+ #include "../layout/LayoutManager.hpp"
+@@ -327,6 +329,16 @@
+     else
+         g_pHyprRenderer->blend(true);
+ 
++    // A single opaque main client surface in this real mounted view only.
++    // Never affect transparent decorations, other clients, lock or capture buffers.
++    const bool miosCRT = m_data.pWindow && m_data.mainSurface && !m_data.popup && !m_data.pLS &&
++        m_data.surface && TEXTURE->m_opaque && ALPHA >= 1.F && OVERALL_ALPHA >= 1.F && !BLUR &&
++        !ctx.readOnlyEffects() && ctx.m_mode == RENDER_MODE_NORMAL && !ctx.m_renderingCapture &&
++        !ctx.m_renderingSnapshot && !ctx.m_blockSurfaceFeedback && !ctx.m_gl.fakeFrame &&
++        !m_renderData.renderingTransformedSource && !(m_renderData.renderModif.enabled && !m_renderData.renderModif.modifs.empty()) &&
++        g_pSessionLockManager && !g_pSessionLockManager->isSessionLocked() && MiosShaderGlass::requested(m_data.pWindow);
++    const MiosShaderGlass::Scope crtScope(&ctx, miosCRT ? m_data.surface.get() : nullptr);
++
+     // FIXME: This is wrong and will bug the blur out as shit if the first surface
+     // is a subsurface that does NOT cover the entire frame. In such cases, we probably should fall back
+     // to what we do for misaligned surfaces (blur the entire thing and then render shit without blur)
+diff -ruN old/src/render/MiosShaderGlass.hpp new/src/render/MiosShaderGlass.hpp
+--- a/src/render/MiosShaderGlass.hpp	1969-12-31 19:00:00.000000000 -0500
++++ b/src/render/MiosShaderGlass.hpp	2026-12-31 20:23:32.579302532 -0500
+@@ -0,0 +1,40 @@
++// MiOS native pinned ShaderGlass CRT-Geom preset: per mounted window; no texture capture or overlay.
++#pragma once
++#include "../desktop/view/window/Window.hpp"
++#include <algorithm>
++#include <unordered_map>
++
++namespace Render::MiosShaderGlass {
++    inline bool assetReady = false; // fixed packaged asset, loaded once by shader loader
++    inline std::unordered_map<const Desktop::View::CWindow*, PHLWINDOWREF> targets;
++    inline bool requested(const PHLWINDOW& window) {
++        if (!assetReady || !window || !window->mapped())
++            return false;
++        const auto it = targets.find(window.get());
++        return it != targets.end() && it->second.lock() == window;
++    }
++    inline void erase(const PHLWINDOW& window) {
++        if (window)
++            targets.erase(window.get());
++    }
++    inline bool set(const PHLWINDOW& window, bool enabled) {
++        std::erase_if(targets, [](const auto& e) { const auto w = e.second.lock(); return !w || !w->mapped(); });
++        if (!enabled) { erase(window); return true; }
++        if (!assetReady || !window || !window->mapped() || (!requested(window) && targets.size() >= 128))
++            return false;
++        targets[window.get()] = window;
++        return true;
++    }
++    // Scoped solely to the actual client texture draw, including nested calls.
++    // No new public renderer layout or global screen-shader state.
++    inline thread_local const void* surface = nullptr;
++    inline thread_local const void* context = nullptr;
++    struct Scope {
++        const void* prevSurface = surface;
++        const void* prevContext = context;
++        Scope(const void* ctx, const void* res) { context = ctx; surface = res; }
++        ~Scope() { surface = prevSurface; context = prevContext; }
++        Scope(const Scope&) = delete;
++        Scope& operator=(const Scope&) = delete;
++    };
++}
+diff -ruN old/src/render/OpenGL.cpp new/src/render/OpenGL.cpp
+--- a/src/render/OpenGL.cpp	2026-12-31 20:14:31.830279432 -0500
++++ b/src/render/OpenGL.cpp	2026-12-31 20:25:51.022328261 -0500
+@@ -9,6 +9,7 @@
+ #include <random>
+ #include <pango/pangocairo.h>
+ #include "OpenGL.hpp"
++#include "MiosShaderGlass.hpp"
+ #include "../desktop/view/window/WindowPresentation.hpp"
+ #include "Renderer.hpp"
+ #include "SceneResources.hpp"
+@@ -1509,6 +1510,35 @@
+         || !SOURCE_IMAGE_DESCRIPTION->needsCM(TARGET_IMAGE_DESCRIPTION) /* Source and target have matching image descriptions */
+         ;
+ 
++    // Pinned ShaderGlass SDR-source CRT-Geom preset, before the compositor's color transform.
++    // On HDR output the normal enabled CM pipeline must still convert SDR into
++    // the output/work-buffer encoding; an HDR source or ICC path is excluded.
++    const auto sdr = [](const auto& desc) {
++        if (!desc || desc->value().icc.present)
++            return false;
++        const auto tf = desc->value().transferFunction;
++        return tf == NColorManagement::CM_TRANSFER_FUNCTION_SRGB || tf == NColorManagement::CM_TRANSFER_FUNCTION_GAMMA22;
++    };
++    // If the client is already encoded like the normal SDR work framebuffer,
++    // the existing end() path performs finalMonitorCM on that framebuffer.
++    // Restrict this exception to its actual offloaded main target (not any
++    // temporary effect target), with shader color management still enabled.
++    const bool finalHDRConversion = skipCM && *PENABLECM && m_cmSupported &&
++        !ctx.m_data.pMonitor->doesNoShaderCM() && ctx.m_gl.offloadedFramebuffer &&
++        ctx.m_data.mainFB && ctx.m_data.currentFB == ctx.m_data.mainFB &&
++        sdr(TARGET_IMAGE_DESCRIPTION) && !sdr(ctx.m_data.pMonitor->m_imageDescription);
++    const bool miosCRT = MiosShaderGlass::assetReady && MiosShaderGlass::context == &ctx && MiosShaderGlass::surface &&
++        MiosShaderGlass::surface == data.surface.get() && tex->m_opaque && texType != TEXTURE_EXTERNAL &&
++        !data.blur && !data.motionBlur.enabled && !data.finalMonitorCM &&
++        !ctx.m_gl.applyFinalShader && !ctx.m_data.pMonitor->isMirror() && !(globalFeatures(ctx) & SH_FEAT_MIRROR) &&
++        newBox.w > 1 && newBox.h > 1 && data.primarySurfaceUVTopLeft == Vector2D(-1, -1) &&
++        sdr(SOURCE_IMAGE_DESCRIPTION) && TARGET_IMAGE_DESCRIPTION && !TARGET_IMAGE_DESCRIPTION->value().icc.present &&
++        ctx.m_data.pMonitor->m_imageDescription && !ctx.m_data.pMonitor->m_imageDescription->value().icc.present &&
++        ((!skipCM && *PENABLECM && m_cmSupported) ||
++         (skipCM && sdr(TARGET_IMAGE_DESCRIPTION) && sdr(ctx.m_data.pMonitor->m_imageDescription)) || finalHDRConversion);
++    if (miosCRT)
++        shaderFeatures |= SH_FEAT_MIOS_CRT;
++
+     if (ctx.m_data.pMonitor->needsACopyFB())
+         LOG(Log::TRACE, "CM: render to FB skip={} {} -> {}", skipCM, SOURCE_IMAGE_DESCRIPTION->value(), TARGET_IMAGE_DESCRIPTION->value());
+ 
+@@ -1519,6 +1549,23 @@
+     if (data.round > 0)
+         shaderFeatures |= SH_FEAT_ROUNDING;
+ 
++    const auto getSurfaceShader = [&](ShaderFeatureFlags flags, eTransferFunction sourceTF = SHADER_DEFAULT_TF,
++                                      eTransferFunction targetTF = SHADER_DEFAULT_TF) {
++        if (flags & SH_FEAT_MIOS_CRT) {
++            try {
++                auto crt = getShaderVariant(SH_FRAG_SURFACE, flags, sourceTF, targetTF);
++                if (crt && crt->program())
++                    return crt;
++            } catch (const std::exception& e) {
++                LOG(Log::ERR, "MiOS CRT-Geom variant unavailable: {}", e.what());
++            }
++            MiosShaderGlass::assetReady = false;
++            MiosShaderGlass::targets.clear();
++            flags &= ~SH_FEAT_MIOS_CRT;
++        }
++        return getShaderVariant(SH_FRAG_SURFACE, flags, sourceTF, targetTF);
++    };
++
+     if (!skipCM) {
+         const auto settings = g_pHyprRenderer->getCMSettings(ctx, SOURCE_IMAGE_DESCRIPTION, TARGET_IMAGE_DESCRIPTION, surface.valid() ? surface.lock() : nullptr, true,
+                                                              ctx.m_data.pMonitor->m_sdrMinLuminance, ctx.m_data.pMonitor->m_sdrMaxLuminance, true);
+@@ -1539,13 +1586,13 @@
+         }
+ 
+         if (!shader)
+-            shader = getShaderVariant(SH_FRAG_SURFACE, shaderFeatures | globalFeatures(ctx), settings.sourceTF, settings.targetTF);
++            shader = getSurfaceShader(shaderFeatures | globalFeatures(ctx), settings.sourceTF, settings.targetTF);
+         shader = useShader(shader);
+ 
+         passCMUniforms(shader, SOURCE_IMAGE_DESCRIPTION, TARGET_IMAGE_DESCRIPTION, true, ctx.m_data.pMonitor->m_sdrMinLuminance, ctx.m_data.pMonitor->m_sdrMaxLuminance, settings);
+     } else {
+         if (!shader)
+-            shader = getShaderVariant(SH_FRAG_SURFACE, shaderFeatures | globalFeatures(ctx));
++            shader = getSurfaceShader(shaderFeatures | globalFeatures(ctx));
+         shader = useShader(shader);
+     }
+ 
+diff -ruN old/src/render/ShaderLoader.cpp new/src/render/ShaderLoader.cpp
+--- a/src/render/ShaderLoader.cpp	2026-12-31 20:14:31.831809870 -0500
++++ b/src/render/ShaderLoader.cpp	2026-12-31 20:23:32.583992777 -0500
+@@ -1,4 +1,6 @@
+ #include "ShaderLoader.hpp"
++#include "MiosShaderGlass.hpp"
++#include <sys/stat.h>
+ #include <format>
+ #include <hyprutils/memory/Casts.hpp>
+ #include <hyprutils/memory/UniquePtr.hpp>
+@@ -50,6 +52,27 @@
+         include(inc);
+     }
+ 
++    // A fixed root-owned packaged shader. Never accept a client/user path or
++    // a substitute implementation. Missing asset leaves normal rendering intact.
++    constexpr const char* crtPath = "/usr/share/mios/shaderglass/crt/crt-geom.frag";
++    struct stat crtStat {};
++    MiosShaderGlass::assetReady = false;
++    if (lstat(crtPath, &crtStat) == 0 && S_ISREG(crtStat.st_mode) && crtStat.st_uid == 0 &&
++        !(crtStat.st_mode & (S_IWGRP | S_IWOTH)) && crtStat.st_size > 0 && crtStat.st_size <= 262144) {
++        if (const auto source = NFsUtils::readFileAsString(crtPath); source && !source->empty()) {
++            constexpr std::string_view begin = "// MIOS_BODY_BEGIN";
++            const auto start = source->find(begin);
++            const auto end = source->find("// MIOS_BODY_END");
++            if (start != std::string::npos && end != std::string::npos && end > start + begin.size()) {
++                const auto offset = start + begin.size();
++                m_includes["mios-crt-geom.frag"] = source->substr(offset, end - offset);
++                MiosShaderGlass::assetReady = true;
++            }
++        }
++    }
++    if (!MiosShaderGlass::assetReady)
++        MiosShaderGlass::targets.clear();
++
+     std::ranges::transform(frags, m_fragFiles.begin(), [&](const auto& filename) { return loadShader(filename); });
+ }
+ 
+@@ -81,6 +104,7 @@
+         {"USE_BLUR_MATTE", SH_FEAT_BLUR_MATTE},
+         {"USE_ALT_TONEMAP", SH_FEAT_ALT_TONEMAP},
+         {"USE_BLUR_PROPORTIONAL", SH_FEAT_BLUR_PROPORTIONAL},
++        {"USE_MIOS_CRT", SH_FEAT_MIOS_CRT},
+     });
+ 
+     std::string           res;
+diff -ruN old/src/render/ShaderLoader.hpp new/src/render/ShaderLoader.hpp
+--- a/src/render/ShaderLoader.hpp	2026-12-31 20:14:31.831149621 -0500
++++ b/src/render/ShaderLoader.hpp	2026-12-31 20:14:31.950275891 -0500
+@@ -27,6 +27,7 @@
+         SH_FEAT_BLUR_ALPHA_MASK   = (1 << 11), // condition: transformed-window shader blur blend
+         SH_FEAT_BLUR_MATTE        = (1 << 12), // condition: transformed-window blur matte
+         SH_FEAT_ALT_TONEMAP       = (1 << 13), // condition: tonemapMode == 3
++        SH_FEAT_MIOS_CRT          = (1u << 15), // MiOS native per-window original CRT preset
+         SH_FEAT_BLUR_PROPORTIONAL = (1 << 14), // condition: decoration:blur:proportional
+ 
+         // uniforms: targetPrimariesXYZ; condition: SH_FEAT_TONEMAP || SH_FEAT_SDR_MOD
+diff -ruN old/src/render/shaders/glsl/surface.frag new/src/render/shaders/glsl/surface.frag
+--- a/src/render/shaders/glsl/surface.frag	2026-12-31 20:14:31.833379357 -0500
++++ b/src/render/shaders/glsl/surface.frag	2026-12-31 20:23:32.594232387 -0500
+@@ -18,6 +18,12 @@
+ #endif
+ 
+ uniform float alpha;
++#if USE_ROUNDING || USE_MIOS_CRT
++uniform vec2 fullSize;
++#endif
++#if USE_MIOS_CRT && !USE_MIRROR && !USE_MOTION_BLUR
++#include "mios-crt-geom.frag"
++#endif
+ 
+ #if USE_DISCARD
+ uniform bool  discardOpaque;
+@@ -33,7 +39,6 @@
+ uniform float radius;
+ uniform float roundingPower;
+ uniform vec2  topLeft;
+-uniform vec2  fullSize;
+ #include "rounding.glsl"
+ #else
+ const float radius        = 0.0;
+@@ -85,6 +90,12 @@
+ #endif
+ #endif
+ 
++#if USE_MIOS_CRT && !USE_MIRROR && !USE_MOTION_BLUR
++    // Actual pinned ShaderGlass CRT-Geom; the fixed native adapter is loaded
++    // from the signed MiOS source asset, before existing color management.
++    pixColor = miosCRTGeom(v_texcoord, fullSize);
++#endif
++
+ #if USE_DISCARD && !USE_BLUR
+     if (discardOpaque && pixColor.a * alpha == 1.0)
+         discard;

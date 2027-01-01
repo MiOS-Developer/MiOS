@@ -2,13 +2,6 @@
 
 # node
 
-### Compacts tombstone entries older than `ttl_s`. Strict...
-
-Compacts tombstone entries older than `ttl_s`.
-        Strict invariant: Never purges fresh tombstones within the TTL horizon or active keys.
-
-<!-- mios-src:3e1775ef1679 from usr/libexec/mios/node/crdt.py:179-182 -->
-
 ### MiOS Node Cryptographic Handshake & Wire AEAD Encryption...
 
 MiOS Node Cryptographic Handshake & Wire AEAD Encryption Engine (task_332 / task_2565).
@@ -28,7 +21,7 @@ degraded state transitions, routing table pruning, and eviction event dispatchin
 ### WS-NODE
 
 WS-NODE: Edge Micro-Mesh 16-Byte Fixed Binary Wire Protocol Engine.
-Provides byte-for-byte wire compatibility with the Rust mios-node runtime.
+`src/mios-rs/mios-node/src/wire.rs` inside `/usr/bin/mios-node` sends and reads these frames.
 
 Header Format (16 Bytes Fixed, Big-Endian Network Byte Order):
 +-------------------------------------------------------------------+
@@ -36,8 +29,6 @@ Header Format (16 Bytes Fixed, Big-Endian Network Byte Order):
 +-------------------------------------------------------------------+
 | PayloadLen (4B: u32)             | Checksum (4B: u32 CRC32)       |
 +-------------------------------------------------------------------+
-
-<!-- mios-src:81a5422c9ae0 from usr/libexec/mios/node/mios-node-wire.py:5-15 -->
 
 ### WS-NODE
 
@@ -59,13 +50,3 @@ Strict Architectural Invariant:
     On single-core systems, Core 0 is retained.
 
 <!-- mios-src:3386c02b7254 from usr/libexec/mios/node/cgroups.py:49-53 -->
-### topology_switch.py — task_914 WS-NODE Dual-mode dynamic...
-
-topology_switch.py — task_914 WS-NODE
-Dual-mode dynamic topology switcher (Seat UI vs Headless Blade) in mios-node.
-
-Dynamically transitions system state between interactive Workstation Seat mode
-(Wayland, GNOME, ASR audio, Guacamole) and Headless Compute Blade mode (k3s, Ceph,
-RPC inference workers) without GPU memory leaks or orphaned processes.
-
-<!-- mios-src:afa82b5958d1 from usr/libexec/mios/node/topology_switch.py:5-12 -->

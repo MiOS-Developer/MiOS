@@ -65,9 +65,9 @@ No phase below commits until its diff is clean.
 - **Done when:** a sidecar ref appears in exactly ONE place (`[image.sidecars]`); bake-plan/quadlet gates green.
 
 ### Phase 4 — Derived surfaces project from SSOT (no hardcoded versions in docs/UI/graph/SBOM)
-- Extend `mios-ssot-regen` so `k3s-cockpit.md`, `variables.md`, `mios.html`, `knowledge-graph.json`, `bound-images.tsv` PROJECT versions/refs from `mios.toml`.
+- Extend `mios-gen sync` so `k3s-cockpit.md`, `variables.md`, `mios.html`, `knowledge-graph.json`, `bound-images.tsv` PROJECT versions/refs from `mios.toml`.
 - New gate `check_no_hardcoded_ssot_literal`: a version/ref literal in a non-SSOT file that matches an SSOT key = violation.
-- **Done when:** bumping one value in `mios.toml` + `mios-ssot-regen` updates EVERY surface; the gate is green.
+- **Done when:** bumping one value in `mios.toml` + `mios-gen sync` updates EVERY surface; the gate is green.
 
 ### Phase 5 — Always-latest float + SBOM pin (task_1435/390/393)
 - Float sidecar refs to `:latest`/family-channel; `mios-resolve-latest` records resolved tag+digest to SBOM at build.
@@ -83,7 +83,7 @@ No phase below commits until its diff is clean.
 - `check_resolved_env_lossless` — resolved env == committed baseline unless the baseline is deliberately bumped.
 - `check_no_duplicate_value_key` — no two SSOT keys carry the same single-source value (a version in two keys).
 - `check_no_hardcoded_ssot_literal` — docs/UI/graph/SBOM project from SSOT; no matching literal.
-- Pre-commit hook — `mios-ssot-regen` on any `mios.toml` change (task_1497).
+- Pre-commit hook — `mios-gen sync` on any `mios.toml` change (task_1497).
 
 ## 6. AGY task mapping
 

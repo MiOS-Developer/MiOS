@@ -4,7 +4,7 @@
 // calls; `update` is `mios agents --update`, which asks the operator first; `check` is the generation.sync validation.
 // AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-ide-agents
 // usr/libexec/mios/mios-mcp-server, usr/lib/tmpfiles.d/50-mios.conf, usr/share/doc/mios/guides/ide-agents.md,
-// tests/test-ide-agents.py
+// src/mios-rs/mios-tests/src/ide_devcontainer/ide.rs
 // AI-functions: load, config, plan, plan_json, extensions, environment, check, install, install_extensions, start, update, cli
 //! IDE agent CLIs, extensions and terminal environment.
 

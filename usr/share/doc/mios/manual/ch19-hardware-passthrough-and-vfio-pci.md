@@ -16,7 +16,7 @@ Isolating host graphics cards allows direct passthrough to virtual guests.
 
 ## Methods
 - **Driver Bind**: Target GPUs are bound to the `vfio-pci` driver during early boot.
-- **Script**: Configured via [rtx4090-vfio-configurator.sh](tools/rtx4090-vfio-configurator.sh).
+- **Script**: Configured with `mios vfio`; `mios vfio-toggle` selects devices interactively and `mios vfio-check` reports the state.
 - **Verification**: Run `vfio-verify.sh` to check GPU binding status.
 
 #### System References

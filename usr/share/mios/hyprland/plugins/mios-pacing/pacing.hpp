@@ -5,7 +5,11 @@
 // AI-related: usr/share/mios/hyprland/plugins/mios-pacing/main.cpp, usr/share/mios/hyprland/plugins/mios-pacing/tests/pacing_test.cpp
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <chrono>
+#include <optional>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -113,6 +117,105 @@ namespace MiosPacing {
                 return static_cast<double>(t.size());
             const double SPAN = std::chrono::duration<double>(t.back() - t.front()).count();
             return SPAN > 0 ? (t.size() - 1) / SPAN : 0.0;
+        }
+    };
+
+    // Presentation feedback, independent of render.pre. All mutations are on
+    // the compositor event loop; the callback only copies scalars into a fixed
+    // ring. Percentiles are calculated only when status is requested.
+    struct SPresentationMeter {
+        static constexpr size_t Capacity = 512;
+        static constexpr auto Window = std::chrono::seconds(2);
+        static constexpr auto Stale = std::chrono::milliseconds(500);
+        static constexpr auto IdleGap = std::chrono::milliseconds(250);
+        struct SSample {
+            Clock::time_point received{};
+            double ms = 0;
+        };
+        struct SStats {
+            size_t samples = 0;
+            double p50 = 0, p95 = 0, p99 = 0;
+            uint64_t excess = 0;
+        };
+        std::array<SSample, Capacity> ring{};
+        size_t next = 0, count = 0;
+        uint64_t serial = 0;
+        std::optional<int64_t> previousNs;
+        std::optional<Clock::time_point> last;
+        bool hwClock = false, hwCompletion = false, vsync = false, vrr = false;
+        double refresh = 0;
+        const char* reason = "no-feedback";
+
+        void clearBurst() {
+            next = count = 0;
+            previousNs.reset();
+        }
+
+        void reset() {
+            clearBurst();
+            last.reset();
+            reason = "no-feedback";
+        }
+
+        void event(Clock::time_point now, std::optional<int64_t> timestampNs, bool hardwareClock,
+                   bool hardwareCompletion, bool synchronized, bool adaptiveSync, double refreshHz) {
+            if (hwClock != hardwareClock || hwCompletion != hardwareCompletion || vsync != synchronized ||
+                vrr != adaptiveSync || refresh != refreshHz)
+                clearBurst();
+            hwClock = hardwareClock;
+            hwCompletion = hardwareCompletion;
+            vsync = synchronized;
+            vrr = adaptiveSync;
+            refresh = refreshHz;
+            last = now;
+            if (!timestampNs || !hwClock || !hwCompletion) {
+                clearBurst();
+                reason = !timestampNs ? "missing-timestamp" : "non-hardware-feedback";
+                return;
+            }
+            if (previousNs && *timestampNs <= *previousNs) {
+                clearBurst();
+                reason = "non-monotonic-timestamp";
+                return;
+            }
+            if (previousNs) {
+                const auto delta = std::chrono::nanoseconds(*timestampNs - *previousNs);
+                if (delta > IdleGap)
+                    clearBurst(); // no cadence inference across a possibly idle output
+                else {
+                    ring[next] = {now, std::chrono::duration<double, std::milli>(delta).count()};
+                    next = (next + 1) % Capacity;
+                    count = std::min(count + 1, Capacity);
+                }
+            }
+            previousNs = timestampNs;
+            ++serial;
+            reason = "warming-up";
+        }
+
+        SStats stats(Clock::time_point now, std::optional<double> deadlineMs) const {
+            SStats result;
+            if (!last || now - *last > Stale)
+                return result;
+            std::array<double, Capacity> sorted{};
+            for (size_t i = 0; i < count; ++i) {
+                const auto& sample = ring[(next + Capacity - count + i) % Capacity];
+                if (now - sample.received > Window)
+                    continue;
+                sorted[result.samples++] = sample.ms;
+                // Excess refresh intervals, not a missed submitted-frame count:
+                // deliberate low-rate/no-damage presentations also yield gaps.
+                if (deadlineMs && sample.ms > *deadlineMs * 1.5)
+                    result.excess += static_cast<uint64_t>(std::llround(sample.ms / *deadlineMs) - 1);
+            }
+            if (!result.samples)
+                return result;
+            std::sort(sorted.begin(), sorted.begin() + result.samples);
+            const auto percentile = [&](double p) { return sorted[static_cast<size_t>(std::ceil(result.samples * p)) - 1]; };
+            result.p50 = percentile(.50);
+            result.p95 = percentile(.95);
+            result.p99 = percentile(.99);
+            return result;
         }
     };
 

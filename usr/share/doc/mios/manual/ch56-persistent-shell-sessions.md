@@ -18,9 +18,8 @@ run_in_shell "cd /tmp && export FOO=bar"
 run_in_shell "echo $PWD $FOO"      →  /tmp bar
 ```
 
-The pure protocol is `usr/lib/mios/agent-pipe/mios_pipe/routing/pty.py` — no
-subprocess, no tmux, no filesystem, so every branch is isolation-tested. The
-runner `usr/libexec/mios/mios-shell-session` supplies the I/O. It ships **off**
+The protocol and the runner are one program, `usr/libexec/mios/mios-shell-session`
+(`src/mios-rs/mios-runtime/src/port/mios_shell_session.rs`). It ships **off**
 (`[shell_session].enable = false`): a long-lived shell is state the agent
 accumulates, and that should be a deliberate choice.
 

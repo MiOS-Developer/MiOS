@@ -7,7 +7,7 @@ expression: "std::fs::read_to_string(u).unwrap()"
 # /usr/share/containers/systemd/mios-login-db.container
 
 [Unit]
-After=network-online.target
+After=network-online.target mios-webtools-firstboot.service
 ConditionPathExists=/var/lib/mios/login/crt
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl

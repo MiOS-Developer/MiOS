@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+# AI-hint: Resolves the one interface and the exact addresses the native RDP server may listen on ([remote.rdp] on stdin; metal, WSL mirrored through the Windows tailnet CLI, WSL NAT), and with --classify checks a running listener's receipt against its real socket. No answer means no listener.
+# AI-related: usr/libexec/mios/mios-rdp, src/mios-rdp-server/crates/mios-rdp-server/src/main.rs, tests/test-mios-rdp-native.py
+"""Resolve exact RDP local bind addresses, including mirrored WSL."""
+import ipaddress,json,os,re,socket,subprocess,sys
+def resolve(cfg,rows,mode,host_addresses=(),nat_route=None):
+    tail=[ipaddress.ip_network(x) for x in cfg["tailscale_cidrs"]]
+    lan=[ipaddress.ip_network(x) for x in cfg["lan_cidrs"]]
+    local=[]
+    for row in rows:
+        name=row["ifname"]
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]+",name):raise ValueError("invalid interface")
+        for addr in row.get("addr_info",[]):
+            if addr.get("scope")!="global" or "tentative" in addr.get("flags",[]):continue
+            ip=ipaddress.ip_address(addr["local"])
+            if not ip.is_unspecified and not ip.is_multicast and not ip.is_loopback:local.append((name,ip))
+    selected=[];device=None
+    if cfg["allow_tailscale"] and mode!="nat":
+        if mode=="mirrored":
+            host={ipaddress.ip_address(x) for x in host_addresses}
+            selected=[(n,ip) for n,ip in local if ip in host and any(ip in net for net in tail)]
+            if not selected or len({n for n,_ in selected})!=1:raise ValueError("mirrored tailnet interface not unique")
+        else:
+            selected=[(n,ip) for n,ip in local if n==cfg["tailscale_interface"] and any(ip in net for net in tail)]
+            if not selected:raise ValueError("configured tailnet interface not ready")
+        device=selected[0][0]
+    if mode=="nat" and cfg["allow_wsl_host"]:
+        if not nat_route:raise ValueError("WSL host route unavailable")
+        source=ipaddress.ip_address(nat_route["prefsrc"]);dev=nat_route["dev"]
+        if (dev,source) not in local or source.version!=4:raise ValueError("WSL NAT route source not local")
+        selected.append((dev,source));device=dev
+    if cfg["allow_lan"]:
+        selected.extend((n,ip) for n,ip in local if any(ip in net for net in lan))
+        # Native multi-interface mode is an explicit operator LAN opt-in.
+        device=None
+    if not selected:raise ValueError("no authorized RDP local bind address")
+    ips=sorted({ip for _,ip in selected},key=lambda a:(a.version,int(a)))
+    return {"device":device,"addresses":[str(ip) for ip in ips]}
+def classify_listener(receipt,desired,port,sockets,fresh=None,expected_pid=None,ifindex=socket.if_nametoindex):
+    """Verify actual receipt and same socket line; desired policy alone is not proof."""
+    if desired not in ("restricted","loopback","lan") or not 1<=port<=65535:
+        raise ValueError("invalid desired bind mode")
+    pid=receipt["pid"]
+    if type(pid) is not int or pid<=0 or expected_pid is not None and pid!=expected_pid:
+        raise ValueError("listener PID mismatch")
+    if receipt["state"]!="listening" or receipt["mode"]!=desired:
+        raise ValueError("listener mode stale")
+    lines=[line.split() for line in sockets.splitlines() if "mios-rdp-server" in line and f"pid={pid}," in line]
+    if not lines or any(len(line)<5 for line in lines):raise ValueError("listener socket missing")
+    endpoints={line[3] for line in lines}
+    if desired=="restricted":
+        dev=receipt["device"]
+        if not isinstance(dev,str) or not dev or receipt["authority"] is not True or not fresh:
+            raise ValueError("restricted identity missing")
+        if dev!=fresh["device"] or not receipt["addresses"] or set(receipt["addresses"])!=set(fresh["addresses"]):
+            raise ValueError("restricted identity stale")
+        if receipt["ifindex"]!=ifindex(dev) or receipt["listen"]!=f"[::]:{port}":
+            raise ValueError("restricted interface stale")
+        if not all(e in (f"*%{dev}:{port}",f"[::]%{dev}:{port}") for e in endpoints):
+            raise ValueError("restricted actual socket mismatch")
+        return "native-authoritative"
+    if receipt["authority"] is not False or receipt["device"] not in (None,"") or receipt["addresses"] or receipt["ifindex"] is not None:
+        raise ValueError("explicit mode receipt mismatch")
+    if desired=="loopback":
+        if receipt["listen"]!=f"127.0.0.1:{port}" or endpoints!={f"127.0.0.1:{port}"}:raise ValueError("loopback actual socket mismatch")
+        return "native-loopback (explicit)"
+    if receipt["listen"]!=f"[::]:{port}" or not endpoints.issubset({f"*:{port}",f"[::]:{port}"}):
+        raise ValueError("LAN actual socket mismatch")
+    return "native-LAN (explicit wildcard, source CIDR policy)"
+
+def classify_main(args):
+    file,desired,port,pid=args
+    with open(file) as f:receipt=json.load(f)
+    fresh=json.loads(os.environ["FRESH"]) if os.environ.get("FRESH") else None
+    print(classify_listener(receipt,desired,int(port),os.environ["SOCKETS"],fresh,int(pid) if pid else None))
+def run(args):
+    return subprocess.check_output(args,text=True,timeout=5).strip()
+def main():
+    cfg=json.load(sys.stdin)
+    mode,windows_cli,gateway=sys.argv[1:]
+    rows=json.loads(run(["ip","-j","address","show"]))
+    host=[];route=None
+    if mode=="mirrored":
+        # One successful authoritative Windows Tailscale address is required.
+        # Failure of the IPv6 query does not invent an address.
+        for af in ("-4","-6"):
+            try:host.extend(run([windows_cli,"ip",af]).splitlines())
+            except subprocess.CalledProcessError:pass
+    if mode=="nat":
+        routes=json.loads(run(["ip","-j","route","get",gateway]))
+        if len(routes)!=1:raise ValueError("ambiguous WSL NAT route")
+        route=routes[0]
+    result=resolve(cfg,rows,mode,host,route)
+    print(json.dumps(result))
+if __name__=="__main__":
+    try:
+        if sys.argv[1:2]==["--classify"]:classify_main(sys.argv[2:])
+        else:main()
+    except (ValueError,KeyError,OSError,subprocess.SubprocessError) as e:
+        print("RDP local bind unavailable: "+type(e).__name__,file=sys.stderr);sys.exit(1)

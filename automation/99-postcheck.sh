@@ -21,7 +21,9 @@ _miosd_run() { "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run "$@"; }
 # (root $1's usr/share/mios/mios.toml) is btrfs: xfs and ext4 refuse that
 # mount option and the root never mounts.
 # sources this.
-mios_postcheck_kargs() {
+mios_postcheck_kargs() (
+    # In a subshell without the 12,000 names common.sh exports: handing those on costs bash half a second a command.
+    export -n $(compgen -e)
     local dir="${1:-}/usr/lib/bootc/kargs.d" err="" root_fs="" file name list karg
     local ssot="${1:-}/usr/share/mios/mios.toml"
     [[ -d "$dir" ]] || die "Kargs.d missing: $dir"
@@ -31,7 +33,7 @@ mios_postcheck_kargs() {
     fi
     for file in "$dir"/*.toml; do
         name="${file##*/}"
-        list="$(_toml_get --from "$file" --value kargs 2>&1)" || { err+="$name: $list"$'\n'; continue; }
+        list="$(_toml_get --from "$file" --value "kargs?" 2>&1)" || { err+="$name: $list"$'\n'; continue; }
         # Without its strings a JSON list of strings is brackets and commas.
         [[ "$(sed -E 's/"([^"\\]|\\.)*"//g' <<<"$list")" =~ ^\[,*\]$ ]] || { err+="$name: kargs must be an array of strings"$'\n'; continue; }
         list="$(_toml_get --from "$file" --lines kargs)" || die "Kargs.d validator failed to run"
@@ -42,7 +44,7 @@ mios_postcheck_kargs() {
     done
     [[ -z "$err" ]] || die "Kargs.d invalid: ${err%$'\n'}"
     mios_ok "Kargs.d: $(compgen -G "$dir/*.toml" | wc -l) files valid"
-}
+)
 
 # Gate: /etc/shadow under root $1 carries NO password for the owner ([identity].username): the
 # login is locked ("!*") and mios-owner-password fills it from the login database on the first
@@ -123,30 +125,87 @@ mios_postcheck_agent_loops() {
 # intentionally degrades open so local and non-publish bakes can continue; the
 # image must carry complete, non-empty provenance before it is pushed.
 mios_postcheck_sbom_publish() {
-    local root="${1:-/}" dir f have_cyclonedx=0 have_spdx=0 name
+    local root="${1:-/}" dir toml f have_cyclonedx=0 have_spdx=0 name
     if [[ "${PUBLISH:-false}" != "true" ]]; then
         mios_skip "PUBLISH=${PUBLISH:-unset} -- SBOM publish gate"
         return 0
     fi
 
+    toml="${root%/}/usr/share/mios/mios.toml"
+    [[ -s "$toml" ]] || die "SBOM publish gate: canonical mios.toml missing or empty: $toml"
+    command -v jq >/dev/null 2>&1 || die "SBOM publish gate: jq is required to validate CycloneDX JSON"
+
     dir="${root%/}/usr/share/mios/artifacts/sbom"
     [[ -d "$dir" ]] || die "SBOM publish gate: artifact directory missing: $dir"
     for f in "$dir"/*.cyclonedx.json; do
-        [[ -s "$f" ]] && have_cyclonedx=1
+        [[ -s "$f" ]] || continue
+        if jq -e '.bomFormat == "CycloneDX" and (.components | type == "array" and length > 0)' "$f" >/dev/null 2>&1; then
+            have_cyclonedx=1
+            break
+        fi
     done
     [[ "$have_cyclonedx" == "1" ]] \
-        || die "SBOM publish gate: missing or empty CycloneDX JSON in $dir"
+        || die "SBOM publish gate: missing, malformed, or empty-components CycloneDX JSON in $dir"
     for f in "$dir"/*.spdx.txt; do
-        [[ -s "$f" ]] && have_spdx=1
+        [[ -s "$f" ]] || continue
+        if grep -q '^SPDXVersion:' "$f"; then
+            have_spdx=1
+            break
+        fi
     done
     [[ "$have_spdx" == "1" ]] \
-        || die "SBOM publish gate: missing or empty SPDX tag-value SBOM in $dir"
+        || die "SBOM publish gate: missing or malformed SPDX tag-value SBOM (SPDXVersion) in $dir"
 
     for name in binaries.tsv bound-images.tsv models.tsv; do
-        [[ -s "$dir/$name" ]] \
+        [[ -s "$dir/$name" ]] && grep -q '[^[:space:]]' "$dir/$name" \
             || die "SBOM publish gate: missing or empty $dir/$name"
     done
-    mios_ok "SBOM publish gate: non-empty CycloneDX, SPDX and three TSVs are present"
+    mios_ok "SBOM publish gate: verified CycloneDX (with components), SPDX (SPDXVersion) and three non-empty TSVs"
+}
+
+# Gate: assert the image carries every component [testing.smoke_components]
+# declares for its recorded profile via the native mios-gate binary (task_3465).
+# The record is required: 88-finalize writes it, and an environment default
+# would let an image with no record pass as whatever profile the build assumed.
+# tests/test_image_equivalence_wiring.py sources this.
+mios_postcheck_image_equivalence() {
+    local root="${1:-/}" gate="" c rec line recorded=""
+    if [[ -n "${POSTCHECK_GATE_BIN:-}" ]]; then
+        [[ -x "$POSTCHECK_GATE_BIN" ]] && gate="$POSTCHECK_GATE_BIN"
+    else
+        for c in "${root%/}/usr/libexec/mios/mios-gate" \
+                 /usr/libexec/mios/mios-gate \
+                 "${root%/}/usr/bin/mios-gate" \
+                 /usr/bin/mios-gate; do
+            if [[ -n "$c" && -x "$c" ]]; then gate="$c"; break; fi
+        done
+    fi
+    [[ -n "$gate" ]] || die "Image equivalence gate: native mios-gate binary is missing"
+
+    for rec in "${root%/}/usr/lib/mios/version" "${root%/}/usr/lib/os-release"; do
+        [[ -r "$rec" ]] || continue
+        while IFS= read -r line; do
+            case "$line" in
+                MIOS_PROFILES_DEFAULT=*)
+                    recorded="${line#MIOS_PROFILES_DEFAULT=}"
+                    recorded="${recorded%\"}"
+                    recorded="${recorded#\"}"
+                    recorded="${recorded%\'}"
+                    recorded="${recorded#\'}"
+                    break
+                    ;;
+            esac
+        done <"$rec"
+        [[ -n "$recorded" ]] && break
+    done
+    [[ -n "$recorded" ]] || die "Image equivalence gate: MIOS_PROFILES_DEFAULT is not recorded under ${root}"
+
+    local -a gate_args=( image-equivalence --root "$root" --profile "$recorded" )
+    if [[ "$root" != "/" ]]; then
+        gate_args+=( --allow-tree-only )
+    fi
+    "$gate" "${gate_args[@]}" || die "Image equivalence gate failed for profile '${recorded}' under ${root}"
+    mios_ok "Image equivalence verified for profile '${recorded}'"
 }
 
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
@@ -162,6 +221,22 @@ if command -v systemd-sysusers >/dev/null 2>&1; then
         mios_ok "Sysusers.d entries materialized"
     else
         mios_warn "Systemd-sysusers exited non-zero; subsequent checks may have false-positives"
+    fi
+fi
+
+# Native fitness-function suite (#1637): run `miosd postcheck` when available unless
+# MIOS_POSTCHECK_LEGACY=1 is explicitly set. Fall through to the remaining shell
+# invariant gates (including #921 image-equivalence, SBOM, Law, benchmark, secret,
+# Quadlet, and PRESET-ENABLE checks) so no gate is bypassed on native success.
+if [[ "${MIOS_POSTCHECK_LEGACY:-0}" != "1" ]]; then
+    _postcheck_miosd=""
+    for _c in "${MIOS_MIOSD_BIN:-}" /usr/libexec/mios/miosd; do
+        if [[ -n "$_c" && -x "$_c" ]]; then _postcheck_miosd="$_c"; break; fi
+    done
+    if [[ -n "$_postcheck_miosd" ]] && "$_postcheck_miosd" postcheck --list >/dev/null 2>&1; then
+        mios_log "Running native miosd postcheck fitness-function suite"
+        "$_postcheck_miosd" postcheck --root / || die "Native miosd postcheck failed"
+        mios_ok "Native miosd postcheck passed"
     fi
 fi
 
@@ -216,6 +291,9 @@ for tool in "${CRITICAL_TOOLS[@]}"; do
     fi
     mios_ok "$tool present"
 done
+
+mios_log "Verify image equivalence against SSOT profile manifest"
+mios_postcheck_image_equivalence /
 
 mios_log "Check NVIDIA Container Toolkit version"
 if command -v nvidia-ctk >/dev/null 2>&1; then

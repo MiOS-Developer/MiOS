@@ -1026,7 +1026,7 @@ mod tests {
         assert_eq!(error, "refusing symbolic-link provenance ledger");
         assert_eq!(fs::read_to_string(&file).unwrap(), "x");
 
-        // A refused weight leaves nothing behind and clears both markers.
+        // A refused weight leaves nothing behind and clears both markers; without a digest it is not even fetched.
         for (label, digest) in [("mismatch", good.as_str()), ("no digest", "")] {
             let hub = Hub::start(digest, b"GGUF evil");
             paths.hub = hub.url();
@@ -1034,6 +1034,8 @@ mod tests {
             touch(&paths.sentinel).unwrap();
             touch(&ready).unwrap();
             provision(&ssot(&models), &paths, &mut None).unwrap();
+            let fetched = hub.asked().iter().any(|path| path.contains("/resolve/"));
+            assert_eq!(fetched, !digest.is_empty(), "{label}");
             assert_eq!(fs::read_dir(&models).unwrap().count(), 0, "{label}");
             assert!(!paths.sentinel.exists(), "{label}");
             let progress = fs::read_to_string(&paths.progress).unwrap();

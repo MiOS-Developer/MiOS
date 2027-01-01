@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* AI-hint: Test stand-in for pam_unix against a fake user database (db=<file> of "user:password" lines), so PAM
  * conversation tests run unprivileged and never read /etc/shadow. It keeps pam_unix's try_first_pass / use_first_pass rules.
- * AI-related: tests/test-sign-in-pam.py, tests/fixtures/pam/pam-converse.c
+ * AI-related: src/mios-rs/mios-tests/src/security_accounts/sign_in.rs, tests/fixtures/pam/pam-converse.c
  */
 #define _GNU_SOURCE
 #include <stdio.h>

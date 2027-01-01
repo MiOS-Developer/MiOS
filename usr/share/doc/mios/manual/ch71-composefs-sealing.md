@@ -8,12 +8,10 @@ This chapter documents the architecture, cryptographic foundations, and operatio
 
 ```mermaid
 flowchart TD
-    Build["OCI Build Bake (Containerfile)"] --> Generate["mkcomposefs Descriptor Generation (/usr)"]
-    Generate --> Verity["Compute fs-verity Merkle Root Digest (SHA-256)"]
-    Verity --> Validate["Validate Descriptor: usr/libexec/mios/mios-composefs-validator"]
-    Validate --> Conf["Configure prepare-root.conf (enabled=verity)"]
-    Conf --> Kargs["Generate usr/lib/bootc/kargs.d/50-composefs.toml"]
-    Kargs --> Boot["Initramfs / prepare-root Mount with Kernel fs-verity Sealing"]
+    Build["OCI Build Bake (Containerfile)"] --> Conf["automation/77-composefs-verity.sh writes prepare-root.conf (enabled=verity)"]
+    Conf --> Deploy["ostree/bootc deployment creates the composefs descriptor (.ostree.cfs)"]
+    Deploy --> Boot["Initramfs / prepare-root Mount with Kernel fs-verity Sealing"]
+    Boot --> Check["mios-boot-chain-verify and greenboot measure the mounted root"]
 ```
 
 ---
@@ -68,79 +66,48 @@ sequenceDiagram
 
 ---
 
-### <a name="71_atomic_validator"></a>71.Atomic Validator: Image Descriptor Validation Tooling
+### <a name="71_atomic_validator"></a>71.Descriptor Verification: Checks on the Sealed Root
 
 > Path Reference: `/usr/share/doc/mios/manual.md#71_atomic_validator`
 
 #### Overview
 
-MiOS provides `usr/libexec/mios/mios-composefs-validator`, a native binary parser and cryptographic verifier for `.cfs` descriptor images.
-
-#### Supported Commands and Options
-
-- `verify <file.cfs> [--digest <sha256>]`:
-  Validates header magic, binary structure, and inode tables. If `--digest` is provided, asserts that the file's computed fs-verity or SHA-256 digest exactly matches the expected hash. Rejects corrupt or tampered files with exit code `5` (`EIO`).
-- `inspect <file.cfs>`:
-  Parses and reports file dimensions, magic header type, format version, fs-verity digest, and SHA-256 checksum. If `composefs-info` is available, dumps inode tables and referenced object hashes.
-- `-v, --verbose`: Enables verbose diagnostic output.
-- `-h, --help`: Displays CLI usage syntax.
-
-#### Header Magic Recognition
-
-The validator recognizes both standard and specification magic identifiers:
-- `0xd078629a`: Standard `libcomposefs` magic (`b'\x9a\x62\x78\xd0'`)
-- `0x00736663`: `cfs\0` in little-endian format
-- `0x00534643`: `CFS\0` in little-endian format
-- `0x66706d63` / `0x636d7066`: `cmpf`
+- **At boot**: `mios-boot-chain-verify` measures the mounted root, the booted `.ostree.cfs` and its backing objects ([Boot Chain Verification](#boot-chain-verification-task_3245) below). The greenboot checks `10-mios-composefs.sh` and `52-mios-composefs.sh` in `usr/lib/greenboot/check/required.d/` gate the boot on it.
+- **One image file**: `mios-boot-chain-verify objects --image <image.cfs> --basedir <objects/>` checks a descriptor's backing objects.
+- **The configured mode**: `automation/77-composefs-verity.sh --check` compares `prepare-root.conf` with `mios.toml`.
 
 ---
 
-### <a name="71_sealing_automation"></a>71.Sealing Automation: Boot Sealing and Drop-In Generation
+### <a name="71_sealing_automation"></a>71.Sealing Automation: The Bake Step
 
 > Path Reference: `/usr/share/doc/mios/manual.md#71_sealing_automation`
 
 #### Overview
 
-The build pipeline script `automation/77-composefs-verity.sh` configures composefs verity during bake:
-1. **prepare-root.conf Configuration**:
-   Configures `/usr/lib/ostree/prepare-root.conf` and `/etc/ostree/prepare-root.conf`:
-   ```ini
-   [composefs]
-   enabled = verity
+`automation/77-composefs-verity.sh` runs during the bake. It reads `[security].composefs_mode` from `mios.toml` (`verity`, `yes` or `off`) and writes `/usr/lib/ostree/prepare-root.conf`:
 
-   [root]
-   transient = false
+```ini
+[composefs]
+enabled = verity
+```
 
-   [etc]
-   transient = false
-   ```
-2. **Descriptor Generation & Verification**:
-   Invokes `mkcomposefs` to render the rootfs descriptor and computes its fs-verity root digest. Runs `mios-composefs-validator` to guarantee structural integrity.
-3. **Kernel Command-Line Sealing**:
-   Generates `usr/lib/bootc/kargs.d/50-composefs.toml`:
-   ```toml
-   # AI-hint: Boot-time composefs fs-verity root filesystem sealing (task_471)
-   # AI-doc: usr/share/doc/mios/manual/ch71-composefs-sealing.md
-   kargs = [
-     "ostree.composefs=1",
-     "ostree.composefs.digest=<COMPUTED_DIGEST>",
-   ]
-   match-architectures = ["x86_64"]
-   ```
+With `off` it leaves the base image's file alone. With `[security].mask_systemd_remount_fs` on, it also masks `systemd-remount-fs.service`, which cannot remount a composefs root. With `[security].composefs_native` on, `miosd seal-composefs` does the same work.
+
+ostree creates the descriptor and measures its digest when it deploys the image. MiOS ships the kernel arguments of `usr/lib/bootc/kargs.d/50-composefs.toml` as a fixed file; no bake step generates it.
 
 #### Failure Modes and Diagnostics
 
 | Symptom / Error | Root Cause | Remediation |
 |---|---|---|
-| `EIO: Input/output error` on boot | Physical block tampering or bit-rot in `.cfs` descriptor | Re-deploy via `bootc switch` or boot previous ostree deployment |
-| `Invalid magic header (0x...)` | Truncated image or non-composefs format file | Run `mios-composefs-validator inspect` to check header bytes |
-| `Descriptor digest mismatch` | Descriptor regenerated without updating `50-composefs.toml` | Re-run `automation/77-composefs-verity.sh` to synchronize digest |
+| `EIO: Input/output error` on boot | Physical block tampering or bit-rot in the descriptor or a backing object | Re-deploy via `bootc switch` or boot the previous ostree deployment |
+| `mios-boot-chain-verify report` fails `composefs` | The root was not mounted as `prepare-root.conf` asks | Run `automation/77-composefs-verity.sh --check`, then rebuild and redeploy |
+| `mios-boot-chain-verify report` fails `fsverity` | The kernel's digest does not match the commit, or a backing object changed | Boot the previous deployment, then re-deploy the image |
 
 #### Guidelines & Best Practices
 
-1. **Verify Before Deploying**: Always run `mios-composefs-validator verify <image.cfs> --digest <hash>` before committing images into OCI registries.
-2. **Preserve Immutability**: Maintain `transient = false` in `prepare-root.conf` to avoid ephemeral writable overlays on production nodes.
-3. **Automated Testing**: Execute `tests/test-composefs-seal.sh` in preflight CI to catch corrupt inode tables or regression in tooling.
+1. **Verify After Deploying**: Run `mios-boot-chain-verify report` on the booted host.
+2. **Preserve Immutability**: Do not enable a transient root on production nodes.
+3. **Automated Testing**: `tests/test-boot-chain-verify.py` and `tests/test-task-1644-port-composefs-verity-miosd.py` cover the checks and the bake step.
 
 #### Boot Chain Verification (task_3245)
 

@@ -1,5 +1,5 @@
-<!-- AI-hint: Index of the standalone out-of-image toolkit scripts that prepare, verify, and maintain a host for MiOS — VFIO GPU/USB passthrough, CPU isolation/pinning, hardware profiling, Windows-VM Secure Boot/OVMF enrollment, the FHS overlay/sysext packer, and repo build/maintenance helpers. Use to understand what each tools/ script does and how it serves the MiOS build->image->bootc->agentic-AI lifecycle.
-     AI-related: rtx4090-vfio-configurator, vfio-verify, vm-cpu-pin-manager, configure-xbox-cpu, system-profiler, profile-compare, run-all-profilers, mios-overlay, mios-sysext-pack, mios-upstream-monitor, preflight, log-to-bootstrap, generate-ai-manifest, generate-unified-knowledge -->
+<!-- AI-hint: Index of the standalone out-of-image toolkit scripts that prepare, verify, and maintain a host for MiOS — VFIO verification, hardware profiling, Windows-VM Secure Boot/OVMF enrollment, the FHS overlay/sysext packer, and repo build/maintenance helpers. Use to understand what each tools/ script does and how it serves the MiOS build->image->bootc->agentic-AI lifecycle.
+     AI-related: vfio-verify, system-profiler, profile-compare, run-all-profilers, mios-overlay, mios-sysext-pack, mios-upstream-monitor, preflight, log-to-bootstrap, generate-ai-manifest, generate-unified-knowledge -->
 # 'MiOS' Toolkit Scripts
 
 ## Purpose
@@ -20,8 +20,7 @@ then stages replacements and restoration copies before publication. A publicatio
 failure rolls back earlier files and reports any restoration failures. Paths that
 escape either root or traverse symlinks are rejected. Whole-table mirrors own
 scalar keys; selected-key mirrors preserve bootstrap-owned neighbours and comments.
-The old `sync-bootstrap.py` CLI delegates to this native command and fails when
-the native generator is unavailable. Review local bootstrap contributions before
+Review local bootstrap contributions before
 applying the declared authority changes.
 
 `mios-gen names --root <checkout>` audits canonical names and compatibility
@@ -43,10 +42,8 @@ shipping inside it.** The image itself is produced by the build pipeline
 or any Fedora/RHEL-family host being prepared to become one — to do the things
 the image cannot do for itself from the outside:
 
-- **Prepare host hardware** so MiOS's two GPU consumers can coexist: VFIO
-  passthrough hands a discrete GPU to a KVM/QEMU VM (the gaming/Windows-VM
-  path), while CPU isolation/pinning carves out cores for those VMs so they
-  don't starve the host desktop or the local AI inference lanes.
+- **Verify passthrough** on a host that hands a discrete GPU to a KVM/QEMU VM
+  (the gaming/Windows-VM path).
 - **Assess readiness** of a candidate host (virtualization, IOMMU, GPU,
   storage) *before* you commit it to `bootc switch`.
 - **Fix Windows-VM Secure Boot / OVMF enrollment**, which is the fiddly part of
@@ -72,11 +69,11 @@ healthy.**
 For passing GPUs and USB controllers into KVM/QEMU VMs — the mechanism behind
 MiOS's "hand a discrete GPU to a Windows VM and game on it" Looking-Glass path.
 This works *because* MiOS stages `vfio-pci` kargs and ships KVM/libvirt in the
-image; these scripts do the per-host binding and verification.
+image. Configure a host with `mios vfio` or `mios vfio-toggle`; the script here
+verifies the result.
 
 | Script | Purpose |
 |--------|---------|
-| `rtx4090-vfio-configurator.sh` | Opinionated RTX 4090 setup — finds the GPU + its audio function PCI IDs and writes `/etc/modprobe.d/vfio.conf` for passthrough |
 | `vfio-verify.sh` | Verify VFIO binding — IOMMU kernel args, module load status, GPU host-lockout |
 
 ---
@@ -88,10 +85,8 @@ scheduler. Cleanly partitioned cores are what let a passthrough VM run at native
 speed without contending with the host GNOME session or the agent stack's
 inference work.
 
-| Script | Purpose |
-|--------|---------|
-| `vm-cpu-pin-manager.sh` | Manage libvirt hook scripts to pin VM CPU threads to specific physical cores (AMD Ryzen / Intel hybrid / NUMA-aware) |
-| `configure-xbox-cpu.sh` | Xbox-style Windows-VM CPU pinning + host-passthrough libvirt XML configuration |
+No script here does this. On a MiOS host, `mios tune` reserves cores for guests
+and `mios virt` applies the Windows-VM configuration.
 
 ---
 
@@ -121,7 +116,6 @@ recover OVMF firmware and NVRAM enrollment.
 | `get-secureboot-ovmf.sh` | Locate and validate vendor-enrolled OVMF CODE/VARS pairs under `/usr/share/edk2/x64` |
 | `find-ovmf-firmware.sh` | Scan `/usr/share` and map OVMF CODE↔VARS pairs to valid firmware configurations |
 | `fix-ovmf-enrollment.sh` | Ensure SB-compatible OVMF VARS exist in `/usr/share/edk2/x64/` (download or generate) |
-| `fix-secureboot-now.sh` | Diagnostic/recovery — audit libvirt XML, NVRAM integrity, and SB auto-enrollment failures |
 | `win11-secureboot-template.xml` | Windows 11 libvirt domain template — vendor Secure Boot + TPM 2.0 + Hyper-V enlightenments |
 
 ---
@@ -172,8 +166,9 @@ For the Windows build/dev host (the `irm | iex` install path provisions a
 
 | File | Purpose |
 |------|---------|
-| `windows/Build-MiOS.ps1` | Windows build entry — see [`windows/README-WINDOWS.md`](windows/README-WINDOWS.md) |
-| `refresh-flatpak-shortcuts.ps1` | Generate Windows Start-Menu `.lnk` shortcuts for `MiOS-DEV` Flatpak apps (WSLg icon-import workaround) |
+| [`../build-mios.ps1`](../build-mios.ps1) | Windows build entry — see [`windows/README-WINDOWS.md`](windows/README-WINDOWS.md) |
+| `windows/Export-MiOSDrivers.ps1` | Export network and storage drivers and add them offline to a Windows image |
+| [`../usr/libexec/mios/Update-MiOSStartMenuShortcuts.ps1`](../usr/libexec/mios/Update-MiOSStartMenuShortcuts.ps1) | Generate Windows Start-Menu `.lnk` shortcuts for `MiOS-DEV` desktop apps, Flatpaks included |
 
 ---
 
@@ -181,8 +176,8 @@ For the Windows build/dev host (the `irm | iex` install path provisions a
 
 | Path | Contents |
 |------|----------|
-| [`lib/`](lib/) | Shared helpers used by the toolkit and build scripts (`userenv.sh`, the build/SBOM generators, refactor utilities) |
-| [`windows/`](windows/) | Windows build pipeline ([`README-WINDOWS.md`](windows/README-WINDOWS.md)) |
+| [`lib/`](lib/) | Shared helpers used by the toolkit and build scripts (`userenv.sh`, `miosd.sh`, `native.sh`, `ci-runtime.sh`) |
+| [`windows/`](windows/) | Windows tools ([`README-WINDOWS.md`](windows/README-WINDOWS.md)) |
 | [`mios-portal-app/`](mios-portal-app/) | MiOS Portal Android app (WebView wrapper for the web portal; see its [`README.md`](mios-portal-app/README.md)) |
 
 ---

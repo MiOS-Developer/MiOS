@@ -8,7 +8,7 @@ source "$(dirname "$0")/lib/common.sh"
 
 log "54-bake: Baking mios-coderun-sandbox container image"
 
-if [[ "${MIOS_BAKE_BOUND_IMAGES:-1}" != "1" ]]; then
+if [[ "${MIOS_BAKE_BOUND_IMAGES:-0}" != "1" ]]; then
     log "  SKIP: bound image baking is disabled"
     exit 0
 fi

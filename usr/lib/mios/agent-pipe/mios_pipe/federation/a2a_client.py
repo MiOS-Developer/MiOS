@@ -10,7 +10,7 @@ from mios_pipe.kernel.config import agent_pipe_port, env_str   # noqa: E402
 import time
 import uuid
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 
@@ -292,6 +292,7 @@ async def _a2a_probe_peer(cfg: dict) -> None:
         card = cardless_card
     state["card"] = card
     state["card_signature"] = _card_signature(pid, card)
+    state["card_attested"] = state["card_signature"] == "ok"
     state["protocolVersion"] = card.get("protocolVersion") or next(
         (i.get("protocolVersion")
          for i in (card.get("supportedInterfaces") or [])
@@ -301,7 +302,12 @@ async def _a2a_probe_peer(cfg: dict) -> None:
     # own card. A legacy / cardless / third-party peer declares no extension and
     # stays on plain text; a re-probe renegotiates (and clears a fallback).
     state["payload_format"] = _pn.negotiate(card, enabled=PAYLOAD_SEMANTIC_FRAME)
-    state["reasoning_profile"] = _pn.peer_reasoning_profile(card)
+    # Only use profile/cost/capability claims when the card's Ed25519
+    # signature verifies against this peer's registered public key.
+    state["reasoning_profile"] = (
+        _pn.peer_reasoning_profile(card) if state["card_attested"] else None)
+    state["identity_profile"] = _pn.peer_identity_profile(
+        card, attested=state["card_attested"])
     skills = []
     if isinstance(card.get("skills"), list):
         for s in card["skills"]:
@@ -334,6 +340,8 @@ async def _a2a_probe_peer(cfg: dict) -> None:
         }
         if state.get("reasoning_profile"):
             _peer_cfg["reasoning_profile"] = state["reasoning_profile"]
+        if state.get("identity_profile"):
+            _peer_cfg["identity_profile"] = state["identity_profile"]
         if ROUTE_ON_CARD_SKILLS and skills:
             _peer_cfg["card_skills"] = skills
         _AGENT_REGISTRY[f"a2a:{pid}"] = _peer_cfg
@@ -389,7 +397,8 @@ async def _a2a_client_startup() -> None:
     await asyncio.gather(*(_a2a_probe_peer(s) for s in peers),
                          return_exceptions=True)
 
-def _a2a_peer_frame(peer: dict, text: str, frame: Optional[dict]) -> Optional[dict]:
+def _a2a_peer_frame(peer: dict, text: str, frame: Optional[dict],
+                    reasoning_effort: Optional[str] = None) -> Optional[dict]:
     """The request frame to send one peer, or None to send plain text. A frame is
     used only when the probe negotiated it; a caller-supplied frame that fails
     validation is dropped in favour of text rather than sent malformed. The
@@ -405,7 +414,18 @@ def _a2a_peer_frame(peer: dict, text: str, frame: Optional[dict]) -> Optional[di
             return None
         return frame
     profile = peer.get("reasoning_profile") or {}
-    return _pn.request_frame(text, max_tokens=profile.get("maxOutputTokens"))
+    effort = reasoning_effort or profile.get("effort")
+    return _pn.request_frame(text, max_tokens=profile.get("maxOutputTokens"),
+                             effort=effort)
+
+
+def _a2a_result_succeeded(result: Any) -> bool:
+    if not isinstance(result, dict) or result.get("error"):
+        return False
+    task = result.get("task") if isinstance(result.get("task"), dict) else result
+    status = task.get("status") if isinstance(task, dict) else None
+    state = status.get("state") if isinstance(status, dict) else None
+    return state == "TASK_STATE_COMPLETED" if state else True
 
 async def _a2a_post_message(peer_id: str, url: str, headers: dict, text: str,
                             context_id: Optional[str], frame: Optional[dict],
@@ -427,7 +447,15 @@ async def _a2a_post_message(peer_id: str, url: str, headers: dict, text: str,
         params["configuration"] = _pn.frame_configuration()
     if context_id:
         msg["contextId"] = context_id
-    _pp = _a2a_principal_metadata(signed_text, peer_id, context_id)
+    route_attestation = None
+    if _A2A_REPUTATION is not None:
+        try:
+            route_attestation = _A2A_REPUTATION.attestation(
+                peer_id, evaluator=A2A_SELF_ID)
+        except (AttributeError, TypeError, ValueError):
+            route_attestation = None
+    _pp = _a2a_principal_metadata(
+        signed_text, peer_id, context_id, routing_attestation=route_attestation)
     if _pp:
         msg["metadata"] = {**(msg.get("metadata") or {}), "mios_principal": _pp}
     body = {
@@ -465,7 +493,8 @@ async def _a2a_post_message(peer_id: str, url: str, headers: dict, text: str,
 async def _a2a_send_message_to_peer(peer_id: str, text: str,
                                     context_id: Optional[str] = None,
                                     timeout_s: float = 120.0,
-                                    frame: Optional[dict] = None) -> dict:
+                                    frame: Optional[dict] = None,
+                                    reasoning_effort: Optional[str] = None) -> dict:
     """POST a JSON-RPC message/send to one A2A peer's /a2a endpoint and return
     the Task envelope (or {"error": …}). Used by /v1/a2a/dispatch + the
     upcoming P2.2 live agent-to-agent delegation path.
@@ -487,7 +516,7 @@ async def _a2a_send_message_to_peer(peer_id: str, text: str,
     headers.setdefault("Content-Type", "application/json")
     headers.setdefault("Accept", "application/json")
     headers.update(mios_callers.passed_on())
-    send_frame = _a2a_peer_frame(peer, text, frame)
+    send_frame = _a2a_peer_frame(peer, text, frame, reasoning_effort)
     result = await _a2a_post_message(peer_id, url, headers, text, context_id,
                                      send_frame, timeout_s)
     if (send_frame is not None and isinstance(result, dict)
@@ -504,8 +533,7 @@ async def _a2a_send_message_to_peer(peer_id: str, text: str,
                                          context_id, None, timeout_s)
     if isinstance(result, dict):
         result.pop("_fallback", None)
-    _A2A_REPUTATION.record(
-        peer_id, not (isinstance(result, dict) and result.get("error")))
+    _A2A_REPUTATION.record(peer_id, _a2a_result_succeeded(result))
     return result
 
 def _a2a_extract_text(env: dict) -> str:

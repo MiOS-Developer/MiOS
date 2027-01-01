@@ -121,7 +121,7 @@ fn every_unit_the_tree_owns_is_scanned() {
         write(
             dir,
             ".gitignore",
-            "usr/lib/systemd/system/*\n!usr/lib/systemd/system/mios-*.service\n",
+            "usr/lib/systemd/system/*\n!usr/lib/systemd/system/mios-*.service\n/usr/share/containers/systemd/mios-rendered.container\n",
         );
         write(dir, FOREIGN, FOREIGN_TEXT);
         for args in [["init", "-q"], ["add", "."]] {
@@ -149,6 +149,20 @@ fn every_unit_the_tree_owns_is_scanned() {
             },
             Ok(vec![format!(
                 "{NEW}usr/lib/systemd/system/mios-new.service:MIOS_API_KEY=abcd1234"
+            )]),
+        ),
+        (
+            "a rendered unit that .gitignore names in full",
+            |d| {
+                repo(d);
+                write(
+                    d,
+                    "usr/share/containers/systemd/mios-rendered.container",
+                    "[Container]\nEnvironment=MIOS_API_KEY=abcd1234\n",
+                );
+            },
+            Ok(vec![format!(
+                "{NEW}usr/share/containers/systemd/mios-rendered.container:MIOS_API_KEY=abcd1234"
             )]),
         ),
         (

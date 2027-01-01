@@ -165,15 +165,12 @@ impl Tui {
         // The pane's own process must be the monitor: the desktop check compares process numbers.
         let line = format!("exec {clean} python3 usr/libexec/mios/mios-mon.py {args} {piped}");
         let (w, h) = (size.0.to_string(), size.1.to_string());
-        let options = [
-            "status off",
-            "remain-on-exit on",
-            "allow-set-title off",
-            "window-size manual",
-        ];
+        let options = ["status off", "remain-on-exit on", "allow-set-title off"];
         let options: String = options.iter().map(|o| format!("set -g {o}\n")).collect();
         self.put("tmux.conf", &options);
         self.tmux(&["new-session", "-d", "-x", &w, "-y", &h, &line])?;
+        // Not in the settings file: with it, tmux 3.4 crashes as it makes its first session.
+        self.tmux(&["set", "-g", "window-size", "manual"])?;
         self.tmux(&["set", "-p", "@mios-desktop-panel", "1"])?;
         Ok(())
     }
@@ -495,8 +492,10 @@ const CASES: &[Case] = &[
         t.raw("\x1b")?;
         let status = "#{pane_dead} #{pane_dead_status}";
         t.until("exit 0", |_| {
-            t.tmux(&["display", "-p", status])
-                .is_ok_and(|s| s == "1 0\n")
+            // tmux 3.4 may miss the end of a pane's program until another child ends.
+            t.tmux(&["run-shell", "true"]).is_ok()
+                && t.tmux(&["display", "-p", status])
+                    .is_ok_and(|s| s == "1 0\n")
         })?;
         Ok(())
     }),
@@ -882,7 +881,7 @@ const CASES: &[Case] = &[
     (
         "a hidden desktop panel stops collecting, and only then",
         || {
-            let t = Tui::new("terminal.monitor.desktop_panel.poll_s = 0.2")?;
+            let t = Tui::new("terminal.desktop.views.agents.panel.poll_s = 0.2")?;
             t.relay(&json!({"agents": rows(3)}));
             t.put("forge", "s/|0|1$/|1|1/");
             t.open((60, 16), "--desktop-panel", Some(t.request()), true)?;
@@ -947,7 +946,7 @@ const CASES: &[Case] = &[
     (
         "a slow desktop answer is asked for once and does not block the keyboard",
         || {
-            let t = Tui::new("terminal.monitor.desktop_panel.poll_s = 0.2\nkeybindings.tmux.desktop.command_timeout_ms = 60000")?;
+            let t = Tui::new("terminal.desktop.views.agents.panel.poll_s = 0.2\nkeybindings.tmux.desktop.command_timeout_ms = 60000")?;
             t.relay(&json!({"agents": rows(9)}));
             t.put("hold-desktop-tmux", "");
             t.open((80, 16), "--desktop-panel", Some(t.request()), true)?;
@@ -994,7 +993,7 @@ const CASES: &[Case] = &[
     (
         "the desktop panel keeps its place through keys and tiny sizes",
         || {
-            let t = Tui::new("[terminal.monitor.desktop_panel]\noverview_columns = 90\noverview_rows = 10\ncompact_columns = 78")?;
+            let t = Tui::new("[terminal.desktop.views.agents.panel]\noverview_columns = 90\noverview_rows = 10\ncompact_columns = 78")?;
             t.relay(&json!({"agents": rows(300)}));
             t.open((80, 12), "--desktop-panel", Some(t.request()), false)?;
             t.shows(&["Row 000"], &["MiOS Monitor", "Resource"])?;
@@ -1078,7 +1077,7 @@ const CASES: &[Case] = &[
             let ports: String = (0..60)
                 .map(|i| format!("service{i:03} = {}\n", 1 + i))
                 .collect();
-            let t = Tui::new(&format!("[ports]\n{}[terminal.monitor.desktop_panel]\noverview_columns = 90\noverview_rows = 10\npoll_s = 600",
+            let t = Tui::new(&format!("[ports]\n{}[terminal.desktop.views.agents.panel]\noverview_columns = 90\noverview_rows = 10\npoll_s = 600",
             ports.replace("service", "Svc_")))?;
             t.relay(&json!({"agents": rows(300)}));
             t.open((120, 18), "--desktop-panel", Some(t.request()), false)?;
@@ -1112,7 +1111,7 @@ const CASES: &[Case] = &[
     (
         "the desktop task list keeps every row, its place and one request per period",
         || {
-            let t = Tui::new("terminal.monitor.desktop_panel.poll_s = 3")?;
+            let t = Tui::new("terminal.desktop.views.agents.panel.poll_s = 3")?;
             let task = |i: usize| json!({"id": format!("task-{i}"), "number": i, "priority": "P1", "title": format!("Work {i:03}"), "owner": "Owner"});
             let mut tasks: Vec<Value> = (0..300).map(task).collect();
             t.put("tasks", &json!(tasks).to_string());
@@ -1155,7 +1154,7 @@ const CASES: &[Case] = &[
         "switching views and resizing never collect again early",
         || {
             let port = free_port();
-            let t = Tui::new(&format!("ports.probe = {port}\n[terminal.monitor.desktop_panel]\noverview_columns = 90\noverview_rows = 10\npoll_s = 600"))?;
+            let t = Tui::new(&format!("ports.probe = {port}\n[terminal.desktop.views.agents.panel]\noverview_columns = 90\noverview_rows = 10\npoll_s = 600"))?;
             t.open((60, 8), "--desktop-panel", Some(t.request()), false)?;
             t.shows(&["Sources: "], &[])?;
             sleep(Duration::from_millis(500));
@@ -1188,7 +1187,7 @@ const CASES: &[Case] = &[
     (
         "lost input status keeps the devices but not their state",
         || {
-            let t = Tui::new("terminal.monitor.desktop_panel.poll_s = 0.3")?;
+            let t = Tui::new("terminal.desktop.views.agents.panel.poll_s = 0.3")?;
             let me = std::process::id();
             let stat = fs::read_to_string("/proc/self/stat")?;
             let start: u64 = stat
@@ -1244,7 +1243,7 @@ const CASES: &[Case] = &[
     (
         "the desktop journal is bounded, arrives in batches and leaves the reader alone",
         || {
-            let t = Tui::new("terminal.scrollback_rows = 100\nlogging.pipeline.batch_size = 20\nlogging.pipeline.flush_interval_s = 5\nterminal.monitor.desktop_panel.poll_s = 1")?;
+            let t = Tui::new("terminal.scrollback_rows = 100\nlogging.pipeline.batch_size = 20\nlogging.pipeline.flush_interval_s = 5\nterminal.desktop.views.agents.panel.poll_s = 1")?;
             t.put(
                 "journal",
                 &(0..200)

@@ -2010,30 +2010,53 @@ port_key = "vnc_shared"
 
     #[test]
     fn rendered_xml_parses_and_round_trips_escaped_values() {
-        use std::io::Write;
-        use std::process::{Command, Output, Stdio};
+        use quick_xml::{events::Event, Reader, XmlVersion};
 
-        // Parse the actual renderer output with the SDK's standard XML parser,
-        // without adding a runtime dependency or touching any live mapping.
-        fn parse(xml: &str) -> Output {
-            let mut child = Command::new("python3")
-                .args([
-                    "-I",
-                    "-c",
-                    include_str!("../../../../tests/fixtures/guacamole/xml_parse.py"),
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("the native test SDK requires python3 for XML validation");
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(xml.as_bytes())
-                .unwrap();
-            child.wait_with_output().unwrap()
+        /// The outermost elements, the users who may sign in, and each parameter with its value.
+        type Parsed = (Vec<String>, Vec<Option<String>>, Vec<(String, String)>);
+        fn parse(xml: &str) -> Result<Parsed, quick_xml::Error> {
+            let mut reader = Reader::from_str(xml);
+            reader.config_mut().check_comments = true;
+            let (mut open, mut parsed) = (Vec::<String>::new(), Parsed::default());
+            loop {
+                let event = reader.read_event()?;
+                match &event {
+                    Event::Start(tag) | Event::Empty(tag) => {
+                        let attribute = |name: &str| -> Result<Option<String>, quick_xml::Error> {
+                            for own in tag.attributes() {
+                                let own = own?;
+                                if own.key.as_ref() == name.as_bytes() {
+                                    return Ok(Some(own.normalized_value(XmlVersion::Implicit1_0)?.into_owned()));
+                                }
+                            }
+                            Ok(None)
+                        };
+                        match tag.name().as_ref() {
+                            b"authorize" => parsed.1.push(attribute("username")?),
+                            b"param" => parsed
+                                .2
+                                .push((attribute("name")?.unwrap_or_default(), String::new())),
+                            _ => {}
+                        }
+                        if matches!(event, Event::Start(_)) {
+                            open.push(String::from_utf8_lossy(tag.name().as_ref()).into_owned());
+                            if open.len() == 1 {
+                                parsed.0.push(open[0].clone());
+                            }
+                        }
+                    }
+                    Event::End(_) => drop(open.pop()),
+                    Event::Text(text) if open.last().is_some_and(|tag| tag == "param") => {
+                        parsed.2.last_mut().unwrap().1 += &text.decode()?;
+                    }
+                    Event::GeneralRef(part) if open.last().is_some_and(|tag| tag == "param") => {
+                        let whole = format!("&{};", part.decode()?);
+                        parsed.2.last_mut().unwrap().1 += &quick_xml::escape::unescape(&whole)?;
+                    }
+                    Event::Eof => return Ok(parsed),
+                    _ => {}
+                }
+            }
         }
 
         let mut st = st();
@@ -2042,31 +2065,19 @@ port_key = "vnc_shared"
         let mut secrets = secrets_all();
         secrets.insert("MIOS_GUACAMOLE_RDP_PASSWORD".into(), password.into());
         let (xml, _, _) = rendered(&st, &status(&[]), &secrets);
-        let parsed = parse(&xml);
-        assert!(
-            parsed.status.success(),
-            "{}",
-            String::from_utf8_lossy(&parsed.stderr)
-        );
-        let doc: Json = serde_json::from_slice(&parsed.stdout).unwrap();
-        assert_eq!(doc["root"], "user-mapping");
-        assert_eq!(doc["authorize_usernames"], json!([st.login_user]));
-        assert!(doc["parameters"]
-            .as_array()
-            .unwrap()
-            .contains(&json!({"name": "password", "value": password})));
+        let (roots, users, parameters) = parse(&xml).unwrap();
+        assert_eq!(roots, ["user-mapping"]);
+        assert_eq!(users, [Some(st.login_user.clone())]);
+        assert!(parameters.contains(&("password".into(), password.into())));
 
         // The former generated comment is rejected even with correctly escaped
         // credentials: XML forbids an internal double hyphen in a comment.
         let former = xml.replacen("; do not edit;", " -- do not edit;", 1);
         assert_ne!(former, xml);
-        assert!(!parse(&former).status.success());
+        assert!(parse(&former).is_err());
 
         let (without_login, _, _) = rendered(&st, &status(&[]), &BTreeMap::new());
-        let parsed = parse(&without_login);
-        assert!(parsed.status.success());
-        let doc: Json = serde_json::from_slice(&parsed.stdout).unwrap();
-        assert_eq!(doc["authorize_usernames"], json!([]));
+        assert_eq!(parse(&without_login).unwrap().1, []);
     }
 
     #[test]

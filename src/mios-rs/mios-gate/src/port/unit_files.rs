@@ -28,7 +28,7 @@ pub const CHECKS: &[super::Named] = &[
 pub const TOOLS: &[super::Tool] = &[];
 
 const UNITS: &str = "usr/lib/systemd/system";
-const QUADLETS: &str = "usr/share/containers/systemd";
+pub(super) const QUADLETS: &str = "usr/share/containers/systemd";
 
 /// `dotted` in `doc`: None when absent, an error when a parent is not a table.
 fn field<'a>(doc: &'a Value, dotted: &str) -> Result<Option<&'a Value>, String> {
@@ -46,13 +46,13 @@ fn field<'a>(doc: &'a Value, dotted: &str) -> Result<Option<&'a Value>, String> 
 }
 
 /// Python's `str()` of a value.
-fn string(value: &Value) -> String {
+pub(super) fn string(value: &Value) -> String {
     value
         .as_str()
         .map_or_else(|| support::repr(value), str::to_owned)
 }
 
-fn list(doc: &Value, dotted: &str) -> Result<Vec<String>, String> {
+pub(super) fn list(doc: &Value, dotted: &str) -> Result<Vec<String>, String> {
     match field(doc, dotted)? {
         None => Ok(Vec::new()),
         Some(Value::Array(items)) => Ok(items.iter().map(string).collect()),
@@ -61,7 +61,7 @@ fn list(doc: &Value, dotted: &str) -> Result<Vec<String>, String> {
 }
 
 /// Sorted entry names of a directory; empty when this tree never had it.
-fn names(root: &Path, rel: &str) -> Result<Vec<String>, String> {
+pub(super) fn names(root: &Path, rel: &str) -> Result<Vec<String>, String> {
     let dir = root.join(rel);
     if !support::present(root, &dir)? {
         return Ok(Vec::new());
@@ -80,13 +80,13 @@ fn names(root: &Path, rel: &str) -> Result<Vec<String>, String> {
 }
 
 /// A file's text with universal newlines and undecodable bytes replaced.
-fn read(path: &Path) -> Result<String, String> {
+pub(super) fn read(path: &Path) -> Result<String, String> {
     support::text_lossy(path)
         .map(|t| t.replace("\r\n", "\n").replace('\r', "\n"))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn regex(pattern: &str) -> Result<Regex, String> {
+pub(super) fn regex(pattern: &str) -> Result<Regex, String> {
     Regex::new(pattern).map_err(|e| e.to_string())
 }
 

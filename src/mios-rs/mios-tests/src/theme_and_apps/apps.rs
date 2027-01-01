@@ -433,43 +433,25 @@ fn find_ranking() -> Check {
     Ok(())
 }
 
-fn portable_apps_menu() -> Check {
-    let menu = "[DisplayOptions]\r\nWindows7TaskbarIcon=True\r\nTheme=Bl\u{e4}u\r\n[Other]\r\nWindows7TaskbarIcon=True\r\n";
-    let fixed = menu.replacen("True", "False", 1);
-    let added = "[DisplayOptions]\nWindows7TaskbarIcon=False\n";
-    let latin = |text: &str| text.chars().map(|c| c as u8).collect::<Vec<u8>>();
-    let utf8 = |text: &str| format!("\u{feff}{text}").into_bytes();
-    let utf16 = |text: &str| {
-        let text = format!("\u{feff}{text}");
-        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+fn portable_apps() -> Check {
+    // The private menu itself is tested in port/mios_winapp.rs.
+    let t = Tree::new();
+    stand_in(&t.at("bin"), "wine", "#!/bin/sh\n");
+    let check = |args: &[&str]| {
+        let args = ["--runtime", "wine", "--check"].iter().chain(args);
+        let run = miosd("mios-winapp").args(args.map(|arg| t.fill(arg)));
+        t.with(run, "XDG_DATA_HOME=@/data")
     };
-    for (menu, wanted) in [
-        (latin(menu), latin(&fixed)),
-        (utf8(menu), utf8(&fixed)),
-        (utf16(menu), utf16(&fixed)),
-        (vec![], latin(&added.replace('\n', "\r\n"))),
-        (latin("[Other]\n"), latin(&format!("{added}[Other]\n"))),
-        (latin("[DisplayOptions]"), latin(added)),
+    let platform = "PortableApps/PortableApps.com/PortableAppsPlatform.exe";
+    let missing = "select an existing .exe or .msi, or use --field";
+    check(&["--field", "@/usb"]).refused(missing)?;
+    for (folder, args) in [
+        ("usb", &["--field", "@/usb"][..]),
+        ("data/mios/field-desktop", &["--field"]),
     ] {
-        let t = stand_ins(&["winapp"]);
-        let winapp = |args: &[&str]| t.run("winapp", args, "XDG_DATA_HOME=@/data").ok();
-        let folder = "usb/PortableApps/PortableApps.com";
-        t.put(&format!("{folder}/PortableAppsPlatform.exe"), "MZ");
-        t.put(&format!("{folder}/7z.exe"), "MZ");
-        let data = t.at(folder).join("Data");
-        let shared = data.join("PortableAppsMenu.ini");
-        fs::create_dir(&data)?;
-        fs::write(&shared, &menu)?;
-        // The second run reads the private copy, and leaves it alone. The shared one never changes.
-        for _ in 0..2 {
-            let shown = winapp(&["--field", "@/usb"])?;
-            let bound: Vec<&str> = shown.lines().collect();
-            assert_eq!(bound[3], "--bind", "{shown}");
-            assert_eq!(Path::new(bound[5]), data);
-            let own = fs::read(Path::new(bound[4]).join("PortableAppsMenu.ini"))?;
-            assert!(own == wanted && fs::read(&shared)? == menu, "{own:?}");
-        }
-        assert_eq!(winapp(&[&format!("@/{folder}/7z.exe")])?, "no wrapper\n");
+        t.put(&format!("{folder}/{platform}"), "MZ");
+        let wanted = t.fill(&format!("wine @/bin/wine @/{folder}/{platform}\n"));
+        assert_eq!(check(args).ok()?, wanted);
     }
     Ok(())
 }
@@ -670,7 +652,10 @@ pub const CASES: &[Case] = &[
         assert_eq!(apps.lines().count(), 2);
         has_lines(&apps, "calendar\nspotify")
     }),
-    ("PortableApps gets a private menu", portable_apps_menu),
+    (
+        "PortableApps is found on a stick and in the home folder",
+        portable_apps,
+    ),
     ("Hyprland opens files with MiOS apps", default_apps),
     ("the desktop's programs are installed", desktop_programs),
     ("the accent reaches its icons only", accent_icons),

@@ -109,25 +109,27 @@ pub const CASES: &[Case] = &[
             let forced = mode().env("MIOS_BUILD_QUADLET_RENDER_GENERATED_MODE", "enforce");
             assert_eq!(forced.ok()?, "enforce".to_owned() + &shipped);
             let table = "[build.quadlet_render]\n";
+            let (usual, mark) = (of("generated_mode"), of("generated_marker"));
+            let folders = dirs.join(":");
+            // The host file wins key by key; one that cannot be read changes nothing.
             for (host, wanted) in [
                 (
                     "generated_mode = 'enforce'\ngenerated_dirs = ['/a', '/b']",
-                    "enforce||/a:/b\n",
+                    ["enforce", mark, "/a:/b"],
                 ),
-                ("generated_mode = 'off'", "off||\n"),
-                ("generated_dirs = ['/a']", ""),
-                ("generated_mode = ", ""),
+                ("generated_mode = 'off'", ["off", mark, &folders]),
+                ("generated_dirs = ['/a']", [usual, mark, "/a"]),
+                (
+                    "generated_marker = 'm'\ngenerated_dirs = []",
+                    [usual, "m", ""],
+                ),
+                ("generated_mode = ", [usual, mark, &folders]),
             ] {
                 write(
                     &dir.path().join("etc/mios/mios.toml"),
                     &format!("{table}{host}\n"),
                 );
-                let shipped = of("generated_mode").to_owned() + &shipped;
-                assert_eq!(
-                    mode().ok()?,
-                    if wanted.is_empty() { &shipped } else { wanted },
-                    "{host}"
-                );
+                assert_eq!(mode().ok()?, wanted.join("|") + "\n", "{host}");
             }
 
             let ports = head + &part(script, "for _want in", "mios_ok ");

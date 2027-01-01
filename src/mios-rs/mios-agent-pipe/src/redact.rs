@@ -18,6 +18,12 @@ static RULES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
             any_case(r"\bBearer\s+[a-zA-Z0-9\-._~+/]+=*\b"),
             "[REDACTED_API_KEY]",
         ),
+        // The password in a connection address, before a part of it reads as an e-mail address. The login name may be
+        // an e-mail address itself.
+        (
+            r"(?<name>[a-zA-Z0-9+.-]+://[^:\s@]+(?:@[^:\s@/]+)?:)[^@\s]+(?<after>@[^\s]+)".into(),
+            "[REDACTED_SECRET]",
+        ),
         (
             r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b".into(),
             "[REDACTED_EMAIL]",
@@ -27,11 +33,6 @@ static RULES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
                 r#"\b(?<name>MIOS_[A-Z0-9_]*(?:PASS|SECRET|KEY|TOKEN|AUTH))\s*=\s*['"]?[^'"\s]+['"]?"#,
             ),
             "=[REDACTED_SECRET]",
-        ),
-        // the password in a connection address
-        (
-            r"(?<name>[a-zA-Z0-9+.-]+://[^:\s@]+:)[^@\s]+(?<after>@[^\s]+)".into(),
-            "[REDACTED_SECRET]",
         ),
         // `password: x` and the like; `marked` ends the match at once, as reading every value to its end would take
         // seconds for a long text of marks
@@ -169,6 +170,8 @@ mod tests {
             ("mail jo.e+x@example.org now".into(), "mail [REDACTED_EMAIL] now"),
             ("export mios_db_pass = 'p w'".into(), "export mios_db_pass=[REDACTED_SECRET] w'"),
             ("postgresql://u:p:q@h:1/d".into(), "postgresql://u:[REDACTED_SECRET]@h:1/d"),
+            ("db://u:x!y@host.com/d".into(), "db://u:[REDACTED_SECRET]@host.com/d"),
+            ("https://joe@x.com:x!y@host.com/".into(), "https://[REDACTED_EMAIL]:[REDACTED_SECRET]@host.com/"),
             (r#"Password : "x" and pass=y"#.into(), "Password:[REDACTED_SECRET] and pass=[REDACTED_SECRET]"),
             ("token=[REDACTED_X],secret=z é".into(), "token=[REDACTED_X],secret=[REDACTED_SECRET] é"),
             ("pass:1".into(), "pass:[REDACTED_SECRET]"),

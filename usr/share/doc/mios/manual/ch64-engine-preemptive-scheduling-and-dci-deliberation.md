@@ -12,16 +12,15 @@ Governed by ADR-0019, `WS-SCHED`, and `WS-ORCH`, MiOS implements **Engine-Level 
 
 #### <a name="64_priority_scheduling_preemption"></a>64.1 Priority Tiers & Token-Boundary Preemption
 
-`agent-pipe` classifies incoming inference requests into three distinct priority classes:
-1. **Interactive Tier** (`Priority: 100`): User chat, UI actions, real-time command dispatch.
-2. **Batch Tier** (`Priority: 50`): Code generation, document indexing, synthetic dataset generation.
-3. **Background Tier** (`Priority: 10`): Log surveillance, memory compaction, ambient reflection.
+`agent-pipe` admits model calls through a bounded priority gate (`mios_pipe/scheduler/sched.py`): the waiter with the highest priority is served first, and the earliest one among equals. Priorities come from `mios.toml`:
+* **Interactive turns** get at least `[slo].interactive_priority`.
+* **Unclassified turns** get `[slo].default_priority`.
+* **Autonomous work** gets `[dispatch.autonomy].autonomous_priority`.
 
-When an interactive request arrives and GPU VRAM / compute capacity is saturated:
-* `agent-pipe` emits a `_CHAT_CANCEL` signal at the nearest token boundary to active background turns.
-* The background worker's KV cache slot is serialized to `/var/lib/mios/llamacpp/slots/<task_id>.bin` via `mios_kvfork.py`.
-* VRAM is allocated immediately to the interactive turn.
-* Upon completion, the background task's KV cache is paged back into VRAM and decoding resumes seamlessly.
+On a llama.cpp lane, a plain completion that is part of a fan-out runs in bounded slices (`mios_pipe/scheduler/preempt.py`):
+* After each slice, the task gives up the lane only when its quantum is used up, a higher-priority waiter exists, and its state can be saved.
+* The conversation's KV cache is saved to disk and restored through the lane's `/slots/<id>` API (`mios_pipe/routing/agent_call.py`), so decoding resumes without a new prefill. The lane keeps the files under `/var/lib/mios/llamacpp/slots/`.
+* Saving and restoring is best-effort: if it fails, the lane reads the prompt again.
 
 #### <a name="64_consequentiality_gated_dci"></a>64.2 Consequentiality-Gated Deliberative Collective Intelligence (DCI)
 
@@ -33,7 +32,7 @@ Heavyweight multi-agent deliberation consumes $\sim 62	imes$ tokens compared to 
   * **Integrator**: Synthesizes consensus and generates the final **Decision Packet** (action plan, residual caveats, minority report).
 * **Routine / Read-Only Queries**: Bypass deliberation entirely and route directly to single-agent execution with greedy decoding.
 
-#### <a name="64_progressive_retrieval_loo"></a>64.3 Progressive Disclosure & IntrospecLOO Evaluation
+#### <a name="64_progressive_retrieval_loo"></a>64.3 Progressive Disclosure & Peer Reputation
 
-* **Manifest-Guided Retrieval**: Large codebase trees are organized into hierarchical manifests walked by LLM selection, complementing flat vector similarity search.
-* **IntrospecLOO Scoring**: Evaluates each participating agent's marginal contribution without re-running debate rounds, updating the persistent reputation table in PostgreSQL.
+* **Manifest-Guided Retrieval**: Large codebase trees are organized into hierarchical manifests (`mios_manifest_rag.py`), complementing flat vector similarity search.
+* **Peer Reputation**: Each remote peer's calls update a reliability score (`mios_pipe/identity/reputation.py`), which the agent-pipe saves to PostgreSQL and restores at start.

@@ -7,25 +7,145 @@ import logging
 import math
 import os
 import re
-from typing import NamedTuple
+from typing import Any, Callable, NamedTuple, Optional, TypeVar
+
+from pydantic import BaseModel, ConfigDict
 
 from mios_pipe.errors import MiosConfigError, locate_key
 
 log = logging.getLogger("mios-agent-pipe")
 
+_T = TypeVar("_T")
+
+
+def _parse_bool_flag(raw: Any, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() in {"1", "true", "yes"}
+
+
+def _read_port(ports: dict[str, Any], env_key: str, key: str) -> Optional[int]:
+    raw = env_str(env_key) or ports.get(key)
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+class MiosKernelSettings(BaseModel):
+    """Typed settings model for kernel/config (ROADMAP #1765): defaults -> TOML -> env
+    precedence with deterministic MIOS_* env projection matching userenv.sh."""
+
+    model_config = ConfigDict(extra="allow")
+    ai_agent_model: str = ""
+    owui_model_id: str = ""
+    ports_agent_pipe: Optional[int] = None
+    ports_llm_light: Optional[int] = None
+    ports_llm_heavy: Optional[int] = None
+    ports_hermes: Optional[int] = None
+    security_api_require_auth: bool = False
+
+    @classmethod
+    def from_ssot(
+        cls,
+        section_loader: Callable[[str], dict[str, Any]] | None = None,
+    ) -> "MiosKernelSettings":
+        loader = section_loader or _toml_section
+        ai = loader("ai") or {}
+        owui = loader("owui") or {}
+        ports = loader("ports") or {}
+        sec = loader("security") or {}
+        auth_env = env_str("MIOS_API_REQUIRE_AUTH")
+        auth_val = (
+            _parse_bool_flag(auth_env, False)
+            if auth_env != ""
+            else _parse_bool_flag(sec.get("api_require_auth"), False)
+        )
+        return cls(
+            ai_agent_model=env_str("MIOS_AI_AGENT_MODEL") or str(ai.get("agent_model") or ""),
+            owui_model_id=env_str("MIOS_OWUI_MODEL_ID") or str(owui.get("model_id") or ""),
+            ports_agent_pipe=_read_port(ports, "MIOS_PORTS_AGENT_PIPE", "agent_pipe"),
+            ports_llm_light=_read_port(ports, "MIOS_PORTS_LLM_LIGHT", "llm_light"),
+            ports_llm_heavy=_read_port(ports, "MIOS_PORTS_LLM_HEAVY", "llm_heavy"),
+            ports_hermes=_read_port(ports, "MIOS_PORTS_HERMES", "hermes"),
+            security_api_require_auth=auth_val,
+        )
+
+    def to_mios_env(self) -> dict[str, str]:
+        out: dict[str, str] = {
+            "MIOS_API_REQUIRE_AUTH": "true" if self.security_api_require_auth else "false",
+        }
+        if self.ai_agent_model:
+            out["MIOS_AI_AGENT_MODEL"] = self.ai_agent_model
+        if self.owui_model_id:
+            out["MIOS_OWUI_MODEL_ID"] = self.owui_model_id
+        if self.ports_agent_pipe is not None:
+            out["MIOS_PORTS_AGENT_PIPE"] = str(self.ports_agent_pipe)
+        if self.ports_llm_light is not None:
+            out["MIOS_PORTS_LLM_LIGHT"] = str(self.ports_llm_light)
+        if self.ports_llm_heavy is not None:
+            out["MIOS_PORTS_LLM_HEAVY"] = str(self.ports_llm_heavy)
+        if self.ports_hermes is not None:
+            out["MIOS_PORTS_HERMES"] = str(self.ports_hermes)
+        return out
+
 _HEX_COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
 _UNEXPANDED_ENV = re.compile(r"^\$\{[^}]+\}$")
+_MISSING = object()
 
-def _validate_colors(table: dict, source: str = "", path: str = "", prefix: str = "") -> None:
+
+def _config_diagnostic_context(section: str, key: str, value):
+    """Return the highest-precedence source file/span that supplied a value."""
+    try:
+        import mios_toml
+
+        for path in reversed(mios_toml.layer_paths()):
+            if not path or not os.path.isfile(path):
+                continue
+            with open(path, "r", encoding="utf-8") as source_file:
+                source = source_file.read()
+            layer = mios_toml._load_one(path)
+            current = mios_toml.section(layer, section)
+            for part in key.split("."):
+                current = current.get(part, _MISSING) if isinstance(current, dict) else _MISSING
+            if current != value:
+                continue
+
+            span = locate_key(source, section, key)
+            parts = key.split(".")
+            if span is None:
+                for split in range(len(parts) - 1, 0, -1):
+                    nested = ".".join((section, *parts[:split]))
+                    span = locate_key(source, nested, parts[split])
+                    if span is not None:
+                        break
+            if span is None and len(parts) > 1:
+                span = locate_key(source, section, parts[0])
+            return source, path, span
+    except Exception as error:
+        log.debug("Unable to locate config source for [%s].%s (%s)",
+                  section, key, type(error).__name__)
+    return "", "", None
+
+def _validate_colors(table: dict[str, Any], source: str = "", path: str = "", prefix: str = "") -> None:
     """Raise a spanned MiosConfigError for the first [colors] value that is not #RRGGBB."""
     for k, v in table.items():
         if isinstance(v, dict):
             _validate_colors(v, source, path, prefix + k + ".")
         elif not (isinstance(v, str) and _HEX_COLOR.fullmatch(v)):
+            diagnostic_source, diagnostic_path, span = _config_diagnostic_context(
+                "colors", prefix + k, v)
+            if span is None and source:
+                span = locate_key(source, "colors", prefix + k)
             raise MiosConfigError(
                 f"malformed color value {v!r}", section="colors", key=prefix + k,
-                span=locate_key(source, "colors", k) if source else None,
-                source=source, path=path, help="use a #RRGGBB hex string, e.g. \"#425780\"")
+                span=span, source=diagnostic_source or source,
+                path=diagnostic_path or path,
+                help="use a #RRGGBB hex string, e.g. \"#425780\"")
 
 def env_str(key: str, default: str = "") -> str:
     """Typed environment read: unset -> default (returned verbatim); set -> value
@@ -37,7 +157,7 @@ def env_str(key: str, default: str = "") -> str:
     return val.strip("'\"")
 
 
-def _toml_section(section: str) -> dict:
+def _toml_section(section: str) -> dict[str, Any]:
     """Layered <section> table from mios.toml (vendor <- /etc <- ~/.config)
     or from PostgreSQL config tables (behind the db_authoritative sentinel)."""
     try:
@@ -48,11 +168,47 @@ def _toml_section(section: str) -> dict:
         if lib_path not in sys.path:
             sys.path.insert(0, lib_path)
         import mios_db_config
+        import mios_toml
+        try:
+            import tomllib as _toml
+        except ImportError:  # py < 3.11
+            import tomli as _toml  # type: ignore
+        parse_errors = (mios_toml.LayerError, _toml.TOMLDecodeError)
+    except Exception as e:
+        log.warning("Failed to load overlay config section %s (%s)", section, type(e).__name__)
+        return {}
+
+    try:
         out = mios_db_config.section(None, section) or {}
     except MiosConfigError:
         raise
+    except parse_errors as e:
+        log.warning("Failed to load overlay config section %s (%s)", section, type(e).__name__)
+        raise MiosConfigError(
+            f"could not resolve configuration section [{section}]",
+            section=section,
+            help=f"check the layered [{section}] mios.toml configuration and resolver state",
+        ) from e
+    except KeyError:
+        # Minimal/mocked configs may lack [ports].pgvector while [ai].db_authoritative
+        # defaults True, causing DB login resolution to raise KeyError before falling
+        # back to TOML. Fall back to layered TOML and degrade open if unavailable.
+        try:
+            out = mios_toml.section(mios_toml.load_merged(), section) or {}
+        except MiosConfigError:
+            raise
+        except parse_errors as e:
+            log.warning("Failed to load overlay config section %s (%s)", section, type(e).__name__)
+            raise MiosConfigError(
+                f"could not resolve configuration section [{section}]",
+                section=section,
+                help=f"check the layered [{section}] mios.toml configuration and resolver state",
+            ) from e
+        except Exception as e:
+            log.warning("Failed to load overlay config section %s (%s)", section, type(e).__name__)
+            out = {}
     except Exception as e:
-        log.warning("Failed to load overlay config section %s: %s", section, e)
+        log.warning("Failed to load overlay config section %s (%s)", section, type(e).__name__)
         out = {}
 
     if section == "colors" and out:
@@ -68,10 +224,10 @@ def _toml_section(section: str) -> dict:
         return v
     return _xpand(out)
 
-def _model_slug(name) -> str:
+def _model_slug(name: Any) -> str:
     return "-".join(str(name or "").replace("_", " ").replace("-", " ").split()).casefold()
 
-def is_agent_alias(requested, section=None) -> bool:
+def is_agent_alias(requested: Any, section: Optional[Callable[[str], dict[str, Any]]] = None) -> bool:
     """True when a client names the MiOS agent itself, not a model a lane serves.
 
     GET /v1/models advertises [owui].model_id ("mios-ai") under the display name
@@ -84,7 +240,7 @@ def is_agent_alias(requested, section=None) -> bool:
         _model_slug((section("ai") or {}).get("agent_model")),
         _model_slug((section("owui") or {}).get("model_id"))}
 
-def _cfg_num(table: dict, env: str, key: str, default, cast=int, section: str = ""):
+def _cfg_num(table: dict[str, Any], env: str, key: str, default: _T, cast: Callable[[Any], _T] = int, section: str = "") -> _T:
     """Resolve a numeric tunable: env override -> table[key] -> literal default.
     Preserves a legit 0 (unlike a bare `or` chain)."""
     v = env_str(env)
@@ -99,9 +255,10 @@ def _cfg_num(table: dict, env: str, key: str, default, cast=int, section: str = 
             return cast(v)
         except (ValueError, TypeError):
             if section:
+                source, path, span = _config_diagnostic_context(section, key, v)
                 raise MiosConfigError(
                     f"{key} = {v!r} is not a valid {getattr(cast, '__name__', 'number')}",
-                    section=section, key=key,
+                    section=section, key=key, span=span, source=source, path=path,
                     help=f"set [{section}].{key} to a {getattr(cast, '__name__', 'number')} or remove it")
     return default
 
@@ -158,9 +315,10 @@ def ssot_port(key: str, env_key: str, *, legacy_env: str = "", ports: dict | Non
         resolved = raw_port + stack * 10000
         if 1 <= resolved <= 65535:
             return resolved
+    source, path, span = _config_diagnostic_context("ports", key, raw_port)
     raise MiosConfigError(
         f"ports.{key} is missing or not a valid TCP port",
-        section="ports", key=key,
+        section="ports", key=key, span=span, source=source, path=path,
         help=f"set [ports].{key} in mios.toml or export {env_key}",
     )
 
@@ -249,8 +407,8 @@ ROUTER_ENDPOINT = env_str(
 ROUTER_TIMEOUT_S = int(env_str("MIOS_AGENT_PIPE_ROUTER_TIMEOUT_S", "30"))
 ROUTER_MAX_TOKENS = int(env_str("MIOS_AGENT_PIPE_ROUTER_MAX_TOKENS", "200"))
 
-# [routing] keys read by the layer-1 classifiers (mios_pipe/routing/classify.py:
-# classify_intent and _route_domain). Each key resolves from its canonical env
+# [routing] keys read by the layer-1 classifier (mios_pipe/routing/classify.py:
+# _route_domain). Each key resolves from its canonical env
 # name (install.env), then the resolver's alias env name, then the layered
 # mios.toml [routing] table. A layer that holds an unusable value is logged and
 # skipped. When no layer is usable, the legacy default applies, so a bad value
@@ -305,10 +463,9 @@ def _accept_bypass_mode(raw):
     value = raw.strip().lower()
     return value if value in _BYPASS_MODES else None
 
-# [routing].prefilter_classify_timeout_s: the HTTP budget, in seconds, of each
-# layer-1 classify call. None means no usable value, and each call keeps its
-# legacy budget (ROUTER_TIMEOUT_S for classify_intent, PLANNER_TIMEOUT_S for
-# _route_domain). A classify that runs out of time degrades open: no verdict.
+# [routing].prefilter_classify_timeout_s: the HTTP budget, in seconds, of the
+# layer-1 classify call. None means no usable value, and the call keeps its
+# legacy budget (PLANNER_TIMEOUT_S). A classify that runs out of time degrades open: no verdict.
 PREFILTER_CLASSIFY_TIMEOUT_S = _routing_value(
     "prefilter_classify_timeout_s",
     ("MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S", "MIOS_PREFILTER_CLASSIFY_TIMEOUT_S"),
@@ -333,7 +490,7 @@ PREFILTER_CLASSIFY_INPUT_CHARS = max(
 # [routing].prefilter_conversational_bypass_mode: whether a conversational
 # verdict (refined intent "chat") may skip the agent pipeline. Read by
 # mios_pipe/routing/router.py (Router.route, the live decision every chat turn
-# passes through) and by classify_intent. "model" trusts the verdict, which is
+# passes through). "model" trusts the verdict, which is
 # the legacy behaviour and the shipped value. "off" turns every "chat" verdict
 # into "agent". Any other value is rejected and the legacy "model" applies.
 PREFILTER_CONVERSATIONAL_BYPASS_MODE = _routing_value(

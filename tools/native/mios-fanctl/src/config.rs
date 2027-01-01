@@ -63,7 +63,8 @@ impl Config {
     }
 }
 
-/// Deep-merge `over` into `base` (tables merge per key, everything else replaces).
+/// Deep-merge `over` into `base` (tables merge per key; an empty string never
+/// overrides a non-empty value below it, matching `mios-resolver`).
 pub fn merge(base: &mut toml::Value, over: toml::Value) {
     match (base, over) {
         (toml::Value::Table(b), toml::Value::Table(o)) => {
@@ -76,6 +77,7 @@ pub fn merge(base: &mut toml::Value, over: toml::Value) {
                 }
             }
         }
+        (b, toml::Value::String(s)) if s.is_empty() && b.as_str() != Some("") => {}
         (b, o) => *b = o,
     }
 }
@@ -154,5 +156,29 @@ mod tests {
         std::fs::write(&d, "[client]\nsokcet = \"x\"\n").unwrap();
         assert!(load_from(&[d.display().to_string()]).is_err());
         std::fs::remove_file(&d).ok();
+    }
+
+    #[test]
+    fn empty_string_never_overrides_any_lower_value() {
+        let mut base: toml::Value = toml::from_str(
+            "[client]\nsocket = \"/run/mios/fanctl.sock\"\nrefresh_ms = 500\nmin_override_pct = 30\n",
+        )
+        .unwrap();
+        let over: toml::Value = toml::from_str(
+            "[client]\nsocket = \"\"\nrefresh_ms = \"\"\n",
+        )
+        .unwrap();
+        merge(&mut base, over);
+        assert_eq!(base["client"]["socket"].as_str(), Some("/run/mios/fanctl.sock"));
+        assert_eq!(base["client"]["refresh_ms"].as_integer(), Some(500));
+
+        // Negative control: non-empty values DO override.
+        let non_empty: toml::Value = toml::from_str(
+            "[client]\nsocket = \"/tmp/custom.sock\"\nrefresh_ms = 250\n",
+        )
+        .unwrap();
+        merge(&mut base, non_empty);
+        assert_eq!(base["client"]["socket"].as_str(), Some("/tmp/custom.sock"));
+        assert_eq!(base["client"]["refresh_ms"].as_integer(), Some(250));
     }
 }

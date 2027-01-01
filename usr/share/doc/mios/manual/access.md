@@ -2,15 +2,13 @@
 
 # access
 
-### mios_arbiter -- the MiOS out-of-process policy-arbiter...
+### The out-of-process policy arbiter
 
-mios_arbiter -- the MiOS out-of-process policy-arbiter decision core (WS-9).
-
-Pure stdlib. The agent-pipe already has a HITL arbiter CLIENT
-(_hitl_arbiter_verdict) that POSTs a high-risk action to an external arbiter for
-an allow/deny verdict -- but no arbiter SERVICE existed. This is the decision
-logic that service runs: a deterministic, auditable second opinion that the
-operator can own/change independently of the agent-pipe.
+`mios-policy-arbiter.service` runs `mios-policy-arbiter`
+(`src/mios-rs/mios-runtime/src/port/mios_policy_arbiter.rs`). The agent-pipe's
+HITL client (`_hitl_arbiter_verdict`) POSTs a high-risk action to it for an
+allow/deny verdict: a deterministic, auditable second opinion that the operator
+can own and change independently of the agent-pipe.
 
 Policy (first match wins):
   1. verb in deny  -> DENY (always; the hard floor)
@@ -20,8 +18,6 @@ Policy (first match wins):
   5. otherwise -> ALLOW
 Fail-closed inputs (an unknown tier ranks above the top) keep an unclassified
 high-risk verb gated rather than waved through.
-
-<!-- mios-src:145f61874a4f from usr/lib/mios/agent-pipe/mios_pipe/access/arbiter.py:4-20 -->
 
 ### Provenance-taint + Semantic Firewall (lethal-trifecta...
 
@@ -442,9 +438,8 @@ firewall/HITL/Rule-of-Two gates via stricter-wins at the SINGLE dispatch chokepo
 
 SOUNDNESS NOTE: the boundary is sound because it sits at the SAME single chokepoint as
 the existing gates and only ADDS refusals (stricter-wins composition) -- enabling
-quarantine can make the posture stricter, never weaker. The Q-LLM extraction seam
-below (``quarantined_extract``) is the OPTIMIZATION on top of this required core; it is
-STUBBED (degrade-open to None) as the documented next increment.
+quarantine can make the posture stricter, never weaker. The
+separate extraction model of the full CaMeL design does not exist in MiOS.
 
 <!-- mios-src:05f8230994f2 from usr/lib/mios/agent-pipe/mios_pipe/access/quarantine.py:4-44 -->
 
@@ -475,31 +470,6 @@ Evaluate the quarantine boundary for one verb dispatch. Inputs:
     the rest of the pipe already computes.
 
 <!-- mios-src:eec468986ef1 from usr/lib/mios/agent-pipe/mios_pipe/access/quarantine.py:105-118 -->
-
-### Q-LLM EXTRACTION SEAM (CaMeL dual-context) -- STUBBED...
-
-Q-LLM EXTRACTION SEAM (CaMeL dual-context) -- STUBBED, degrade-open to None.
-
-    The full CaMeL design routes untrusted content to a QUARANTINED LLM that may ONLY
-    extract structured data and CANNOT emit actions, while a privileged planner LLM --
-    which never sees the raw untrusted text -- composes the action plan over that
-    extracted data (capability-tracked dataflow between two isolated contexts). That
-    dual-context split is a larger change to the orchestrator's context plumbing (a
-    second constrained inference lane + the data-vs-control flow tracking between the
-    contexts), so it is STUBBED here as the documented NEXT INCREMENT.
-
-    The SOUND GATE (:func:`evaluate` wired at the dispatch chokepoint) is the REQUIRED
-    core and is INDEPENDENT of this seam: it makes untrusted-content-derived privileged
-    actions non-autonomous whether or not this extraction lane exists. This stub
-    returning ``None`` means "no constrained extraction available" -> the caller
-    proceeds exactly as today (degrade-open); it NEVER newly-opens the gate (the gate
-    does not depend on this seam, so a None here cannot weaken the boundary).
-
-    Intended interface (future): ``untrusted_content`` is the raw attacker-controllable
-    text; ``schema`` constrains the structured shape the quarantined extractor may emit;
-    the return is that structured data (no free-form text, no action tokens) or None.
-
-<!-- mios-src:360c65b513a9 from usr/lib/mios/agent-pipe/mios_pipe/access/quarantine.py:127-146 -->
 
 ### mios_quota -- per-user quota + rate limiting (WS-6, the...
 

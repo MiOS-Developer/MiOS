@@ -1,6 +1,5 @@
 // AI-hint: Tests of desktop feedback, login and look: the tmux, GTK and Windows colours, the prompt, the diff auditor and the compositor bake.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, automation/65-bake-hyprland.sh, usr/share/mios/windows/mios-native-client-setup.ps1, tools/native/mios-service-core/src/tmux_theme.rs
-use super::needs;
 use crate::support::*;
 use serde_json::Value;
 use std::{error::Error, fs, path::Path};
@@ -347,24 +346,13 @@ user_units."mios.service".Service.ExecStart = "/usr/bin/mios"
         Ok(())
     }),
     ("the bake writes the shipped key bindings", || {
-        needs(&["python3"])?;
         let dir = tempfile::tempdir()?;
-        let source = between(
-            text(BAKE),
-            "python3 -c 'import json,sys; sys.path",
-            "rm -f /tmp/mios-keybindings-build.json",
-        )
-        .replace("/tmp/mios-keybindings-build.json", "export.json")
-        .replace(
-            "\"/usr/lib/mios\"",
-            &format!("{:?}", repo().join("usr/lib/mios")),
-        )
-        .replace("pathlib.Path(\"/\")", "pathlib.Path(\"out\")");
+        let source = between(text(BAKE), "\"${MIOS_TOML_GET", "command -v dconf")
+            .replace("write-files /", "write-files out");
         let render = |source: &str| {
-            bake(source, dir.path())
-                .env("MIOS_TOML_ROOT", repo())
-                .env("PYTHONDONTWRITEBYTECODE", "1")
-                .env("MIOS_HOST_TOML", "/nonexistent.toml")
+            let bake = bake(source, dir.path()).env("MIOS_TOML_ROOT", repo());
+            let bake = bake.env("MIOS_HOST_TOML", "/nonexistent.toml");
+            with_programs(bake, &dir.path().join("programs"))
         };
         render(&source).ok()?;
         let written = run("find")
@@ -380,10 +368,8 @@ user_units."mios.service".Service.ExecStart = "/usr/bin/mios"
             );
         }
         // The bake once handed over the key bindings alone.
-        let alone = source.replace(
-            "mios_toml.load_merged()",
-            "{\"keybindings\": mios_toml.load_merged()[\"keybindings\"]}",
-        );
+        let keys = "--section keybindings | sed 's/.*/{\"keybindings\":&}/' |";
+        let alone = source.replace("--value . |", keys);
         render(&alone).refused("[theme.tmux.console] is missing")?;
         Ok(())
     }),

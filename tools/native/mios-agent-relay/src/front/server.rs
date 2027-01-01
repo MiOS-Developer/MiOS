@@ -237,7 +237,10 @@ impl App {
 
     fn agent_tool(&self, ctx: &Ctx, name: &str, args: &Json) -> Res<Json> {
         let mut data = if self.local_worker_tools(ctx) {
-            dispatch::relay_call(name, args)?
+            let owner_stdio = !self.terminal_only
+                && catalog::active_scopes().is_empty()
+                && verified_workspace().is_none();
+            dispatch::relay_call_from(name, args, owner_stdio)?
         } else {
             relay::agent_relay_call(name, args)?
         };

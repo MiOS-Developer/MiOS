@@ -324,8 +324,8 @@ mock_python() { if [[ "$1" == - ]]; then python3 "$@"; else record BASE "$@"; fi
 "#;
     let venv = r#"/bin/python() { record VENV "$@"; [[ "$ODD" != fails || " $* " != *" --no-build-isolation "* ]] || return 17; }"#;
     let script = format!("{stubs}function {absent}{venv}\n{body}\nmios_install_open_terminal\n");
-    let done = run("bash")
-        .args(["--noprofile", "--norc"])
+    let bash = run("bash").args(["--noprofile", "--norc"]);
+    let done = with_programs(bash, &at("programs"))
         .input(&script)
         .env("AT", dir.path())
         .env("ODD", odd)

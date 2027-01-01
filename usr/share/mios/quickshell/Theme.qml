@@ -65,6 +65,7 @@ QtObject {
     property string notificationPosition: "island"
     property real hoverOpacity: 50 / 100
     property real selectionOpacity: 65 / 100
+    property string scrimColor: "#000000"
     property real scrimOpacity: 60 / 100
     property int titleFontStep: 4
     readonly property int titleFontSize: fontSize + titleFontStep
@@ -135,6 +136,7 @@ QtObject {
                     if (t.shell.notification_position) theme.notificationPosition = t.shell.notification_position
                     theme.hoverOpacity = t.shell.hover_opacity_pct / 100
                     theme.selectionOpacity = t.shell.selection_opacity_pct / 100
+                    if (t.shell.scrim_color) theme.scrimColor = t.shell.scrim_color
                     theme.scrimOpacity = t.shell.scrim_opacity_pct / 100
                     theme.titleFontStep = t.shell.title_font_step_px
                     if (t.shell.dock_autohide !== undefined) theme.dockAutohide = t.shell.dock_autohide

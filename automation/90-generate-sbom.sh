@@ -2,6 +2,17 @@
 # MIOS_APPLY_CLASS=bake-only
 # AI-hint: Runs Syft to generate CycloneDX + SPDX SBOM manifests into ${MIOS_USR_DIR}/artifacts/sbom.
 # AI-doc: usr/share/doc/mios/manual/automation.md
+# Also used to attest a completed Full layer without replaying the Core phase.
+mios_scan_image_sbom() {
+    local ARTIFACT_DIR="$1" VERSION="$2" SBOM_SCAN_CACHE="$3"
+    syft scan dir:/ --source-name mios --source-version "${VERSION}" \
+        --output "cyclonedx-json=${ARTIFACT_DIR}/mios-sbom-${VERSION}.cyclonedx.json" \
+        --output "spdx-tag-value=${ARTIFACT_DIR}/mios-sbom-${VERSION}.spdx.txt" \
+        --output "spdx-json=${SBOM_SCAN_CACHE}" \
+        --exclude "./ctx/**" --exclude "./var/cache/**"
+}
+
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 set -uo pipefail   # deliberately NOT -e
 
 # shellcheck source=/dev/null
@@ -13,7 +24,7 @@ source "$(dirname "$0")/lib/common.sh"   2>/dev/null || true
 mios_log "SBOM generation"
 
 # MIOS_USR_DIR may be unset in some build contexts -> default it (was an unbound
-ARTIFACT_DIR="${MIOS_USR_DIR:-/usr/share/mios}/artifacts/sbom"
+ARTIFACT_DIR="${MIOS_SHARE_DIR:-/usr/share/mios}/artifacts/sbom"
 if ! mkdir -p "$ARTIFACT_DIR"; then
     mios_warn "Cannot create $ARTIFACT_DIR"
     [ "${MIOS_SBOM_ASSERT:-0}" = 1 ] && exit 1
@@ -100,6 +111,38 @@ _sbom_python_lock() {
 _sbom_python_lock || mios_warn "Python constraints.lock generation failed"
 [ "${MIOS_SBOM_PY_ONLY:-0}" = 1 ] && exit 0
 
+# Extend build-time provenance beyond images (task_3194): deterministic RPM
+# package version-hash ledger + model checksum digest.
+_sbom_rpm_provenance() {
+    command -v rpm >/dev/null 2>&1 || return 0
+    local out="${ARTIFACT_DIR}/rpm-packages.tsv" tmp
+    tmp="$(mktemp "${ARTIFACT_DIR}/.rpm-packages.tsv.XXXXXX")" || return 1
+    if ! rpm -qa --qf '%{NAME}\t%{EVR}\t%{ARCH}\t%{SIGMD5}\n' | LC_ALL=C sort > "$tmp"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    if [[ ! -s "$tmp" ]]; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    mv -f -- "$tmp" "$out"
+    sha256sum "$out" | awk '{print $1}' > "${out}.sha256"
+    mios_log "RPM provenance: $(wc -l < "$out") packages (sha256 $(cat "${out}.sha256"))"
+}
+
+_sbom_model_provenance() {
+    local models="${ARTIFACT_DIR}/models.tsv"
+    [[ -f "$models" && -s "$models" ]] || return 0
+    if awk -F'\t' 'NF >= 5 && $5 !~ /^[0-9a-fA-F]{64}$/ { found=1 } END { exit(found ? 0 : 1) }' "$models"; then
+        mios_warn "Model provenance: ${models} contains non-sha256 digest entries"
+    fi
+    sha256sum "$models" | awk '{print $1}' > "${models}.sha256"
+    mios_log "Model provenance: $(wc -l < "$models") entries (sha256 $(cat "${models}.sha256"))"
+}
+
+_sbom_rpm_provenance || mios_warn "RPM package provenance ledger generation failed"
+_sbom_model_provenance || mios_warn "Model provenance digest generation failed"
+
 if ! command -v syft &>/dev/null; then
     # Fedora ships no syft RPM. Install the newest release from the upstream tarball,
     # proven by that release's own checksums file ([security.toolchain.syft]); no
@@ -146,11 +189,7 @@ mios_log "Scanning root filesystem with syft"
 # 91-strip-build-toolchain.sh deletes that cache when it changes the tree.
 SBOM_SCAN_CACHE=/tmp/mios-sbom-scan.spdx.json
 rm -f "$SBOM_SCAN_CACHE"
-syft scan dir:/ --source-name mios --source-version "${VERSION}" \
-    --output "cyclonedx-json=${ARTIFACT_DIR}/mios-sbom-${VERSION}.cyclonedx.json" \
-    --output "spdx-tag-value=${ARTIFACT_DIR}/mios-sbom-${VERSION}.spdx.txt" \
-    --output "spdx-json=${SBOM_SCAN_CACHE}" \
-    --exclude "./ctx/**" --exclude "./var/cache/**" \
+mios_scan_image_sbom "$ARTIFACT_DIR" "$VERSION" "$SBOM_SCAN_CACHE" \
     || { rm -f "$SBOM_SCAN_CACHE"; mios_warn "SBOM generation failed"; }
 
 mios_log "SBOM artifacts in ${ARTIFACT_DIR}:"

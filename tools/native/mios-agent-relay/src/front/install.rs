@@ -1000,11 +1000,12 @@ fn unzip(zip: &[u8], wanted: impl Fn(&str) -> bool) -> Option<Vec<(String, Vec<u
     Some(rows)
 }
 
-const RUNTIME_FILES: [&str; 23] = [
+const RUNTIME_FILES: [&str; 24] = [
     "usr/libexec/mios/mios-mcp-server",
     "usr/lib/mios/mios_toml.py",
     "usr/lib/mios/mios_agent_tui.py",
     "usr/share/mios/mios.toml",
+    "usr/share/mios/reference/alias-derivation.tsv",
     "usr/libexec/mios/ux/theme_sync.py",
     "usr/libexec/mios/mios-dotfiles-render",
     "usr/libexec/mios/mios-terminal",

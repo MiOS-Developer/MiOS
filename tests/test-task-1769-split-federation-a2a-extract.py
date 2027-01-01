@@ -163,16 +163,10 @@ class A2aSplit(unittest.TestCase):
             self.assertFalse(c.caller_key_revoked(path, cache, "other"))
             self.assertEqual(c.revoke_ids_from_body("junk"), [])
 
-    def test_passport_manifest_builders(self):
+    def test_passport_builder(self):
         p = _import("passport")
         doc = p.build_agent_passport(lambda d: json.dumps(d, sort_keys=True).encode())
         self.assertEqual(doc["version"], p.AGENT_PASSPORT_VERSION)
-        card = {"name": "n", "skills": [{"id": "s", "name": "s", "tags": ["t"]}]}
-        man = p.build_agntcy_manifest(card, protocol_version="1.0",
-                                      verb_catalog={"v": {"tier": "rare"}}, agent_registry={})
-        self.assertEqual(man["features"][0]["category"], "t")
-        self.assertEqual(man["resources"], [])
-        self.assertEqual(man["protocols"][0]["version"], "1.0")
 
     def test_a2a_delegates(self):
         src = open(_A2A, encoding="utf-8").read()

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-# AI-hint: Consolidated unit test suite for MiOS Agent Pipe Scheduling domain: continuous batch preemption, quantum slicing, token-bucket quotas, and engine-level priority routing (task_3353 / GATECAT-01).
-# AI-related: usr/lib/mios/agent-pipe/server.py, usr/lib/mios/agent-pipe/mios_sched.py, usr/lib/mios/agent-pipe/mios_quota.py, usr/lib/mios/agent-pipe/mios_priority_sched.py
+# AI-hint: Consolidated unit test suite for MiOS Agent Pipe Scheduling domain: continuous batch preemption, quantum slicing and token-bucket quotas (task_3353 / GATECAT-01).
+# AI-related: usr/lib/mios/agent-pipe/server.py, usr/lib/mios/agent-pipe/mios_sched.py, usr/lib/mios/agent-pipe/mios_quota.py
 """Consolidated Agent Pipe Scheduling Domain Test Suite.
 
 Consolidates:
 - WS-AI continuous batch preemption and turn scheduling (test-agent-pipe-preempt.py)
 - WS-SCHED agent-pipe token-bucket rate limiter and quotas (test-agent-pipe-quota.py)
-- Engine-level priority scheduling and gate drain ordering (test-priority-sched.py)
 """
 
 from __future__ import annotations
@@ -26,10 +25,6 @@ from mios_pipe.scheduler.preempt import (
     CONTINUE, PREEMPT, COMPLETE,
 )
 from mios_pipe.access.quota import QuotaTracker, QuotaVerdict
-from mios_priority_sched import (
-    PriorityGate, PriorityRequest,
-    PRIORITY_FOREGROUND, PRIORITY_BACKGROUND, PRIORITY_INTERACTIVE,
-)
 from test_server_import import check_ast_use_before_def
 
 
@@ -128,52 +123,7 @@ class TestAgentPipeQuota(unittest.TestCase):
 
 
 # ============================================================================
-# Domain 2.3: Engine-Level Priority Scheduling, Queue Draining & Turn Classification
-# (Migrated from tests/test-priority-sched.py)
-# ============================================================================
-
-class TestPrioritySched(unittest.TestCase):
-    """Validates engine-level priority queue sorting, header injection, turn classification, and drain order."""
-
-    def test_foreground_preempts_background(self):
-        """Foreground user requests sort ahead of background batches."""
-        gate = PriorityGate()
-        bg = gate.wrap({"model": "x", "messages": []}, priority=PRIORITY_BACKGROUND)
-        fg = gate.wrap({"model": "x", "messages": []}, priority=PRIORITY_FOREGROUND)
-
-        queue = gate.sorted_queue()
-        self.assertEqual(queue[0].priority, PRIORITY_FOREGROUND)
-        self.assertEqual(queue[1].priority, PRIORITY_BACKGROUND)
-
-    def test_headers_injected(self):
-        """x-priority header is set to the request priority level."""
-        gate = PriorityGate()
-        req = gate.wrap({}, priority=PRIORITY_FOREGROUND)
-        hdrs = gate.augment_headers(req, {"content-type": "application/json"})
-        self.assertEqual(hdrs["x-priority"], "1")
-        self.assertEqual(hdrs["x-mios-priority-hint"], "foreground")
-
-    def test_classify_user_turn_foreground(self):
-        """User streaming turn is classified as foreground priority."""
-        gate = PriorityGate()
-        msgs = [{"role": "user", "content": "hello"}]
-        p = gate.classify_turn(msgs, is_streaming=True)
-        self.assertEqual(p, PRIORITY_FOREGROUND)
-
-    def test_drain_order(self):
-        """drain() returns highest-priority items first."""
-        gate = PriorityGate()
-        gate.wrap({}, priority=9)
-        gate.wrap({}, priority=1)
-        gate.wrap({}, priority=5)
-        drained = gate.drain(2)
-        self.assertEqual(drained[0].priority, 1)
-        self.assertEqual(drained[1].priority, 5)
-        self.assertEqual(len(gate._submitted), 1)
-
-
-# ============================================================================
-# Domain 2.4: AST Sequential Use-Before-Def Boundary Verification (Task 2494)
+# Domain 2.3: AST Sequential Use-Before-Def Boundary Verification (Task 2494)
 # (Catches symbol relocation and import ordering errors like 4c7bcfa7)
 # ============================================================================
 
@@ -233,7 +183,7 @@ class TestAgentPipeASTBoundary(unittest.TestCase):
 
     def test_core_agent_pipe_modules_clean(self):
         """Core agent-pipe modules exhibit 0 use-before-def violations."""
-        for mod in ["context_compactor.py", "council.py", "macaroon_auth.py", "pss_regulator.py"]:
+        for mod in ["macaroon_auth.py"]:
             mod_path = os.path.join(_AGENT_PIPE, mod)
             if os.path.isfile(mod_path):
                 violations = check_ast_use_before_def(file_path=mod_path)

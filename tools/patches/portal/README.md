@@ -69,19 +69,13 @@ replacement; not proof of a live stream or touch input):
 `usr/lib/mios/agent-pipe/test_mios_portal_ios_viewer.py` and
 `usr/lib/mios/agent-pipe/test_mios_guac_mobile_fill.py`.
 
-## Private phone mode planning and output guard (source-only reference)
+## Private phone mode planning (source-only reference)
 
 `phone_mode.py` plans a capped, aspect-matched private desktop mode from a
-measured phone viewport. `private_output_apply.py` is a guard that would
-apply it to the owner's `HEADLESS-MIOS` output through the owner's
-`/run/user/<uid>/md-remote` Hyprland sockets and the separate
-`mios-vnc/control.sock`. It rejects missing or changed sockets, another
-UID, non-private monitor layouts, ambiguous status or any current WayVNC
-client, and rolls back only to the exact same verified idle target. An
-unverified result must not be advertised as a ready desktop.
+measured phone viewport. Nothing applies the planned mode.
 
 No route, executable, privileged helper or runtime configuration installs
-either module. A caller would first need to authenticate the owner,
+the module. A caller that applies a mode would first need to authenticate the owner,
 confirm the private binding and supply a trusted admission fence covering
 all direct and browser desktop connections; WayVNC's lock-free client
 list cannot provide that fence, and a Portal-local mutex is not enough.

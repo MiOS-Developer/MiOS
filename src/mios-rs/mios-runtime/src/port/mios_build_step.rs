@@ -7,6 +7,7 @@ mod devcontainer;
 mod early;
 mod firmware;
 mod hermes;
+mod media;
 mod tools;
 
 pub const TOOLS: &[crate::Tool] = &[("mios-build-step", main)];
@@ -14,7 +15,16 @@ pub const TOOLS: &[crate::Tool] = &[("mios-build-step", main)];
 /// A step's name and its entry point: arguments in, exit status out.
 type Step = (&'static str, fn(&[String]) -> i32);
 
-const STEPS: &[&[Step]] = &[bakes::STEPS, checks::STEPS, devcontainer::STEPS, early::STEPS, firmware::STEPS, hermes::STEPS, tools::STEPS];
+const STEPS: &[&[Step]] = &[
+    bakes::STEPS,
+    checks::STEPS,
+    devcontainer::STEPS,
+    early::STEPS,
+    firmware::STEPS,
+    hermes::STEPS,
+    media::STEPS,
+    tools::STEPS,
+];
 
 fn main(args: &[String]) -> i32 {
     let mut steps = STEPS.iter().flat_map(|group| group.iter());

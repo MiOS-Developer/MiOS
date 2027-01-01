@@ -97,12 +97,6 @@ def _ci_problems_for_this_suite() -> List[str]:
     return [l for l in lines if _SUITE_REL in l or "unreadable" in l or l.startswith("cannot ")]
 
 
-def _sync_bootstrap_ok() -> bool:
-    proc = subprocess.run([sys.executable, os.path.join(_ROOT, "tools", "sync-bootstrap.py"), "--check"],
-                          capture_output=True, text=True, cwd=_ROOT)
-    return proc.returncode == 0 or "bootstrap repo absent" in proc.stdout + proc.stderr
-
-
 # Load TOML parser
 try:
     import tomllib
@@ -1675,10 +1669,6 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
     # ------------------------------------------------------------------------
     # B13 Boundaries (F13: Standing Gates)
     # ------------------------------------------------------------------------
-
-    def test_b13_02_sync_bootstrap_dry_run_parity(self):
-        """B13.2: sync-bootstrap --check exits 0, or says the bootstrap repo is absent."""
-        self.assertTrue(_sync_bootstrap_ok())
 
     def test_b13_03_ci_suites_exempt_count_boundary(self):
         """B13.3: Every [ci.exempt] entry carries a reason, and this suite is in a tier, not exempt."""

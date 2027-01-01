@@ -115,8 +115,16 @@ fn record(sbom: &str, f: [&str; 5]) -> Result<(), String> {
 
 pub fn run(cmd: &FetchVerifyCommand) -> Result<(), String> {
     match cmd {
-        FetchVerifyCommand::Git { name, url, git_ref, dir, sbom } => {
-            let head = Command::new("git").args(["-C", dir, "rev-parse", "HEAD"]).output()
+        FetchVerifyCommand::Git {
+            name,
+            url,
+            git_ref,
+            dir,
+            sbom,
+        } => {
+            let head = Command::new("git")
+                .args(["-C", dir, "rev-parse", "HEAD"])
+                .output()
                 .map_err(|e| format!("git: {e}"))?;
             let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
             if !is_sha(&head, 40) {
@@ -125,7 +133,9 @@ pub fn run(cmd: &FetchVerifyCommand) -> Result<(), String> {
             let want = if is_sha(git_ref, 40) {
                 vec![git_ref.clone()]
             } else {
-                let o = Command::new("git").args(["ls-remote", url]).output()
+                let o = Command::new("git")
+                    .args(["ls-remote", url])
+                    .output()
                     .map_err(|e| format!("git: {e}"))?;
                 if !o.status.success() {
                     return Err(format!("{name}: ls-remote {url} failed"));
@@ -140,18 +150,32 @@ pub fn run(cmd: &FetchVerifyCommand) -> Result<(), String> {
             }
             record(sbom, [name, "git", url, git_ref, &head])
         }
-        FetchVerifyCommand::File { name, url, rev, path, expect, sbom } => {
+        FetchVerifyCommand::File {
+            name,
+            url,
+            rev,
+            path,
+            expect,
+            sbom,
+        } => {
             let got = sha256_file(Path::new(path))?;
             let want = expect.to_ascii_lowercase();
             if !want.is_empty() && (!is_sha(&want, 64) || want != got) {
                 let _ = std::fs::remove_file(path);
-                return Err(format!("{name}: sha256 {got} != recorded {want}; file removed"));
+                return Err(format!(
+                    "{name}: sha256 {got} != recorded {want}; file removed"
+                ));
             }
             record(sbom, [name, "http", url, rev, &got])
         }
-        FetchVerifyCommand::Record { name, kind, source, git_ref, digest, sbom } => {
-            record(sbom, [name, kind, source, git_ref, digest])
-        }
+        FetchVerifyCommand::Record {
+            name,
+            kind,
+            source,
+            git_ref,
+            digest,
+            sbom,
+        } => record(sbom, [name, kind, source, git_ref, digest]),
     }
 }
 
@@ -160,7 +184,11 @@ mod tests {
     use super::*;
     #[test]
     fn peels_and_rejects() {
-        let l = format!("{a}\trefs/tags/v1\n{b}\trefs/tags/v1^{{}}\n", a = "a".repeat(40), b = "b".repeat(40));
+        let l = format!(
+            "{a}\trefs/tags/v1\n{b}\trefs/tags/v1^{{}}\n",
+            a = "a".repeat(40),
+            b = "b".repeat(40)
+        );
         assert_eq!(remote_commits(&l, "v1").len(), 2);
         assert!(remote_commits(&l, "v2").is_empty());
     }

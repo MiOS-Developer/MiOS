@@ -20,6 +20,31 @@ fn ios(path: &str) -> &'static str {
     text(&format!("{IOS}Sources/{path}"))
 }
 
+/// The body of the Java method that starts with this.
+fn method<'a>(source: &'a str, start: &str) -> &'a str {
+    let from = source
+        .find(start)
+        .unwrap_or_else(|| panic!("no method {start}"));
+    let body = &source[from + source[from..].find('{').unwrap() + 1..];
+    let mut depth = 1;
+    let end = body.find(|c| {
+        depth += i32::from(c == '{') - i32::from(c == '}');
+        depth == 0
+    });
+    &body[..end.unwrap_or_else(|| panic!("{start} does not end"))]
+}
+/// Fails unless these texts are there in this order.
+fn ordered(whole: &str, wanted: &[&str]) -> Check {
+    let mut rest = whole;
+    for text in wanted {
+        let (_, after) = rest
+            .split_once(text)
+            .ok_or_else(|| format!("missing, or too early: {text}"))?;
+        rest = after;
+    }
+    Ok(())
+}
+
 /// The text from one marker up to the next.
 fn between<'a>(whole: &'a str, from: &str, to: &str) -> &'a str {
     let rest = &whole[whole.find(from).unwrap_or_else(|| panic!("no {from}"))..];
@@ -108,6 +133,79 @@ const CASES: &[Case] = &[
             let keyboard = elements(android("main/res/xml/mios_method.xml"), "input-method");
             assert_eq!(keyboard[0]["android:isDefault"], "false");
             Ok(())
+        },
+    ),
+    (
+        "a home screen that starts cold tells its late Portal panel it is in front",
+        || {
+            let shown = |home: &str| -> Check {
+                // The panel is made at the first drawn frame, which comes after onResume.
+                ordered(
+                    method(home, "private void attachPortalPanel()"),
+                    &[
+                        "if (portalPanel != null || root == null) return;",
+                        "portalPanel = new LauncherPortalPanel(",
+                        "portalPanel.setHostResumed(resumed);",
+                        "root.addView(portalPanel, matchParent());",
+                    ],
+                )
+            };
+            let home = java("HomeLauncherActivity");
+            shown(home)?;
+            assert!(shown(&home.replace("portalPanel.setHostResumed(resumed);", "")).is_err());
+
+            let create = method(home, "protected void onCreate(");
+            has(
+                create,
+                &["if (resumed && !isDestroyed()) activateLauncher();"],
+            )?;
+            lacks(create, &["new LauncherPortalPanel"])?;
+            has(
+                method(home, "private void activateLauncher()"),
+                &["attachPortalPanel();"],
+            )?;
+            let resume = method(home, "protected void onResume()");
+            ordered(
+                resume,
+                &[
+                    "resumed = true;",
+                    "if (firstFrameDrawn) activateLauncher();",
+                ],
+            )?;
+            has(
+                resume,
+                &["if (portalPanel != null) portalPanel.setHostResumed(true);"],
+            )?;
+            let pause = "if (portalPanel != null) portalPanel.setHostResumed(false);";
+            has(
+                method(home, "protected void onPause()"),
+                &["resumed = false;", pause],
+            )
+        },
+    ),
+    (
+        "the first swipe loads the Portal, and only while its panel can be seen",
+        || {
+            let (home, panel) = (java("HomeLauncherActivity"), java("LauncherPortalPanel"));
+            has(
+                method(home, "public boolean dispatchTouchEvent("),
+                &["else launchPortalBrowser();"],
+            )?;
+            has(
+                method(home, "private void launchPortalBrowser()"),
+                &["portalPanel.showPanel();"],
+            )?;
+            has(method(panel, "void showPanel()"), &["scheduleContent();"])?;
+            has(
+                method(panel, "private void ensureContent()"),
+                &["if (!open || !hostResumed) return;"],
+            )?;
+            let deadline =
+                "navigation.shouldArmDeadline(open, hostResumed, state == State.LOADING)";
+            has(
+                method(panel, "private boolean hasVisiblePendingLoad()"),
+                &[deadline],
+            )
         },
     ),
     (

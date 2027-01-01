@@ -1,5 +1,5 @@
 // AI-hint: Native bootstrap mirror with parsed TOML comparisons, confined paths and rollback on publication failure.
-// AI-related: tools/sync-bootstrap.py, usr/share/mios/mios.toml, automation/98-drift-checks.sh
+// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh
 
 use serde::Deserialize;
 use std::collections::BTreeSet;

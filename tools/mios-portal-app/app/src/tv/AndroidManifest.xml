@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.SET_WALLPAPER" tools:node="remove" />
     <application android:banner="@drawable/mios_portal_tv_banner">
         <activity android:name=".HomeLauncherActivity" tools:node="remove" />
+        <activity android:name=".TerminalPortalActivity" tools:node="remove" />
         <activity-alias
             android:name=".PortalBrowserLauncher"
             android:exported="true"

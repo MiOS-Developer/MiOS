@@ -309,6 +309,10 @@ class PsiSampler:
         self.hysteresis_crit_clear_pct = float(hysteresis_crit_clear_pct)
         self.mock_provider = mock_provider
         self.cpu_busy_threshold_pct = float(cpu_busy_threshold_pct)
+        # Fail closed on inverted/non-finite bounds (warning must be < critical).
+        if not (math.isfinite(self.warning_threshold) and math.isfinite(self.critical_threshold)) \
+                or not 0 <= self.warning_threshold < self.critical_threshold:
+            raise ValueError("[psi] thresholds must be finite with 0 <= warning < critical")
         if not math.isfinite(self.cpu_busy_threshold_pct) or not 0 < self.cpu_busy_threshold_pct <= 100:
             raise ValueError("[psi].cpu_busy_threshold_pct must be finite and in (0, 100]")
         # Keep a custom pressure fixture paired with its own proc/stat fixture.

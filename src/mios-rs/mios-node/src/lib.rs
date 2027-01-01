@@ -14,7 +14,7 @@ pub mod wire;
 
 pub use device::{capabilities, hardware, watchdog};
 pub use exec::{cgroups, executor, scheduler};
-pub use mesh::{ble, overlay};
+pub use mesh::overlay;
 pub use wire::{buffer_pool, net, protocol};
 
 /// Runtime SSOT lookup, shared with every native program (mios-resolver).

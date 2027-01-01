@@ -315,8 +315,8 @@ fn path_and_mount_units_are_exact_and_strays_and_edits_are_reported() {
                 "mios-wsl-flatpak-export-sync.path",
             ][..],
             "mios-bootc-switch.path",
-            "mios-negtest-unregistered.path",
-            "[Path]\nPathExists=/tmp/mios-negtest\n",
+            "mios-planted-unregistered.path",
+            "[Path]\nPathExists=/tmp/mios-planted\n",
         ),
         (
             &[
@@ -326,8 +326,8 @@ fn path_and_mount_units_are_exact_and_strays_and_edits_are_reported() {
                 "var-lib-nfs-rpc_pipefs.mount",
             ][..],
             "var-lib-machines.mount",
-            "mios-negtest-unregistered.mount",
-            "[Mount]\nWhat=/tmp/mios-negtest\nWhere=/mnt/mios-negtest\nType=tmpfs\n",
+            "mios-planted-unregistered.mount",
+            "[Mount]\nWhat=/tmp/mios-planted\nWhere=/mnt/mios-planted\nType=tmpfs\n",
         ),
     ] {
         let tree = Tree::with_ssot(&SSOT);
@@ -887,7 +887,7 @@ fn the_cli_advertises_its_modes_and_rejects_incomplete_options() {
     assert!(advertised.status.success());
     assert_eq!(
         String::from_utf8(advertised.stdout).unwrap(),
-        "blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings\nwindows-quadlets\nrole-units\n"
+        "blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings\nrole-units\n"
     );
     for options in [&["--root"][..], &["--toml", "--check"], &["--unknown"]] {
         let result = cli([&["blade-karg"], options].concat(), scratch.path());

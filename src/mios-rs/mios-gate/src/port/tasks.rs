@@ -59,7 +59,7 @@ fn newlines(text: &str) -> String {
 }
 
 /// Python's `str.splitlines()`.
-fn lines(text: &str) -> Vec<String> {
+pub(super) fn lines(text: &str) -> Vec<String> {
     let text = newlines(text);
     let ends = |c| {
         matches!(
