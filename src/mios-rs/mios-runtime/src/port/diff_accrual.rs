@@ -707,7 +707,10 @@ mod tests {
 
         // What is malformed is left out; the rest of its snapshot and the other snapshots still count.
         for (name, bad) in [
-            ("4", r#"{"changes":[{"status":"M"},7,{"path":"usr/bin/x"}]}"#),
+            (
+                "4",
+                r#"{"changes":[{"status":"M"},7,{"path":"usr/bin/x"}]}"#,
+            ),
             ("5", "[]"),
             ("6", r#"{"changes":"none"}"#),
         ] {
