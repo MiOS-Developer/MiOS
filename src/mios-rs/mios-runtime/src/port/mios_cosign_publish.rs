@@ -627,6 +627,8 @@ esac
         String::from_utf8(done.stdout).unwrap().trim().to_owned()
     }
 
+    type Files = Vec<(String, Vec<u8>)>;
+
     /// A tar with these files; the digest of a blob is its name.
     fn tar(path: &Path, files: &[(String, Vec<u8>)]) {
         let mut tar = tar::Builder::new(File::create(path).unwrap());
@@ -639,7 +641,7 @@ esac
         tar.finish().unwrap();
     }
 
-    fn blob(files: &mut Vec<(String, Vec<u8>)>, bytes: Vec<u8>) -> Value {
+    fn blob(files: &mut Files, bytes: Vec<u8>) -> Value {
         let digest = sum(&bytes[..]).unwrap();
         let descriptor = json!({"digest": format!("sha256:{digest}"), "size": bytes.len()});
         files.push((format!("blobs/sha256/{digest}"), bytes));
@@ -647,7 +649,7 @@ esac
     }
 
     /// The files of an image of `config`, and its digest.
-    fn image(config: &Value, layers: &[&str]) -> (Vec<(String, Vec<u8>)>, String) {
+    fn image(config: &Value, layers: &[&str]) -> (Files, String) {
         let mut files = vec![];
         let config = blob(&mut files, config.to_string().into());
         let layers = layers.iter().map(|layer| (*layer).into());
@@ -681,7 +683,7 @@ esac
             check(&good, &other).unwrap_err(),
             "archive differs from the signed image"
         );
-        let with = |change: &dyn Fn(&mut Vec<(String, Vec<u8>)>)| {
+        let with = |change: &dyn Fn(&mut Files)| {
             let mut files = good.clone();
             change(&mut files);
             check(&files, &digest).unwrap_err()
@@ -689,8 +691,7 @@ esac
         for (why, change) in [
             (
                 "OCI descriptor mismatch",
-                &(|files: &mut Vec<_>| files[1].1 = b"new".to_vec())
-                    as &dyn Fn(&mut Vec<(String, Vec<u8>)>),
+                &(|files: &mut Files| files[1].1 = b"new".to_vec()) as &dyn Fn(&mut Files),
             ),
             ("OCI descriptor mismatch", &|files| {
                 files[1].1 = b"longer".to_vec()
