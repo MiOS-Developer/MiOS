@@ -2089,6 +2089,7 @@ fields = [
 { key = "desktop.dock.expand_min_height_px", min = 0 },
 { key = "desktop.dock.expand_max_height_px", min = 0 },
 { key = "desktop.dock.expand_min_width_px", min = 0 },
+{ key = "desktop.dock.open_specular_gain", label = "Open dock/keyboard native specular multiplier", min = 1.0, max = 1.25 },
 { key = "desktop.dock.expand_ms", label = "Dock/keyboard expand animation (ms)", min = 0, max = 2000 },
 { key = "desktop.dock.collapse_ms", label = "Dock/keyboard collapse animation (ms)", min = 0, max = 2000 },
 { key = "desktop.dock.expand_curve", label = "Dock ease-out Bezier control points [[x1,y1],[x2,y2]]" },
@@ -8159,6 +8160,7 @@ pull = [0.6, 0.04]
 stiffness = [0.7, 0.03]
 velocity_smoothing = 0.6
 [desktop.dock]
+open_specular_gain = 1.08
 input_state_file = "mios-shell-input.json"
 input_state_interval_ms = 250
 expand_height_fraction = 0.62
