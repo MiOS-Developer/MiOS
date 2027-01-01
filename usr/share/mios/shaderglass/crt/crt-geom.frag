@@ -74,6 +74,14 @@ vec2 miosRoomSourceSize() {
     return max(vec2(1.0), round(abs(uGlassUV.zw * uGlassSurface.zw) * vec2(textureSize(tex, 0))));
 }
 #endif
+// HDR room snapshots are in the compositor's linear working space.
+float miosCRTLimit() {
+#ifdef MIOS_NATIVE_GLASS
+    return max(1.0, uMiOSHeadroom);
+#else
+    return 1.0;
+#endif
+}
 vec4 miosCRTNearest(vec2 uv) {
     ivec2 size = textureSize(tex, 0);
 #ifdef MIOS_NATIVE_GLASS
@@ -85,7 +93,7 @@ vec4 miosCRTNearest(vec2 uv) {
     ivec2 pixel = clamp(ivec2(floor(uv * vec2(size))), ivec2(0), size - ivec2(1));
     vec4 c = texelFetch(tex, pixel, 0);
 #ifdef MIOS_NATIVE_GLASS
-    c.rgb = clamp(c.rgb / max(c.a, 0.0001), 0.0, 1.0);
+    c.rgb = clamp(c.rgb / max(c.a, 0.0001), 0.0, miosCRTLimit());
 #endif
     return c;
 }
@@ -102,7 +110,12 @@ vec4 miosCRTNearest(vec2 uv) {
 #define PI 3.141592653589
 
 #ifdef LINEAR_PROCESSING
-#       define TEX2D(c) pow(miosCRTNearest((c)), vec4(crtGeom_registers.CRTgamma))
+vec4 miosCRTLinearSample(vec2 uv) {
+    vec4 sampleValue = miosCRTNearest(uv);
+    if (miosCRTLimit() > 1.0) return sampleValue;
+    return pow(sampleValue, vec4(crtGeom_registers.CRTgamma));
+}
+#       define TEX2D(c) miosCRTLinearSample((c))
 #else
 #       define TEX2D(c) miosCRTNearest((c))
 #endif
@@ -248,6 +261,8 @@ vec3 crtGeom_maxscale()
 // the current pixel.
 vec4 crtGeom_scanlineWeights(float distance, vec4 color)
 {
+    // Limit beam width, not the radiance multiplied by that beam.
+    color = min(color, vec4(1.0));
     // "wid" controls the width of the scanline beam, for each RGB
     // channel The "weights" lines basically specify the formula
     // that gives you the profile of the beam, i.e. the intensity as
@@ -294,339 +309,902 @@ float crtGeom_corner(vec2 coord)
 }
 
 // Masks adapted from cgwg's crt-geom-deluxe LUTs.
-vec3 crtGeom_mask_weights_alpha(vec2 coord, float mask_intensity, int phosphor_layout, out float alpha){
-   vec3 weights = vec3(1.,1.,1.);
-   float on = 1.;
-   float off = 1.-mask_intensity;
-   vec3 red     = vec3(on,  off, off);// 1
-   vec3 green   = vec3(off, on,  off);// 1
-   vec3 blue    = vec3(off, off, on );// 1
-   vec3 magenta = vec3(on,  off, on );// 2
-   vec3 yellow  = vec3(on,  on,  off);// 2
-   vec3 cyan    = vec3(off, on,  on );// 2
-   vec3 black   = vec3(off, off, off);// 0
-   vec3 white   = vec3(on,  on,  on );// 3
-   int w, z = 0;
-   alpha = 1.;
-
-   // This pattern is used by a few layouts, so we'll define it here
-   vec3 aperture_weights = mix(magenta, green, floor(mod(coord.x, 2.0)));
-
-   if(phosphor_layout == 0) return weights;
-
-   else if(phosphor_layout == 1){
-      // classic aperture for RGB panels; good for 1080p, too small for 4K+
-      // aka aperture_1_2_bgr
-      weights.rgb  = aperture_weights;
-	  alpha = 3./6.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 2){
-      // 2x2 shadow mask for RGB panels; good for 1080p, too small for 4K+
-      // aka delta_1_2x1_bgr
-      vec3 inverse_aperture = mix(green, magenta, floor(mod(coord.x, 2.0)));
-      weights               = mix(aperture_weights, inverse_aperture, floor(mod(coord.y, 2.0)));
-      alpha = 6./12.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 3){
-      // slot mask for RGB panels; looks okay at 1080p, looks better at 4K
-      vec3 slotmask[12] = vec3[12](magenta, green, black,   black,
-         magenta, green, magenta, green,
-         black,   black, magenta, green);
-
-      // find the vertical index
-      w = int(floor(mod(coord.y, 3.0)));
-
-      // find the horizontal index
-      z = int(floor(mod(coord.x, 4.0)));
-
-      // use the indexes to find which color to apply to the current pixel
-      weights = slotmask[(w) * 4 + (z)];
-      alpha = 12./36.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 4){
-      // classic aperture for RBG panels; good for 1080p, too small for 4K+
-      weights  = mix(yellow, blue, floor(mod(coord.x, 2.0)));
-      alpha = 3./6.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 5){
-      // 2x2 shadow mask for RBG panels; good for 1080p, too small for 4K+
-      vec3 inverse_aperture = mix(blue, yellow, floor(mod(coord.x, 2.0)));
-      weights               = mix(mix(yellow, blue, floor(mod(coord.x, 2.0))), inverse_aperture, floor(mod(coord.y, 2.0)));
-      alpha = 6./12.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 6){
-      // aperture_1_4_rgb; good for simulating lower
-      vec3 ap4[4] = vec3[](red, green, blue, black);
-
-      z = int(floor(mod(coord.x, 4.0)));
-
-      weights = ap4[z];
-      alpha = 3./12.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 7){
-      // aperture_2_5_bgr
-      vec3 ap3[5] = vec3[](red, magenta, blue, green, green);
-
-      z = int(floor(mod(coord.x, 5.0)));
-
-      weights = ap3[z];
-      alpha = 6./15.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 8){
-      // aperture_3_6_rgb
-
-      vec3 big_ap[7] = vec3[](red, red, yellow, green, cyan, blue, blue);
-
-      w = int(floor(mod(coord.x, 7.)));
-
-      weights = big_ap[w];
-      alpha = 8./18.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 9){
-      // reduced TVL aperture for RGB panels
-      // aperture_2_4_rgb
-
-      vec3 big_ap_rgb[4] = vec3[](red, yellow, cyan, blue);
-
-      w = int(floor(mod(coord.x, 4.)));
-
-      weights = big_ap_rgb[w];
-      alpha = 6./12.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 10){
-      // reduced TVL aperture for RBG panels
-
-      vec3 big_ap_rbg[4] = vec3[](red, magenta, cyan, green);
-
-      w = int(floor(mod(coord.x, 4.)));
-
-      weights = big_ap_rbg[w];
-      alpha = 6./12.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 11){
-      // delta_1_4x1_rgb; dunno why this is called 4x1 when it's obviously 4x2 /shrug
-      vec3 delta1[8] = vec3[8](red,  green, blue, black,
-         blue, black, red,  green);
-
-      w = int(floor(mod(coord.y, 2.0)));
-      z = int(floor(mod(coord.x, 4.0)));
-
-      weights = delta1[(w) * 4 + (z)];
-      alpha = 6./24.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 12){
-      // delta_2_4x1_rgb
-      vec3 delta[8] = vec3[8](red, yellow, cyan, blue,
-         cyan, blue, red, yellow);
-
-      w = int(floor(mod(coord.y, 2.0)));
-      z = int(floor(mod(coord.x, 4.0)));
-
-      weights = delta[(w) * 4 + (z)];
-      alpha = 12./24.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 13){
-      // delta_2_4x2_rgb
-      vec3 delta[16] = vec3[16](red,  yellow, cyan, blue,
-         red,  yellow, cyan, blue,
-         cyan, blue,   red,  yellow,
-         cyan, blue,   red,  yellow);
-
-      w = int(floor(mod(coord.y, 4.0)));
-      z = int(floor(mod(coord.x, 4.0)));
-
-      weights = delta[(w) * 4 + (z)];
-      alpha = 24./48.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 14){
-      // slot mask for RGB panels; too low-pitch for 1080p, looks okay at 4K, but wants 8K+
-      vec3 slotmask[18] = vec3[18](magenta, green, black, black,   black, black,
-         magenta, green, black, magenta, green, black,
-         black,   black, black, magenta, green, black);
-
-      w = int(floor(mod(coord.y, 3.0)));
-
-      z = int(floor(mod(coord.x, 6.0)));
-
-      weights = slotmask[(w) * 6 + (z)];
-      alpha = 12./54.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 15){
-      // slot_2_4x4_rgb
-      vec3 slot2[32] = vec3[32](red,   yellow, cyan,  blue,  red,   yellow, cyan,  blue ,
-         red,   yellow, cyan,  blue,  black, black,  black, black,
-         red,   yellow, cyan,  blue,  red,   yellow, cyan,  blue ,
-         black, black,  black, black, red,   yellow, cyan,  blue);
-
-      w = int(floor(mod(coord.y, 4.0)));
-      z = int(floor(mod(coord.x, 8.0)));
-
-      weights = slot2[(w) * 8 + (z)];
-      alpha = 36./96.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 16){
-      // slot mask for RBG panels; too low-pitch for 1080p, looks okay at 4K, but wants 8K+
-      vec3 slotmask[12] = vec3[12](yellow, blue,  black,  black,
-         yellow, blue,  yellow, blue,
-         black,  black, yellow, blue);
-
-      w = int(floor(mod(coord.y, 3.0)));
-
-      z = int(floor(mod(coord.x, 4.0)));
-
-      weights = slotmask[(w) * 4 + (z)];
-      alpha = 14./36.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 17){
-      // slot_2_5x4_bgr
-      vec3 slot2[40] = vec3[40](red,   magenta, blue,  green, green, red,   magenta, blue,  green, green,
-         black, blue,    blue,  green, green, red,   red,     black, black, black,
-         red,   magenta, blue,  green, green, red,   magenta, blue,  green, green,
-         red,   red,     black, black, black, black, blue,    blue,  green, green);
-
-      w = int(floor(mod(coord.y, 4.0)));
-      z = int(floor(mod(coord.x, 10.0)));
-
-      weights = slot2[(w) * 10 + (z)];
-      alpha = 36./120.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 18){
-      // same as above but for RBG panels
-      vec3 slot2[40] = vec3[40](red,   yellow, green, blue,  blue,  red,   yellow, green, blue,  blue ,
-         black, green,  green, blue,  blue,  red,   red,    black, black, black,
-         red,   yellow, green, blue,  blue,  red,   yellow, green, blue,  blue ,
-         red,   red,    black, black, black, black, green,  green, blue,  blue);
-
-      w = int(floor(mod(coord.y, 4.0)));
-      z = int(floor(mod(coord.x, 10.0)));
-
-      weights = slot2[(w) * 10 + (z)];
-      alpha = 36./120.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 19){
-      // slot_3_7x6_rgb
-      vec3 slot[84] = vec3[84](red,   red,   yellow, green, cyan,  blue,  blue,  red,   red,   yellow, green,  cyan,  blue,  blue,
-         red,   red,   yellow, green, cyan,  blue,  blue,  red,   red,   yellow, green,  cyan,  blue,  blue,
-         red,   red,   yellow, green, cyan,  blue,  blue,  black, black, black,  black,  black, black, black,
-         red,   red,   yellow, green, cyan,  blue,  blue,  red,   red,   yellow, green,  cyan,  blue,  blue,
-         red,   red,   yellow, green, cyan,  blue,  blue,  red,   red,   yellow, green,  cyan,  blue,  blue,
-         black, black, black,  black, black, black, black, black, red,   red,    yellow, green, cyan,  blue);
-
-      w = int(floor(mod(coord.y, 6.0)));
-      z = int(floor(mod(coord.x, 14.0)));
-
-      weights = slot[(w) * 14 + (z)];
-      alpha = 89./252.; // 49+(2*20)
-      return weights;
-   }
-
-   else if(phosphor_layout == 20){
-      // TATE slot mask for RGB layouts; this is not realistic obviously, but it looks nice and avoids chromatic aberration
-      vec3 tatemask[16] = vec3[16](green, magenta, green, magenta,
-         black, blue,    green, red,
-         green, magenta, green, magenta,
-         green, red,     black, blue);
-
-      w = int(floor(mod(coord.y, 4.0)));
-
-      z = int(floor(mod(coord.x, 4.0)));
-
-      weights = tatemask[(w) * 4 + (z)];
-      alpha = 18./48.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 21){
-      // based on MajorPainInTheCactus' HDR slot mask
-      vec3 slot[32] = vec3[32](red,   green, blue,  black, red,   green, blue,  black,
-         red,   green, blue,  black, black, black, black, black,
-         red,   green, blue,  black, red,   green, blue,  black,
-         black, black, black, black, red,   green, blue,  black);
-
-      w = int(floor(mod(coord.y, 4.0)));
-      z = int(floor(mod(coord.x, 8.0)));
-
-      weights = slot[(w) * 8 + (z)];
-      alpha = 21./96.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 22){
-      // black and white aperture; good for weird subpixel layouts and low brightness; good for 1080p and lower
-      vec3 bw3[3] = vec3[](black, white, white);
-
-      z = int(floor(mod(coord.x, 3.0)));
-
-      weights = bw3[z];
-      alpha = 2./3.;
-      return weights;
-   }
-
-   else if(phosphor_layout == 23){
-      // black and white aperture; good for weird subpixel layouts and low brightness; good for 4k
-      vec3 bw4[4] = vec3[](black, black, white, white);
-
-      z = int(floor(mod(coord.x, 4.0)));
-
-      weights = bw4[z];
-      alpha = 0.5;
-      return weights;
-   }
-
-   else if(phosphor_layout == 24){
-      // shadowmask courtesy of Louis. Suitable for lower TVL on high-res 4K+ screens
-      vec3 shadow[60] = vec3[60](green, cyan, blue, blue, blue, red, red, red, yellow, green,
-         green, cyan, blue, blue, blue, red, red, red, yellow, green,
-         green, cyan, blue, blue, blue, red, red, red, yellow, green,
-         red, red, red, yellow, green, green, cyan, blue, blue, blue,
-         red, red, red, yellow, green, green, cyan, blue, blue, blue,
-         red, red, red, yellow, green, green, cyan, blue, blue, blue);
-
-      w = int(floor(mod(coord.y, 6.0)));
-      z = int(floor(mod(coord.x, 10.0)));
-
-      weights = shadow[(w) * 10 + (z)];
-      alpha = 72./180.;
-      return weights;
-   }
-
-   else return weights;
+/* MIOS_MASK_SVG
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="156" viewBox="0 0 16 156">
+<svg id="mask-0" width="1" height="1" y="0">
+<rect x="0" y="0" width="1" height="1" fill="#fff"/>
+</svg>
+<svg id="mask-1" width="2" height="1" y="6">
+<rect x="0" y="0" width="1" height="1" fill="#f0f"/>
+<rect x="1" y="0" width="1" height="1" fill="#0f0"/>
+</svg>
+<svg id="mask-2" width="2" height="2" y="12">
+<rect x="0" y="0" width="1" height="1" fill="#f0f"/>
+<rect x="1" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="0" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="1" y="1" width="1" height="1" fill="#f0f"/>
+</svg>
+<svg id="mask-3" width="4" height="3" y="18">
+<rect x="0" y="0" width="1" height="1" fill="#f0f"/>
+<rect x="1" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="2" y="0" width="1" height="1" fill="#000"/>
+<rect x="3" y="0" width="1" height="1" fill="#000"/>
+<rect x="0" y="1" width="1" height="1" fill="#f0f"/>
+<rect x="1" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="2" y="1" width="1" height="1" fill="#f0f"/>
+<rect x="3" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="0" y="2" width="1" height="1" fill="#000"/>
+<rect x="1" y="2" width="1" height="1" fill="#000"/>
+<rect x="2" y="2" width="1" height="1" fill="#f0f"/>
+<rect x="3" y="2" width="1" height="1" fill="#0f0"/>
+</svg>
+<svg id="mask-4" width="2" height="1" y="24">
+<rect x="0" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="1" y="0" width="1" height="1" fill="#00f"/>
+</svg>
+<svg id="mask-5" width="2" height="2" y="30">
+<rect x="0" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="1" y="0" width="1" height="1" fill="#00f"/>
+<rect x="0" y="1" width="1" height="1" fill="#00f"/>
+<rect x="1" y="1" width="1" height="1" fill="#ff0"/>
+</svg>
+<svg id="mask-6" width="4" height="1" y="36">
+<rect x="0" y="0" width="1" height="1" fill="#f00"/>
+<rect x="1" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="2" y="0" width="1" height="1" fill="#00f"/>
+<rect x="3" y="0" width="1" height="1" fill="#000"/>
+</svg>
+<svg id="mask-7" width="5" height="1" y="42">
+<rect x="0" y="0" width="1" height="1" fill="#f00"/>
+<rect x="1" y="0" width="1" height="1" fill="#f0f"/>
+<rect x="2" y="0" width="1" height="1" fill="#00f"/>
+<rect x="3" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="4" y="0" width="1" height="1" fill="#0f0"/>
+</svg>
+<svg id="mask-8" width="7" height="1" y="48">
+<rect x="0" y="0" width="1" height="1" fill="#f00"/>
+<rect x="1" y="0" width="1" height="1" fill="#f00"/>
+<rect x="2" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="3" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="4" y="0" width="1" height="1" fill="#0ff"/>
+<rect x="5" y="0" width="1" height="1" fill="#00f"/>
+<rect x="6" y="0" width="1" height="1" fill="#00f"/>
+</svg>
+<svg id="mask-9" width="4" height="1" y="54">
+<rect x="0" y="0" width="1" height="1" fill="#f00"/>
+<rect x="1" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="2" y="0" width="1" height="1" fill="#0ff"/>
+<rect x="3" y="0" width="1" height="1" fill="#00f"/>
+</svg>
+<svg id="mask-10" width="4" height="1" y="60">
+<rect x="0" y="0" width="1" height="1" fill="#f00"/>
+<rect x="1" y="0" width="1" height="1" fill="#f0f"/>
+<rect x="2" y="0" width="1" height="1" fill="#0ff"/>
+<rect x="3" y="0" width="1" height="1" fill="#0f0"/>
+</svg>
+<svg id="mask-11" width="4" height="2" y="66">
+<rect x="0" y="0" width="1" height="1" fill="#f00"/>
+<rect x="1" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="2" y="0" width="1" height="1" fill="#00f"/>
+<rect x="3" y="0" width="1" height="1" fill="#000"/>
+<rect x="0" y="1" width="1" height="1" fill="#00f"/>
+<rect x="1" y="1" width="1" height="1" fill="#000"/>
+<rect x="2" y="1" width="1" height="1" fill="#f00"/>
+<rect x="3" y="1" width="1" height="1" fill="#0f0"/>
+</svg>
+<svg id="mask-12" width="4" height="2" y="72">
+<rect x="0" y="0" width="1" height="1" fill="#f00"/>
+<rect x="1" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="2" y="0" width="1" height="1" fill="#0ff"/>
+<rect x="3" y="0" width="1" height="1" fill="#00f"/>
+<rect x="0" y="1" width="1" height="1" fill="#0ff"/>
+<rect x="1" y="1" width="1" height="1" fill="#00f"/>
+<rect x="2" y="1" width="1" height="1" fill="#f00"/>
+<rect x="3" y="1" width="1" height="1" fill="#ff0"/>
+</svg>
+<svg id="mask-13" width="4" height="4" y="78">
+<rect x="0" y="0" width="1" height="1" fill="#f00"/>
+<rect x="1" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="2" y="0" width="1" height="1" fill="#0ff"/>
+<rect x="3" y="0" width="1" height="1" fill="#00f"/>
+<rect x="0" y="1" width="1" height="1" fill="#f00"/>
+<rect x="1" y="1" width="1" height="1" fill="#ff0"/>
+<rect x="2" y="1" width="1" height="1" fill="#0ff"/>
+<rect x="3" y="1" width="1" height="1" fill="#00f"/>
+<rect x="0" y="2" width="1" height="1" fill="#0ff"/>
+<rect x="1" y="2" width="1" height="1" fill="#00f"/>
+<rect x="2" y="2" width="1" height="1" fill="#f00"/>
+<rect x="3" y="2" width="1" height="1" fill="#ff0"/>
+<rect x="0" y="3" width="1" height="1" fill="#0ff"/>
+<rect x="1" y="3" width="1" height="1" fill="#00f"/>
+<rect x="2" y="3" width="1" height="1" fill="#f00"/>
+<rect x="3" y="3" width="1" height="1" fill="#ff0"/>
+</svg>
+<svg id="mask-14" width="6" height="3" y="84">
+<rect x="0" y="0" width="1" height="1" fill="#f0f"/>
+<rect x="1" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="2" y="0" width="1" height="1" fill="#000"/>
+<rect x="3" y="0" width="1" height="1" fill="#000"/>
+<rect x="4" y="0" width="1" height="1" fill="#000"/>
+<rect x="5" y="0" width="1" height="1" fill="#000"/>
+<rect x="0" y="1" width="1" height="1" fill="#f0f"/>
+<rect x="1" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="2" y="1" width="1" height="1" fill="#000"/>
+<rect x="3" y="1" width="1" height="1" fill="#f0f"/>
+<rect x="4" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="5" y="1" width="1" height="1" fill="#000"/>
+<rect x="0" y="2" width="1" height="1" fill="#000"/>
+<rect x="1" y="2" width="1" height="1" fill="#000"/>
+<rect x="2" y="2" width="1" height="1" fill="#000"/>
+<rect x="3" y="2" width="1" height="1" fill="#f0f"/>
+<rect x="4" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="5" y="2" width="1" height="1" fill="#000"/>
+</svg>
+<svg id="mask-15" width="8" height="4" y="90">
+<rect x="0" y="0" width="1" height="1" fill="#f00"/>
+<rect x="1" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="2" y="0" width="1" height="1" fill="#0ff"/>
+<rect x="3" y="0" width="1" height="1" fill="#00f"/>
+<rect x="4" y="0" width="1" height="1" fill="#f00"/>
+<rect x="5" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="6" y="0" width="1" height="1" fill="#0ff"/>
+<rect x="7" y="0" width="1" height="1" fill="#00f"/>
+<rect x="0" y="1" width="1" height="1" fill="#f00"/>
+<rect x="1" y="1" width="1" height="1" fill="#ff0"/>
+<rect x="2" y="1" width="1" height="1" fill="#0ff"/>
+<rect x="3" y="1" width="1" height="1" fill="#00f"/>
+<rect x="4" y="1" width="1" height="1" fill="#000"/>
+<rect x="5" y="1" width="1" height="1" fill="#000"/>
+<rect x="6" y="1" width="1" height="1" fill="#000"/>
+<rect x="7" y="1" width="1" height="1" fill="#000"/>
+<rect x="0" y="2" width="1" height="1" fill="#f00"/>
+<rect x="1" y="2" width="1" height="1" fill="#ff0"/>
+<rect x="2" y="2" width="1" height="1" fill="#0ff"/>
+<rect x="3" y="2" width="1" height="1" fill="#00f"/>
+<rect x="4" y="2" width="1" height="1" fill="#f00"/>
+<rect x="5" y="2" width="1" height="1" fill="#ff0"/>
+<rect x="6" y="2" width="1" height="1" fill="#0ff"/>
+<rect x="7" y="2" width="1" height="1" fill="#00f"/>
+<rect x="0" y="3" width="1" height="1" fill="#000"/>
+<rect x="1" y="3" width="1" height="1" fill="#000"/>
+<rect x="2" y="3" width="1" height="1" fill="#000"/>
+<rect x="3" y="3" width="1" height="1" fill="#000"/>
+<rect x="4" y="3" width="1" height="1" fill="#f00"/>
+<rect x="5" y="3" width="1" height="1" fill="#ff0"/>
+<rect x="6" y="3" width="1" height="1" fill="#0ff"/>
+<rect x="7" y="3" width="1" height="1" fill="#00f"/>
+</svg>
+<svg id="mask-16" width="4" height="3" y="96">
+<rect x="0" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="1" y="0" width="1" height="1" fill="#00f"/>
+<rect x="2" y="0" width="1" height="1" fill="#000"/>
+<rect x="3" y="0" width="1" height="1" fill="#000"/>
+<rect x="0" y="1" width="1" height="1" fill="#ff0"/>
+<rect x="1" y="1" width="1" height="1" fill="#00f"/>
+<rect x="2" y="1" width="1" height="1" fill="#ff0"/>
+<rect x="3" y="1" width="1" height="1" fill="#00f"/>
+<rect x="0" y="2" width="1" height="1" fill="#000"/>
+<rect x="1" y="2" width="1" height="1" fill="#000"/>
+<rect x="2" y="2" width="1" height="1" fill="#ff0"/>
+<rect x="3" y="2" width="1" height="1" fill="#00f"/>
+</svg>
+<svg id="mask-17" width="10" height="4" y="102">
+<rect x="0" y="0" width="1" height="1" fill="#f00"/>
+<rect x="1" y="0" width="1" height="1" fill="#f0f"/>
+<rect x="2" y="0" width="1" height="1" fill="#00f"/>
+<rect x="3" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="4" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="5" y="0" width="1" height="1" fill="#f00"/>
+<rect x="6" y="0" width="1" height="1" fill="#f0f"/>
+<rect x="7" y="0" width="1" height="1" fill="#00f"/>
+<rect x="8" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="9" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="0" y="1" width="1" height="1" fill="#000"/>
+<rect x="1" y="1" width="1" height="1" fill="#00f"/>
+<rect x="2" y="1" width="1" height="1" fill="#00f"/>
+<rect x="3" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="4" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="5" y="1" width="1" height="1" fill="#f00"/>
+<rect x="6" y="1" width="1" height="1" fill="#f00"/>
+<rect x="7" y="1" width="1" height="1" fill="#000"/>
+<rect x="8" y="1" width="1" height="1" fill="#000"/>
+<rect x="9" y="1" width="1" height="1" fill="#000"/>
+<rect x="0" y="2" width="1" height="1" fill="#f00"/>
+<rect x="1" y="2" width="1" height="1" fill="#f0f"/>
+<rect x="2" y="2" width="1" height="1" fill="#00f"/>
+<rect x="3" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="4" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="5" y="2" width="1" height="1" fill="#f00"/>
+<rect x="6" y="2" width="1" height="1" fill="#f0f"/>
+<rect x="7" y="2" width="1" height="1" fill="#00f"/>
+<rect x="8" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="9" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="0" y="3" width="1" height="1" fill="#f00"/>
+<rect x="1" y="3" width="1" height="1" fill="#f00"/>
+<rect x="2" y="3" width="1" height="1" fill="#000"/>
+<rect x="3" y="3" width="1" height="1" fill="#000"/>
+<rect x="4" y="3" width="1" height="1" fill="#000"/>
+<rect x="5" y="3" width="1" height="1" fill="#000"/>
+<rect x="6" y="3" width="1" height="1" fill="#00f"/>
+<rect x="7" y="3" width="1" height="1" fill="#00f"/>
+<rect x="8" y="3" width="1" height="1" fill="#0f0"/>
+<rect x="9" y="3" width="1" height="1" fill="#0f0"/>
+</svg>
+<svg id="mask-18" width="10" height="4" y="108">
+<rect x="0" y="0" width="1" height="1" fill="#f00"/>
+<rect x="1" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="2" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="3" y="0" width="1" height="1" fill="#00f"/>
+<rect x="4" y="0" width="1" height="1" fill="#00f"/>
+<rect x="5" y="0" width="1" height="1" fill="#f00"/>
+<rect x="6" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="7" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="8" y="0" width="1" height="1" fill="#00f"/>
+<rect x="9" y="0" width="1" height="1" fill="#00f"/>
+<rect x="0" y="1" width="1" height="1" fill="#000"/>
+<rect x="1" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="2" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="3" y="1" width="1" height="1" fill="#00f"/>
+<rect x="4" y="1" width="1" height="1" fill="#00f"/>
+<rect x="5" y="1" width="1" height="1" fill="#f00"/>
+<rect x="6" y="1" width="1" height="1" fill="#f00"/>
+<rect x="7" y="1" width="1" height="1" fill="#000"/>
+<rect x="8" y="1" width="1" height="1" fill="#000"/>
+<rect x="9" y="1" width="1" height="1" fill="#000"/>
+<rect x="0" y="2" width="1" height="1" fill="#f00"/>
+<rect x="1" y="2" width="1" height="1" fill="#ff0"/>
+<rect x="2" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="3" y="2" width="1" height="1" fill="#00f"/>
+<rect x="4" y="2" width="1" height="1" fill="#00f"/>
+<rect x="5" y="2" width="1" height="1" fill="#f00"/>
+<rect x="6" y="2" width="1" height="1" fill="#ff0"/>
+<rect x="7" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="8" y="2" width="1" height="1" fill="#00f"/>
+<rect x="9" y="2" width="1" height="1" fill="#00f"/>
+<rect x="0" y="3" width="1" height="1" fill="#f00"/>
+<rect x="1" y="3" width="1" height="1" fill="#f00"/>
+<rect x="2" y="3" width="1" height="1" fill="#000"/>
+<rect x="3" y="3" width="1" height="1" fill="#000"/>
+<rect x="4" y="3" width="1" height="1" fill="#000"/>
+<rect x="5" y="3" width="1" height="1" fill="#000"/>
+<rect x="6" y="3" width="1" height="1" fill="#0f0"/>
+<rect x="7" y="3" width="1" height="1" fill="#0f0"/>
+<rect x="8" y="3" width="1" height="1" fill="#00f"/>
+<rect x="9" y="3" width="1" height="1" fill="#00f"/>
+</svg>
+<svg id="mask-19" width="14" height="6" y="114">
+<rect x="0" y="0" width="1" height="1" fill="#f00"/>
+<rect x="1" y="0" width="1" height="1" fill="#f00"/>
+<rect x="2" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="3" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="4" y="0" width="1" height="1" fill="#0ff"/>
+<rect x="5" y="0" width="1" height="1" fill="#00f"/>
+<rect x="6" y="0" width="1" height="1" fill="#00f"/>
+<rect x="7" y="0" width="1" height="1" fill="#f00"/>
+<rect x="8" y="0" width="1" height="1" fill="#f00"/>
+<rect x="9" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="10" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="11" y="0" width="1" height="1" fill="#0ff"/>
+<rect x="12" y="0" width="1" height="1" fill="#00f"/>
+<rect x="13" y="0" width="1" height="1" fill="#00f"/>
+<rect x="0" y="1" width="1" height="1" fill="#f00"/>
+<rect x="1" y="1" width="1" height="1" fill="#f00"/>
+<rect x="2" y="1" width="1" height="1" fill="#ff0"/>
+<rect x="3" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="4" y="1" width="1" height="1" fill="#0ff"/>
+<rect x="5" y="1" width="1" height="1" fill="#00f"/>
+<rect x="6" y="1" width="1" height="1" fill="#00f"/>
+<rect x="7" y="1" width="1" height="1" fill="#f00"/>
+<rect x="8" y="1" width="1" height="1" fill="#f00"/>
+<rect x="9" y="1" width="1" height="1" fill="#ff0"/>
+<rect x="10" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="11" y="1" width="1" height="1" fill="#0ff"/>
+<rect x="12" y="1" width="1" height="1" fill="#00f"/>
+<rect x="13" y="1" width="1" height="1" fill="#00f"/>
+<rect x="0" y="2" width="1" height="1" fill="#f00"/>
+<rect x="1" y="2" width="1" height="1" fill="#f00"/>
+<rect x="2" y="2" width="1" height="1" fill="#ff0"/>
+<rect x="3" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="4" y="2" width="1" height="1" fill="#0ff"/>
+<rect x="5" y="2" width="1" height="1" fill="#00f"/>
+<rect x="6" y="2" width="1" height="1" fill="#00f"/>
+<rect x="7" y="2" width="1" height="1" fill="#000"/>
+<rect x="8" y="2" width="1" height="1" fill="#000"/>
+<rect x="9" y="2" width="1" height="1" fill="#000"/>
+<rect x="10" y="2" width="1" height="1" fill="#000"/>
+<rect x="11" y="2" width="1" height="1" fill="#000"/>
+<rect x="12" y="2" width="1" height="1" fill="#000"/>
+<rect x="13" y="2" width="1" height="1" fill="#000"/>
+<rect x="0" y="3" width="1" height="1" fill="#f00"/>
+<rect x="1" y="3" width="1" height="1" fill="#f00"/>
+<rect x="2" y="3" width="1" height="1" fill="#ff0"/>
+<rect x="3" y="3" width="1" height="1" fill="#0f0"/>
+<rect x="4" y="3" width="1" height="1" fill="#0ff"/>
+<rect x="5" y="3" width="1" height="1" fill="#00f"/>
+<rect x="6" y="3" width="1" height="1" fill="#00f"/>
+<rect x="7" y="3" width="1" height="1" fill="#f00"/>
+<rect x="8" y="3" width="1" height="1" fill="#f00"/>
+<rect x="9" y="3" width="1" height="1" fill="#ff0"/>
+<rect x="10" y="3" width="1" height="1" fill="#0f0"/>
+<rect x="11" y="3" width="1" height="1" fill="#0ff"/>
+<rect x="12" y="3" width="1" height="1" fill="#00f"/>
+<rect x="13" y="3" width="1" height="1" fill="#00f"/>
+<rect x="0" y="4" width="1" height="1" fill="#f00"/>
+<rect x="1" y="4" width="1" height="1" fill="#f00"/>
+<rect x="2" y="4" width="1" height="1" fill="#ff0"/>
+<rect x="3" y="4" width="1" height="1" fill="#0f0"/>
+<rect x="4" y="4" width="1" height="1" fill="#0ff"/>
+<rect x="5" y="4" width="1" height="1" fill="#00f"/>
+<rect x="6" y="4" width="1" height="1" fill="#00f"/>
+<rect x="7" y="4" width="1" height="1" fill="#f00"/>
+<rect x="8" y="4" width="1" height="1" fill="#f00"/>
+<rect x="9" y="4" width="1" height="1" fill="#ff0"/>
+<rect x="10" y="4" width="1" height="1" fill="#0f0"/>
+<rect x="11" y="4" width="1" height="1" fill="#0ff"/>
+<rect x="12" y="4" width="1" height="1" fill="#00f"/>
+<rect x="13" y="4" width="1" height="1" fill="#00f"/>
+<rect x="0" y="5" width="1" height="1" fill="#000"/>
+<rect x="1" y="5" width="1" height="1" fill="#000"/>
+<rect x="2" y="5" width="1" height="1" fill="#000"/>
+<rect x="3" y="5" width="1" height="1" fill="#000"/>
+<rect x="4" y="5" width="1" height="1" fill="#000"/>
+<rect x="5" y="5" width="1" height="1" fill="#000"/>
+<rect x="6" y="5" width="1" height="1" fill="#000"/>
+<rect x="7" y="5" width="1" height="1" fill="#000"/>
+<rect x="8" y="5" width="1" height="1" fill="#f00"/>
+<rect x="9" y="5" width="1" height="1" fill="#f00"/>
+<rect x="10" y="5" width="1" height="1" fill="#ff0"/>
+<rect x="11" y="5" width="1" height="1" fill="#0f0"/>
+<rect x="12" y="5" width="1" height="1" fill="#0ff"/>
+<rect x="13" y="5" width="1" height="1" fill="#00f"/>
+</svg>
+<svg id="mask-20" width="4" height="4" y="120">
+<rect x="0" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="1" y="0" width="1" height="1" fill="#f0f"/>
+<rect x="2" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="3" y="0" width="1" height="1" fill="#f0f"/>
+<rect x="0" y="1" width="1" height="1" fill="#000"/>
+<rect x="1" y="1" width="1" height="1" fill="#00f"/>
+<rect x="2" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="3" y="1" width="1" height="1" fill="#f00"/>
+<rect x="0" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="1" y="2" width="1" height="1" fill="#f0f"/>
+<rect x="2" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="3" y="2" width="1" height="1" fill="#f0f"/>
+<rect x="0" y="3" width="1" height="1" fill="#0f0"/>
+<rect x="1" y="3" width="1" height="1" fill="#f00"/>
+<rect x="2" y="3" width="1" height="1" fill="#000"/>
+<rect x="3" y="3" width="1" height="1" fill="#00f"/>
+</svg>
+<svg id="mask-21" width="8" height="4" y="126">
+<rect x="0" y="0" width="1" height="1" fill="#f00"/>
+<rect x="1" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="2" y="0" width="1" height="1" fill="#00f"/>
+<rect x="3" y="0" width="1" height="1" fill="#000"/>
+<rect x="4" y="0" width="1" height="1" fill="#f00"/>
+<rect x="5" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="6" y="0" width="1" height="1" fill="#00f"/>
+<rect x="7" y="0" width="1" height="1" fill="#000"/>
+<rect x="0" y="1" width="1" height="1" fill="#f00"/>
+<rect x="1" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="2" y="1" width="1" height="1" fill="#00f"/>
+<rect x="3" y="1" width="1" height="1" fill="#000"/>
+<rect x="4" y="1" width="1" height="1" fill="#000"/>
+<rect x="5" y="1" width="1" height="1" fill="#000"/>
+<rect x="6" y="1" width="1" height="1" fill="#000"/>
+<rect x="7" y="1" width="1" height="1" fill="#000"/>
+<rect x="0" y="2" width="1" height="1" fill="#f00"/>
+<rect x="1" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="2" y="2" width="1" height="1" fill="#00f"/>
+<rect x="3" y="2" width="1" height="1" fill="#000"/>
+<rect x="4" y="2" width="1" height="1" fill="#f00"/>
+<rect x="5" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="6" y="2" width="1" height="1" fill="#00f"/>
+<rect x="7" y="2" width="1" height="1" fill="#000"/>
+<rect x="0" y="3" width="1" height="1" fill="#000"/>
+<rect x="1" y="3" width="1" height="1" fill="#000"/>
+<rect x="2" y="3" width="1" height="1" fill="#000"/>
+<rect x="3" y="3" width="1" height="1" fill="#000"/>
+<rect x="4" y="3" width="1" height="1" fill="#f00"/>
+<rect x="5" y="3" width="1" height="1" fill="#0f0"/>
+<rect x="6" y="3" width="1" height="1" fill="#00f"/>
+<rect x="7" y="3" width="1" height="1" fill="#000"/>
+</svg>
+<svg id="mask-22" width="3" height="1" y="132">
+<rect x="0" y="0" width="1" height="1" fill="#000"/>
+<rect x="1" y="0" width="1" height="1" fill="#fff"/>
+<rect x="2" y="0" width="1" height="1" fill="#fff"/>
+</svg>
+<svg id="mask-23" width="4" height="1" y="138">
+<rect x="0" y="0" width="1" height="1" fill="#000"/>
+<rect x="1" y="0" width="1" height="1" fill="#000"/>
+<rect x="2" y="0" width="1" height="1" fill="#fff"/>
+<rect x="3" y="0" width="1" height="1" fill="#fff"/>
+</svg>
+<svg id="mask-24" width="10" height="6" y="144">
+<rect x="0" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="1" y="0" width="1" height="1" fill="#0ff"/>
+<rect x="2" y="0" width="1" height="1" fill="#00f"/>
+<rect x="3" y="0" width="1" height="1" fill="#00f"/>
+<rect x="4" y="0" width="1" height="1" fill="#00f"/>
+<rect x="5" y="0" width="1" height="1" fill="#f00"/>
+<rect x="6" y="0" width="1" height="1" fill="#f00"/>
+<rect x="7" y="0" width="1" height="1" fill="#f00"/>
+<rect x="8" y="0" width="1" height="1" fill="#ff0"/>
+<rect x="9" y="0" width="1" height="1" fill="#0f0"/>
+<rect x="0" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="1" y="1" width="1" height="1" fill="#0ff"/>
+<rect x="2" y="1" width="1" height="1" fill="#00f"/>
+<rect x="3" y="1" width="1" height="1" fill="#00f"/>
+<rect x="4" y="1" width="1" height="1" fill="#00f"/>
+<rect x="5" y="1" width="1" height="1" fill="#f00"/>
+<rect x="6" y="1" width="1" height="1" fill="#f00"/>
+<rect x="7" y="1" width="1" height="1" fill="#f00"/>
+<rect x="8" y="1" width="1" height="1" fill="#ff0"/>
+<rect x="9" y="1" width="1" height="1" fill="#0f0"/>
+<rect x="0" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="1" y="2" width="1" height="1" fill="#0ff"/>
+<rect x="2" y="2" width="1" height="1" fill="#00f"/>
+<rect x="3" y="2" width="1" height="1" fill="#00f"/>
+<rect x="4" y="2" width="1" height="1" fill="#00f"/>
+<rect x="5" y="2" width="1" height="1" fill="#f00"/>
+<rect x="6" y="2" width="1" height="1" fill="#f00"/>
+<rect x="7" y="2" width="1" height="1" fill="#f00"/>
+<rect x="8" y="2" width="1" height="1" fill="#ff0"/>
+<rect x="9" y="2" width="1" height="1" fill="#0f0"/>
+<rect x="0" y="3" width="1" height="1" fill="#f00"/>
+<rect x="1" y="3" width="1" height="1" fill="#f00"/>
+<rect x="2" y="3" width="1" height="1" fill="#f00"/>
+<rect x="3" y="3" width="1" height="1" fill="#ff0"/>
+<rect x="4" y="3" width="1" height="1" fill="#0f0"/>
+<rect x="5" y="3" width="1" height="1" fill="#0f0"/>
+<rect x="6" y="3" width="1" height="1" fill="#0ff"/>
+<rect x="7" y="3" width="1" height="1" fill="#00f"/>
+<rect x="8" y="3" width="1" height="1" fill="#00f"/>
+<rect x="9" y="3" width="1" height="1" fill="#00f"/>
+<rect x="0" y="4" width="1" height="1" fill="#f00"/>
+<rect x="1" y="4" width="1" height="1" fill="#f00"/>
+<rect x="2" y="4" width="1" height="1" fill="#f00"/>
+<rect x="3" y="4" width="1" height="1" fill="#ff0"/>
+<rect x="4" y="4" width="1" height="1" fill="#0f0"/>
+<rect x="5" y="4" width="1" height="1" fill="#0f0"/>
+<rect x="6" y="4" width="1" height="1" fill="#0ff"/>
+<rect x="7" y="4" width="1" height="1" fill="#00f"/>
+<rect x="8" y="4" width="1" height="1" fill="#00f"/>
+<rect x="9" y="4" width="1" height="1" fill="#00f"/>
+<rect x="0" y="5" width="1" height="1" fill="#f00"/>
+<rect x="1" y="5" width="1" height="1" fill="#f00"/>
+<rect x="2" y="5" width="1" height="1" fill="#f00"/>
+<rect x="3" y="5" width="1" height="1" fill="#ff0"/>
+<rect x="4" y="5" width="1" height="1" fill="#0f0"/>
+<rect x="5" y="5" width="1" height="1" fill="#0f0"/>
+<rect x="6" y="5" width="1" height="1" fill="#0ff"/>
+<rect x="7" y="5" width="1" height="1" fill="#00f"/>
+<rect x="8" y="5" width="1" height="1" fill="#00f"/>
+<rect x="9" y="5" width="1" height="1" fill="#00f"/>
+</svg>
+<svg id="mask-25" width="2" height="1" y="150">
+<rect x="0" y="0" width="1" height="1" fill="#000"/>
+<rect x="1" y="0" width="1" height="1" fill="#fff"/>
+</svg>
+</svg>
+*/
+// Integral of a repeating unit interval, including fractional and negative edges.
+float miosSVGArea(float coord, float widthPx, float period, float startPx) {
+    float w = max(widthPx, 0.001);
+    vec2 edge = mod(coord - startPx, period) + vec2(-0.5, 0.5) * w;
+    vec2 integral = floor(edge / period) + min(mod(edge, period), vec2(1.0));
+    return clamp((integral.y - integral.x) / w, 0.0, 1.0);
+}
+vec3 miosSVGMask(vec2 cell, vec2 footprint, int layoutId, out float bright) {
+    // MIOS_MASK_BEGIN
+    if (layoutId == 0) {
+        bright = 3.0 / 3.0;
+        float x0 = 1.0;
+        float y0 = 1.0;
+        vec3 mask = vec3(0.0);
+        mask += vec3(1.0, 1.0, 1.0) * (x0*y0);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 1) {
+        bright = 3.0 / 6.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 2.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 2.0, 1.0);
+        float y0 = 1.0;
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 1.0, 0.0) * (x1*y0);
+        mask += vec3(1.0, 0.0, 1.0) * (x0*y0);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 2) {
+        bright = 6.0 / 12.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 2.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 2.0, 1.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 2.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 2.0, 1.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 1.0, 0.0) * (x0*y1 + x1*y0);
+        mask += vec3(1.0, 0.0, 1.0) * (x0*y0 + x1*y1);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 3) {
+        bright = 12.0 / 36.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 4.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 4.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 4.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 4.0, 3.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 3.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 3.0, 1.0);
+        float y2 = miosSVGArea(cell.y, footprint.y, 3.0, 2.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 1.0, 0.0) * (x1*y0 + x1*y1 + x3*y1 + x3*y2);
+        mask += vec3(1.0, 0.0, 1.0) * (x0*y0 + x0*y1 + x2*y1 + x2*y2);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 4) {
+        bright = 3.0 / 6.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 2.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 2.0, 1.0);
+        float y0 = 1.0;
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x1*y0);
+        mask += vec3(1.0, 1.0, 0.0) * (x0*y0);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 5) {
+        bright = 6.0 / 12.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 2.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 2.0, 1.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 2.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 2.0, 1.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x0*y1 + x1*y0);
+        mask += vec3(1.0, 1.0, 0.0) * (x0*y0 + x1*y1);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 6) {
+        bright = 3.0 / 12.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 4.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 4.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 4.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 4.0, 3.0);
+        float y0 = 1.0;
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x2*y0);
+        mask += vec3(0.0, 1.0, 0.0) * (x1*y0);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y0);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 7) {
+        bright = 6.0 / 15.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 5.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 5.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 5.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 5.0, 3.0);
+        float x4 = miosSVGArea(cell.x, footprint.x, 5.0, 4.0);
+        float y0 = 1.0;
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x2*y0);
+        mask += vec3(0.0, 1.0, 0.0) * (x3*y0 + x4*y0);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y0);
+        mask += vec3(1.0, 0.0, 1.0) * (x1*y0);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 8) {
+        bright = 9.0 / 21.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 7.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 7.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 7.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 7.0, 3.0);
+        float x4 = miosSVGArea(cell.x, footprint.x, 7.0, 4.0);
+        float x5 = miosSVGArea(cell.x, footprint.x, 7.0, 5.0);
+        float x6 = miosSVGArea(cell.x, footprint.x, 7.0, 6.0);
+        float y0 = 1.0;
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x5*y0 + x6*y0);
+        mask += vec3(0.0, 1.0, 0.0) * (x3*y0);
+        mask += vec3(0.0, 1.0, 1.0) * (x4*y0);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y0 + x1*y0);
+        mask += vec3(1.0, 1.0, 0.0) * (x2*y0);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 9) {
+        bright = 6.0 / 12.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 4.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 4.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 4.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 4.0, 3.0);
+        float y0 = 1.0;
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x3*y0);
+        mask += vec3(0.0, 1.0, 1.0) * (x2*y0);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y0);
+        mask += vec3(1.0, 1.0, 0.0) * (x1*y0);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 10) {
+        bright = 6.0 / 12.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 4.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 4.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 4.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 4.0, 3.0);
+        float y0 = 1.0;
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 1.0, 0.0) * (x3*y0);
+        mask += vec3(0.0, 1.0, 1.0) * (x2*y0);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y0);
+        mask += vec3(1.0, 0.0, 1.0) * (x1*y0);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 11) {
+        bright = 6.0 / 24.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 4.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 4.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 4.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 4.0, 3.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 2.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 2.0, 1.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x0*y1 + x2*y0);
+        mask += vec3(0.0, 1.0, 0.0) * (x1*y0 + x3*y1);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y0 + x2*y1);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 12) {
+        bright = 12.0 / 24.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 4.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 4.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 4.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 4.0, 3.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 2.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 2.0, 1.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x1*y1 + x3*y0);
+        mask += vec3(0.0, 1.0, 1.0) * (x0*y1 + x2*y0);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y0 + x2*y1);
+        mask += vec3(1.0, 1.0, 0.0) * (x1*y0 + x3*y1);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 13) {
+        bright = 24.0 / 48.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 4.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 4.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 4.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 4.0, 3.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 4.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 4.0, 1.0);
+        float y2 = miosSVGArea(cell.y, footprint.y, 4.0, 2.0);
+        float y3 = miosSVGArea(cell.y, footprint.y, 4.0, 3.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x1*y2 + x1*y3 + x3*y0 + x3*y1);
+        mask += vec3(0.0, 1.0, 1.0) * (x0*y2 + x0*y3 + x2*y0 + x2*y1);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y0 + x0*y1 + x2*y2 + x2*y3);
+        mask += vec3(1.0, 1.0, 0.0) * (x1*y0 + x1*y1 + x3*y2 + x3*y3);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 14) {
+        bright = 12.0 / 54.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 6.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 6.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 6.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 6.0, 3.0);
+        float x4 = miosSVGArea(cell.x, footprint.x, 6.0, 4.0);
+        float x5 = miosSVGArea(cell.x, footprint.x, 6.0, 5.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 3.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 3.0, 1.0);
+        float y2 = miosSVGArea(cell.y, footprint.y, 3.0, 2.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 1.0, 0.0) * (x1*y0 + x1*y1 + x4*y1 + x4*y2);
+        mask += vec3(1.0, 0.0, 1.0) * (x0*y0 + x0*y1 + x3*y1 + x3*y2);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 15) {
+        bright = 36.0 / 96.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 8.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 8.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 8.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 8.0, 3.0);
+        float x4 = miosSVGArea(cell.x, footprint.x, 8.0, 4.0);
+        float x5 = miosSVGArea(cell.x, footprint.x, 8.0, 5.0);
+        float x6 = miosSVGArea(cell.x, footprint.x, 8.0, 6.0);
+        float x7 = miosSVGArea(cell.x, footprint.x, 8.0, 7.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 4.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 4.0, 1.0);
+        float y2 = miosSVGArea(cell.y, footprint.y, 4.0, 2.0);
+        float y3 = miosSVGArea(cell.y, footprint.y, 4.0, 3.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x3*y0 + x3*y1 + x3*y2 + x7*y0 + x7*y2 + x7*y3);
+        mask += vec3(0.0, 1.0, 1.0) * (x2*y0 + x2*y1 + x2*y2 + x6*y0 + x6*y2 + x6*y3);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y0 + x0*y1 + x0*y2 + x4*y0 + x4*y2 + x4*y3);
+        mask += vec3(1.0, 1.0, 0.0) * (x1*y0 + x1*y1 + x1*y2 + x5*y0 + x5*y2 + x5*y3);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 16) {
+        bright = 12.0 / 36.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 4.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 4.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 4.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 4.0, 3.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 3.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 3.0, 1.0);
+        float y2 = miosSVGArea(cell.y, footprint.y, 3.0, 2.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x1*y0 + x1*y1 + x3*y1 + x3*y2);
+        mask += vec3(1.0, 1.0, 0.0) * (x0*y0 + x0*y1 + x2*y1 + x2*y2);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 17) {
+        bright = 36.0 / 120.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 10.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 10.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 10.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 10.0, 3.0);
+        float x4 = miosSVGArea(cell.x, footprint.x, 10.0, 4.0);
+        float x5 = miosSVGArea(cell.x, footprint.x, 10.0, 5.0);
+        float x6 = miosSVGArea(cell.x, footprint.x, 10.0, 6.0);
+        float x7 = miosSVGArea(cell.x, footprint.x, 10.0, 7.0);
+        float x8 = miosSVGArea(cell.x, footprint.x, 10.0, 8.0);
+        float x9 = miosSVGArea(cell.x, footprint.x, 10.0, 9.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 4.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 4.0, 1.0);
+        float y2 = miosSVGArea(cell.y, footprint.y, 4.0, 2.0);
+        float y3 = miosSVGArea(cell.y, footprint.y, 4.0, 3.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x1*y1 + x2*y0 + x2*y1 + x2*y2 + x6*y3 + x7*y0 + x7*y2 + x7*y3);
+        mask += vec3(0.0, 1.0, 0.0) * (x3*y0 + x3*y1 + x3*y2 + x4*y0 + x4*y1 + x4*y2 + x8*y0 + x8*y2 + x8*y3 + x9*y0 + x9*y2 + x9*y3);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y0 + x0*y2 + x0*y3 + x1*y3 + x5*y0 + x5*y1 + x5*y2 + x6*y1);
+        mask += vec3(1.0, 0.0, 1.0) * (x1*y0 + x1*y2 + x6*y0 + x6*y2);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 18) {
+        bright = 36.0 / 120.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 10.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 10.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 10.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 10.0, 3.0);
+        float x4 = miosSVGArea(cell.x, footprint.x, 10.0, 4.0);
+        float x5 = miosSVGArea(cell.x, footprint.x, 10.0, 5.0);
+        float x6 = miosSVGArea(cell.x, footprint.x, 10.0, 6.0);
+        float x7 = miosSVGArea(cell.x, footprint.x, 10.0, 7.0);
+        float x8 = miosSVGArea(cell.x, footprint.x, 10.0, 8.0);
+        float x9 = miosSVGArea(cell.x, footprint.x, 10.0, 9.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 4.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 4.0, 1.0);
+        float y2 = miosSVGArea(cell.y, footprint.y, 4.0, 2.0);
+        float y3 = miosSVGArea(cell.y, footprint.y, 4.0, 3.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x3*y0 + x3*y1 + x3*y2 + x4*y0 + x4*y1 + x4*y2 + x8*y0 + x8*y2 + x8*y3 + x9*y0 + x9*y2 + x9*y3);
+        mask += vec3(0.0, 1.0, 0.0) * (x1*y1 + x2*y0 + x2*y1 + x2*y2 + x6*y3 + x7*y0 + x7*y2 + x7*y3);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y0 + x0*y2 + x0*y3 + x1*y3 + x5*y0 + x5*y1 + x5*y2 + x6*y1);
+        mask += vec3(1.0, 1.0, 0.0) * (x1*y0 + x1*y2 + x6*y0 + x6*y2);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 19) {
+        bright = 89.0 / 252.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 14.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 14.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 14.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 14.0, 3.0);
+        float x4 = miosSVGArea(cell.x, footprint.x, 14.0, 4.0);
+        float x5 = miosSVGArea(cell.x, footprint.x, 14.0, 5.0);
+        float x6 = miosSVGArea(cell.x, footprint.x, 14.0, 6.0);
+        float x7 = miosSVGArea(cell.x, footprint.x, 14.0, 7.0);
+        float x8 = miosSVGArea(cell.x, footprint.x, 14.0, 8.0);
+        float x9 = miosSVGArea(cell.x, footprint.x, 14.0, 9.0);
+        float x10 = miosSVGArea(cell.x, footprint.x, 14.0, 10.0);
+        float x11 = miosSVGArea(cell.x, footprint.x, 14.0, 11.0);
+        float x12 = miosSVGArea(cell.x, footprint.x, 14.0, 12.0);
+        float x13 = miosSVGArea(cell.x, footprint.x, 14.0, 13.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 6.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 6.0, 1.0);
+        float y2 = miosSVGArea(cell.y, footprint.y, 6.0, 2.0);
+        float y3 = miosSVGArea(cell.y, footprint.y, 6.0, 3.0);
+        float y4 = miosSVGArea(cell.y, footprint.y, 6.0, 4.0);
+        float y5 = miosSVGArea(cell.y, footprint.y, 6.0, 5.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x5*y0 + x5*y1 + x5*y2 + x5*y3 + x5*y4 + x6*y0 + x6*y1 + x6*y2 + x6*y3 + x6*y4 + x12*y0 + x12*y1 + x12*y3 + x12*y4 + x13*y0 + x13*y1 + x13*y3 + x13*y4 + x13*y5);
+        mask += vec3(0.0, 1.0, 0.0) * (x3*y0 + x3*y1 + x3*y2 + x3*y3 + x3*y4 + x10*y0 + x10*y1 + x10*y3 + x10*y4 + x11*y5);
+        mask += vec3(0.0, 1.0, 1.0) * (x4*y0 + x4*y1 + x4*y2 + x4*y3 + x4*y4 + x11*y0 + x11*y1 + x11*y3 + x11*y4 + x12*y5);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y0 + x0*y1 + x0*y2 + x0*y3 + x0*y4 + x1*y0 + x1*y1 + x1*y2 + x1*y3 + x1*y4 + x7*y0 + x7*y1 + x7*y3 + x7*y4 + x8*y0 + x8*y1 + x8*y3 + x8*y4 + x8*y5 + x9*y5);
+        mask += vec3(1.0, 1.0, 0.0) * (x2*y0 + x2*y1 + x2*y2 + x2*y3 + x2*y4 + x9*y0 + x9*y1 + x9*y3 + x9*y4 + x10*y5);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 20) {
+        bright = 18.0 / 48.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 4.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 4.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 4.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 4.0, 3.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 4.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 4.0, 1.0);
+        float y2 = miosSVGArea(cell.y, footprint.y, 4.0, 2.0);
+        float y3 = miosSVGArea(cell.y, footprint.y, 4.0, 3.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x1*y1 + x3*y3);
+        mask += vec3(0.0, 1.0, 0.0) * (x0*y0 + x0*y2 + x0*y3 + x2*y0 + x2*y1 + x2*y2);
+        mask += vec3(1.0, 0.0, 0.0) * (x1*y3 + x3*y1);
+        mask += vec3(1.0, 0.0, 1.0) * (x1*y0 + x1*y2 + x3*y0 + x3*y2);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 21) {
+        bright = 18.0 / 96.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 8.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 8.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 8.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 8.0, 3.0);
+        float x4 = miosSVGArea(cell.x, footprint.x, 8.0, 4.0);
+        float x5 = miosSVGArea(cell.x, footprint.x, 8.0, 5.0);
+        float x6 = miosSVGArea(cell.x, footprint.x, 8.0, 6.0);
+        float x7 = miosSVGArea(cell.x, footprint.x, 8.0, 7.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 4.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 4.0, 1.0);
+        float y2 = miosSVGArea(cell.y, footprint.y, 4.0, 2.0);
+        float y3 = miosSVGArea(cell.y, footprint.y, 4.0, 3.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x2*y0 + x2*y1 + x2*y2 + x6*y0 + x6*y2 + x6*y3);
+        mask += vec3(0.0, 1.0, 0.0) * (x1*y0 + x1*y1 + x1*y2 + x5*y0 + x5*y2 + x5*y3);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y0 + x0*y1 + x0*y2 + x4*y0 + x4*y2 + x4*y3);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 22) {
+        bright = 6.0 / 9.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 3.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 3.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 3.0, 2.0);
+        float y0 = 1.0;
+        vec3 mask = vec3(0.0);
+        mask += vec3(1.0, 1.0, 1.0) * (x1*y0 + x2*y0);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 23) {
+        bright = 6.0 / 12.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 4.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 4.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 4.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 4.0, 3.0);
+        float y0 = 1.0;
+        vec3 mask = vec3(0.0);
+        mask += vec3(1.0, 1.0, 1.0) * (x2*y0 + x3*y0);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 24) {
+        bright = 72.0 / 180.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 10.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 10.0, 1.0);
+        float x2 = miosSVGArea(cell.x, footprint.x, 10.0, 2.0);
+        float x3 = miosSVGArea(cell.x, footprint.x, 10.0, 3.0);
+        float x4 = miosSVGArea(cell.x, footprint.x, 10.0, 4.0);
+        float x5 = miosSVGArea(cell.x, footprint.x, 10.0, 5.0);
+        float x6 = miosSVGArea(cell.x, footprint.x, 10.0, 6.0);
+        float x7 = miosSVGArea(cell.x, footprint.x, 10.0, 7.0);
+        float x8 = miosSVGArea(cell.x, footprint.x, 10.0, 8.0);
+        float x9 = miosSVGArea(cell.x, footprint.x, 10.0, 9.0);
+        float y0 = miosSVGArea(cell.y, footprint.y, 6.0, 0.0);
+        float y1 = miosSVGArea(cell.y, footprint.y, 6.0, 1.0);
+        float y2 = miosSVGArea(cell.y, footprint.y, 6.0, 2.0);
+        float y3 = miosSVGArea(cell.y, footprint.y, 6.0, 3.0);
+        float y4 = miosSVGArea(cell.y, footprint.y, 6.0, 4.0);
+        float y5 = miosSVGArea(cell.y, footprint.y, 6.0, 5.0);
+        vec3 mask = vec3(0.0);
+        mask += vec3(0.0, 0.0, 1.0) * (x2*y0 + x2*y1 + x2*y2 + x3*y0 + x3*y1 + x3*y2 + x4*y0 + x4*y1 + x4*y2 + x7*y3 + x7*y4 + x7*y5 + x8*y3 + x8*y4 + x8*y5 + x9*y3 + x9*y4 + x9*y5);
+        mask += vec3(0.0, 1.0, 0.0) * (x0*y0 + x0*y1 + x0*y2 + x4*y3 + x4*y4 + x4*y5 + x5*y3 + x5*y4 + x5*y5 + x9*y0 + x9*y1 + x9*y2);
+        mask += vec3(0.0, 1.0, 1.0) * (x1*y0 + x1*y1 + x1*y2 + x6*y3 + x6*y4 + x6*y5);
+        mask += vec3(1.0, 0.0, 0.0) * (x0*y3 + x0*y4 + x0*y5 + x1*y3 + x1*y4 + x1*y5 + x2*y3 + x2*y4 + x2*y5 + x5*y0 + x5*y1 + x5*y2 + x6*y0 + x6*y1 + x6*y2 + x7*y0 + x7*y1 + x7*y2);
+        mask += vec3(1.0, 1.0, 0.0) * (x3*y3 + x3*y4 + x3*y5 + x8*y0 + x8*y1 + x8*y2);
+        return clamp(mask, 0.0, 1.0);
+    }
+    if (layoutId == 25) {
+        bright = 3.0 / 6.0;
+        float x0 = miosSVGArea(cell.x, footprint.x, 2.0, 0.0);
+        float x1 = miosSVGArea(cell.x, footprint.x, 2.0, 1.0);
+        float y0 = 1.0;
+        vec3 mask = vec3(0.0);
+        mask += vec3(1.0, 1.0, 1.0) * (x1*y0);
+        return clamp(mask, 0.0, 1.0);
+    }
+    // MIOS_MASK_END
+    bright = 1.0;
+    return vec3(1.0);
 }
 
 vec4 miosCRTGeomFragment()
@@ -710,7 +1288,7 @@ vec4 miosCRTGeomFragment()
                TEX2D(xy + vec2(crtGeom_one.x, 0.0)),
                TEX2D(xy + vec2(2.0 * crtGeom_one.x, 0.0))
            ) * coeffs,
-           0.0, 1.0
+           0.0, miosCRTLimit()
        );
        col2 = clamp(
            mat4(
@@ -719,7 +1297,7 @@ vec4 miosCRTGeomFragment()
                TEX2D(xy + crtGeom_one),
                TEX2D(xy + vec2(2.0 * crtGeom_one.x, crtGeom_one.y))
            ) * coeffs,
-           0.0, 1.0
+           0.0, miosCRTLimit()
        );
     }else{
        col = clamp(
@@ -729,7 +1307,7 @@ vec4 miosCRTGeomFragment()
                TEX2D(xy + vec2(0.0, crtGeom_one.y)),
                TEX2D(xy + vec2(0.0, 2.0 * crtGeom_one.y))
            ) * coeffs,
-           0.0, 1.0
+           0.0, miosCRTLimit()
        );
        col2 = clamp(
            mat4(
@@ -738,7 +1316,7 @@ vec4 miosCRTGeomFragment()
                TEX2D(xy + crtGeom_one),
                TEX2D(xy + vec2(crtGeom_one.x, 2.0 * crtGeom_one.y))
            ) * coeffs,
-           0.0, 1.0
+           0.0, miosCRTLimit()
        );
     }
 
@@ -786,19 +1364,8 @@ vec4 miosCRTGeomFragment()
     vec2 cell = crtGeom_registers.vertical_scanlines < 0.5 ? grid : grid.yx;
     float bright;
     int layoutId = int(crtGeom_registers.mask_type);
-    vec3 mask = crtGeom_mask_weights_alpha(cell, 1.0, layoutId, bright);
+    vec3 mask = miosSVGMask(cell, fwidth(cell), layoutId, bright);
     bright = clamp(bright, 1e-5, 1.0);
-    vec2 area = max(fwidth(cell), vec2(0.001));
-    if (layoutId == 22) {
-        // One dark and two bright columns. Integrate the exact projected
-        // footprint instead of picking one column when a pane recedes.
-        float x = mod(cell.x, 3.0);
-        vec2 bounds = x + vec2(-0.5, 0.5) * area.x;
-        vec2 dark = floor(bounds / 3.0) + min(mod(bounds, 3.0), vec2(1.0));
-        mask = vec3(clamp(1.0 - (dark.y - dark.x) / area.x, 0.0, 1.0));
-    } else {
-        mask = mix(mask, vec3(bright), smoothstep(1.0, 2.0, max(area.x, area.y)));
-    }
     float depth = clamp(DOTMASK, 0.0, 1.0);
     float boost = clamp(DOTMASK_brightboost, 0.0, 1.0);
     vec3 low = mul_res * (1.0 - depth + depth * boost * min(mul_res, vec3(1.0)));
@@ -807,7 +1374,9 @@ vec4 miosCRTGeomFragment()
     vec3 light = mix(low, high, mask);
     // SVG coverage is a linear transmittance, never a second gamma-space mask.
     light *= 1.0 - stripe * clamp(crtGeom_registers.scanline_weight, 0.0, 1.0);
-    mul_res = pow(max(light, vec3(0.0)), vec3(1.0 / crtGeom_registers.monitorgamma));
+    mul_res = max(light, vec3(0.0));
+    if (miosCRTLimit() <= 1.0)
+        mul_res = pow(mul_res, vec3(1.0 / crtGeom_registers.monitorgamma));
     return vec4(mul_res, 1.0);
 }
 
@@ -875,8 +1444,7 @@ vec4 miosCRTGeom(vec2 miosInputUV, vec2 miosViewport) {
        crtGeom_mod_factor = crtGeom_vTexCoord.y * crtGeom_SourceSize.y * crtGeom_global.OutputSize.y / crtGeom_SourceSize.y;
     }
 
-    // ShaderGlass draws into UNORM output; clamp the SDR result before normal CM.
-    return clamp(miosCRTGeomFragment(), 0.0, 1.0);
+    return clamp(miosCRTGeomFragment(), 0.0, miosCRTLimit());
 }
 #undef LINEAR_PROCESSING
 #undef OVERSAMPLE
