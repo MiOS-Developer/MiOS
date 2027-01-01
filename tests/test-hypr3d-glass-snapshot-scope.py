@@ -261,7 +261,8 @@ class Ssot(unittest.TestCase):
     def test_patch_trails_the_stack(self):
         patches = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["desktop"]["hyprland"]["hypr3d"]["patches"]
         self.assertEqual(patches.count(H3D), 1)
-        self.assertEqual(patches[-1], H3D, "it wraps the capture scope every earlier patch built")
+        self.assertEqual(patches[patches.index(H3D):], [H3D, "usr/share/mios/hyprland/patches/hypr3d-mios-resample.patch"],
+                         "it wraps the capture scope every earlier patch built; the resampler only changes the final draw")
         self.assertTrue((ROOT / H3D).is_file())
 
 

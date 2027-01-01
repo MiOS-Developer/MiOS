@@ -190,8 +190,8 @@ pub struct Actions {
     pub scene_scale: Option<f64>,
 }
 
-/// From native to cheapest. Every step keeps what the one before it gave up. The scene is a step only when the operator
-/// allowed a reduced scene.
+/// From native to cheapest. Every step keeps what the one before it gave up. The scene gives way only when the operator
+/// allowed a reduced scene, in two steps that each leave the same share of its pixels.
 pub fn ladder(a: &Adaptive, scene: bool) -> Vec<Actions> {
     let background = |i: usize| Actions {
         wallpaper_ceiling_hz: Some(a.wallpaper_ceiling_hz[i]),
@@ -204,10 +204,12 @@ pub fn ladder(a: &Adaptive, scene: bool) -> Vec<Actions> {
     };
     let mut steps = vec![Actions::default(), background(0), glass(0), glass(1)];
     if let Some(scale) = a.scene_min_scale.filter(|s| scene && *s < 1.0) {
-        steps.push(Actions {
-            scene_scale: Some(scale),
-            ..glass(1)
-        });
+        for scale in [(scale.sqrt() * 1000.0).round() / 1000.0, scale] {
+            steps.push(Actions {
+                scene_scale: Some(scale),
+                ..glass(1)
+            });
+        }
     }
     steps
 }
@@ -791,22 +793,24 @@ mod tests {
         assert_eq!(steps[0], Actions::default());
         assert!(steps[1].wallpaper_ceiling_hz.is_some() && steps[1].glass_scale.is_none());
         assert_eq!(steps[2].glass_scale, Some(0.5));
-        assert!(steps[..steps.len() - 1]
-            .iter()
-            .all(|s| s.scene_scale.is_none()));
-        assert_eq!(steps.last().unwrap().scene_scale, Some(0.75));
-        assert_eq!(ladder(&a, false).len(), steps.len() - 1);
+        assert!(steps[..4].iter().all(|s| s.scene_scale.is_none()));
+        assert_eq!(
+            [steps[4].scene_scale, steps[5].scene_scale],
+            [Some(0.866), Some(0.75)]
+        );
+        assert_eq!(steps.len(), 6);
+        assert_eq!(ladder(&a, false).len(), 4);
 
         let mut r = Run::new();
         assert_eq!(
             r.seconds(60, 20.0),
-            4,
+            5,
             "one step at a time, down to the last"
         );
         let trace = &r.g.decisions[0].trace;
         assert_eq!(
             trace.iter().map(|t| (t.from, t.to)).collect::<Vec<_>>(),
-            [(0, 1), (1, 2), (2, 3), (3, 4)]
+            [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)]
         );
         assert!(trace
             .iter()

@@ -3939,6 +3939,8 @@ fields = [
   { key = "desktop.framerate.modeset_min_interval_s", min = 0, max = 3600 },
   { key = "desktop.framerate.gaming_exit_hold_ms", min = 0, max = 60000 },
   { key = "desktop.framerate.adaptive.mode", label = "Adaptive quality", text = "Effects give way when the GPU is late", options = ["auto", "shadow", "native"] },
+  { key = "desktop.framerate.adaptive.scene_min_scale", label = "Lowest 3D room resolution under load (1 = full)", min = 0.5, max = 1 },
+  { key = "desktop.hyprland.hypr3d.config.render.resample", label = "3D room below full resolution", text = "How the picture is rebuilt at the screen's resolution", options = ["learned", "spatial", "off"] },
   { key = "desktop.framerate.adaptive.gpu_budget_fraction", label = "GPU share of a frame before quality may rise", min = 0.1, max = 1 },
   { key = "desktop.framerate.adaptive.recover_hold_ms", label = "Room needed before quality rises (ms)", min = 2000, max = 600000 },
   { key = "desktop.hyprland.hyprglass.config.backdrop_upscale", label = "Glass upscaler", text = "0 off, 1 bicubic, 2 learned", min = 0, max = 2 },
@@ -16852,8 +16854,9 @@ glass_divisor = 3
 wallpaper_divisor = 2
 # Adaptive quality: when an output's frames take longer on the GPU than its refresh allows, the effects give way in
 # steps and come back once there is room. First the wallpaper rate, then the rate and the resolution of the backdrop
-# seen through glass, in two steps. The desktop's rate, the display mode, windows, text and the cursor never change, and
-# the unlocked tier is left alone. usr/share/doc/mios/framerate.md describes the evidence and the timing.
+# seen through glass, in two steps, and last the resolution of the 3D room, in two steps. The desktop's rate, the display
+# mode, its windows, text and the cursor never change, and the unlocked tier is left alone.
+# usr/share/doc/mios/framerate.md describes the evidence and the timing.
 [desktop.framerate.adaptive]
 enabled = true
 mode = "auto"                      # auto | shadow (measure and report only) | native (always full quality)
@@ -16867,6 +16870,7 @@ gpu_budget_fraction = 0.8          # share of the frame time the GPU work may us
 sample_ms = 500                    # GPU engine time and host stalls are read this often (0 = never)
 wallpaper_ceiling_hz = [8, 5]      # first and last step; the vendor wallpaper moves at 12 Hz, below 5 it steps visibly
 glass_ceiling_hz = [20, 10]        # backdrop_generate fills in between on panes that redraw faster
+scene_min_scale = 0.667            # the 3D room's last step, per axis (44 % of the pixels; the step before draws 67 %); unset = never
 glass_scale = [0.5, 0.25]          # share of the native density; at 0.25 backdrop_upscale rebuilds half density
 preserve_native_shell = true       # the only supported value: text and controls stay native
 direct_scanout = "preserve"        # the only supported value: a fullscreen app keeps its direct path to the display
@@ -17287,7 +17291,7 @@ enabled = true
 source_repository = "https://github.com/samine825/Hypr3D.git"
 build_system = "cmake"
 path = "/usr/lib64/mios/hypr3d.so"
-patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"]
+patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-resample.patch"]
 # The 3D-mode chord is the hypr3d-toggle row of [[keybindings.global.bindings]]. The pre-registry key toggle_key is no
 # longer set here: a tier that still sets it must name a chord that row declares.
 
@@ -17347,9 +17351,13 @@ texture_supersample = true
 anisotropy = 16
 # Supersampling (hypr3d-mios-ssaa.patch): the 3D scene renders at scale x the output and is box-filtered down,
 # so window textures, rims and glass are sampled scale^2 times per pixel (MSAA covers geometry edges only).
-# 1..4 by default; opt-in M3 permits 0.5..4 with native bilinear resolve below 1.
-# Capped by the GL size limits and a 768 MiB scene budget.
-allow_subnative_scene = false
+# 1..4, or 0.5..4 with allow_subnative_scene. Capped by the GL size limits and a 768 MiB scene budget.
+# Below 1 (hypr3d-mios-resample.patch) the scene gets at least subnative_msaa samples and the trained resampler of
+# [desktop.hyprland.resample] rebuilds it at the output's size: resample = "learned", "spatial" (its plain kernels) or
+# "off" (one bilinear read). Adaptive quality lowers the scale only under load: [desktop.framerate.adaptive] scene_min_scale.
+allow_subnative_scene = true
+resample = "learned"
+subnative_msaa = 4
 # Current compositor framebuffer for local, localhost, nested and remote views.
 scale = 1.0
 # Stills (hypr3d-mios-stills.patch): true hides the crosshair and draws the room over the bars, dock and

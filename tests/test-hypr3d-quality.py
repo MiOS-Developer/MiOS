@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import subprocess
 import time
 import tomllib
@@ -37,6 +38,7 @@ import unittest
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SSOT = os.path.join(ROOT, "usr", "share", "mios", "mios.toml")
 PATCH = "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch"
+RESAMPLE = "usr/share/mios/hyprland/patches/hypr3d-mios-resample.patch"
 UPSTREAM = os.environ.get("MIOS_H3D_UPSTREAM", "")
 NEST_SIG = os.environ.get("MIOS_H3D_NEST_SIG", "")
 NEST_XDG = os.environ.get("MIOS_H3D_NEST_XDG", "")
@@ -324,10 +326,12 @@ class Static(unittest.TestCase):
         scale = h["config"]["render"]["scale"]
         self.assertIsInstance(scale, (int, float))
         self.assertTrue(1.0 <= scale <= 4.0, scale)
-        # M3 changes only the room scene target when explicitly opted in.
-        self.assertIs(h["config"]["render"]["allow_subnative_scene"], False)
+        # The room stays at full resolution; only adaptive quality may go below it, and the resampler rebuilds it then.
+        self.assertIs(h["config"]["render"]["allow_subnative_scene"], True)
+        self.assertEqual(h["config"]["render"]["resample"], "learned")
+        self.assertGreaterEqual(h["config"]["render"]["subnative_msaa"], 2, "it needs multisampled edges")
         reconstruction = "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"
-        self.assertEqual(patches[-1], reconstruction)
+        self.assertLess(patches.index(reconstruction), patches.index(RESAMPLE))
         with open(os.path.join(ROOT, reconstruction), encoding="utf-8") as stream:
             text = stream.read()
         for invariant in ("sceneSubnative()", "q.allowSubnativeScene ? 0.5f : 1.0f",
@@ -337,6 +341,18 @@ class Static(unittest.TestCase):
             self.assertIn(invariant, text)
         self.assertIn(h["config"]["world"].get("live_wrap"), ("mirror", "repeat"))
         self.assertNotIn("commit", h, "SSOT pulls latest upstream: no pinned commit")
+
+    def test_resampler_patch(self):
+        with open(os.path.join(ROOT, RESAMPLE), encoding="utf-8") as f:
+            added = "\n".join(ln[1:] for ln in f.read().splitlines() if ln.startswith("+") and not ln.startswith("+++"))
+        asset = re.search(r'RESAMPLER = "/([^"]+)"', added).group(1)
+        with open(os.path.join(ROOT, asset), encoding="utf-8") as f:
+            self.assertIn("vec4 miosResample(sampler2D source, vec2 uv, vec4 clip, float learned)", f.read())
+        for needle in ("miosResample(uTexture, uv, vec4(0.0, 0.0, 1.0, 1.0),", "st.st_uid == 0", "S_IWGRP | S_IWOTH",
+                       "sceneSubnative() && m_msaaSamples >= 2 ? m_rq.resample : 0",
+                       "std::max(m_rq.msaa, m_rq.subnativeMsaa)", 'glGetUniformLocation(m_blitProgram, "uResample")',
+                       "glUniform1i(m_blitResample, sceneResampler())", '{"off", "spatial", "learned"}'):
+            self.assertIn(needle, added, needle)
 
     def test_patch_carries_ssaa_and_wrap(self):
         with open(os.path.join(ROOT, PATCH), encoding="utf-8") as f:

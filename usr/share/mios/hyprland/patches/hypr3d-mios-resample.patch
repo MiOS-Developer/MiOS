@@ -1,0 +1,221 @@
+diff --git a/src/Render/GLScene.cpp b/src/Render/GLScene.cpp
+index 5b5d0b5..a85b09e 100644
+--- a/src/Render/GLScene.cpp
++++ b/src/Render/GLScene.cpp
+@@ -10,6 +10,7 @@
+ #include <cstring>
+ 
+ #include <GLES3/gl32.h>
++#include <sys/stat.h>
+ 
+ // The test stubs carry only a subset of the GL constants.
+ #ifndef GL_STREAM_DRAW
+@@ -1608,6 +1609,9 @@ uniform float uScale;   // MiOS: scene pixels per output pixel
+ uniform int uBoxTaps;   // MiOS: box taps per axis (1 = one bilinear tap)
+ uniform int uFxaa;      // MiOS: FXAA 3.11-style post AA
+ uniform float uSharpen; // MiOS: AMD FidelityFX CAS strength (0 = off)
++#ifdef MIOS_RESAMPLE
++uniform int uResample;  // MiOS: 0 = the filters below, 1 = the resampler's plain kernels, 2 = its trained network
++#endif
+ 
+ out vec4 fragColor;
+ 
+@@ -1618,6 +1622,10 @@ float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+ // and averages exactly the 2x2 footprint; other scales take uBoxTaps^2 taps
+ // spread over the scale x scale footprint (exact for 3x and 4x).
+ vec4 box(vec2 uv) {
++#ifdef MIOS_RESAMPLE
++    if (uResample != 0)
++        return miosResample(uTexture, uv, vec4(0.0, 0.0, 1.0, 1.0), uResample == 2 ? 1.0 : 0.0);
++#endif
+     if (uBoxTaps <= 1)
+         return texture(uTexture, uv);
+     vec4 c = vec4(0.0);
+@@ -1753,11 +1761,26 @@ void main() {
+     if (!blitVS)
+         return false;
+ 
+-    const GLuint blitFS =
+-        compileShader(
+-            GL_FRAGMENT_SHADER,
+-            blitFragmentShader
+-        );
++    // MiOS: the compositor's resampler, from the same root-owned packaged file. Without it, or if the driver refuses it,
++    // the room keeps its bilinear and box filters.
++    GLuint blitFS = 0;
++    m_resampleReady = false;
++    {
++        static constexpr const char* RESAMPLER = "/usr/share/mios/hyprland/resampler/resample.glsl";
++        struct stat st {};
++        if (lstat(RESAMPLER, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == 0 && !(st.st_mode & (S_IWGRP | S_IWOTH)) && st.st_size > 0 && st.st_size <= 262144) {
++            std::ifstream file(RESAMPLER, std::ios::binary);
++            std::string source(static_cast<size_t>(st.st_size), '\0');
++            if (file.read(source.data(), source.size()) && source.find("vec4 miosResample(") != std::string::npos) {
++                std::string blit(blitFragmentShader);
++                blit.insert(blit.find("uniform sampler2D uTexture;"), "#define MIOS_RESAMPLE 1\n" + source + "\n");
++                blitFS = compileShader(GL_FRAGMENT_SHADER, blit.c_str());
++                m_resampleReady = blitFS != 0;
++            }
++        }
++    }
++    if (!blitFS)
++        blitFS = compileShader(GL_FRAGMENT_SHADER, blitFragmentShader);
+ 
+     if (!blitFS) {
+         glDeleteShader(blitVS);
+@@ -2002,6 +2025,7 @@ void main() {
+     m_blitSrcTexel = glGetUniformLocation(m_blitProgram, "uSrcTexel");
+     m_blitScale   = glGetUniformLocation(m_blitProgram, "uScale");
+     m_blitBoxTaps = glGetUniformLocation(m_blitProgram, "uBoxTaps");
++    m_blitResample = glGetUniformLocation(m_blitProgram, "uResample");
+ 
+     m_panoramaFwd =
+         glGetUniformLocation(
+@@ -2346,6 +2370,7 @@ bool GLScene::ensureSceneFramebuffer(
+     // budget (color + glass copy + depth + MSAA color/depth per pixel).
+     m_outputWidth = width;
+     m_outputHeight = height;
++    int wantedSamples = m_rq.msaa;
+     {
+         GLint maxTex = 0, maxRb = 0, maxVp[2] = {0, 0}, maxSamplesQ = 0;
+         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+@@ -2358,7 +2383,9 @@ bool GLScene::ensureSceneFramebuffer(
+         const float limH = static_cast<float>(std::min({maxTex, maxRb, maxVp[1]}));
+         if (limW > 0.f) s = std::min(s, limW / static_cast<float>(width));
+         if (limH > 0.f) s = std::min(s, limH / static_cast<float>(height));
+-        const int samples = std::clamp(m_rq.msaa, 0, static_cast<int>(maxSamplesQ));
++        // MiOS: the resampler rebuilds edges from multisampled ones only (sceneResampler()).
++        wantedSamples = s < 1.0f ? std::max(m_rq.msaa, m_rq.subnativeMsaa) : m_rq.msaa;
++        const int samples = std::clamp(wantedSamples, 0, static_cast<int>(maxSamplesQ));
+         const double bytesPerPixel = (wide ? 20.0 : 12.0) + (samples >= 2 ? (wide ? 12.0 : 8.0) * samples : 0.0);
+         const double pixels = static_cast<double>(width) * height * s * s;
+         if (pixels * bytesPerPixel > kSceneBudgetBytes)
+@@ -2454,7 +2481,7 @@ bool GLScene::ensureSceneFramebuffer(
+     m_msaaDirtyCfg = false;
+     GLint maxSamples = 0;
+     glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
+-    m_msaaSamples = std::clamp(m_rq.msaa, 0, static_cast<int>(maxSamples));
++    m_msaaSamples = std::clamp(wantedSamples, 0, static_cast<int>(maxSamples));
+     if (m_msaaSamples < 2)
+         m_msaaSamples = 0;
+     if (m_msaaSamples) {
+@@ -4250,13 +4277,14 @@ void GLScene::drawFullscreen(
+     glUniform2f(m_blitSrcTexel, m_sceneWidth > 0 ? 1.0f / m_sceneWidth : 0.0f,
+                 m_sceneHeight > 0 ? 1.0f / m_sceneHeight : 0.0f);
+     glUniform1f(m_blitScale, m_sceneScale);
+-    // Subnative scenes resolve on the native grid with a single linear sample.
++    // Subnative scenes resolve on the native grid with the resampler, or a single linear sample without it.
+     // Existing native/SSAA paths retain their box and post-process filters.
+     const bool reconstruct = sceneSubnative();
+     int taps = 1;
+     if (!reconstruct && std::fabs(m_sceneScale - 1.0f) > 0.01f && std::fabs(m_sceneScale - 2.0f) > 0.01f)
+         taps = std::fabs(m_sceneScale - 4.0f) <= 0.01f ? 2 : std::clamp(static_cast<int>(std::ceil(m_sceneScale - 0.01f)), 1, 4);
+     glUniform1i(m_blitBoxTaps, taps);
++    glUniform1i(m_blitResample, sceneResampler());
+     glUniform1i(m_blitFxaa, !reconstruct && m_rq.fxaa ? 1 : 0);
+     glUniform1f(m_blitSharpen, reconstruct ? 0.0f : std::clamp(m_rq.sharpen, 0.0f, 1.0f));
+ 
+diff --git a/src/Render/GLScene.hpp b/src/Render/GLScene.hpp
+index 4e1c37f..cb098a6 100644
+--- a/src/Render/GLScene.hpp
++++ b/src/Render/GLScene.hpp
+@@ -121,6 +121,17 @@ class GLScene {
+     bool sceneSubnative() const {
+         return m_sceneWidth < m_outputWidth || m_sceneHeight < m_outputHeight;
+     }
++    // MiOS: how the final draw rebuilds a scene below 1x: 0 = one bilinear read, 1 = plain kernels, 2 = trained network.
++    // Both need multisampled edges: on one sample a pixel they sharpen the stair steps and score below the bilinear read.
++    // Above 1x the box filter stays; it averages the window texels that MSAA does not cover.
++    int sceneResampler() const {
++        return m_resampleReady && sceneSubnative() && m_msaaSamples >= 2 ? m_rq.resample : 0;
++    }
++    const char* sceneResolve() const {
++        if (const int R = sceneResampler())
++            return R == 2 ? "learned" : "spatial";
++        return sceneSubnative() ? "bilinear" : m_sceneScale > 1.0f ? "ssaa-box" : "native";
++    }
+     int sceneWidth() const { return m_sceneWidth; }
+     int sceneHeight() const { return m_sceneHeight; }
+     int msaaSamples() const { return m_msaaSamples; }
+@@ -270,7 +281,9 @@ class GLScene {
+         bool  textureSupersample = true;  // mipmapped + anisotropic window textures (4-tap RGSS fallback)
+         int   anisotropy         = 16;    // MiOS: max anisotropic samples (1 = trilinear only)
+         float scale              = 2.0f;  // scene size / output size
+-        bool allowSubnativeScene = false; // M3 opt-in bilinear reconstruction
++        bool allowSubnativeScene = false; // M3 opt-in reconstruction
++        int   resample           = 2;     // MiOS: below 1x: 0 = bilinear, 1 = plain kernels, 2 = trained network
++        int   subnativeMsaa      = 4;     // MiOS: least MSAA samples while the scene is below 1x
+         bool  texelSharp         = false; // MiOS retina spawn: texel-sharp 1:1 / magnified window textures
+         bool  crtCurvature      = false;
+         float crtRadius         = 3.2f;
+@@ -281,7 +294,7 @@ class GLScene {
+     };
+     const SRenderQuality& renderQuality() const { return m_rq; }
+     void setRenderQuality(const SRenderQuality& q) {
+-        if (q.msaa != m_rq.msaa || q.scale != m_rq.scale || q.allowSubnativeScene != m_rq.allowSubnativeScene)
++        if (q.msaa != m_rq.msaa || q.scale != m_rq.scale || q.allowSubnativeScene != m_rq.allowSubnativeScene || q.subnativeMsaa != m_rq.subnativeMsaa)
+             m_msaaDirtyCfg = true;
+         m_rq = q;
+     }
+@@ -552,7 +565,8 @@ class GLScene {
+     int  m_msaaSamples = 0;
+     bool m_msaaDirtyCfg = false;
+     int  m_blitTexel = -1, m_blitFxaa = -1, m_blitSharpen = -1, m_sceneTexSS = -1;
+-    int  m_blitSrcTexel = -1, m_blitScale = -1, m_blitBoxTaps = -1;
++    int  m_blitSrcTexel = -1, m_blitScale = -1, m_blitBoxTaps = -1, m_blitResample = -1;
++    bool m_resampleReady = false; // MiOS: the packaged resampler is part of the blit program
+     int  m_outputWidth = 0, m_outputHeight = 0;
+     float m_sceneScale = 1.0f;
+     static constexpr double kSceneBudgetBytes = 768.0 * 1024.0 * 1024.0;
+diff --git a/src/main.cpp b/src/main.cpp
+index 843644a..e3da2c2 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -89,6 +89,7 @@ extern "C" {
+ #include "HyprlandCompat/PointerHook.hpp"
+ 
+ #include <algorithm>
++#include <array>
+ #include <atomic>
+ #include <chrono>
+ #include <cmath>
+@@ -102,6 +103,7 @@ extern "C" {
+ #include <mutex>
+ #include <stdexcept>
+ #include <string>
++#include <string_view>
+ #include <thread>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -6909,8 +6911,7 @@ static void dumpStatus() {
+         << " scene_format=" << (g_scene.sceneFp16() ? "rgba16f" : "rgba8")
+         << " headroom=" << g_scene.hdrHeadroom()
+         << " frost=" << g_scene.frostWidth() << "x" << g_scene.frostHeight()
+-        << " resolve=" << (g_scene.sceneSubnative() ? "bilinear" :
+-            (g_scene.sceneScale() > 1.0f ? "ssaa-box" : "native"))
++        << " resolve=" << g_scene.sceneResolve()
+         << " fps=" << g_debugFps << "\n";
+     // MiOS retina spawn: the placement policy and the last window placed.
+     if (MON) {
+@@ -9526,6 +9527,21 @@ static int luaConfig(lua_State* L) {
+         if (!SET_NUM(idx, "scale", q.scale, "render.scale") || !std::isfinite(q.scale))
+             return luaL_error(L, "hypr3d.config: render.scale must be a number");
+         q.scale = std::clamp(q.scale, q.allowSubnativeScene ? 0.5f : 1.0f, 4.0f);
++        // MiOS resampler: how a scene below 1x is rebuilt, and its least MSAA.
++        {
++            static constexpr std::array<std::string_view, 3> MODES = {"off", "spatial", "learned"};
++            std::string mode(MODES[q.resample]);
++            if (!SET_STRING(idx, "resample", mode, "render.resample"))
++                return luaL_error(L, "hypr3d.config: render.resample must be a string");
++            const auto at = std::ranges::find(MODES, mode);
++            if (at == MODES.end())
++                return luaL_error(L, "hypr3d.config: render.resample must be learned, spatial or off");
++            q.resample = static_cast<int>(at - MODES.begin());
++            float least = static_cast<float>(q.subnativeMsaa);
++            if (!SET_NUM(idx, "subnative_msaa", least, "render.subnative_msaa") || !std::isfinite(least))
++                return luaL_error(L, "hypr3d.config: render.subnative_msaa must be a number");
++            q.subnativeMsaa = std::clamp(static_cast<int>(least + 0.5f), 0, 16);
++        }
+         q.msaa = std::clamp(static_cast<int>(msaa + 0.5f), 0, 16);
+         q.sharpen = std::clamp(q.sharpen, 0.0f, 1.0f);
+         // MiOS CRT: barrel curvature, radius, scanlines, scanline weight, dotmask.

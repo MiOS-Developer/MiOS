@@ -25,7 +25,7 @@ class DockCapture(unittest.TestCase):
         self.assertEqual(patches.count(PATCH), 1)
         i = patches.index(PATCH)
         self.assertEqual(patches[i - 1:i + 1], ["usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", PATCH])
-        self.assertEqual(patches[i + 1:], [])
+        self.assertEqual(patches[i + 1:], ["usr/share/mios/hyprland/patches/hypr3d-mios-resample.patch"])
 
     def test_native_regressions_are_built(self):
         cmake = added("CMakeLists.txt")

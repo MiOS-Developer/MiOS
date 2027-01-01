@@ -70,8 +70,9 @@ output decides only when no local one is on. In the state file, `adaptive.band` 
 - **Up:** after `recover_hold_ms` with p95 below `gpu_budget_fraction` (0.8 by default) of the budget. A recovery that does
   not last doubles the next wait, up to eight times.
 - **Order:** wallpaper rate (8 Hz), then glass at 20 Hz and half density, then glass at 10 Hz and a quarter of the density
-  with the wallpaper at 5 Hz, then the 3D scene. The scene is a step only with `scene_min_scale` and a permitted reduced
-  scene. The desktop rate, the shell, windows and the display mode are never reduced.
+  with the wallpaper at 5 Hz, then the 3D room in two steps down to `scene_min_scale`, each leaving the same share of its
+  pixels (at 0.667: 67 %, then 44 %). The room is a step only with `scene_min_scale` and `allow_subnative_scene`. The
+  desktop rate, the shell, windows and the display mode are never reduced.
 - **Stalled host:** late frames with cheap GPU work are reported as `host` with the most stalled resource, or `other`.
   They never cost quality.
 - **`gpu_shares`:** live outputs keep their rate. Remote outputs and capture copies share what is left of
@@ -163,6 +164,28 @@ PSNR against a picture drawn at the output size, in dB: bilinear / kernels / net
 
 Edges gain most. Text gains little, and fine noise loses up to 2.3 dB against the plain kernels. The network sees one picture at a
 time, so it cannot remove shimmer that an app has already drawn.
+
+**The 3D room.** `hypr3d-mios-resample.patch` uses the same file. Below full resolution the room is drawn with at least
+`subnative_msaa` samples per pixel, and the network rebuilds it at the output's size. `[desktop.hyprland.hypr3d.config.render]
+.resample` takes the same three values. The samples are not optional: from one sample per pixel the network sharpens stair steps
+and ends up below the bilinear read, so without multisampling the room uses that read. Above full resolution the box filter
+stays, because it averages the detail inside textures, which multisampling does not cover.
+
+The final draw was tested on a GeForce RTX 3060 Ti with a made-up room of thin bars, a line floor and text panes at 1280x720. PSNR in
+dB against the mean of 64 shifted pictures:
+
+| Room resolution per axis | Share of pixels | Samples | bilinear or box | kernels | network |
+|---|---|---|---|---|---|
+| 1 | 100 % | 1 (the default) | 30.5 | | |
+| 1 | 100 % | 4 | 38.3 | | |
+| 0.817 | 67 % | 4 | 32.9 | 33.9 | 34.3 |
+| 0.667 | 44 % | 4 | 30.7 | 31.6 | 32.1 |
+| 0.5 | 25 % | 4 | 28.0 | 28.8 | 29.5 |
+| 0.667 | 44 % | 1 | 29.5 | 29.2 | 28.0 |
+| 1.5 | 225 % | 1 | 36.4 | 33.8 | 33.7 |
+
+So a room at two thirds of the resolution with 4 samples came closer to the reference than the full-resolution room without
+multisampling. What the samples cost in GPU time on an integrated GPU has not been measured yet.
 
 `hyprctl mios-resample` answers with the mode, whether the shader is loaded, how many window draws used it, the last pair of
 sizes, and every window with a canvas: the size of its picture and its place on screen.
