@@ -179,7 +179,10 @@ impl App {
             app.agy = agy::Link::open();
         }
         // Caller-owned servers run as this caller, never from the agent-pipe's terminal-only child.
-        if let Some(members) = (!terminal_only && !app.preflight).then(|| federation::open(http)).flatten() {
+        if let Some(members) = (!terminal_only && !app.preflight)
+            .then(|| federation::open(http))
+            .flatten()
+        {
             let (refresh, max) = observation_bounds(&data)?;
             members.start_background();
             if let Some(refresh) = refresh {
@@ -486,7 +489,8 @@ pub fn federation_status() -> Json {
 /// "workspace_head", "workspace_worker" or None, from kernel and tmux evidence.
 /// A scope only restricts access; it never proves an identity.
 pub fn workspace_witness() -> Option<String> {
-    if let Some((_, row)) = headctx::find_worker().ok()? {
+    let worker = headctx::find_worker().ok()?.map(|found| found.1);
+    if let Some(row) = worker.or_else(headctx::slot_worker) {
         let root = Path::new(row.s("worktree"));
         let inside =
             root.canonicalize().ok()? == root && std::env::current_dir().ok()?.starts_with(root);
@@ -523,7 +527,11 @@ pub(super) fn bind_workspace(http: bool, witness: impl FnOnce() -> Option<String
         .iter()
         .any(|scope| scope == "workspace_head" || scope == "workspace_worker");
     let pane = env("TMUX_PANE").or_else(|| env("MIOS_TMUX_UI_PANE"));
-    if !scoped && pane.is_none() && ancestry::head_context().is_none() {
+    if !scoped
+        && pane.is_none()
+        && ancestry::head_context().is_none()
+        && ancestry::worker_context().is_none()
+    {
         return;
     }
     let witness = witness();

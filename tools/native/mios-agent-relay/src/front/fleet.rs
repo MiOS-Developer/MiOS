@@ -14,7 +14,7 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError as Taken},
     time::{Duration, Instant},
 };
 
@@ -46,6 +46,20 @@ static LOCK: Mutex<()> = Mutex::new(());
 thread_local! { static HELD: Cell<bool> = const { Cell::new(false) }; }
 /// Python's re-entrant _FLEET_LOCK: hold it with `fleet_locked`, which nests on one thread.
 pub fn fleet_locked<T>(f: impl FnOnce() -> Res<T>) -> Res<T> {
+    hold_fleet(f, || Ok(lock(&LOCK)))
+}
+/// The same for a caller that holds the receipt store: another holder refuses it, as waiting could never end.
+pub fn fleet_try_locked<T>(f: impl FnOnce() -> Res<T>) -> Res<T> {
+    hold_fleet(f, || match LOCK.try_lock() {
+        Err(Taken::WouldBlock) => blocked("fleet_control_busy"),
+        Err(Taken::Poisoned(held)) => Ok(held.into_inner()),
+        Ok(held) => Ok(held),
+    })
+}
+fn hold_fleet<T>(
+    f: impl FnOnce() -> Res<T>,
+    take: impl FnOnce() -> Res<MutexGuard<'static, ()>>,
+) -> Res<T> {
     struct Release;
     impl Drop for Release {
         fn drop(&mut self) {
@@ -55,7 +69,7 @@ pub fn fleet_locked<T>(f: impl FnOnce() -> Res<T>) -> Res<T> {
     if HELD.get() {
         return f();
     }
-    let _guard = lock(&LOCK);
+    let _guard = take()?;
     HELD.set(true);
     let _release = Release;
     f()
@@ -144,7 +158,7 @@ pub fn fleet_load_run(id: &str) -> Res<(Json, String)> {
     load_run(&fleet_dir(), id)
 }
 /// Every published manifest with its source: "legacy" for ROOT/tasks.json, then "per_run" by name.
-fn manifests(root: &Path) -> Res<Vec<(&'static str, Json)>> {
+pub(super) fn manifests(root: &Path) -> Res<Vec<(&'static str, Json)>> {
     let mut found = Vec::new();
     if let Some((run, _)) = read_document(root, &root.join("tasks.json"))? {
         run_id(run.s("run_id"))?;
@@ -180,7 +194,7 @@ fn sha256(text: &str) -> String {
     let sum = Sha256::digest(text.as_bytes());
     sum.iter().map(|byte| format!("{byte:02x}")).collect()
 }
-fn is_revision(text: &str) -> bool {
+pub(super) fn is_revision(text: &str) -> bool {
     matches(r"[0-9a-f]{40}|[0-9a-f]{64}", text)
 }
 
@@ -659,7 +673,7 @@ fn merge_rows(rows: &mut Vec<Json>, primary: Vec<Json>) -> HashSet<String> {
     taken
 }
 /// The task tool omits completed and claimed records, so receipts are reconciled against the store itself.
-fn stored_rows(root: &Path) -> Res<Vec<Json>> {
+pub(super) fn stored_rows(root: &Path) -> Res<Vec<Json>> {
     let read = |name: &str| std::fs::read_to_string(root.join(name));
     task_rows(&read("tasks.jsonl")?, &read("TASKS.md")?)
 }
@@ -886,6 +900,11 @@ fn active_runs() -> Vec<Arc<Run>> {
     active
 }
 
+/// Whether no run is at work in this server.
+pub fn no_active_run() -> bool {
+    active_runs().is_empty()
+}
+
 /// Permit local integrations descending from the witnessed source, never a divergent branch.
 pub fn fleet_revision(ctx: &Json, baseline: &str) -> Res<String> {
     let worktree = word(ctx, "head_worktree")?;
@@ -905,7 +924,7 @@ pub fn fleet_revision(ctx: &Json, baseline: &str) -> Res<String> {
     Ok(revision)
 }
 /// The head's node and registry checkout.
-fn fleet_identity(ctx: &Json, manifest: &Json, data: &Json) -> Res<(String, PathBuf)> {
+pub(super) fn fleet_identity(ctx: &Json, manifest: &Json, data: &Json) -> Res<(String, PathBuf)> {
     let node = word(field(data, "shared_login")?, "machine")?;
     let mut nodes = BTreeSet::new();
     for task in items(manifest, "tasks")? {
@@ -2668,6 +2687,10 @@ mod tests {
         let waiter = std::thread::spawn(move || run.wait(Duration::from_secs(30)));
         let reply = fleet_locked(|| fleet_locked(|| stop_run(&ctx, &data))).unwrap();
         assert_eq!(reply.s("state"), "stopping");
+        // Who holds the lock nests; another thread is refused at once.
+        let other = || std::thread::spawn(|| code(fleet_try_locked(|| Ok(())))).join();
+        let held = fleet_locked(|| fleet_try_locked(|| Ok(other().unwrap())));
+        assert_eq!(held, Ok("fleet_control_busy".into()));
         assert!(waiter.join().unwrap() && started.elapsed() < Duration::from_secs(10));
         refused(&ctx, "c", None);
 

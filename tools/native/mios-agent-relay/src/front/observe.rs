@@ -1,5 +1,5 @@
 // AI-hint: The merged agent observation: workspace inventory over the relay state and cached snapshots of federated sources.
-// AI-related: usr/lib/mios/mios_mcp_federation.py
+// AI-related: tools/native/mios-agent-relay/src/front/federation.rs, tools/native/mios-mon/src/feed.rs
 use super::{
     common::*,
     federation::{Federation, Member},

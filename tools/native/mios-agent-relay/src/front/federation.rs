@@ -1,5 +1,5 @@
 // AI-hint: Caller-owned MCP servers run as the caller and re-exported under their namespace, with cached catalogs and bounded restarts.
-// AI-related: usr/lib/mios/mios_mcp_federation.py
+// AI-related: tools/native/mios-agent-relay/src/front/observe.rs, usr/share/mios/mios.toml [mcp.federation], usr/share/doc/mios/blender-mcp.md
 //! A server id that any system layer declares belongs to the shared agent service and never runs here.
 //! One declared only in the caller's own layers runs as the caller, with a minimal environment.
 //! Members start on a listing without a cached catalog or on a call, never on a timer.

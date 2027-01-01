@@ -749,14 +749,6 @@ fn dashboard(args: &str, terminal: bool, broken: &str) -> Got<(i32, String, Stri
             stand_in(dir, path, &started);
         }
     }
-    for module in ["rich", "textual", "psutil", "mios_toml", "mios_agent_tui"] {
-        let body = if module == broken {
-            "raise ImportError('private')\n"
-        } else {
-            ""
-        };
-        write(&dir.join(format!("usr/lib/mios/{module}.py")), body);
-    }
     let command = format!(
         "cd {}; export MIOS_ROOT=/fixture MIOS_NATIVE_BIN_DIR=$PWD/bin; {program} {args}",
         dir.display()
@@ -802,9 +794,9 @@ const DASHBOARD: &[Case] = &[(
             (
                 "--monitor",
                 true,
-                "rich",
-                (1, ""),
-                "Required monitor dependencies",
+                "usr/libexec/mios/mios-mon.py",
+                (127, ""),
+                "Required interactive monitor",
             ),
         ] {
             let (code, messages, started) = dashboard(args, terminal, broken)?;

@@ -31,6 +31,7 @@ pub mod nested;
 pub mod observe;
 pub mod panes;
 pub mod proto;
+pub mod recover;
 pub mod relay;
 pub mod release;
 pub mod review;

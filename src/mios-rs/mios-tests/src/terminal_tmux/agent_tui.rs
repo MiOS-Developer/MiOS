@@ -474,6 +474,33 @@ fn chooser(lean: bool) -> Check {
 const CASES: &[Case] = &[
     ("the lean chooser", || chooser(true)),
     ("the chooser inside the monitor", || chooser(false)),
+    (
+        "a client that fails is told, tried again on request, and left for the chooser",
+        || {
+            let t = Tui::new("")?;
+            let body = format!(
+                "#!/bin/sh\ncd {}\necho \"$*\" >> mios.log\nexit 69\n",
+                t.d.display()
+            );
+            stand_in(&t.d.join("usr/bin"), "mios", &body);
+            t.open((60, 24), "--client-chooser", Some(t.request()), false)?;
+            t.shows(&["Client number"], &[])?;
+            t.listens()?;
+            t.keys(&["-l", "one"])?;
+            t.keys(&["Enter"])?;
+            let question = ["one exited with status 69.", "R then Enter to retry"];
+            t.shows(&question, &[])?;
+            t.keys(&["r", "Enter"])?;
+            t.until("a second start", |s| {
+                t.calls("mios") == 2 && s.matches(question[1]).count() == 2
+            })?;
+            // Ctrl-C leaves the question, not the program.
+            t.keys(&["r", "C-c"])?;
+            t.shows(&["Client number"], &[question[1]])?;
+            assert_eq!(t.read("mios.log"), "agent one\nagent one\n");
+            Ok(())
+        },
+    ),
     ("one program shows every view at every size", || {
         let t = Tui::new("")?;
         let mut agents = rows(1);

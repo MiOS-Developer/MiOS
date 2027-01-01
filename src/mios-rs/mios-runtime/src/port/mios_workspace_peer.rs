@@ -1,5 +1,5 @@
 // AI-hint: Exchanges explicitly addressed workspace notes and the member roster with one peer machine over an SSH pipe.
-// AI-related: usr/lib/systemd/user/mios-workspace-peer.service, usr/share/mios/mios.toml [mcp.agents], tools/native/mios-agent-relay/src/main.rs, usr/lib/mios/mios_mcp_federation.py
+// AI-related: usr/lib/systemd/user/mios-workspace-peer.service, usr/share/mios/mios.toml [mcp.agents], tools/native/mios-agent-relay/src/main.rs
 use crate::support::{at, config, run, Finished, Outcome};
 use regex::Regex;
 use serde_json::{json, Map, Value};

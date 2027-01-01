@@ -648,13 +648,12 @@ pub const CASES: &[Case] = &[
             let (good, bad) = (home.at("good"), home.at("bad"));
             from(&repo().canonicalize()?, &good).ok()?;
             for path in [
-                "usr/libexec/mios/mios-mon.py",
-                "usr/lib/mios/mios_agent_tui.py",
+                "usr/libexec/mios/mios-terminal",
                 "usr/lib/mios/mios_toml.py",
             ] {
                 assert_eq!(fs::read_to_string(good.join(path))?, text(path), "{path}");
             }
-            let mode = fs::metadata(good.join("usr/libexec/mios/mios-mon.py"))?
+            let mode = fs::metadata(good.join("usr/libexec/mios/mios-terminal"))?
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o111, 0o111);
@@ -663,6 +662,8 @@ pub const CASES: &[Case] = &[
                 .args(["-B", "-c", load])
                 .args([good.join("usr/lib/mios")])
                 .ok()?;
+            let monitor = fs::read_link(good.join("usr/libexec/mios/mios-mon.py"))?;
+            assert_eq!(monitor, Path::new("../../bin/miosd"));
 
             let source = tree(&["usr/share/mios/mios.toml"]);
             let asset = setting(&["mcp", "tmux", "assets", std::env::consts::ARCH, "path"]);

@@ -6996,12 +6996,9 @@ oversize = [
 # added here -- split it. An entry that falls to the ceiling or below, or whose file is gone,
 # fails the gate until it is deleted from this table.
 [debt.module_ceiling_grandfathered]
-"usr/lib/mios/mios_agent_tui.py" = 807
 "usr/lib/mios/mios_credentials.py" = 2360
-"usr/lib/mios/mios_mcp_federation.py" = 994
 "usr/lib/mios/mios_toml.py" = 1696
 "usr/libexec/mios/mios-ipkvm-manager" = 923
-"usr/libexec/mios/mios-mon.py" = 3050
 "usr/libexec/mios/mios-portal-probe" = 922
 "usr/libexec/mios/mios-shadow-test" = 1055
 "usr/libexec/mios/mios-socket-swap" = 964
@@ -8438,7 +8435,6 @@ global_sessions = true
 # Compact: Agents above chat; reserve the right workspace only when it fits.
 # The shipped btop configuration shows the proc box, which needs 16 usable rows.
 enabled = true
-tui_python = "python3"         # shared Fedora Textual/Rich packages
 head_agent = ""                # empty opens the client chooser; NAME bypasses it
 worker_panes = 4
 # The balanced grid fits the live roster to the viewport up to max_slots.
@@ -15499,9 +15495,6 @@ pkgs = [
     "btop",                # required by the global Windows/WSL monitor entry
     "tmux",                # human terminal and peer workspaces
     "oh-my-posh",          # MiOS themed prompt
-    "python3-rich",        # MiOS TUI dashboard (mios-mon.py)
-    "python3-textual",     # MiOS TUI dashboard full monitor
-    "python3-psutil",      # MiOS system resource telemetry
     "bash-completion",     # tab-complete in interactive shells
 ]
 
@@ -15525,7 +15518,6 @@ pkgs = [
     "nodejs", "npm",
     "python3.11", "python3.11-devel",   # agent-pipe venv interpreter (/usr/lib/mios/agents/.venv)
     "ruby", "ruby-devel",
-    "python3-rich", "python3-textual", "python3-psutil",
     "dbus-daemon", "dbus-tools", "gnome-keyring", "libsecret",   # agent CLI credential keyring
     "procps-ng", "util-linux", "shadow-utils", "authselect",
     "sudo", "zsh",
@@ -15572,9 +15564,6 @@ pkgs = [
     "fapolicyd",
     "usbguard",
     "python3.13",
-    "python3-rich",
-    "python3-textual",
-    "python3-psutil",
     "python3-pillow", # bounded local PNG/ICO normalization for authenticated dock icons
     # The manual reader itself: without it the rendered pages are
     # unreachable on the running system.
@@ -15585,7 +15574,7 @@ pkgs = [
 [packages.mcp]
 enable = true
 requires_sections = ["agent_cli"]
-pkgs = ["tmux", "bash", "coreutils", "python3.13", "python3-pip", "fontconfig", "oh-my-posh", "btop", "fastfetch", "python3-rich", "python3-textual", "python3-psutil"]
+pkgs = ["tmux", "bash", "coreutils", "python3.13", "python3-pip", "fontconfig", "oh-my-posh", "btop", "fastfetch"]
 verify_probes = ["tmux", "bash", "python3", "oh-my-posh", "btop", "fastfetch"]
 
 [packages.agent_cli]
@@ -17806,7 +17795,7 @@ pkgs = [
     "python3-openai",
     "python3-httpx",    # mios_mcp imports it directly; never lean on python3-openai pulling it in
     "python3", "python3-pip", "python3-devel",
-    "python3-requests", "python3-rich", "python3-textual", "python3-psutil",
+    "python3-requests",
     "python3-jsonschema", "python3-pyyaml", "python3-cryptography",
     "python3-psycopg3", "python3-psycopg2", # system Python database projections and graph traversal
     "python3-zstandard",                   # system backup's declared compression lane
@@ -30358,7 +30347,6 @@ unit = [
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
     "tests/test-osk-qa-matrix.py",
-    "tests/test-mios-mon-shared-probe.py",
     # Verified fixture suites: no real service, device, provider or image mutation.
   "tests/test-android-signer-hook.py",
   "tests/test-android-tv-parity-contract.py",
@@ -30380,7 +30368,6 @@ unit = [
     "tests/test-pipewire-aec.py",
   "tests/test-strangler-control.sh",
     "tests/test-workspace-supervision.py",
-    "tests/test-workspace-peer.py",
     "tests/test-agent-pipe-lane-hint-render.py",
     "tests/test-mios-tmux-native-float-chrome.py",
     "tests/test-livepatch-mok.py",
@@ -30472,7 +30459,6 @@ unit = [
     "tests/test-remote-own-desktop.py",
     "tests/test-blender-mcp-live.py",
     "tests/test-blender-mcp-real.py",
-    "tests/test-mcp-federation.py",
     "tests/test-quickshell-candidate-live.py",
     "tests/test-shell-appmenu-live.py",
     "tests/test-shell-hud-live.py",
@@ -30488,10 +30474,8 @@ unit = [
     "tests/test-drift-gate.py",
     # Claimed by the suite-coverage sweep (PR 818, rechecked on main 2026-12-21): each
     # passed an isolated run (env -i, scratch HOME, 120 s limit) before it was listed.
-    "tests/test-monitor-build-activity.py",
     "tests/test-named-palette.py",
     "tests/test-task-145-wbrand-linux-desktop-palette.py",
-    "tests/test-task-1727-mon-typed-excepts.py",
     "tests/test-task-1748-introduce-pydantic-wire-schema.py",
     "tests/test-task-1749-typed-exception-hierarchy-operator.py",
     "tests/test-task-1755-port-mios-argval-enum.py",
@@ -30580,7 +30564,6 @@ tier = "unit"
 "tests/portal-home/settings.test.ts" = "node/TypeScript suite: no tier has a node runner"
 "tests/portal-home/viewport.test.ts" = "node/TypeScript suite: no tier has a node runner"
 "tests/test_adversarial_gateway_stress.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"tests/test_adversarial_m2_monitor_tui.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "tests/test_adversarial_m3_challenger.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "tests/test_getmios_failure_diagnostics.ps1" = "PowerShell script outside the pester runner: no tier invokes it"
 "tests/test_getmios_web_entry.ps1" = "PowerShell script outside the pester runner: no tier invokes it"
@@ -31575,7 +31558,7 @@ scope = [
   "usr/libexec/mios/ux/audio_feedback.py",
   "usr/libexec/mios/ux/diff_auditor.py", "usr/libexec/mios/ux/focus_audio.py",
   "usr/libexec/mios/ux/gnome_extension.py",
-  "usr/lib/mios/mios_mcp_federation.py", "usr/libexec/mios/mcp/sandbox.py",
+  "usr/libexec/mios/mcp/sandbox.py",
   "usr/lib/mios/mios_oscontrol_client.py", "usr/lib/mios/mios_callers.py",
   "usr/lib/mios/ipc/varlink_activator.py",
   "usr/libexec/mios/telemetry/log_archiver.py",
@@ -31591,8 +31574,7 @@ binary = "mios-probe"
 description = "Host readiness, hardware capabilities, and preflight probing"
 replaces = []
 scope = [
-  "usr/libexec/mios/mios-mon.py", "usr/libexec/mios/*.sh",
-  "usr/lib/mios/mios_agent_tui.py",
+  "usr/libexec/mios/*.sh",
   "tools/system-profiler.sh", "tools/run-all-profilers.sh",
   "tools/profile-compare.sh", "tools/fetch-image-facts.sh",
   "tools/vfio-verify.sh", "tools/find-ovmf-firmware.sh",
@@ -40874,8 +40856,6 @@ files = [
   "usr/lib/mios/gateway-agent/session.py",
   "usr/lib/mios/gateway-agent/skill_catalog.py",
   "usr/lib/mios/gateway-agent/tool_registry.py",
-  "usr/lib/mios/mios_agent_tui.py",
-  "usr/lib/mios/mios_mcp_federation.py",
 ]
 
 [[scripts.register]]
@@ -40888,7 +40868,6 @@ files = [
   "usr/lib/mios/ipc/varlink_activator.py",
   "usr/lib/mios/log.sh",
   "usr/lib/mios/mios_access.py",
-  "usr/lib/mios/mios_build_activity.py",
   "usr/lib/mios/mios_callers.py",
   "usr/lib/mios/mios_comments.py",
   "usr/lib/mios/mios_credentials.py",
