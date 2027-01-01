@@ -1,5 +1,5 @@
 // AI-hint: Reports which window of the active desktop holds a focused editable field, from accessibility metadata, for clients without a text-input protocol.
-// AI-related: usr/share/mios/quickshell/OskBridge.qml, src/mios-rs/mios-tests/fixtures/dock_and_shell_qml/osk_focus_bus.js
+// AI-related: usr/share/mios/quickshell/OskBridge.qml, src/mios-rs/mios-tests/fixtures/dock_and_shell_qml/osk_focus_bus.js, src/mios-rs/mios-tests/src/hyprland_and_3d/live/osk.rs
 //! Never asks for text, names, values or attributes. Prints only the compositor's own window address,
 //! and only while the bus says that window's process owns the field.
 use serde::Deserialize;
@@ -31,6 +31,7 @@ const ENABLED: u32 = 8;
 const FIELD: u32 = 1 << 7 | 1 << 12 | 1 << 24;
 /// Showing and visible: what a text control of GTK 4, which never says "enabled", needs instead.
 const SEEN: u32 = 1 << 25 | 1 << 30;
+const FOCUSED: u32 = 12;
 const PASSWORD: u32 = 40;
 /// Password text, text, entry.
 const TEXTS: [u32; 3] = [PASSWORD, 61, 79];
@@ -49,6 +50,8 @@ const LONGEST_CHECK: Duration = Duration::from_millis(if cfg!(test) { 10_000 } e
 const HEARTBEAT: Duration = Duration::from_millis(300);
 /// Between two searches in a window without a known field.
 const RETRY: Duration = Duration::from_secs(2);
+/// GTK 3 tells of the focus some milliseconds before the field's states have it.
+const SETTLE: Duration = Duration::from_millis(30);
 const LARGEST_MESSAGE: usize = 1 << 20;
 const MOST_EVENTS: usize = 256;
 
@@ -358,6 +361,16 @@ impl<W: Write> Focus<W> {
         self.bus.call([sender, path, ACCESSIBLE, "GetState"], &())
     }
 
+    /// The field's states, asked once more if only the focus is missing.
+    fn settled(&mut self, sender: &str, path: &str) -> Option<Vec<u32>> {
+        let states = self.states(sender, path)?;
+        if states.first()? & FIELD != FIELD & !(1 << FOCUSED) {
+            return Some(states);
+        }
+        std::thread::sleep(SETTLE);
+        self.states(sender, path)
+    }
+
     fn role(&mut self, sender: &str, path: &str) -> Option<u32> {
         self.bus.call([sender, path, ACCESSIBLE, "GetRole"], &())
     }
@@ -376,7 +389,7 @@ impl<W: Write> Focus<W> {
         if !self.owns(sender, front.1) {
             return None;
         }
-        let states = self.states(sender, path)?;
+        let states = self.settled(sender, path)?;
         let role = self.role(sender, path)?;
         if !editable(&states, role) {
             return None;
@@ -667,6 +680,8 @@ mod tests {
         uid: u32,
         pid: u32,
         field: Vec<u32>,
+        /// So many answers about the field do not have the focus yet.
+        late: u32,
         frame: Vec<u32>,
         role: u32,
         parent: &'static str,
@@ -716,6 +731,10 @@ mod tests {
             "GetConnectionUnixProcessID" => {
                 let who: String = call.body().deserialize()?;
                 reply.build(&if who == ":1.2" { now.pid } else { u32::MAX })
+            }
+            "GetState" if field && now.late > 0 => {
+                now.late -= 1;
+                reply.build(&vec![now.field[0] & !(1 << FOCUSED), now.field[1]])
             }
             "GetState" => reply.build(if field { &now.field } else { &now.frame }),
             "GetRole" => reply.build(&match path.as_str() {
@@ -795,6 +814,7 @@ mod tests {
             uid: unsafe { libc::getuid() },
             pid: 100,
             field: states(&[7, 8, 12, 24]),
+            late: 0,
             frame: states(&[ACTIVE]),
             role: 79,
             parent: ":1.2",
@@ -823,7 +843,7 @@ mod tests {
             "GetMatches",
         ];
         let same: Change = |_| ();
-        let cases: [(&str, Change, &str, Change, &str, &str); 36] = [
+        let cases: [(&str, Change, &str, Change, &str, &str); 38] = [
             (
                 "focus",
                 same,
@@ -833,6 +853,8 @@ mod tests {
                 "0xabc false 1;0xabc false 1",
             ),
             ("password", |d| d.role = 40, "+1", same, "", "0xabc true 1"),
+            ("late focus", |d| d.late = 1, "+1", same, "", "0xabc false 1"),
+            ("no focus", |d| d.late = 9, "+1", same, "", ""),
             (
                 "not editable",
                 |d| d.field = states(&[8, 12, 24]),

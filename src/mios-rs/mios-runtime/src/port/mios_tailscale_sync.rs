@@ -3072,7 +3072,8 @@ fn share_answer(
     stream.shutdown(Shutdown::Write)
 }
 
-fn unquote(path: &str) -> String {
+/// `path` without its `%20` signs.
+pub(crate) fn unquote(path: &str) -> String {
     let (mut bytes, mut rest) = (Vec::new(), path.as_bytes());
     while let Some((&byte, after)) = rest.split_first() {
         let hex = after

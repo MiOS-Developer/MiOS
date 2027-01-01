@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# AI-hint: GTK 3 fixture application for tests/test-shell-appmenu-live.py: a GtkApplication that exports a real menubar
+# AI-hint: GTK 3 fixture application for src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs: a GtkApplication that exports a real menubar
 # (org.gtk.Menus + org.gtk.Actions under its application id, the contract miosd appmenu reads) or, with --no-menus, none.
 # Activating "Mark" writes the marker file given on the command line, proving the menu action reached the application.
-# AI-related: src/mios-rs/miosd/src/appmenu.rs, usr/share/mios/quickshell/AppMenu.qml, tests/test-shell-appmenu-live.py
+# AI-related: src/mios-rs/miosd/src/appmenu.rs, usr/share/mios/quickshell/AppMenu.qml, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs
 # AI-functions: main
 """Usage: menu_app.py APP_ID MARKER_FILE [--no-menus]"""
 import sys

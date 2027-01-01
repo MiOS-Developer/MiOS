@@ -148,7 +148,9 @@ const SOULS: &[Case] = &[
             lacks(boot, &["v[\"enabled\"] = False"])?;
             has(boot, &["v.pop(\"enabled\", None)"])?;
             // The person's own config is made from the one above, which PyYAML has written.
-            let make = between(boot, "if /usr/libexec/mios/mios-toml-get ", ">/dev/null");
+            let make = boot.split_once("if /usr/libexec/mios/mios-toml-get ");
+            let make = make.and_then(|(_, rest)| rest.split_once(">/dev/null"));
+            let make = make.ok_or("no step makes the person's own config")?.0;
             let dir = tempfile::tempdir()?;
             let python = "import sys, yaml
 config = yaml.safe_load(open(sys.argv[1]))
