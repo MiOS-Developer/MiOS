@@ -86,6 +86,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.miniz_oxide]
 opt-level = 3
+# Its tests draw thousands of frames, which takes over half an hour unoptimized.
+[profile.dev.package.mios-mons]
+opt-level = 2
 [profile.dev.package.regex-automata]
 opt-level = 3
 [profile.dev.package.regex-syntax]
