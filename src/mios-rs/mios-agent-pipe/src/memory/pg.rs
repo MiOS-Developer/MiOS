@@ -2093,6 +2093,8 @@ mod tests {
             ("test_audit_scope", "normal_key", json!("normal_value"), json!("normal_value")),
             ("test_audit_scope", "github_api_key", json!("ghp_abcdef123456"), hidden.clone()),
             ("security", "default_password", json!("mypass123"), hidden.clone()),
+            // Hidden for its scope alone.
+            ("security", "greeting", json!("hello"), hidden.clone()),
             ("test_audit_scope", "container_cfg", container, shown),
         ];
         for (scope, key, value, kept) in settings {
@@ -2108,7 +2110,9 @@ mod tests {
             "curl -H \"Authorization: Bearer my_secret_token_123\" https://api.example.invalid";
         for (name, cmd, kept) in [
             ("clean", "git status", json!("git status")),
-            ("secret", bearer, hidden),
+            ("secret", bearer, hidden.clone()),
+            // Nothing but the word Bearer gives it away.
+            ("bearer", "curl -H \"Authorization: Bearer abc123\"", hidden),
         ] {
             run(&format!(
                 "INSERT INTO verb (name, sig, desc_default, tier, permission, cmd) \
