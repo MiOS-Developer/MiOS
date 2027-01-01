@@ -411,7 +411,10 @@ const CASES: &[Case] = &[
         for flag in ["--mock", "--dry-run", CHECK[0]] {
             let done = release(&[flag])?;
             assert_eq!(done.code, 2, "{flag}");
-            has(&done.err, &["--field-release requires explicit publication"])?;
+            has(
+                &done.err,
+                &["--field-release requires explicit publication"],
+            )?;
         }
         let done = release(&["--image", IMAGE])?;
         assert_eq!((done.code, &*done.out), (1, ""));

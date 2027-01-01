@@ -762,7 +762,12 @@ const CASES: &[Case] = &[
                 // Firefox stands in where camoufox has no browser, never on the usual kind of computer.
                 (json!([public]), json!([]), "aarch64", true),
                 (json!([public, inside]), json!([]), "aarch64", false),
-                (json!([public, inside]), json!(["b.example"]), "aarch64", true),
+                (
+                    json!([public, inside]),
+                    json!(["b.example"]),
+                    "aarch64",
+                    true,
+                ),
                 (json!([public]), json!([]), "x86_64", false),
                 (
                     json!([public, ["http://[::1]/", "::ffff:10.0.0.1", true]]),

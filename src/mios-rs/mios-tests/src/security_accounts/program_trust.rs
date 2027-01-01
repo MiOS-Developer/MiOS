@@ -62,7 +62,7 @@ impl Machine {
 mkdir -p "$ROOT/etc/fapolicyd/trust.d"
 for f in "$ROOT"/usr/libexec/mios/*; do
   [ "${f##*/}" = "$SKIP" ] || [ "$(head -c4 "$f" | tail -c3)" != ELF ] ||
-    echo "${f#"$ROOT"} $(stat -c %s "$f") deadbeef"
+    echo "${f#"$ROOT"} $(stat -c %s "$f") $(sha256sum <"$f" | cut -d ' ' -f 1)"
 done > "$ROOT/etc/fapolicyd/trust.d/mios-native"
 "#;
         stand_in(&bin, "miosd", miosd);
@@ -335,7 +335,10 @@ const CASES: &[Case] = &[
                 assert_eq!(printed, wanted, "{severity} {skipped}");
             }
             for (report, why) in [
-                ("<!DOCTYPE foo [<!ENTITY x 'y'>]><a/>", "declarations are forbidden"),
+                (
+                    "<!DOCTYPE foo [<!ENTITY x 'y'>]><a/>",
+                    "declarations are forbidden",
+                ),
                 ("<a><b></a>", "malformed XML report"),
                 ("<a/><a/>", "malformed XML report"),
                 ("", "malformed XML report"),
@@ -350,7 +353,10 @@ const CASES: &[Case] = &[
                 ("oscap_skip_rules = [1]", "unsafe rule ID"),
                 ("oscap_skip_rules = 'high'", "must be an array"),
                 ("profile = 'a b'", "invalid [compliance].profile: 'a b'"),
-                ("severity_gate = 'hihg'", "invalid [compliance].severity_gate: 'hihg'"),
+                (
+                    "severity_gate = 'hihg'",
+                    "invalid [compliance].severity_gate: 'hihg'",
+                ),
                 ("enabled = ", "cannot read SSOT"),
             ] {
                 let settings = format!("[compliance]\n{settings}\n");
@@ -369,7 +375,10 @@ exit "$(cat status)"
 "#;
             let scanner = stand_in(dir.path(), "scanner", scanner);
             let scanner = ["--scanner-bin", scanner.to_str().unwrap()];
-            put("etc/os-release", "NAME=x\nID=mios\nID_LIKE=\"other fedora\"\n");
+            put(
+                "etc/os-release",
+                "NAME=x\nID=mios\nID_LIKE=\"other fedora\"\n",
+            );
             let rules = "usr/share/xml/scap/ssg/content/ssg-fedora-ds.xml";
             put(rules, "<ds/>");
             put("scanned", REPORT);
@@ -383,20 +392,43 @@ exit "$(cat status)"
                 (skips, 0, &["xccdf", "eval"], tailored),
                 // oscap-im has no such subcommand.
                 ("remediate = true\n", 1, &[], standard),
-                ("fetch_remote_resources = true\n", 1, &["xccdf", "eval"], standard),
+                (
+                    "fetch_remote_resources = true\n",
+                    1,
+                    &["xccdf", "eval"],
+                    standard,
+                ),
             ] {
                 let done = gate(&format!("{on}{more}"), &scanner).done()?;
                 let wanted = (code, if code == 0 { "0\n" } else { "2\n" });
                 assert_eq!((done.code, &*done.out), wanted, "{more}{}", done.err);
-                let (arf, html, rules) = (at("out/oscap-arf.xml"), at("out/oscap-report.html"), at(rules));
+                let (arf, html, rules) = (
+                    at("out/oscap-arf.xml"),
+                    at("out/oscap-report.html"),
+                    at(rules),
+                );
                 let words = fs::read_to_string(at("words"))?;
                 let words: Vec<&str> = words.lines().collect();
-                let first = [before, &["--profile", profile, "--results-arf", &arf, "--report", &html]];
+                let first = [
+                    before,
+                    &[
+                        "--profile",
+                        profile,
+                        "--results-arf",
+                        &arf,
+                        "--report",
+                        &html,
+                    ],
+                ];
                 assert!(words.starts_with(&first.concat()), "{words:?}");
                 let rest = &words[first.concat().len()..];
                 match rest {
-                    [last] => assert!(*last == rules && !more.contains("skip") && !more.contains("fetch")),
-                    ["--fetch-remote-resources", last] => assert!(*last == rules && more.contains("fetch")),
+                    [last] => {
+                        assert!(*last == rules && !more.contains("skip") && !more.contains("fetch"))
+                    }
+                    ["--fetch-remote-resources", last] => {
+                        assert!(*last == rules && more.contains("fetch"))
+                    }
                     ["--tailoring-file", _, last] => assert!(*last == rules && more == skips),
                     _ => panic!("{words:?}"),
                 }
@@ -458,7 +490,10 @@ exit "$(cat status)"
             for name in ["enabled", "remediate", "fetch_remote_resources"] {
                 assert_eq!(setting(&["compliance", name]).as_bool(), Some(false));
             }
-            assert_eq!(setting(&["compliance", "severity_gate"]).as_str(), Some("high"));
+            assert_eq!(
+                setting(&["compliance", "severity_gate"]).as_str(),
+                Some("high")
+            );
             assert_eq!(list(&["compliance", "oscap_skip_rules"]).count(), 0);
             Ok(())
         },
@@ -559,7 +594,9 @@ exit "$(cat status)"
         let machine = Machine::new();
         machine.stage().env("STATE", "disabled").ok()?;
         let manifest = machine.root().join("etc/fapolicyd/trust.d/mios-native");
-        let names = "/usr/libexec/mios/alpha 4 deadbeef\n/usr/libexec/mios/beta 4 deadbeef\n";
+        let sum = "3bdbb4fe8397cd2b842430b39ccff01a8663c751945ef5e9a09e267fb8b1d359";
+        let line = |name: &str| format!("/usr/libexec/mios/{name} 4 {sum}\n");
+        let names = line("alpha") + &line("beta");
         assert_eq!(fs::read_to_string(manifest)?, names);
         let units = || fs::read_to_string(machine.root().join("units")).unwrap();
         has(&units(), &["enable fapolicyd.service"])?;
@@ -573,6 +610,7 @@ exit "$(cat status)"
     }),
     ("a program that is new or changed since is reported", || {
         let machine = Machine::new();
+        machine.program("delta", "one");
         machine.stage().ok()?;
         machine.drift().ok()?;
         // Links and files that others can write are never trusted, so they are not missing either.
@@ -582,10 +620,15 @@ exit "$(cat status)"
         run(repo().join(CHECKER)).args([machine.root()]).ok()?;
         machine.program("gamma", "");
         machine.program("alpha", "grown");
+        machine.program("delta", "two");
         let said = machine.drift().refused("not in the trust manifest")?;
         has(
             &said,
-            &["/usr/libexec/mios/alpha", "/usr/libexec/mios/gamma"],
+            &[
+                "/usr/libexec/mios/alpha",
+                "/usr/libexec/mios/delta",
+                "/usr/libexec/mios/gamma",
+            ],
         )?;
         lacks(
             &said,

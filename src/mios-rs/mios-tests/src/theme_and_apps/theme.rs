@@ -488,82 +488,115 @@ for (const key of process.argv.slice(1)) if (!pages.includes(`data-field="${key}
         assert_eq!(link.to_str(), Some("../../bin/miosd"));
         Ok(())
     }),
-    ("matugen gets the accent colour and the paths of the settings", || {
-        let dir = tempfile::tempdir()?;
-        let own = dir.path();
-        stand_in(own, "matugen", "#!/bin/sh\nprintf '%s\\n' \"$@\" >\"${0%/*}/words\"\nexit ${CODE:-0}\n");
-        let matugen = setting(&["theme", "matugen"]);
-        let shipped = |accent: &str, scheme: &str| {
-            let mut all = toml::Table::new();
-            let colors = [("accent".to_owned(), accent.into())];
-            all.insert("colors".into(), toml::Table::from_iter(colors).into());
-            let look = [("adw_color_scheme".to_owned(), scheme.into())];
-            all.insert("appearance".into(), toml::Table::from_iter(look).into());
-            let theme = [("matugen".to_owned(), matugen.clone())];
-            all.insert("theme".into(), toml::Table::from_iter(theme).into());
-            all.to_string()
-        };
-        let render = |settings: &str| {
-            write(&own.join(SETTINGS), settings);
-            themed("mios-matugen-render", own).path_first(own)
-        };
-        let home = own.join("home");
-        let config = home.join(".config/matugen/config.toml");
-        for (scheme, mode) in [("prefer-dark", "dark"), ("prefer-light", "light"), ("default", "dark")] {
-            render(&shipped("#12aBcD", scheme)).ok()?;
-            let kind = matugen["scheme_type"].as_str().unwrap();
-            let words = ["color", "hex", "#12aBcD", "--type", kind, "--mode", mode, "--config"];
-            let wanted = format!("{}\n{}\n", words.join("\n"), config.display());
-            assert_eq!(read(own.join("words")), wanted);
-        }
-        assert_eq!(self::mode(&config), 0o600);
-        // Each template it names is shipped, and each result goes below the home folder.
-        let templates = |config: &Path| {
-            let written: toml::Table = read(config).parse().unwrap();
-            assert_eq!(written["config"]["version"].as_integer(), Some(2));
-            written["templates"].as_table().unwrap().clone()
-        };
-        let found = templates(&config);
-        assert_eq!(found.len(), 4);
-        for (name, one) in &found {
-            let path = |key: &str| one[key].as_str().unwrap();
-            assert!(repo().join(path("input_path").trim_start_matches('/')).is_file(), "{name}");
-            let set = matugen["outputs"][name].as_str().unwrap();
-            let set = home.join(set.strip_prefix("~/").unwrap());
-            assert_eq!(path("output_path"), set.to_str().unwrap());
-        }
-        // Another folder instead of the home folder.
-        let other = own.join("other");
-        let ssot = shipped("#123456", "");
-        render(&ssot).args(["--config-root".as_ref(), other.as_os_str()]).ok()?;
-        let found = templates(&other.join(".config/matugen/config.toml"));
-        has(found["qt"]["output_path"].as_str().unwrap(), &[other.to_str().unwrap()])?;
+    (
+        "matugen gets the accent colour and the paths of the settings",
+        || {
+            let dir = tempfile::tempdir()?;
+            let own = dir.path();
+            stand_in(
+                own,
+                "matugen",
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >\"${0%/*}/words\"\nexit ${CODE:-0}\n",
+            );
+            let matugen = setting(&["theme", "matugen"]);
+            let shipped = |accent: &str, scheme: &str| {
+                let mut all = toml::Table::new();
+                let colors = [("accent".to_owned(), accent.into())];
+                all.insert("colors".into(), toml::Table::from_iter(colors).into());
+                let look = [("adw_color_scheme".to_owned(), scheme.into())];
+                all.insert("appearance".into(), toml::Table::from_iter(look).into());
+                let theme = [("matugen".to_owned(), matugen.clone())];
+                all.insert("theme".into(), toml::Table::from_iter(theme).into());
+                all.to_string()
+            };
+            let render = |settings: &str| {
+                write(&own.join(SETTINGS), settings);
+                themed("mios-matugen-render", own).path_first(own)
+            };
+            let home = own.join("home");
+            let config = home.join(".config/matugen/config.toml");
+            for (scheme, mode) in [
+                ("prefer-dark", "dark"),
+                ("prefer-light", "light"),
+                ("default", "dark"),
+            ] {
+                render(&shipped("#12aBcD", scheme)).ok()?;
+                let kind = matugen["scheme_type"].as_str().unwrap();
+                let words = [
+                    "color", "hex", "#12aBcD", "--type", kind, "--mode", mode, "--config",
+                ];
+                let wanted = format!("{}\n{}\n", words.join("\n"), config.display());
+                assert_eq!(read(own.join("words")), wanted);
+            }
+            assert_eq!(self::mode(&config), 0o600);
+            // Each template it names is shipped, and each result goes below the home folder.
+            let templates = |config: &Path| {
+                let written: toml::Table = read(config).parse().unwrap();
+                assert_eq!(written["config"]["version"].as_integer(), Some(2));
+                written["templates"].as_table().unwrap().clone()
+            };
+            let found = templates(&config);
+            assert_eq!(found.len(), 4);
+            for (name, one) in &found {
+                let path = |key: &str| one[key].as_str().unwrap();
+                assert!(
+                    repo()
+                        .join(path("input_path").trim_start_matches('/'))
+                        .is_file(),
+                    "{name}"
+                );
+                let set = matugen["outputs"][name].as_str().unwrap();
+                let set = home.join(set.strip_prefix("~/").unwrap());
+                assert_eq!(path("output_path"), set.to_str().unwrap());
+            }
+            // Another folder instead of the home folder.
+            let other = own.join("other");
+            let ssot = shipped("#123456", "");
+            render(&ssot)
+                .args(["--config-root".as_ref(), other.as_os_str()])
+                .ok()?;
+            let found = templates(&other.join(".config/matugen/config.toml"));
+            has(
+                found["qt"]["output_path"].as_str().unwrap(),
+                &[other.to_str().unwrap()],
+            )?;
 
-        fs::remove_file(own.join("words"))?;
-        for (from, to, why) in [
-            ("#123456", "#12345", "must resolve to #RRGGBB"),
-            ("colors.accent\"\n", "colors.nope\"\n", "does not resolve: colors.nope"),
-            ("base16 = ", "base17 = ", "no path for base16"),
-            ("~/.config/gtk-3.0", "/etc/gtk-3.0", "escapes user home"),
-            ("~/.config/gtk-3.0", "~/../gtk-3.0", "escapes user home"),
-            ("~/.config/matugen", "matugen", "must be absolute or home-relative"),
-        ] {
-            render(&swap(&ssot, from, to)).refused(why)?;
-            assert!(!own.join("words").exists(), "{why}");
-        }
-        render(&swap(&ssot, "enable = true", "enable = false")).ok()?;
-        assert!(!own.join("words").exists(), "switched off");
-        render(&ssot).env("CODE", "3").refused("matugen failed: exit status: 3")?;
-        // The session starts it, with the accent colour of this system.
-        let unit = text("usr/lib/systemd/user/mios-matugen-render.service");
-        let start = unit_values(unit, "Service", "ExecStart");
-        assert_eq!(start, ["/usr/libexec/mios/mios-matugen-render"]);
-        let link = fs::read_link(repo().join(&start[0][1..]))?;
-        assert_eq!(link.to_str(), Some("../../bin/miosd"));
-        let accent = setting(&["colors", "accent"]).as_str().unwrap();
-        render(&shipped(accent, "prefer-dark")).ok()?;
-        has(&read(own.join("words")), &[accent])
-    }),
+            fs::remove_file(own.join("words"))?;
+            for (from, to, why) in [
+                ("#123456", "#12345", "must resolve to #RRGGBB"),
+                (
+                    "colors.accent\"\n",
+                    "colors.nope\"\n",
+                    "does not resolve: colors.nope",
+                ),
+                ("base16 = ", "base17 = ", "no path for base16"),
+                ("~/.config/gtk-3.0", "/etc/gtk-3.0", "escapes user home"),
+                ("~/.config/gtk-3.0", "~/../gtk-3.0", "escapes user home"),
+                (
+                    "~/.config/matugen",
+                    "matugen",
+                    "must be absolute or home-relative",
+                ),
+            ] {
+                render(&swap(&ssot, from, to)).refused(why)?;
+                assert!(!own.join("words").exists(), "{why}");
+            }
+            render(&swap(&ssot, "enable = true", "enable = false")).ok()?;
+            assert!(!own.join("words").exists(), "switched off");
+            render(&ssot)
+                .env("CODE", "3")
+                .refused("matugen failed: exit status: 3")?;
+            // The session starts it, with the accent colour of this system.
+            let unit = text("usr/lib/systemd/user/mios-matugen-render.service");
+            let start = unit_values(unit, "Service", "ExecStart");
+            assert_eq!(start, ["/usr/libexec/mios/mios-matugen-render"]);
+            let link = fs::read_link(repo().join(&start[0][1..]))?;
+            assert_eq!(link.to_str(), Some("../../bin/miosd"));
+            let accent = setting(&["colors", "accent"]).as_str().unwrap();
+            render(&shipped(accent, "prefer-dark")).ok()?;
+            has(&read(own.join("words")), &[accent])
+        },
+    ),
     ("the theme bridge files agree", || {
         let dir = tempfile::tempdir()?;
         let own = dir.path();
