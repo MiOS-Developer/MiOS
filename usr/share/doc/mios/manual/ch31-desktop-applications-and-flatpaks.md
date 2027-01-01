@@ -64,12 +64,12 @@ Flatpak permissions are confined using Flatseal profiles.
 
 #### Overview
 
-Syncs application icons and shortcuts to the GNOME desktop launcher menu.
+Syncs application icons and shortcuts to the Windows Start menu.
 
 ## Flow
-- **Script**: Managed via [refresh-flatpak-shortcuts.ps1](tools/refresh-flatpak-shortcuts.ps1).
-- **Sync**: Maps application desktop files to target directory folders.
-- **Updates**: Refreshed dynamically on configuration changes.
+- **Script**: `usr/libexec/mios/Update-MiOSStartMenuShortcuts.ps1`, started by the Windows installer.
+- **Sync**: Writes one `.lnk` for each `.desktop` file of the MiOS-DEV distribution, Flatpaks included.
+- **Updates**: Run the script again after installing or removing applications.
 
 #### System References
 

@@ -41,9 +41,10 @@ const TASKS: usize = 3;
 const INPUT: usize = 4;
 /// How long a desktop nobody looks at is left alone at least.
 const HIDDEN: Duration = Duration::from_secs(15);
+const PANEL: &str = "terminal.desktop.views.agents.panel";
 const LOST: &str = "Unavailable · last snapshot; status unknown";
 
-/// `[terminal.monitor.desktop_panel]`.
+/// `[terminal.desktop.views.agents.panel]`.
 #[derive(Debug, PartialEq)]
 struct Policy {
     view: usize,
@@ -53,8 +54,8 @@ struct Policy {
 }
 impl Policy {
     fn of(config: &toml::Value) -> Result<Self, String> {
-        let refuse = |why: &str| Err(format!("terminal.monitor.desktop_panel{why}"));
-        let set = |key: &str| at(config, "terminal.monitor.desktop_panel").and_then(|p| p.get(key));
+        let refuse = |why: &str| Err(format!("{PANEL}{why}"));
+        let set = |key: &str| at(config, PANEL).and_then(|p| p.get(key));
         let view = set("default_view").map_or(Some("agents"), toml::Value::as_str);
         let named = |name: &&str| view.is_some_and(|view| *view == name.to_lowercase());
         let Some(view) = VIEWS.iter().position(named) else {
@@ -66,8 +67,8 @@ impl Policy {
             Some(u16::try_from(number).unwrap_or(u16::MAX))
         };
         let compact = size("compact_columns", 78).zip(size("compact_rows", 12));
-        let own = set("poll_s").map(|_| "desktop_panel.poll_s");
-        let every = feed::interval(config, own.unwrap_or("agent_poll_s"), 5.0);
+        let own = set("poll_s").map(|_| "agents.panel");
+        let every = feed::interval(config, own.unwrap_or("agents"), 5.0);
         let (Some((columns, rows)), Some(every)) = (compact, every) else {
             return refuse(" sizes and cadence must be positive");
         };
@@ -799,11 +800,11 @@ mod tests {
     #[test]
     fn settings_are_read_or_refused() {
         let every = |seconds| Duration::from_secs(seconds);
-        let head = "[terminal.monitor.desktop_panel]\n";
+        let head = &format!("[{PANEL}]\n");
         for (text, policy) in [
             ("", (AGENTS, (78, 12), every(5))),
             (
-                "[terminal.monitor]\nagent_poll_s = 7",
+                "[terminal.desktop.views.agents]\npoll_s = 7",
                 (AGENTS, (78, 12), every(7)),
             ),
             (
@@ -831,11 +832,7 @@ mod tests {
         ] {
             let config = toml::from_str(&format!("{head}{text}")).unwrap();
             let refused = Policy::of(&config).unwrap_err();
-            assert_eq!(
-                refused,
-                format!("terminal.monitor.desktop_panel{why}"),
-                "{text}"
-            );
+            assert_eq!(refused, format!("{PANEL}{why}"), "{text}");
         }
     }
 
@@ -939,7 +936,7 @@ mod tests {
     #[test]
     fn each_size_shows_what_fits() {
         let config = toml::from_str(
-            "[terminal.monitor.desktop_panel]\npoll_s = 1000\noverview_columns = 78\noverview_rows = 8",
+            "[terminal.desktop.views.agents.panel]\npoll_s = 1000\noverview_columns = 78\noverview_rows = 8",
         );
         let request = json!({"colors": {"bg": "Black", "fg": "White", "accent": "Cyan"}});
         let mut panel = Panel::new(&request, None, &config.unwrap()).unwrap();

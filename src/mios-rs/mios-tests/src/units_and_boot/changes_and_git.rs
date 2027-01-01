@@ -176,7 +176,7 @@ fn review(root: &Path, backend: &Value) -> Result<Option<Value>, Box<dyn std::er
 
 fn root_merge(target: &Path, source: &Path, branch: &str) -> Run {
     // sudo hands an operator's umask on.
-    let script = r#"umask 077; . automation/lib/root-merge.sh; mios_root_merge "$@""#;
+    let script = r#"umask 077; . installation/mios-common.sh; mios_root_merge "$@""#;
     run("bash")
         .args(["-c", script, "merge"])
         .args([target, source])
@@ -225,6 +225,54 @@ const CASES: &[Case] = &[
         }
         Ok(())
     }),
+    (
+        "the changes of the last boot are sorted once the disks are there",
+        || {
+            let dir = "/var/lib/mios/snapshots/boot-diffs";
+            let set = |key| setting(&["diff_accrual", key]).as_str();
+            assert_eq!(set("snapshot_dir"), Some(dir));
+            assert_eq!(set("ledger_path"), Some("/var/run/mios/accrued-diffs.json"));
+            let unit = text("usr/lib/systemd/system/mios-diff-accrue.service");
+            for (section, key, wanted) in [
+                ("Unit", "After", "local-fs.target"),
+                ("Unit", "ConditionPathIsDirectory", dir),
+                (
+                    "Service",
+                    "ExecStart",
+                    "/usr/libexec/mios/mios-diff-accrue accrue",
+                ),
+                ("Install", "WantedBy", "multi-user.target"),
+            ] {
+                assert_eq!(unit_values(unit, section, key), [wanted], "{key}");
+            }
+            let preset = text("usr/lib/systemd/system-preset/90-mios.preset");
+            for unit in ["mios-diff-snapshot.service", "mios-diff-accrue.service"] {
+                assert!(
+                    preset.lines().any(|line| line == format!("enable {unit}")),
+                    "{unit}"
+                );
+            }
+
+            // The unit's own command, without an option, reads and writes where the settings say.
+            let dir = tempfile::tempdir()?;
+            let at = |name: &str| dir.path().join(name);
+            write(
+                &at("snaps/1.json"),
+                r#"{"changes":[{"path":"etc/pam.d/login","risk":"safe"}]}"#,
+            );
+            let own = format!(
+                "[diff_accrual]\nsnapshot_dir = {:?}\nledger_path = {:?}\n",
+                at("snaps"),
+                at("ledger.json")
+            );
+            write(&at("user.toml"), &own);
+            let run = miosd("mios-diff-accrue").args(["accrue"]);
+            run.env("MIOS_USER_TOML", at("user.toml")).ok()?;
+            let ledger: Value = serde_json::from_str(&fs::read_to_string(at("ledger.json"))?)?;
+            assert_eq!(ledger["high_risk_count"], 1, "{ledger}");
+            Ok(())
+        },
+    ),
     (
         "the snapshot hook and the root check pass shellcheck",
         || {

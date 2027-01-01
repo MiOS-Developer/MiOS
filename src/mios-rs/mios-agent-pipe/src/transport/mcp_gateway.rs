@@ -712,6 +712,22 @@ pub fn mcp_call_tool<'a>(
     })
 }
 
+/// Run a chat's agent command with the local server named in the settings. No other server is ever asked.
+pub async fn dispatch_agent_command(app: &Arc<App>, command: &str) -> Value {
+    let agents = config::toml_section(app, "mcp")["agents"].clone();
+    let server = Some(&agents["command_server"]).filter(|_| py::truthy(&agents["enabled"]));
+    let server = server.map(py::str_or_empty).unwrap_or_default();
+    if server.is_empty() {
+        return json!({"error": "node-local agent command source is not configured"});
+    }
+    let key = format!("mcp.{server}.mios_agent_command");
+    if !mcp_client_tool(app, &key).is_some_and(|info| info["transport"] == "stdio") {
+        return json!({"error": "node-local agent command tool is unavailable"});
+    }
+    // A chat has no relay lease: the tool itself refuses changes that need a caller's identity.
+    mcp_call_tool(app, &key, &json!({"command": command}), false).await
+}
+
 /// The tool's own result, or a flat error. A reply for a tool replaced in the meantime is not passed on.
 fn call_result(app: &Arc<App>, key: &str, called: &Arc<Value>, mut reply: Value) -> Value {
     if !mcp_client_tool(app, key).is_some_and(|now| Arc::ptr_eq(&now, called)) {

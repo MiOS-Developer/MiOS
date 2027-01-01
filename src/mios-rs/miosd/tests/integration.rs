@@ -725,7 +725,7 @@ mod typed_build_phases {
             &fs::read_to_string(temp.path().join("usr/share/mios/mios.toml")).unwrap(),
         )
         .unwrap();
-        for (profile, expected_native) in [("core", 0), ("full", 2)] {
+        for (profile, expected_native) in [("core", 0), ("full", 4)] {
             let selected = registry
                 .for_profile(&profiles.resolve(profile).unwrap())
                 .unwrap();

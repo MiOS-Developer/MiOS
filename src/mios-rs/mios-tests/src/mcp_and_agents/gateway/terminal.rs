@@ -38,7 +38,8 @@ pub const CASES: &[Case] = &[
     (
         "a command's receipt has its output and its real exit code",
         || {
-            let client = home!().terminal()?;
+            let home = home!();
+            let client = home.terminal()?;
             // A slot's first shell can take seconds to start, which the short limit below must not measure.
             client.shell("true")?.output()?;
             for (command, output, code) in [
@@ -117,7 +118,8 @@ pub const CASES: &[Case] = &[
     (
         "a slot that is timed out or cancelled is given up and starts anew",
         || {
-            let client = home!().terminal()?;
+            let home = home!();
+            let client = home.terminal()?;
             let late = json!({"command": "printf PLANTED; sleep 30", "timeoutSeconds": 1});
             let late = client.call(RUN, late)?;
             assert!(late.error && late.data["timedOut"] == true, "{late:?}");
@@ -138,7 +140,8 @@ pub const CASES: &[Case] = &[
     (
         "a slot out of range, a foreign pane and an unknown tool are refused",
         || {
-            let client = home!().terminal()?;
+            let home = home!();
+            let client = home.terminal()?;
             let most = setting(&["mcp", "tmux", "max_slots"]).as_integer().unwrap();
             for (name, value) in [
                 ("slot", json!(0)),
@@ -161,7 +164,8 @@ pub const CASES: &[Case] = &[
         },
     ),
     ("slots work side by side and show what they hold", || {
-        let client = home!().terminal()?;
+        let home = home!();
+        let client = home.terminal()?;
         let slow = client.begin(RUN, json!({"command": "sleep 1; printf SLOT1", "slot": 1}))?;
         let quick = client.begin(RUN, json!({"command": "printf SLOT2", "slot": 2}))?;
         assert_eq!(quick.given()?.output()?, "SLOT2");
@@ -410,6 +414,24 @@ pub const CASES: &[Case] = &[
             shell(&one, &a, "printf PLANTED-REUSE")?.refused("unknown or expired")?;
             assert_eq!(one.send("DELETE", "", json!({}))?.status, 200);
             assert_eq!(shell(&two, &b, "printf SURVIVOR")?.output()?, "SURVIVOR");
+            // A client of an older protocol may send the routing headers too, but they must say what it calls.
+            let mut routed = two;
+            for (header, value, sound) in [
+                ("Mcp-Method", "tools/call", true),
+                ("Mcp-Name", RUN, true),
+                ("Mcp-Name", "mios_tmux_session_open", false),
+                ("Mcp-Method", "tools/list", false),
+            ] {
+                routed.headers.push((header.into(), value.into()));
+                let given = shell(&routed, &b, "printf ROUTED")?;
+                match sound {
+                    true => assert_eq!(given.output()?, "ROUTED"),
+                    false => given.refused("routing headers do not match")?,
+                };
+                if !sound {
+                    routed.headers.pop();
+                }
+            }
             // The newest protocol has no session of its own, so the terminal's name is all that keeps it private.
             let call = |name: &str, args: Value| -> Res<Given> {
                 let params = json!({"name": name, "arguments": args});
@@ -433,7 +455,8 @@ pub const CASES: &[Case] = &[
     (
         "frames of other agents become one format, without credentials or false success",
         || {
-            let client = home!().client(&[])?;
+            let home = home!();
+            let client = home.client(&[])?;
             let tools = client.tools()?;
             assert!(["translate_frames", FLOW]
                 .iter()
@@ -635,6 +658,11 @@ pub const CASES: &[Case] = &[
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o111, 0o111);
+            let load = "import sys; sys.path.insert(0, sys.argv[1]); import mios_toml";
+            run("python3")
+                .args(["-B", "-c", load])
+                .args([good.join("usr/lib/mios")])
+                .ok()?;
 
             let source = tree(&["usr/share/mios/mios.toml"]);
             let asset = setting(&["mcp", "tmux", "assets", std::env::consts::ARCH, "path"]);

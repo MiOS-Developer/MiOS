@@ -127,7 +127,10 @@ fn attrs(body: &str) -> Vec<(String, String)> {
 }
 
 fn attr<'a>(a: &'a [(String, String)], k: &str) -> &'a str {
-    a.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str()).unwrap_or("")
+    a.iter()
+        .find(|(n, _)| n == k)
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("")
 }
 
 /// Returns (gating fails, total fails). Namespace-agnostic; Err on malformed XML.
@@ -248,7 +251,11 @@ pub fn evaluate(xml: &str, gate: &str) -> Result<(usize, usize), String> {
         .iter()
         .filter(|(id, own)| {
             gate == "any" || {
-                let sev = if own.is_empty() { rule_sev.get(id).map(String::as_str).unwrap_or("") } else { own };
+                let sev = if own.is_empty() {
+                    rule_sev.get(id).map(String::as_str).unwrap_or("")
+                } else {
+                    own
+                };
                 rank(sev) >= rank(gate)
             }
         })
@@ -270,7 +277,10 @@ fn verdict(arf: &Path, gate: &str) -> i32 {
             i32::from(n > 0)
         }
         Err(e) => {
-            eprintln!("[miosd compliance-gate] ERROR: cannot parse {}: {e}", arf.display());
+            eprintln!(
+                "[miosd compliance-gate] ERROR: cannot parse {}: {e}",
+                arf.display()
+            );
             2
         }
     }
@@ -285,12 +295,15 @@ pub fn resolve_datastream(cfg: &Config, a: &ComplianceGateArgs) -> Result<PathBu
             .ok()
             .and_then(|t| {
                 t.lines().find_map(|l| {
-                    l.strip_prefix("ID=").map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+                    l.strip_prefix("ID=")
+                        .map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
                 })
             })
             .unwrap_or_default();
         let want = format!("/ssg-{id}-ds.xml");
-        let out = Command::new(&a.rpm).args(["-ql", "scap-security-guide"]).output();
+        let out = Command::new(&a.rpm)
+            .args(["-ql", "scap-security-guide"])
+            .output();
         out.ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .and_then(|s| s.lines().find(|l| l.ends_with(&want)).map(PathBuf::from))
@@ -311,7 +324,9 @@ fn load_config(a: &ComplianceGateArgs) -> Result<Config, String> {
             .and_then(|t| t.parse::<Value>().ok())
             .unwrap_or(Value::Table(Default::default())),
         None => {
-            let root = std::env::var_os("MIOS_ROOT").map(PathBuf::from).unwrap_or_else(|| "/".into());
+            let root = std::env::var_os("MIOS_ROOT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| "/".into());
             mios_resolver::resolve_merged(Some(&root), false).map_err(|e| e.to_string())?
         }
     };
@@ -328,7 +343,11 @@ pub fn run(a: &ComplianceGateArgs) -> i32 {
         }
     };
     if let Some(arf) = &a.arf {
-        let gate = a.severity.as_deref().map(normalize_gate).unwrap_or(cfg.severity_gate.clone());
+        let gate = a
+            .severity
+            .as_deref()
+            .map(normalize_gate)
+            .unwrap_or(cfg.severity_gate.clone());
         return verdict(arf, &gate);
     }
     if !cfg.enabled {
@@ -350,14 +369,20 @@ pub fn run(a: &ComplianceGateArgs) -> i32 {
         eprintln!("[miosd compliance-gate] [compliance].remediate=true is IGNORED: this is the scan-only gate");
     }
     if let Err(e) = std::fs::create_dir_all(&cfg.report_path) {
-        eprintln!("[miosd compliance-gate] cannot create {}: {e}", cfg.report_path.display());
+        eprintln!(
+            "[miosd compliance-gate] cannot create {}: {e}",
+            cfg.report_path.display()
+        );
         return 2;
     }
     let arf = cfg.report_path.join("oscap-results-arf.xml");
     let html = cfg.report_path.join("oscap-report.html");
     let mut cmd = Command::new(&a.oscap);
     cmd.args(["xccdf", "eval", "--profile"])
-        .arg(format!("xccdf_org.ssgproject.content_profile_{}", cfg.profile))
+        .arg(format!(
+            "xccdf_org.ssgproject.content_profile_{}",
+            cfg.profile
+        ))
         .arg("--results-arf")
         .arg(&arf)
         .arg("--report")
@@ -380,7 +405,10 @@ pub fn run(a: &ComplianceGateArgs) -> i32 {
             return 2;
         }
         Err(e) => {
-            eprintln!("[miosd compliance-gate] [compliance].enabled=true but cannot run '{}': {e}", a.oscap);
+            eprintln!(
+                "[miosd compliance-gate] [compliance].enabled=true but cannot run '{}': {e}",
+                a.oscap
+            );
             return 2;
         }
     }
@@ -390,8 +418,14 @@ pub fn run(a: &ComplianceGateArgs) -> i32 {
     }
     let rc = verdict(&arf, &cfg.severity_gate);
     match rc {
-        0 => eprintln!("[miosd compliance-gate] PASSED: 0 failed rules at/above severity '{}'", cfg.severity_gate),
-        1 => eprintln!("[miosd compliance-gate] FAILED: failed rules at/above severity '{}'", cfg.severity_gate),
+        0 => eprintln!(
+            "[miosd compliance-gate] PASSED: 0 failed rules at/above severity '{}'",
+            cfg.severity_gate
+        ),
+        1 => eprintln!(
+            "[miosd compliance-gate] FAILED: failed rules at/above severity '{}'",
+            cfg.severity_gate
+        ),
         _ => {}
     }
     rc
@@ -430,5 +464,113 @@ mod tests {
         assert!(!c.enabled);
         let c = Config::from_ssot(&"[compliance]\nenabled = \"true\"".parse::<Value>().unwrap());
         assert!(!c.enabled);
+    }
+
+    #[test]
+    fn the_scan_is_off_unless_asked_for_and_then_every_failure_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let put = |name: &str, body: &str| std::fs::write(at(name), body).unwrap();
+        let here = dir.path().display();
+        // Written by a shell: a test that starts a program meanwhile must not hold them open.
+        let script = |name: &str, body: &str| {
+            let mut sh = Command::new("sh");
+            let make = "printf '#!/bin/sh\n%s\n' \"$1\" > \"$0\" && chmod +x \"$0\"";
+            assert!(sh
+                .args(["-c", make])
+                .arg(at(name))
+                .arg(body)
+                .status()
+                .unwrap()
+                .success());
+        };
+        script(
+            "rpm",
+            &format!("echo /other/ssg-rhel-ds.xml; echo {here}/ssg-fedora-ds.xml"),
+        );
+        script(
+            "oscap",
+            &format!("echo \"$@\" > {here}/args; . {here}/scan"),
+        );
+        put("os-release", "NAME=x\nID=\"fedora\"\n");
+        put("ssg-fedora-ds.xml", "<x/>");
+        put("arf", ARF);
+        put(
+            "low",
+            &ARF.replace("\"high\"", "\"low\"")
+                .replace("\"medium\"", "\"low\""),
+        );
+        put("broken", "<a><b></a>");
+        let run_with = |settings: &str, change: &dyn Fn(&mut ComplianceGateArgs)| {
+            put("mios.toml", settings);
+            let mut args = ComplianceGateArgs {
+                toml: Some(at("mios.toml")),
+                arf: None,
+                severity: None,
+                resolve_only: false,
+                oscap: at("oscap").display().to_string(),
+                rpm: at("rpm").display().to_string(),
+                os_release: at("os-release"),
+            };
+            change(&mut args);
+            run(&args)
+        };
+
+        for off in [
+            "",
+            "[compliance]\nenabled = false",
+            "[compliance]\nenabled = \"true\"",
+        ] {
+            assert_eq!(run_with(off, &|a| a.oscap = "/no/oscap".into()), 0, "{off}");
+        }
+        assert!(!at("args").exists(), "nothing was scanned");
+
+        let on = format!("[compliance]\nenabled = true\nreport_path = \"{here}/report\"\n");
+        let missing = format!("{on}datastream = \"{here}/missing.xml\"");
+        assert_eq!(run_with(&missing, &|_| ()), 2, "no datastream");
+        put("other-release", "ID=arch\n");
+        assert_eq!(
+            run_with(&on, &|a| a.os_release = at("other-release")),
+            2,
+            "none for this system"
+        );
+        assert_eq!(
+            run_with(&on, &|a| a.oscap = "/no/oscap".into()),
+            2,
+            "no oscap"
+        );
+        assert_eq!(run_with(&on, &|a| a.resolve_only = true), 0);
+        assert!(!at("args").exists(), "nothing was scanned");
+        for (scan, want) in [
+            ("exit 0", 2), // no report
+            ("cp {}/arf {}/report/oscap-results-arf.xml; exit 2", 1),
+            ("cp {}/low {}/report/oscap-results-arf.xml; exit 2", 0),
+            ("cp {}/broken {}/report/oscap-results-arf.xml", 2),
+            ("cp {}/low {}/report/oscap-results-arf.xml; exit 4", 2),
+        ] {
+            put("scan", &scan.replace("{}", &here.to_string()));
+            assert_eq!(run_with(&on, &|_| ()), want, "{scan}");
+        }
+        let args = std::fs::read_to_string(at("args")).unwrap();
+        assert!(
+            args.starts_with("xccdf eval --profile xccdf_org.ssgproject.content_profile_standard ")
+        );
+        assert!(
+            args.trim().ends_with(&format!(" {here}/ssg-fedora-ds.xml")),
+            "{args}"
+        );
+
+        for (report, severity, want) in [
+            ("arf", "high", 1),
+            ("low", "medium", 0),
+            ("low", "any", 1),
+            ("broken", "high", 2),
+            ("none", "high", 2),
+        ] {
+            let verdict = run_with("", &|a| {
+                (a.arf, a.severity) = (Some(at(report)), Some(severity.into()))
+            });
+            assert_eq!(verdict, want, "{report} {severity}");
+        }
     }
 }

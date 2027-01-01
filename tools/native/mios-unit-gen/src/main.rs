@@ -7,6 +7,7 @@ use mios_unit_gen::{
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 /// Repo root: MIOS_ROOT when the caller sets it (the build and the drift-gate
 /// both do), else relative to the crate, else the working directory. The
@@ -54,17 +55,15 @@ fn read_ssot(root: &Path) -> String {
     }
 }
 
-pub fn main() -> miette::Result<()> {
-    // Never wrapped: a path split over two lines cannot be copied or searched for. A caller that
-    // already chose its own report style keeps it.
-    let _ = miette::set_hook(Box::new(|_| {
-        Box::new(
-            miette::MietteHandlerOpts::new()
-                .width(usize::from(u16::MAX))
-                .build(),
-        )
-    }));
-    run().map_err(|e| miette::miette!("{e}"))
+/// Prints the error as it is: miette wraps at 80 columns and cuts a path in two.
+pub fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -132,22 +131,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    if args.get(1).is_some_and(|arg| arg == "windows-quadlets") {
-        let write = args.iter().any(|arg| arg == "--write");
-        let changed = mios_unit_gen::windows_quadlet::project_windows_quadlets(&root, write)?;
-        for f in &changed {
-            eprintln!("  {} {f}", if write { "wrote" } else { "DRIFTED" });
-        }
-        println!(
-            "[mios-unit-gen] windows-quadlets: {} file(s) {}",
-            changed.len(),
-            if write { "written" } else { "differ" }
-        );
-        if !write && !changed.is_empty() {
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
     if args.iter().any(|arg| arg == "--ordering") {
         let report = mios_unit_gen::ordering::check_ordering(
             &read_ssot(&root),
@@ -175,7 +158,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if args.iter().any(|arg| arg == "--list-projections") {
-        println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings\nwindows-quadlets\nrole-units");
+        println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings\nrole-units");
         return Ok(());
     }
     let deployment = match args.get(1).map(String::as_str) {

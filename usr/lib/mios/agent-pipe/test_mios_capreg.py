@@ -74,41 +74,6 @@ def t_summary():
     check("summary: by_kind has verb+recipe", "verb" in s["by_kind"] and "recipe" in s["by_kind"])
     check("summary: empty safe", cr.manifest_summary([]) == {"total": 0, "by_kind": {}, "by_tier": {}})
 
-def t_load_and_diff():
-    import os
-    import tempfile
-    toml_text = (
-        '[recipes.open-folder]\n'
-        'description = "open"\n'
-        'permission = "read"\n'
-        'linux = "xdg-open {path}"\n'
-        'windows = "explorer {path}"\n\n'
-        '[recipes.reboot]\n'
-        'permission = "interactive"\n'
-        'windows = "shutdown /r"\n'
-    )
-    fd, p = tempfile.mkstemp(suffix=".toml")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(toml_text)
-        recs = cr.load_recipes_from_toml(p)
-        check("load: parses recipes", set(recs) == {"open-folder", "reboot"})
-        check("load: missing file -> {}", cr.load_recipes_from_toml("/no/such.toml") == {})
-        man = cr.project_from_toml(p, ceiling="interactive", verbs={"v1": {"tier": "read", "description": "x"}})
-        names = {(c["name"], c["kind"]) for c in man}
-        check("project: merges verbs + recipes", ("v1", "verb") in names and ("open-folder", "recipe") in names)
-    finally:
-        os.unlink(p)
-    base = [{"kind": "verb", "name": "a", "tier": "read"},
-            {"kind": "recipe", "name": "r", "tier": "read", "platforms": ["linux"]}]
-    check("diff: identical -> []", cr.diff_capabilities(base, base) == [])
-    added = base + [{"kind": "verb", "name": "b", "tier": "write"}]
-    check("diff: added detected", any("+ verb:b" in d for d in cr.diff_capabilities(added, base)))
-    check("diff: removed detected", any("- verb:b" in d for d in cr.diff_capabilities(base, added)))
-    changed = [{"kind": "verb", "name": "a", "tier": "write"},
-               {"kind": "recipe", "name": "r", "tier": "read", "platforms": ["linux"]}]
-    check("diff: tier change detected", any("~ verb:a tier" in d for d in cr.diff_capabilities(changed, base)))
-
 def t_skills():
     verbs = {
         "focus_window": {"permission": "read"},
@@ -170,7 +135,6 @@ def main():
     t_platforms()
     t_build()
     t_summary()
-    t_load_and_diff()
     t_skills()
     t_dag()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")

@@ -14,17 +14,6 @@ Provides subtle, non-intrusive auditory cues on task transitions:
 
 <!-- mios-src:59a4da56335b from usr/libexec/mios/ux/audio_feedback.py:5-13 -->
 
-### MiOS Screen Lock Manager with Biometric & FIDO2...
-
-MiOS Screen Lock Manager with Biometric & FIDO2 Authentication (task_407).
-
-Manages biometric hardware sensor inspection (fingerprint fprintd, FIDO2/CTAP2 pam_u2f)
-and PAM configuration stack generation for swaylock, hyprlock, and gdm-password.
-Unconditionally preserves password authentication fallback (auth include system-auth)
-to guarantee the operator is never locked out.
-
-<!-- mios-src:a37e9239ccae from usr/libexec/mios/ux/biometric_lock.py:5-12 -->
-
 ### MiOS Btop System Monitor Theme Renderer (task_405). Renders...
 
 MiOS Btop System Monitor Theme Renderer (task_405).
@@ -35,17 +24,6 @@ Ensures terminal system monitoring visually harmonizes with the operating
 system color scheme with exact RGB hex mappings.
 
 <!-- mios-src:ae046ec4dc93 from usr/libexec/mios/ux/btop_theme.py:5-12 -->
-
-### MiOS Secret-Redacting Cross-Platform Clipboard Synchronizer...
-
-MiOS Secret-Redacting Cross-Platform Clipboard Synchronizer (task_409).
-
-Synchronizes clipboard buffers between host Wayland/X11 surfaces and guest virtual machines
-(via SPICE vdagent, socket bridge, or guest agent) with automated token redaction.
-Prevents accidental leakage of operator secrets (API keys, PAT tokens, private keys, AWS credentials)
-into untrusted guest virtual machines.
-
-<!-- mios-src:230d1abd1446 from usr/libexec/mios/ux/clipboard_sync.py:5-12 -->
 
 ### WS-DIFFCYCLE (task_412): Human-In-The-Loop Interactive Diff...
 
@@ -80,19 +58,6 @@ and SSOT color tokens into `config.jsonc` for Fastfetch system banner display:
 
 <!-- mios-src:a156401edf63 from usr/libexec/mios/ux/fastfetch_gen.py:5-13 -->
 
-### MiOS First-Boot Out-of-Box-Experience (OOBE) Wizard. Guides...
-
-MiOS First-Boot Out-of-Box-Experience (OOBE) Wizard.
-
-Guides the operator through initial system configuration upon first boot:
-1. Welcome & System Hardware / Version Inspection
-2. Operator Identity & Authentication (password hashing, SSH public keys)
-3. Offline Network Setup (Wi-Fi SSID/PSK, SAE/WPA3, Ethernet DHCP)
-4. AI Brain Configuration (primary inference lane mios-llm-light, default models, VRAM budget)
-5. Finalize & Sentinel Creation (persisting /etc/mios/profile.toml and disabling firstboot unit)
-
-<!-- mios-src:2bc0a4367ae8 from usr/libexec/mios/ux/firstboot_wizard.py:5-14 -->
-
 ### MiOS Offline Procedural Focus Audio Synthesizer (task_408)....
 
 MiOS Offline Procedural Focus Audio Synthesizer (task_408).
@@ -111,17 +76,6 @@ Streams directly to PipeWire (pw-play) or exports standard 16-bit PCM WAV files.
 
 <!-- mios-src:b46c26718678 from usr/libexec/mios/ux/focus_audio.py:5-19 -->
 
-### MiOS High-DPI Dynamic Font Size Scaler (task_406). Calculates...
-
-MiOS High-DPI Dynamic Font Size Scaler (task_406).
-
-Calculates and applies optimal typography scaling for High-DPI (4K/Retina) vs
-standard (1080p) displays across terminal and desktop surfaces.
-Avoids fractional Wayland compositor scaling that causes blurry XWayland rendering;
-instead projects crisp integer/point typography metrics into fontconfig and desktop settings.
-
-<!-- mios-src:d9a9604f23d9 from usr/libexec/mios/ux/font_scaler.py:5-12 -->
-
 ### MiOS GNOME Shell Top-Panel Extension Manager & Projector...
 
 MiOS GNOME Shell Top-Panel Extension Manager & Projector (task_403).
@@ -137,32 +91,6 @@ Provides:
 - Quick-launch dropdown links to Open WebUI, Cockpit, and Code-Server.
 
 <!-- mios-src:ff702ee823c0 from usr/libexec/mios/ux/gnome_extension.py:5-17 -->
-
-### MiOS Living Wallpaper Telemetry Modulator & Shader...
-
-MiOS Living Wallpaper Telemetry Modulator & Shader Renderer.
-
-Dynamically renders and modulates ambient procedural shaders (GLSL & WGSL) based
-on real-time host compute load, memory pressure, and local LLM inference velocity:
-- Generates GLSL fragment shader with SSOT palette uniforms and telemetry modulation.
-- Generates WGSL shader for WebGPU backends.
-- Generates standalone interactive HTML5 WebGL canvas living wallpaper preview.
-- Telemetry sampler reads CPU/GPU metrics with <0.1% CPU overhead.
-
-<!-- mios-src:4054f21b8c76 from usr/libexec/mios/ux/living_wallpaper.py:5-14 -->
-
-### MiOS Desktop Notification Bridge & Human-in-the-Loop (HITL)...
-
-MiOS Desktop Notification Bridge & Human-in-the-Loop (HITL) Alert Daemon.
-
-Routes agent-pipe / Hermes deliberation milestones, critical errors, and HITL
-approval prompts directly to native desktop notification services (org.freedesktop.Notifications):
-- Supports severity categories: `low`, `normal`, `critical`.
-- Supports actionable buttons: `Approve`, `Reject`, `Inspect`.
-- Integrated token bucket rate limiter to prevent notification spam.
-- Fallbacks: `notify-send`, `gdbus`, or in-memory structured JSON event log.
-
-<!-- mios-src:b10ae979d71d from usr/libexec/mios/ux/notification_daemon.py:5-14 -->
 
 ### MiOS Status Bar AI Telemetry Component & QML Bridge....
 
@@ -204,21 +132,6 @@ and [theme] directly into `.tmux.conf` syntax:
 - Dynamic session and host indicators.
 
 <!-- mios-src:be4aa5930b0f from usr/libexec/mios/ux/tmux_theme.py:5-14 -->
-
-### MiOS Living Wallpaper Occlusion Engine Daemon...
-
-MiOS Living Wallpaper Occlusion Engine Daemon (mios-wallpaperd).
-
-Renders procedural ambient shaders on the desktop background with real-time Wayland
-layer-shell occlusion awareness and low-priority Vulkan compute scheduling:
-- Throttles rendering to 0 FPS (0.0% GPU load) when desktop is occluded by open windows.
-- Resumes full 60 FPS (<2.0% GPU load, nominal 1.8%) when desktop/wallpaper is visible.
-- Dispatches compute shaders on low-priority Vulkan compute queue (VK_QUEUE_GLOBAL_PRIORITY_LOW_EXT)
-  to ensure AI inference lanes (llama.cpp / vLLM / SGLang) retain 98%+ GPU capacity.
-- Serves IPC telemetry uniforms and status over Unix domain socket (/run/user/$UID/mios-wallpaper.sock).
-- Provides comprehensive CLI controls (--status, --json, --socket, --set-occluded, --mock, --daemon).
-
-<!-- mios-src:a1a6beda46ac from usr/libexec/mios/ux/wallpaperd.py:5-16 -->
 
 ### MiOS Window Manager (Hyprland & Sway) Configuration...
 

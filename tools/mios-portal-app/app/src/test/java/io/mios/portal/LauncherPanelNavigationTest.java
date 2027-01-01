@@ -97,4 +97,18 @@ public final class LauncherPanelNavigationTest {
         assertNull(LauncherPanelNavigation.witnessUrl("https://other.example/#/home", origin));
         assertNull(LauncherPanelNavigation.witnessUrl("https://portal.example:8443/#/home", origin));
     }
+
+    @Test public void reconnectRequiresAnExactHomeGetAndTransientConnectionFailure() {
+        PortalUriPolicy.Origin origin = PortalUriPolicy.parsePortalOrigin(HOME);
+        int lost = android.webkit.WebViewClient.ERROR_HOST_LOOKUP;
+        assertTrue(LauncherPanelNavigation.canReconnectHome("GET", HOME, HOME, origin, lost));
+        assertTrue(LauncherPanelNavigation.canReconnectHome("GET", HOME, HOME, origin,
+                android.webkit.WebViewClient.ERROR_CONNECT));
+        assertFalse(LauncherPanelNavigation.canReconnectHome("POST", HOME, HOME, origin, lost));
+        assertFalse(LauncherPanelNavigation.canReconnectHome("GET", HOME, HOME, origin,
+                android.webkit.WebViewClient.ERROR_FAILED_SSL_HANDSHAKE));
+        for (String unsafe : new String[]{DEVICES, HOME + "?code=test", HOME + "#/callback", "https://elsewhere.example/"}) {
+            assertFalse(LauncherPanelNavigation.canReconnectHome("GET", unsafe, unsafe, origin, lost));
+        }
+    }
 }

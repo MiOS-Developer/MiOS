@@ -62,8 +62,13 @@ async def host_guard_mw(request, call_next):
     if scope.get("is_unix_socket") is True:
         return await call_next(request)
     from fastapi.responses import JSONResponse
+    from mios_pipe.errors import MiosConfigError
     from mios_pipe.kernel.config import _toml_section
-    why = refusal(request.headers.get("host"), request.headers.get("origin"), settings(_toml_section("security")))
+    try:
+        sec = _toml_section("security")
+    except MiosConfigError:
+        return JSONResponse(status_code=500, content={"error": {"message": "Configuration error", "type": "config_error", "code": 500}})
+    why = refusal(request.headers.get("host"), request.headers.get("origin"), settings(sec))
     if why:
         return JSONResponse(status_code=403, content={"error": {"message": why, "type": "host_guard", "code": 403}})
     return await call_next(request)

@@ -137,7 +137,7 @@ Tool and subagent children inherit three layered boundaries before user code run
    container or kernel omits Landlock, path validation and the read-only mount
    namespace remain mandatory rather than degrading to unrestricted writes.
 2. **Syscall Surface (cBPF Seccomp Floor).**
-   The baseline denylist in `mios_pipe.access.seccomp.BASELINE_DENY` blocks
+   The baseline denylist built into `mios-seccomp-filter` blocks
    privilege, namespace, module, and kernel-keyring syscalls (`ptrace`,
    `mount`, `umount2`, `pivot_root`, `chroot`, `init_module`, `finit_module`,
    `delete_module`, `kexec_load`, `kexec_file_load`, `bpf`, `perf_event_open`,

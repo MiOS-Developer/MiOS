@@ -332,7 +332,6 @@ pub mod executor {
             Self::with_hardware(state_store, Arc::new(hw))
         }
 
-        /// Parity twin: usr/libexec/mios/node/hardware.py (ExecutionEngine with hardware controller)
         pub fn with_hardware(
             state_store: Arc<Mutex<StateStore>>,
             hardware: Arc<SandboxedHardwareController>,
@@ -345,7 +344,6 @@ pub mod executor {
             }
         }
 
-        /// Parity twin: usr/libexec/mios/node/hardware.py (ExecutionEngine.hardware_controller)
         pub fn hardware_controller(&self) -> &Arc<SandboxedHardwareController> {
             &self.hardware
         }
@@ -366,7 +364,6 @@ pub mod executor {
 
         /// Runs a Tier-1 task in the Wasm sandbox and returns the full structured
         /// outcome (fuel, peak memory, logs), of which the wire result is a subset.
-        /// Parity twin: usr/libexec/mios/node/wasm_sandbox.py (WasmSandboxEngine.execute)
         pub fn execute_wasm(&self, payload: &TaskOffloadPayload) -> Result<WasmOutcome, String> {
             let sandbox = self.wasm.as_ref().map_err(String::clone)?;
             // The task may lower the memory limit; WasmLimits holds it to the 64 MiB cap.

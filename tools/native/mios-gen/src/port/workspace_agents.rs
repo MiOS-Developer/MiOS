@@ -1,5 +1,5 @@
 // AI-hint: Projects the agent role files, the workspace agent and the routing section of system.md into every agent CLI's native format.
-// AI-related: .agents/agents/, usr/share/mios/ai/mios-workspace-agent.md, usr/share/mios/ai/system.md
+// AI-related: .agents/plugins/mios-mcp/mcp_config.json, .agents/agents/, usr/share/mios/ai/mios-workspace-agent.md, usr/share/mios/ai/system.md
 use super::support;
 use crate::pyfmt::repr;
 use clap::Parser;
@@ -32,6 +32,11 @@ const SUBAGENT_TOOLS: &[&str] = &[
     "mios_tmux_worker_launch",
 ];
 const FRONTMATTER_KEYS: &[&str] = &["name", "aliases", "role", "description", "model", "tools"];
+
+/// The plugin's own server list. It stays empty: the user configuration starts the server, and the
+/// plugin must not start a second one.
+const PLUGIN: &str = ".agents/plugins/mios-mcp/mcp_config.json";
+const NO_SERVERS: &str = "{\n  \"mcpServers\": {}\n}\n";
 
 /// Repository-relative path and text of each projection.
 type Outputs = Vec<(String, String)>;
@@ -263,6 +268,37 @@ fn source(path: &Path) -> Result<String, String> {
         .replace('\r', "\n"))
 }
 
+/// Whether the server list is one that this system wrote itself. Another server, a deny list or
+/// an own tool policy is the operator's and stays.
+fn own_servers(text: &str) -> bool {
+    const SERVER: &str = "/usr/libexec/mios/mios-mcp-server";
+    let Ok(mut list) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    let entry = list.pointer_mut("/mcpServers/mios-control");
+    let Some(entry) = entry.and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let hints = |tools: &Value| {
+        tools.as_object().is_some_and(|tools| {
+            let mut tools = tools.iter();
+            tools.all(|(name, how)| name.starts_with("mios_") && *how == json!({"eager": true}))
+        })
+    };
+    if entry.get("tools").is_some_and(hints) {
+        entry.remove("tools");
+    }
+    // The server was a script once.
+    let command = entry.get("command").and_then(Value::as_str);
+    if command.is_some_and(|c| c.starts_with('/') && c.ends_with("/python3"))
+        && entry.get("args") == Some(&json!([SERVER]))
+    {
+        entry.insert("command".into(), SERVER.into());
+        entry.insert("args".into(), json!([]));
+    }
+    list == json!({"mcpServers": {"mios-control": {"command": SERVER, "args": []}}})
+}
+
 /// The closing line, or an exit status (2: refused, 1: a file could not be read or written) and message.
 fn run(root: &Path, check: bool) -> Result<String, (i32, String)> {
     let refuse = |message| (2, message);
@@ -306,6 +342,7 @@ fn run(root: &Path, check: bool) -> Result<String, (i32, String)> {
 
     // Every target is vetted before the first write.
     let mut outdated = Vec::new();
+    let no_servers = NO_SERVERS.to_owned();
     for (name, text) in &outputs {
         let path = root.join(name);
         let mut below_root = path.ancestors().take_while(|p| p != root);
@@ -328,6 +365,29 @@ fn run(root: &Path, check: bool) -> Result<String, (i32, String)> {
             )));
         }
         outdated.push((path, text));
+    }
+    // A tree with the roles alone has no server to declare.
+    if root.join("usr/share/mios/mios.toml").exists() {
+        let path = root.join(PLUGIN);
+        let mut below_root = path.ancestors().take_while(|p| p != root);
+        if below_root.any(Path::is_symlink) {
+            return Err(refuse(format!("refusing symlinked path: {PLUGIN}")));
+        }
+        let existing = match path.exists() {
+            true => Some(source(&path).map_err(failed)?),
+            false => None,
+        };
+        if existing.as_deref() != Some(NO_SERVERS) {
+            if check {
+                return Err(refuse(format!("outdated asset: {PLUGIN}")));
+            }
+            if existing.is_some_and(|old| !own_servers(&old)) {
+                return Err(refuse(format!(
+                    "refusing to overwrite an operator asset: {PLUGIN}"
+                )));
+            }
+            outdated.push((path, &no_servers));
+        }
     }
     let io = |path: &Path, e: std::io::Error| failed(format!("{}: {e}", path.display()));
     if !check {
@@ -507,6 +567,44 @@ mod tests {
             false,
             "refusing to overwrite an operator asset: .agents/subagents.json",
         );
+    }
+
+    #[test]
+    fn the_plugin_starts_no_server_of_its_own() {
+        let dir = tree();
+        let root = dir.path();
+        run(root, false).unwrap();
+        assert!(!root.join(PLUGIN).exists(), "a tree with the roles alone");
+        put(root, "usr/share/mios/mios.toml", "");
+        refused(root, true, &format!("outdated asset: {PLUGIN}"));
+        let list = |entry: Value| json!({"mcpServers": {"mios-control": entry}}).to_string();
+        let server = "/usr/libexec/mios/mios-mcp-server";
+        let python = json!({"command": "/usr/lib/mios/mcp/.venv/bin/python3", "args": [server]});
+        let mut hinted = python.clone();
+        hinted["tools"] = json!({"mios_agent_list": {"eager": true}});
+        for own in [
+            json!({"command": server, "args": []}),
+            python.clone(),
+            hinted.clone(),
+        ] {
+            put(root, PLUGIN, &list(own));
+            run(root, false).unwrap();
+            assert_eq!(fs::read_to_string(root.join(PLUGIN)).unwrap(), NO_SERVERS);
+            run(root, true).unwrap();
+        }
+        hinted["tools"] = json!({"mios_agent_list": {"eager": false}});
+        let mut denied = python.clone();
+        denied["deny"] = json!(["x"]);
+        let two = json!({"mcpServers": {"mios-control": python, "own": {}}}).to_string();
+        for text in [list(hinted), list(denied), two, "x".into()] {
+            put(root, PLUGIN, &text);
+            refused(
+                root,
+                false,
+                &format!("refusing to overwrite an operator asset: {PLUGIN}"),
+            );
+            assert_eq!(fs::read_to_string(root.join(PLUGIN)).unwrap(), text);
+        }
     }
 
     #[cfg(unix)]

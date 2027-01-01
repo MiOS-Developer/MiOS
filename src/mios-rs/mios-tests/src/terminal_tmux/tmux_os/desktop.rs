@@ -32,7 +32,7 @@ struct Desk {
 }
 impl Desk {
     fn new(panel: bool, sidebar: bool, extra: &str) -> Out<Desk> {
-        need(&["mios-gen", "mios-unit-gen", "miosd"])?;
+        need_patch()?;
         if !Path::new("/usr/bin/mios-gen").is_file() {
             return skip("miosd desktop calls /usr/bin/mios-gen, which is not installed")
                 .map(|_| unreachable!());
@@ -45,6 +45,7 @@ impl Desk {
 python = "{tui}"
 [mcp.tmux.workspace]
 global_sessions = false
+[terminal.desktop.layout.workspace]
 resource_command = "{tui} desktop-metrics"
 [keybindings.tmux.desktop]
 binary = "{binary}"
@@ -56,8 +57,9 @@ enabled = {panel}
 argv = ["{tui}", "desktop-panel"]
 [keybindings.tmux.desktop.sidebar]
 enabled = {sidebar}
-[terminal]
+[terminal.desktop]
 socket_root = "{dir}"
+[terminal]
 {extra}
 "#
         );
@@ -276,7 +278,7 @@ fn rotation() -> Check {
     };
     let rect =
         |name: &str| Ok::<_, Box<dyn std::error::Error>>(numbers(&os.ask(&roles[name], RECT)?));
-    let share = setting(&["mcp", "tmux", "workspace", "layout", "column_share"])
+    let share = workspace_policy()["layout"]["column_share"]
         .as_float()
         .unwrap();
     for (columns, rows, compact) in [

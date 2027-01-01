@@ -417,6 +417,8 @@ mod tests {
 session = "mios"
 namespace = "mios-human"
 start_directory = "/"
+[terminal.desktop.layout.workspace]
+worker_layout = "balanced"
 [mcp]
 [mcp.agents]
 binary = "RELAY"
@@ -770,6 +772,7 @@ free = 1
             let workspace = sent.get("workspace").unwrap();
             assert_eq!(sent.s("session"), "mios", "{unfix}");
             assert_eq!(workspace.int("worker_panes"), Some(4), "{unfix}");
+            assert_eq!(workspace.s("worker_layout"), "balanced", "{unfix}");
             assert!(
                 !workspace.has("extra") && workspace.int("free") == Some(2),
                 "{unfix}"

@@ -8,7 +8,7 @@ date: 2026-07-16
 deciders: [operator, ai-pair]
 tags: [dotfiles, ssot, projection, cross-platform, windows, wsl, registry, sovereignty]
 laws: [1, 7, 8, 9, 13]
-ssot_keys: [dotfiles.registry, colors, theme, appearance, terminal, identity, btop]
+ssot_keys: [dotfiles.registry, colors, theme, appearance, terminal, identity, terminal.desktop.views.system.btop]
 related_ws: [WS-DOTFILES, WS-CONFIG]
 supersedes: []
 superseded_by: []

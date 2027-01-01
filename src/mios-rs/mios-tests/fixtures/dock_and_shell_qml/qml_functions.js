@@ -1,6 +1,6 @@
-// AI-hint: Runs the JavaScript of the shell's keyboard link and Portal login outside Quickshell, on fake processes, timers and windows.
-// AI-related: usr/share/mios/quickshell/OskBridge.qml, usr/share/mios/quickshell/VirtualKeyboard.qml, usr/share/mios/quickshell/Config.qml, usr/share/mios/quickshell/PortalLoginPopup.qml
-// Usage: node qml_functions.js QUICKSHELL_DIR CASE
+// AI-hint: Runs the JavaScript of the shell's keyboard link, phone verdict and Portal login outside Quickshell, on fake processes, timers and windows.
+// AI-related: usr/share/mios/quickshell/OskBridge.qml, usr/share/mios/quickshell/Mobile.qml, usr/share/mios/quickshell/VirtualKeyboard.qml, usr/share/mios/quickshell/Config.qml, usr/share/mios/quickshell/PortalLoginPopup.qml
+// Usage: MOBILE=[desktop.mobile] as JSON node qml_functions.js QUICKSHELL_DIR CASE
 const fs = require("fs"), { deepEqual } = require("assert").strict, [dir, wanted] = process.argv.slice(2)
 
 // An object with the properties, computed properties, on...Changed handlers and functions of the block that starts at `from`.
@@ -13,9 +13,9 @@ function load(file, from, fakes) {
     for (const [, name, value] of text.matchAll(/^    property \w+ (\w+): (.*?)(?: +\/\/.*)?$/gm))
         if (!(name in me)) me[name] = inside(`(${value})`)(me)
     for (const [, name, value] of text.matchAll(/^    (?:readonly property \w+ )?([a-z]\w*): ((?!\{).+(?:\n {8,}&&.+)*)/gm))
-        if (!(name in me) && !/^(id|serving|on[A-Z]\w*)$/.test(name))
+        if (!(name in me) && !/^(id|serving|on(?!Phone)[A-Z]\w*)$/.test(name))
             Object.defineProperty(me, name, { get: () => inside(`(${value})`)(me), enumerable: true })
-    for (const [, name, body] of text.matchAll(/^    (?:function |)(\w+)(?=\(|: \{)((?:\([^)]*\) |: )\{\n.*?^    \}|\(.*?\) \{ .* \}$)/gms))
+    for (const [, name, body] of text.matchAll(/^    (?:function |)(\w+)(?=\(|: \{)((?:\([^)]*\) |: )\{\n.*?^    \}|\([^\n]*?\) \{ [^\n]* \}$)/gms))
         if (body.startsWith("(")) me[name] = inside(`function ${body}`)(me)
         else if (/^on[A-Z]/.test(name)) me[name] = inside(`function () ${body.slice(2)}`)(me)
     return me
@@ -29,6 +29,15 @@ function bridge() {
         fallbackProc: { running: false }, fallbackLease: timer(), fallbackRetry: timer() })
     me.bridge = me
     me.state = values => { me.handle(JSON.stringify({ type: "state", local: true, physical_keyboard: false, ...values })); me.syncFallback() }
+    return me
+}
+
+// Mobile.qml with the shipped [desktop.mobile]; `see` publishes these outputs.
+function phones() {
+    const config = JSON.parse(process.env.MOBILE)
+    const me = load("Mobile", "Singleton {", { Quickshell: { env: () => "" }, Hyprland: {}, file: {}, motionReader: {}, refreshNow: timer(), refreshSettled: timer(), hyprEvents: {}, poll: timer() })
+    me.mobile = me
+    me.see = outputs => me.parse(JSON.stringify({ config, outputs }))
     return me
 }
 
@@ -119,6 +128,30 @@ const cases = {
         deepEqual([shell.oskDocks, shell.oskIndependentDocks], [{ A: true, B: true }, {}])
         shell.setDockKeyboard("B", false, true)
         deepEqual([shell.oskDocks, shell.oskIndependentDocks], [{ A: true }, {}])
+    },
+    "a phone's status line keeps its place while its keyboard is open, and a turn drops it"() {
+        // The output's [width, height, origin] in turn, and the room kept free on top after the last of them.
+        const phone = [735, 1599, "remote"], side = [1599, 735, "remote"], short = [735, 900, "remote"]
+        for (const [what, seen, room] of [["a whole screen", [phone], 93], ["a browser tab", [[735, 1250, "remote"]], 0], ["a local screen", [[735, 1599, "local"]], 0],
+            ["a phone on its side", [phone, side], 0], ["the keyboard open", [phone, short], 93], ["never a whole screen", [short], 0], ["turned back", [phone, side, phone], 93]]) {
+            const mobile = phones()
+            for (const [logical_width, logical_height, origin] of seen) mobile.see({ X: { mobile: true, origin, logical_width, logical_height } })
+            deepEqual(mobile.statusInset("X"), room, what)
+        }
+    },
+    "the keyboard and the seat of this machine do not count for a person on a phone"() {
+        const link = bridge(), mobile = phones(), seen = []
+        for (link.onPhone of [false, true]) for (const local of [true, false]) {
+            link.state({ available: true, active: true, physical_keyboard: true, local })
+            seen.push([link.physicalKeyboard, link.local])
+        }
+        deepEqual(seen, [[true, true], [true, false], [false, true], [false, true]])
+        link.state({ available: false, local: false })
+        deepEqual(link.local, false, "a phone without an input method is no seat")
+        mobile.see({ P: { mobile: true, origin: "remote" }, L: { mobile: true, origin: "local" }, D: { mobile: false, origin: "remote" } })
+        deepEqual(["P", "L", "D", "gone"].map(name => mobile.onPhone(name)), [true, false, false, false], "who is on a phone")
+        const Hyprland = { focusedMonitor: { name: "P" } }, config = load("Config", "MiOS.OskBridge {", { Hyprland, MiOS: { Mobile: mobile } })
+        deepEqual([config.onPhone, (Hyprland.focusedMonitor = { name: "L" }, config.onPhone), (Hyprland.focusedMonitor = null, config.onPhone)], [true, false, false], "the shell's own link")
     },
     "the Portal prompt hands the password to the Portal session once and forgets it"() {
         const calls = [], passwordInput = { text: "", forceActiveFocus() { calls.push("focus") } }

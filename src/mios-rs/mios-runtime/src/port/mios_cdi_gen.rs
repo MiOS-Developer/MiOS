@@ -919,7 +919,14 @@ mod tests {
         assert_eq!(f.refresh("nvidia", true).0, 0);
         assert!(!f.out("").exists(), "a dry run wrote");
         assert_eq!(f.refresh("nvidia", false).0, 0);
-        assert!(f.out("nvidia.yaml").exists());
+        // The toolkit's own spec, unchanged, under its own name only.
+        let compact = |spec: &str| Json::parse(spec).unwrap().compact(false, true);
+        let toolkit = run(&[&f.host.toolkit], None, None).unwrap().stdout;
+        assert_eq!(
+            compact(&read(f.out("nvidia.yaml"))),
+            compact(&String::from_utf8(toolkit).unwrap())
+        );
+        assert!(!f.out("nvidia.json").exists());
         fs::write(f.out("operator.json"), "keep").unwrap();
         f.link(driver, "/x/vfio-pci");
         assert!(!f.host.nvidia_owned());

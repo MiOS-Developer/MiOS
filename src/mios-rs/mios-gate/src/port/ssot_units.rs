@@ -1,6 +1,6 @@
 // AI-hint: Check that the [units] projection's debt register is real, sorted and shrinking, and that the unit generator finds no drift.
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-unit-gen/src/main.rs, tests/drift-gate-negatives.sh
-use super::support::{at, repr, ssot, Check, Ctx};
+use super::support::{at, executable, repr, ssot, Check, Ctx};
 use std::collections::BTreeSet;
 use std::path::{absolute, Path, PathBuf};
 use std::process::Command;
@@ -87,16 +87,6 @@ fn hygiene(
         Some(_) => {}
     }
     found
-}
-
-fn executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    let runs = |m: std::fs::Metadata| {
-        std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
-    };
-    #[cfg(not(unix))]
-    let runs = |_| true;
-    path.is_file() && path.metadata().is_ok_and(runs)
 }
 
 /// The unit generator of the configured `catalog`, else of the tree, built once if cargo is there: a

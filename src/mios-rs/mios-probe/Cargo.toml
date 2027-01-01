@@ -16,7 +16,7 @@ tempfile.workspace = true
 
 
 # mios-mok: key generation, enrollment and status for the MOK / Secure Boot chain
-# ([security.secureboot]); replaces generate-mok-key.sh, enroll-mok.sh and mios-enroll-secure-boot.
+# ([security.secureboot]); replaces generate-mok-key.sh and enroll-mok.sh.
 [[bin]]
 name = "mios-mok"
 path = "src/mok.rs"

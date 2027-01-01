@@ -252,31 +252,6 @@ GPU capacity for local AI inference lanes.
 
 <!-- mios-src:30931545ab6a from usr/lib/systemd/user/mios-wallpaper.service:4-9 -->
 
-### WS-USER (task_503): Network-Wide Roaming Multi-Seat Session...
-
-WS-USER (task_503): Network-Wide Roaming Multi-Seat Session Orchestrator & GPU Assignment Manager.
-
-Orchestrates multi-seat hardware assignment dynamically for roaming users across cluster blades:
-- Authenticates users against PostgreSQL users_registry or local encrypted credential store.
-- Dynamically assigns available physical GPU outputs (seat0, seat1) or virtual display heads.
-- Mounts and maps encrypted user CephFS home volumes (/var/home/<username>).
-- Balances GPU allocations across concurrent local physical and remote streaming (Sunshine/Moonlight) users.
-- Enforces strict hardware de-allocation and seat cleanup on logout.
-
-<!-- mios-src:8c7e38d46262 from usr/libexec/mios/user/roaming_seat.py:5-14 -->
-
-### WS-USER (task_504): Dynamic Cross-Node Wayland Session...
-
-WS-USER (task_504): Dynamic Cross-Node Wayland Session Checkpoint and Migration Protocol.
-
-Migrates active Wayland desktop sessions and application states seamlessly across cluster blades:
-- Checkpoints running user container/Wayland state via headless compositor bridge (hyprland/sway/gnome).
-- Preserves user application processes in detached background cgroups during display handoff.
-- Synchronizes window geometry, workspace layout, and session state to CephFS (/var/lib/mios/sessions/).
-- Restores and re-attaches desktop session to a new physical seat or remote streaming bridge on the target node.
-
-<!-- mios-src:1b762bfeede4 from usr/libexec/mios/user/session_migrate.py:5-13 -->
-
 ### MiOS Standard Non-System UID 1000 Enforcement & Migration...
 
 MiOS Standard Non-System UID 1000 Enforcement & Migration Engine.

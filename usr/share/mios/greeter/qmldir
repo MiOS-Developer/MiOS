@@ -1,0 +1,10 @@
+module MiOS.Greeter
+singleton Glass 1.0 Glass.qml
+GlassButton 1.0 GlassButton.qml
+GlassField 1.0 GlassField.qml
+LoginKeyboard 1.0 LoginKeyboard.qml
+Sessions 1.0 Sessions.qml
+Theme 1.0 Theme.qml
+Users 1.0 Users.qml
+GlassSurface 1.0 GlassSurface.qml
+KeyboardLayout 1.0 KeyboardLayout.qml

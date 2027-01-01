@@ -18,7 +18,6 @@ mod image_equivalence;
 mod image_freshness;
 mod inert_tables;
 mod keybinds;
-mod laws;
 mod module_tests;
 mod negative_coverage;
 mod phases;
@@ -32,6 +31,7 @@ mod rendercov;
 mod rust_categories;
 mod shared_address_ha;
 mod shell_lint;
+mod shim_delegates;
 mod sigpolicy;
 mod single_loader;
 mod static_linkage;
@@ -115,7 +115,7 @@ const USAGE: &str = "usage: mios-gate <check> [--root DIR] [--format text|json]\
                              image-equivalence, image-freshness, keybind-collisions, module-test-coverage, native-policy, negative-coverage,\n\
                              no-inert-ssot-tables, phase-ratchet, phase-registry, profile-integrity,\n\
                              powershell-parse, powershell-analyze, projection-coverage, projection-self-checks, protected-refs,\n\
-                             ratchet-direction, render-coverage, root-fhs-overlay, rust-categories, shared-address-ha, shell-lint,\n\
+                             ratchet-direction, render-coverage, root-fhs-overlay, rust-categories, shared-address-ha, shell-lint, shim-delegates,\n\
                              signature-policy, single-layered-loader, static-linkage, unwired-tools, version-literals-ssot\n";
 
 fn main() -> ExitCode {
@@ -294,7 +294,6 @@ fn main() -> ExitCode {
         }),
         "image-freshness" => image_freshness::check(&root),
         "keybind-collisions" => keybinds::check(&root),
-        "law-enforcers" => laws::check(&root),
         "module-test-coverage" => module_tests::check(&root),
         "negative-coverage" => negative_coverage::check(&root),
         "no-inert-ssot-tables" => inert_tables::check(&root),
@@ -311,6 +310,7 @@ fn main() -> ExitCode {
         "root-fhs-overlay" | "fhs-root-overlay" => host_parity::check_fhs_overlay(&root),
         "rust-categories" => rust_categories::check(&root),
         "shared-address-ha" => shared_address_ha::check(&root),
+        "shim-delegates" => shim_delegates::check(&root),
         "shell-lint" => shell_lint::check(&root),
         "single-layered-loader" => single_loader::check(&root),
         "signature-policy" => sigpolicy::check(&root),

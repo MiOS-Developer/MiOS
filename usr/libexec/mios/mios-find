@@ -48,10 +48,15 @@ QUERY="${QUERY%\"}"
 QUERY="$(_norm_dashes "$QUERY")"
 
 if [ "$JSON_OUT" -eq 1 ]; then
+    _ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/.mios-find-err.XXXXXX")" || {
+        echo "mios-find: failed to create secure temp file" >&2
+        exit 1
+    }
+    trap '_trc=$?; rm -f "${_ERR_FILE:-}" 2>/dev/null || true; exit "$_trc"' EXIT
     _RC=0
-    _OUT="$("$0" "$QUERY" 2>/tmp/.mios-find-err.$$)" || _RC=$?
-    _ERR="$(cat /tmp/.mios-find-err.$$ 2>/dev/null || true)"
-    rm -f /tmp/.mios-find-err.$$ 2>/dev/null || true
+    _OUT="$("$0" "$QUERY" 2>"$_ERR_FILE")" || _RC=$?
+    _ERR="$(cat "$_ERR_FILE" 2>/dev/null || true)"
+    rm -f "$_ERR_FILE" 2>/dev/null || true
     _OUT="$_OUT" _ERR="$_ERR" _RC="$_RC" _QUERY="$QUERY" python3 - <<'PYEOF'
 import json, os
 out = os.environ.get("_OUT", "").strip()

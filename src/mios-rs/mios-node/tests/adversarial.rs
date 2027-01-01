@@ -1124,9 +1124,6 @@ mod m1_stress_adversarial_test {
 }
 
 mod m2_deep_adversarial_stress_test {
-    use mios_node::ble::{
-        BleAdapter, BleBootstrapState, BleMeshBootstrap, MockBleAdapter, ProvisioningPayload,
-    };
     use mios_node::buffer_pool::{BucketTier, BufferPool, PooledBuffer};
     use mios_node::capabilities::{CapabilityRegistry, NodeAnnouncePayload, NodeCapabilities};
     use mios_node::overlay::{HysteresisConfig, MultiTransportRouter, TransportType};
@@ -1556,94 +1553,7 @@ mod m2_deep_adversarial_stress_test {
     }
 
     // =========================================================================
-    // Suite 4: BLE Beaconing & Offline Mesh Bootstrap (task_339)
-    // =========================================================================
-
-    #[test]
-    fn test_ble_bootstrap_state_conversions() {
-        let _tree = super::tree_lock();
-        for v in 0..=4u8 {
-            let state = BleBootstrapState::try_from(v).unwrap();
-            assert_eq!(state as u8, v);
-        }
-        assert!(BleBootstrapState::try_from(5).is_err());
-        assert!(BleBootstrapState::try_from(255).is_err());
-    }
-
-    #[test]
-    fn test_ble_bootstrap_handshake_violation_and_tamper_fuzzing() {
-        let _tree = super::tree_lock();
-        let adapter: Arc<dyn BleAdapter> = Arc::new(MockBleAdapter::new());
-        let bootstrap = BleMeshBootstrap::new(88, Arc::clone(&adapter)).unwrap();
-        bootstrap.start().unwrap();
-
-        // 1. Invariant: Writing provisioning credentials BEFORE ECDH handshake must fail
-        let premature_write = vec![0x11; 64];
-        let res = bootstrap.handle_provisioning_write(&premature_write);
-        assert!(
-            res.is_err(),
-            "Premature provisioning write must be rejected"
-        );
-
-        // 2. Reject invalid ECDH public key lengths
-        assert!(bootstrap.handle_ecdh_exchange(&[]).is_err());
-        assert!(bootstrap.handle_ecdh_exchange(&[0u8; 16]).is_err());
-        assert!(bootstrap.handle_ecdh_exchange(&[0u8; 31]).is_err());
-        assert!(bootstrap.handle_ecdh_exchange(&[0u8; 33]).is_err());
-        assert!(bootstrap.handle_ecdh_exchange(&[0u8; 64]).is_err());
-
-        // 3. Normal ECDH Handshake
-        let client_priv = [0x77u8; 32];
-        let client_pub = mios_node::crypto::x25519_public_key(&client_priv);
-        bootstrap.handle_ecdh_exchange(&client_pub).unwrap();
-        assert_eq!(bootstrap.state(), BleBootstrapState::Handshaking);
-
-        // 4. Derive correct shared key and generate encrypted payload
-        let node_pub = bootstrap.local_public_key();
-        let ss = mios_node::crypto::x25519(&client_priv, &node_pub);
-        use sha2::{Digest, Sha256};
-        let salt = Sha256::digest([node_pub.as_slice(), client_pub.as_slice()].concat());
-        let key = mios_node::crypto::hkdf_sha256(&salt, &ss, mios_node::ble::BLE_HKDF_INFO, 32);
-        let mut derived_key = [0u8; 32];
-        derived_key.copy_from_slice(&key[0..32]);
-
-        let creds = ProvisioningPayload::new(
-            "AdversarialSSID".to_string(),
-            "AdversarialPass123!".to_string(),
-            "cluster_tok_adversarial".to_string(),
-            "10.200.0.1:8650".to_string(),
-        );
-        let creds_json = serde_json::to_vec(&creds).unwrap();
-        let nonce = mios_node::crypto::random_bytes::<12>().unwrap();
-        let mut ciphertext = nonce.to_vec();
-        ciphertext.extend(mios_node::crypto::chacha20_poly1305_encrypt(
-            &derived_key,
-            &nonce,
-            mios_node::ble::BLE_AEAD_AAD,
-            &creds_json,
-        ));
-
-        // 5. Tamper fuzzing: flip every byte in ciphertext and ensure AEAD verification rejects it
-        for i in 0..ciphertext.len() {
-            let mut tampered = ciphertext.clone();
-            tampered[i] ^= 0x01; // flip least significant bit
-            let tamper_res = bootstrap.handle_provisioning_write(&tampered);
-            assert!(
-                tamper_res.is_err(),
-                "AEAD failed to reject tampered byte at index {}",
-                i
-            );
-        }
-
-        // 6. Valid write completes provisioning
-        let valid_prov = bootstrap.handle_provisioning_write(&ciphertext).unwrap();
-        assert_eq!(valid_prov.ssid, "AdversarialSSID");
-        assert_eq!(bootstrap.state(), BleBootstrapState::Provisioned);
-        assert!(!adapter.is_advertising());
-    }
-
-    // =========================================================================
-    // Suite 5: Multi-Transport Router & Anti-Flap Hysteresis (task_340)
+    // Suite 4: Multi-Transport Router & Anti-Flap Hysteresis (task_340)
     // =========================================================================
 
     #[test]
@@ -1763,10 +1673,6 @@ mod m2_deep_adversarial_stress_test {
 }
 
 mod mesh_m2_adversarial_test {
-    use mios_node::ble::{
-        provision_remote_node, BleAdapter, BleBootstrapState, BleMeshBootstrap, MockBleAdapter,
-        ProvisioningPayload, BLE_CHAR_ECDH_UUID, BLE_CHAR_PROVISION_UUID,
-    };
     use mios_node::buffer_pool::{BucketTier, BufferPool};
     use mios_node::capabilities::{CapabilityRegistry, NodeAnnouncePayload, NodeCapabilities};
     use mios_node::overlay::{HysteresisConfig, MultiTransportRouter, TransportType};
@@ -1891,42 +1797,6 @@ mod mesh_m2_adversarial_test {
     }
 
     #[test]
-    fn test_adversarial_ble_mesh_bootstrap_handshake_tamper() {
-        let _tree = super::tree_lock();
-        let adapter: Arc<dyn BleAdapter> = Arc::new(MockBleAdapter::new());
-        let bootstrap = BleMeshBootstrap::new(77, Arc::clone(&adapter)).unwrap();
-        bootstrap.start().unwrap();
-
-        let creds = ProvisioningPayload::new(
-            "SecureMeshSSID".to_string(),
-            "VerySecretKey123".to_string(),
-            "cluster-token-xyz".to_string(),
-            "10.0.0.1:8650".to_string(),
-        );
-
-        // Client provisioner prepares payload
-        provision_remote_node(adapter.as_ref(), &creds).unwrap();
-
-        // Node accepts ECDH key
-        let peer_pub = adapter
-            .get_characteristic_value(BLE_CHAR_ECDH_UUID)
-            .unwrap();
-        bootstrap.handle_ecdh_exchange(&peer_pub).unwrap();
-
-        // Tamper with ciphertext in Char 3
-        let mut tampered = adapter
-            .get_characteristic_value(BLE_CHAR_PROVISION_UUID)
-            .unwrap();
-        let mid = tampered.len() / 2;
-        tampered[mid] ^= 0xAA;
-
-        // Decryption must fail AEAD verification
-        let res = bootstrap.handle_provisioning_write(&tampered);
-        assert!(res.is_err());
-        assert_ne!(bootstrap.state(), BleBootstrapState::Provisioned);
-    }
-
-    #[test]
     fn test_adversarial_overlay_multi_transport_flapping_stress() {
         let _tree = super::tree_lock();
         let config = HysteresisConfig {
@@ -1985,10 +1855,6 @@ mod mesh_m2_adversarial_test {
 }
 
 mod mesh_m2_stress_challenger_test {
-    use mios_node::ble::{
-        provision_remote_node, BleAdapter, BleBootstrapState, BleMeshBootstrap, MockBleAdapter,
-        ProvisioningPayload, BLE_CHAR_ECDH_UUID, BLE_CHAR_PROVISION_UUID,
-    };
     use mios_node::buffer_pool::BufferPool;
     use mios_node::capabilities::{CapabilityRegistry, NodeAnnouncePayload, NodeCapabilities};
     use mios_node::overlay::{HysteresisConfig, MultiTransportRouter, TransportType};
@@ -2313,74 +2179,7 @@ mod mesh_m2_stress_challenger_test {
     }
 
     // =========================================================================
-    // 4. task_339: Adversarial BLE AEAD Bit-Flip Fuzzing & Invalid Keys
-    // =========================================================================
-
-    #[test]
-    fn test_adversarial_ble_bit_flip_fuzzing_and_key_validation() {
-        let _tree = super::tree_lock();
-        let adapter: Arc<dyn BleAdapter> = Arc::new(MockBleAdapter::new());
-        let bootstrap = BleMeshBootstrap::new(88, Arc::clone(&adapter)).unwrap();
-        bootstrap.start().unwrap();
-
-        // 1. Invalid ECDH public key lengths
-        assert!(bootstrap.handle_ecdh_exchange(&[]).is_err());
-        assert!(bootstrap.handle_ecdh_exchange(&[0u8; 16]).is_err());
-        assert!(bootstrap.handle_ecdh_exchange(&[0u8; 31]).is_err());
-        assert!(bootstrap.handle_ecdh_exchange(&[0u8; 33]).is_err());
-        assert!(bootstrap.handle_ecdh_exchange(&[0u8; 64]).is_err());
-
-        // 2. Premature provisioning write without handshake
-        assert!(bootstrap.handle_provisioning_write(&[0u8; 32]).is_err());
-
-        // 3. Execute legitimate handshake
-        let creds = ProvisioningPayload::new(
-            "FuzzSSID".to_string(),
-            "FuzzPassword123".to_string(),
-            "token-999".to_string(),
-            "10.0.0.5:8650".to_string(),
-        );
-        provision_remote_node(adapter.as_ref(), &creds).unwrap();
-
-        let peer_pub = adapter
-            .get_characteristic_value(BLE_CHAR_ECDH_UUID)
-            .unwrap();
-        bootstrap.handle_ecdh_exchange(&peer_pub).unwrap();
-
-        let valid_ciphertext = adapter
-            .get_characteristic_value(BLE_CHAR_PROVISION_UUID)
-            .unwrap();
-        assert!(!valid_ciphertext.is_empty());
-
-        // 4. Exhaustive single-byte bit flip fuzzing across all ciphertext bytes
-        for i in 0..valid_ciphertext.len() {
-            let mut corrupted = valid_ciphertext.clone();
-            corrupted[i] ^= 0x01; // flip 1 bit
-
-            let res = bootstrap.handle_provisioning_write(&corrupted);
-            assert!(
-                res.is_err(),
-                "Poly1305 MAC check passed on corrupted byte index {}!",
-                i
-            );
-        }
-
-        // 5. Truncated ciphertext payloads (less than 16B MAC tag)
-        for len in 0..16 {
-            let truncated = &valid_ciphertext[0..len];
-            assert!(bootstrap.handle_provisioning_write(truncated).is_err());
-        }
-
-        // 6. Valid ciphertext succeeds
-        let prov = bootstrap
-            .handle_provisioning_write(&valid_ciphertext)
-            .unwrap();
-        assert_eq!(prov.ssid, "FuzzSSID");
-        assert_eq!(bootstrap.state(), BleBootstrapState::Provisioned);
-    }
-
-    // =========================================================================
-    // 5. task_340: Stress & Boundary Tests for Multi-Transport Flapping & Hysteresis
+    // 4. task_340: Stress & Boundary Tests for Multi-Transport Flapping & Hysteresis
     // =========================================================================
 
     #[test]

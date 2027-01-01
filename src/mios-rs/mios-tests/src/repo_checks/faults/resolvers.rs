@@ -19,7 +19,6 @@ const NOT_EMITTED: &str = "var-closure: 'MIOS_NEVER_EMITTED_PROBE' is referenced
 const AGENT_PIPE: &str = "usr/lib/mios/agent-pipe/ok.py";
 const PIPE_PROBE: &str = "usr/lib/mios/agent-pipe/mios_probe.py";
 const RAW_OPEN: &str = "fh = open(\"/usr/share/mios/mios.toml\", \"rb\")\n";
-const SERVE: &str = "usr/share/mios/windows/mios-tailscale-serve.ps1";
 
 pub const FAULTS: &[Fault] = &[
     Fault {
@@ -50,6 +49,21 @@ pub const FAULTS: &[Fault] = &[
         base: Files(&[USERENV, PYTHON, PORT_NAMES]),
         setup: &[],
         rows: &[
+            (
+                "a machine without python when every tool is required",
+                &[
+                    Link("bin/bash", "/usr/bin/bash"),
+                    Link("bin/cat", "/usr/bin/cat"),
+                    Link("bin/dirname", "/usr/bin/dirname"),
+                    Link("bin/git", "/usr/bin/git"),
+                    Link("bin/grep", "/usr/bin/grep"),
+                    Link("bin/mktemp", "/usr/bin/mktemp"),
+                    Link("bin/rm", "/usr/bin/rm"),
+                    Env("PATH", "<root>/bin"),
+                    Env("MIOS_DRIFT_REQUIRE_TOOLS", "1"),
+                ],
+                &["check_resolver_twin_parity: python3 is required under MIOS_DRIFT_REQUIRE_TOOLS=1 and is not installed"],
+            ),
             ("no resolver where one is configured", &[NO_RESOLVER], &[RESOLVER_MISSING]),
             (
                 "another endpoint from userenv.sh",
@@ -214,12 +228,12 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_ps_port_fallback_ssot",
-        base: Files(&[SERVE, SSOT]),
+        base: Files(&[SSOT]),
         setup: &[],
         rows: &[(
             "another port to fall back on",
-            &[Swap(SERVE, "'cockpit' 8110", "'cockpit' 9090")],
-            &["mios-tailscale-serve.ps1 fallback cockpit=9090 drifted from mios.toml [ports].cockpit=8110"],
+            &[Write("tests/probe.ps1", "$p = Get-PortFromSsot 'ports' 'cockpit' 9090\n")],
+            &["tests/probe.ps1 fallback cockpit=9090 drifted from mios.toml [ports].cockpit=8110"],
         )],
     },
 ];

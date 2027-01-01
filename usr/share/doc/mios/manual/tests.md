@@ -561,17 +561,6 @@ Consolidates:
 
 <!-- mios-src:f6b2a73a4f1f from tests/test-context-processing.py:4-11 -->
 
-### Consolidated Git Operations Domain Test Suite....
-
-Consolidated Git Operations Domain Test Suite.
-
-Consolidates:
-- Differential AST Git merge fuzzing and conflict simulation (test-git-merge-fuzzer.py)
-- Git pre-commit linter and commit message hook validator (test-git-pre-commit.py)
-- Multi-master Git DAG reconciliation and consensus signing (test-git-reconcile.py)
-
-<!-- mios-src:e22b818cc059 from tests/test-git-ops.py:4-10 -->
-
 ### Part 2
 
 ==============================================================================
@@ -630,23 +619,6 @@ Unit Test Suite for MiOS UID 1000 Enforcement & Systemd User Session Boundary.
 Implements task_909 / task_3142.
 
 <!-- mios-src:bb546d80dab3 from tests/test-uid-enforcement.py:5-8 -->
-
-### test-virtio-pmem-dax-io.py — task_678 WS-VFIO Automated...
-
-test-virtio-pmem-dax-io.py — task_678 WS-VFIO
-Automated benchmark suite for virtio-pmem DAX microVM I/O.
-
-In CI (no Cloud-Hypervisor available) all benchmarks run in dry-run / memory
-simulation mode:
-  - memfd allocation + mmap read simulates the >15 GB/s memory path
-  - time.perf_counter timing asserts sub-25ms "boot" (memfd init) latency
-
-On a real MiOS host with Cloud-Hypervisor:
-  - Launches 10 sequential VMs, measures boot-to-init latency
-  - Runs in-guest fio read benchmark, asserts >15 GB/s
-  - Asserts host NVMe write counters unchanged
-
-<!-- mios-src:20b71922d135 from tests/test-virtio-pmem-dax-io.py:5-18 -->
 
 ### The preset script is present when the tree carries it....
 
@@ -1277,30 +1249,6 @@ had no pinned/exclude gate and refused the follower's placement. One gate now de
 
 <!-- mios-src:50308e196e43 from tests/test-game-placement.py:593-596 -->
 
-### Two-Sided Regression Test Suite for Milestone 4: Hypr3D...
-
-Two-Sided Regression Test Suite for Milestone 4: Hypr3D Controller Support.
-
-Verifies:
-1. Positive controls:
-   - Simultaneous L3 + R3 (BTN_THUMBL + BTN_THUMBR) chord within debounce window triggers Hypr3D toggle.
-   - Left stick 3D translation when Hypr3D mode is active.
-   - Right stick 3D camera look (yaw/pitch) when Hypr3D mode is active.
-   - Fallback axes (ABS_Z / ABS_RZ) when primary axes (ABS_RX / ABS_RY) are absent.
-   - Gamepad capability detection (EV_KEY + EV_ABS).
-   - SSOT configuration parsing.
-
-2. Negative controls:
-   - Single button press (L3 alone or R3 alone) does NOT trigger toggle.
-   - Unrelated buttons (BTN_SOUTH, BTN_EAST, etc.) do NOT trigger toggle.
-   - Debounce hold suppression: holding chord down triggers exactly once.
-   - Deadzone suppression: stick inputs below threshold (< 0.15) are ignored.
-   - Inactive suppression: stick inputs while Hypr3D is inactive produce zero commands.
-   - Device filter: non-gamepad devices (keyboards, mice) are rejected.
-   - Invalid SSOT bounds rejection.
-
-<!-- mios-src:3433924c3e4a from tests/test-hypr3d-controller.py:5-25 -->
-
 ### Simulates Hyprland + Hypr3D PiP snapshot coordinate...
 
 Simulates Hyprland + Hypr3D PiP snapshot coordinate computation.
@@ -1616,9 +1564,6 @@ Requirements Verified:
    - Positive control: Authorized socket connect to 127.0.0.1:8700 ($MIOS_AI_ENDPOINT) is permitted.
    - Negative control: Unauthorized outbound socket connect (e.g. 1.1.1.1:443) triggers in-kernel
      Sigkill (signal 9, latency <= 2ms) and container isolation in <65ms.
-4. Architectural Law 5 (UNIFIED-AI-REDIRECTS) Enforcement:
-   - Cryptographic Merkle-tree audit logging via usr/libexec/mios/ai/audit_chain.py.
-   - Ed25519 digital signature of violation blocks and tamper detection.
 
 <!-- mios-src:7047b0e30606 from tests/test-tetragon-quarantine.py:4-25 -->
 

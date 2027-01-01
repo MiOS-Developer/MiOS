@@ -332,7 +332,7 @@ async def _recall_knowledge_pg(query: str) -> "Optional[str]":
         qv = await _embed_one(query, prefix="search_query: ")
         if not qv:
             return None
-        rows = await _MEMORY.retrieve(
+        rows = await _MEMORY.retrieve_blocks(
             qv, table=KNOWLEDGE_TABLE,
             k=max(KNOWLEDGE_RECALL_K, KNOWLEDGE_RECALL_CANDIDATES),
             owner=_rls_owner(),  # WS-A15 seam (app-side WHERE-filter, gated by rls_mode)
@@ -686,7 +686,7 @@ async def _recall_agent_memory(query: str) -> str:
         qv = await _embed_one(query)
         if not qv:
             return ""
-        rows = await _MEMORY.retrieve(qv, table=AGENT_MEMORY_TABLE,
+        rows = await _MEMORY.retrieve_blocks(qv, table=AGENT_MEMORY_TABLE,
                                       k=max(AGENT_MEMORY_RECALL_K,
                                             KNOWLEDGE_RECALL_CANDIDATES),
                                       owner=_rls_owner(),  # WS-A15 seam / WS-5 RLS (app-side filter)

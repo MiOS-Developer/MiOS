@@ -308,7 +308,7 @@ def _load_persisted_embeddings(path: str) -> dict[str, Any]:
 def _save_persisted_embeddings(path: str, data: Mapping[str, Any]) -> None:
     try:
         tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             json.dump(data, f)
         os.replace(tmp, path)
     except OSError as e:

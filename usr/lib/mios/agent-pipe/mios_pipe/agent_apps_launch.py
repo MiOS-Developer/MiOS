@@ -1,6 +1,6 @@
 # AI-hint: Optional GUI sidecar launcher catalog. Reads [agent_cli.desktop_apps] when present; never builds an image or opens a display.
 # AI-related: usr/share/mios/mios.toml [agent_cli], usr/share/doc/mios/guides/agent-apps.md
-# AI-functions: catalog, plan_launch
+# AI-functions: catalog
 """Launcher orchestration for the optional private graphical agent-apps sidecar.
 
 The catalog is SSOT-driven. Missing table means the sidecar is not installed. Every row
@@ -108,20 +108,6 @@ def catalog(merged, *, verified_projection=None):
     if members:
         result.update(image_id=image_id, image_digest=image_digest)
     return result
-
-
-def plan_launch(merged, app_id):
-    """Return a fail-closed plan without exposing host/container executable paths."""
-    prefix = "mios-agent-apps."
-    wanted = app_id.removeprefix(prefix).removesuffix(".desktop") if isinstance(app_id, str) else None
-    projected = catalog(merged)
-    row = next((item for item in projected["apps"] if item["id"] == wanted), None)
-    if row is None:
-        return {"ok": False, "launch_admitted": False, "reason": "unknown optional GUI app"}
-    if projected.get("auto_start"):
-        return {"ok": False, "launch_admitted": False, "reason": "optional GUI sidecar must not autostart"}
-    return {"ok": False, "launch_admitted": False, "app": row["app"],
-            "reason": "graphical broker admission pending; " + row["reason"]}
 
 
 async def get(ask, uid, name, *, merged=None):

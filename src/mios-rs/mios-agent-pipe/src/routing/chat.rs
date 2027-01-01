@@ -63,6 +63,7 @@ use crate::{
         registries::{conv_key, ConvKey, VerbSets},
         settings::Settings,
     },
+    transport::mcp_gateway::dispatch_agent_command,
 };
 
 mod budget;
@@ -690,16 +691,22 @@ async fn chat_completion(
     let tool_free = py::str_or_empty(&body["tool_choice"]).trim().to_lowercase() == "none";
     ctx::set(RecordActive(false));
     ctx::set(ReplayActive(false));
+    let stranger = || {
+        let caller = header("authorization").unwrap_or_default();
+        let key = caller.strip_prefix("Bearer ").unwrap_or(&caller).trim();
+        !config.ingress_key.is_empty()
+            && key != config.ingress_key
+            && check_inbound_principal(app, key).is_none()
+    };
+    let unauthorized = || {
+        let error = json!({"error": {
+            "message": "unauthorized", "type": "invalid_request_error"}});
+        plain::json_reply(401, error)
+    };
     if tool_free || utility {
         // `read_chat_request` has already checked the caller of a tool-free request.
-        if !tool_free && !config.ingress_key.is_empty() {
-            let caller = header("authorization").unwrap_or_default();
-            let key = caller.strip_prefix("Bearer ").unwrap_or(&caller).trim();
-            if key != config.ingress_key && check_inbound_principal(app, key).is_none() {
-                let error = json!({"error": {
-                    "message": "unauthorized", "type": "invalid_request_error"}});
-                return Ok(plain::json_reply(401, error));
-            }
+        if !tool_free && stranger() {
+            return Ok(unauthorized());
         }
         if utility && body.get("chat_template_kwargs").is_none() {
             body["chat_template_kwargs"] = json!({"enable_thinking": false});
@@ -708,6 +715,26 @@ async fn chat_completion(
     }
 
     let streaming = py::truthy(&body["stream"]);
+    // An agent command is not planned, replayed or tried again. One further up in the history does not count.
+    let command = last_raw.trim();
+    if command.split_whitespace().next() == Some("/agent")
+        && messages.last().is_some_and(|m| m["role"] == "user")
+    {
+        if stranger() {
+            return Ok(unauthorized());
+        }
+        let result = py::dumps(&dispatch_agent_command(app, command).await);
+        let model = Some(&body["model"]).filter(|model| py::truthy(model));
+        let model = model.map_or_else(|| config.backend_model.clone(), py::str);
+        return Ok(prompt_response(
+            app,
+            result,
+            streaming,
+            &new_chat_id(),
+            &model,
+        ));
+    }
+
     let store = body["store"] != false;
     let meta = body["metadata"].clone();
     let session = [&meta["chat_id"], &meta["session_id"]];
@@ -2311,6 +2338,59 @@ pub(crate) mod tests {
             stored_turns(),
             named_agents_and_lost_clients()
         );
+    }
+
+    // ---- agent commands --------------------------------------------------------------------------
+
+    /// An agent command goes to the declared local tool alone, once, and to no model.
+    #[tokio::test]
+    async fn agent_commands_go_only_to_the_declared_local_tool() {
+        const ON: &str = "[mcp.agents]\nenabled = true\ncommand_server = \"here\"";
+        const OFF: &str = "[mcp.agents]\nenabled = false\ncommand_server = \"here\"";
+        let host = Host::start(Says::default()).await;
+        // A stdio tool without a connection answers with its own name, so the call is seen to reach it.
+        let reached = "MCP client unavailable: mcp.here.mios_agent_command";
+        for (toml, server, transport, want) in [
+            (ON, "here", "stdio", reached),
+            (ON, "here", "http", "command tool is unavailable"),
+            (ON, "there", "stdio", "command tool is unavailable"),
+            (OFF, "here", "stdio", "command source is not configured"),
+        ] {
+            let app = host.app(toml, &[("MIOS_AGENT_PIPE_INGRESS_KEY", "fixture-key")]);
+            let info =
+                json!({"server_id": server, "tool": "mios_agent_command", "transport": transport});
+            crate::transport::mcp_gateway::put_test_tool(
+                &app,
+                &format!("mcp.{server}.mios_agent_command"),
+                info,
+            );
+            for stream in [false, true] {
+                let body = ask(" /agent list", json!({"stream": stream})).to_string();
+                let (status, text) = send(&app, "/v1/chat/completions", "fixture-key", &body).await;
+                let said = answer(&text);
+                assert!(
+                    status == 200 && said.contains(want),
+                    "{server} {transport}: {said}"
+                );
+                let (status, text) = send(&app, "/v1/chat/completions", "wrong", &body).await;
+                assert!(status == 401 && !text.contains(want), "{text}");
+            }
+            assert_eq!(host.kinds(), Vec::<String>::new(), "no model is asked");
+        }
+        let app = host.app(ON, &[]);
+        for (text, more) in [
+            ("/agent list", json!({"tool_choice": "none"})),
+            ("/agents list", json!({})),
+            (
+                "/agent list",
+                json!({"messages": [{"role": "user", "content": "/agent list"},
+                {"role": "assistant", "content": "an earlier answer"}]}),
+            ),
+        ] {
+            let body = ask(text, more).to_string();
+            let (_, said) = send(&app, "/v1/chat/completions", "", &body).await;
+            assert!(!said.contains("node-local agent command"), "{body}: {said}");
+        }
     }
 
     // ---- requests without tools ------------------------------------------------------------------

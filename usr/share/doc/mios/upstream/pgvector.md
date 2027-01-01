@@ -1,5 +1,5 @@
 <!-- AI-hint: Upstream reference for pgvector, the PostgreSQL vector extension behind the mios-pgvector unified agent datastore — what it is, how the ref floats on the pgNN family tag, how that flows through the SSOT projections, the extension-upgrade procedure, and how the PostgreSQL MAJOR is migrated by mios-pgvector-major-upgrade so the pgNN suffix can advance without stranding the datastore.
-     AI-related: mios-pgvector, usr/share/mios/mios.toml, usr/share/containers/systemd/mios-pgvector.container, usr/share/mios/postgres/schema-init.sql, usr/libexec/mios/mios-resolve-latest, automation/support/bringup-pgvector.sh -->
+     AI-related: mios-pgvector, usr/share/mios/mios.toml, usr/share/containers/systemd/mios-pgvector.container, usr/share/mios/postgres/schema-init.sql, usr/libexec/mios/mios-resolve-latest -->
 
 # pgvector — PostgreSQL vector search (the agent datastore)
 
@@ -94,7 +94,7 @@ without touching data. Verification record:
 | Quadlet | `usr/share/containers/systemd/mios-pgvector.container` — `User=826`, `Delegate=yes`, joins `mios-ai.pod` (host net), `Exec=postgres -c port=${MIOS_PORTS_PGVECTOR:-8600} -c listen_addresses=127.0.0.1 -c hnsw.iterative_scan=strict_order ...` |
 | Schema | `usr/share/mios/postgres/schema-init.sql` (knowledge/memory/events/tools/sessions + HNSW indexes) |
 | SSOT knobs | `mios.toml [pgvector]` — db/user `mios`, `data_dir=/var/lib/mios/pgvector`, `emb_version`, HNSW scan tuning, backups |
-| Bring-up check | `automation/support/bringup-pgvector.sh` (renders the Quadlet, verifies the `vector` extension) |
+| Bring-up check | `systemctl status mios-pgvector.service`; `schema-init.sql` creates the `vector` extension |
 | Boot health | `usr/lib/greenboot/check/required.d/40-mios-ai-plane.sh` probes pgvector; failure triggers bootc rollback |
 
 ## Cross-refs

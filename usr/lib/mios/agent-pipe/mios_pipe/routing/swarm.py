@@ -9,6 +9,7 @@ import os
 from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
 import time
+import uuid
 import logging
 from typing import AsyncGenerator, Optional
 
@@ -311,6 +312,7 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
                              streaming: bool, chat_id: str, model: str,
                              session_id: Optional[str], last_user_text: str,
                              persona_system: str, request=None, chat_template_kwargs=None):
+    run_id = uuid.uuid4().hex
     if isinstance(chat_template_kwargs, dict) and type(chat_template_kwargs.get("enable_thinking")) is bool:
         dag = {**dag, "nodes": [{**node, "_chat_template_kwargs": dict(chat_template_kwargs)}
                                 for node in dag.get("nodes") or []]}
@@ -481,6 +483,7 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
                 "output_chars": len(str(_n.get("output") or "")),
             })
         env = {"dag": {"summary": dag.get("summary", ""),
+                       "run_id": dag_result.get("run_id"),
                        "nodes_total": dag_result.get("nodes_total", 0),
                        "nodes_executed": dag_result.get("nodes_executed", 0),
                        "success": dag_result.get("success", False)},
@@ -777,7 +780,7 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
             dag_result: dict = {}
             dag_stream = _execute_dag_emitting(
                 dag, session_id=session_id, chat_id=chat_id, model=model,
-                deepen_barrier=SWARM_DEEPEN_ENABLED)
+                deepen_barrier=SWARM_DEEPEN_ENABLED, run_id=run_id)
             try:
                 async for _k, _p in dag_stream:
                     if _k == "event":
@@ -853,7 +856,7 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
         await _ground_shared()    # casual: ONE shared web_search into every node
     dag_result = await _execute_dag_bounded(dag, session_id=session_id,
                                             deepen_barrier=SWARM_DEEPEN_ENABLED,
-                                            request=request)
+                                            request=request, run_id=run_id)
     _envelope, main, _needs_fb = await _synthesise(dag_result)
     if _needs_fb and DAG_EMPTY_NATIVE_FALLBACK:
         _fbtxt, _fbsrc = await _native_fallback(main)
@@ -870,6 +873,7 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
     return JSONResponse(content={
         "id": chat_id, "object": "chat.completion",
         "created": int(time.time()), "model": model,
+        "run_id": dag_result.get("run_id"),
         "choices": [{"index": 0,
                      "message": {"role": "assistant", "content": main,
                                  "annotations": _sources_annotations(_dag_refs, main)},

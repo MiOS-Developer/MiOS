@@ -169,9 +169,12 @@ impl Check for RootTomlSubsetCheck {
                 }
             }
             let canonical = super::audit::ssot(ctx)?;
-            let root: toml::Value = super::audit::read(&ctx.root, "mios.toml")?
-                .parse()
-                .map_err(|e| format!("root mios.toml: {e}"))?;
+            let text = super::audit::read(&ctx.root, "mios.toml")?;
+            // The other readers of mios.toml refuse the mark, which this parser skips.
+            if text.starts_with('\u{feff}') {
+                return Err("root mios.toml: starts with a byte-order mark".into());
+            }
+            let root: toml::Value = text.parse().map_err(|e| format!("root mios.toml: {e}"))?;
             let mut expected = std::collections::BTreeSet::new();
             let mut actual = std::collections::BTreeSet::new();
             keys(&canonical, "", &mut expected);
@@ -303,6 +306,8 @@ mod tests {
                 ("no root file", &[("mios.toml", None)],
                  "[SKIP] optional root mios.toml absent; no subset comparison applicable"),
                 ("empty root file", &[("mios.toml", Some(""))], "[FAIL] root TOML schema subset: no subjects examined"),
+                ("byte-order mark", &[("mios.toml", Some("\u{feff}[ports]\nhermes = 2\n"))],
+                 "[FAIL] root mios.toml: starts with a byte-order mark"),
                 ("root file unreadable", &[("mios.toml", None), ("mios.toml/x", Some(""))], "[FAIL] mios.toml: OS ERROR"),
                 ("canonical SSOT missing", &[(TOML, None)], "[FAIL] usr/share/mios/mios.toml: OS ERROR"),
             ],

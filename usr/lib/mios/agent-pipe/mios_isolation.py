@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: 4-Tier Sandbox Execution Ladder, Tetragon eBPF Enforcement Plane & Law 5 Cryptographic Audit Engine (WS-SEC / Milestone M4).
-# AI-related: usr/libexec/mios/mios-sandbox-exec, usr/share/containers/containers.conf.d/10-mios-pasta.conf, /etc/cdi/nvidia.json, /etc/fapolicyd/fapolicyd.rules, usr/share/mios/mios.toml, usr/libexec/mios/ai/audit_chain.py
+# AI-hint: 4-Tier Sandbox Execution Ladder, Tetragon eBPF Enforcement Plane (WS-SEC / Milestone M4).
+# AI-related: usr/libexec/mios/mios-sandbox-exec, usr/share/containers/containers.conf.d/10-mios-pasta.conf, /etc/cdi/nvidia.json, /etc/fapolicyd/fapolicyd.rules, usr/share/mios/mios.toml
 """MiOS 4-Tier Sandbox Execution Ladder & Tetragon eBPF Enforcement Engine.
 
 Milestone M4 (WS-SEC):
@@ -12,13 +12,12 @@ Milestone M4 (WS-SEC):
 Tetragon eBPF Enforcement Plane:
 - Out-of-process Cilium Tetragon eBPF syscall probe attaching kprobe to sys_enter_connect.
 - Enforces network egress isolation with in-kernel SIGKILL and <65ms quarantine SLA.
-- Enforces Architectural Law 5 (UNIFIED-AI-REDIRECTS) with Ed25519-signed Merkle-tree cryptographic audit logging in audit_chain.py.
+- Enforces Architectural Law 5 (UNIFIED-AI-REDIRECTS); violations go to the audit recorder the caller supplies.
 """
 
 from __future__ import annotations
 
 import datetime
-import importlib.util
 import json
 import os
 import re
@@ -732,44 +731,8 @@ class TetragonTracingPolicy:
 
 
 # -----------------------------------------------------------------------------
-# Out-of-Process Tetragon Quarantine Monitor & Law 5 Audit Bridge
+# Out-of-Process Tetragon Quarantine Monitor
 # -----------------------------------------------------------------------------
-
-def resolve_audit_recorder(log_path: Optional[str] = None, key_path: Optional[str] = None, mock: bool = False) -> Any:
-    """Dynamically resolves and instantiates AuditChainRecorder from usr/libexec/mios/ai/audit_chain.py."""
-    # Try direct import first
-    try:
-        from audit_chain import AuditChainRecorder  # type: ignore
-        return AuditChainRecorder(log_path=log_path or "/var/lib/mios/ai/audit/audit_chain.jsonl",
-                                  key_path=key_path or "/var/lib/mios/ai/audit/node_ed25519.key",
-                                  mock=mock)
-    except ImportError:
-        pass
-
-    # Search known candidate paths. The sibling copy comes first: this module lives at usr/lib/mios/agent-pipe/,
-    # so usr/libexec/mios/ai/ is three levels up -- in a source tree that is the tree's own audit_chain.py, on an
-    # installed system it is /usr/libexec/mios/ai/audit_chain.py itself.
-    candidates = [
-        os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "libexec", "mios", "ai", "audit_chain.py")),
-        os.path.normpath(r"C:\MiOS\usr\libexec\mios\ai\audit_chain.py"),
-        os.path.normpath(r"M:\MiOS\worktrees\mios-integration\usr\libexec\mios\ai\audit_chain.py"),
-        "/usr/libexec/mios/ai/audit_chain.py",
-    ]
-
-    for cand in candidates:
-        if os.path.isfile(cand):
-            spec = importlib.util.spec_from_file_location("audit_chain_mod", cand)
-            if spec and spec.loader:
-                mod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(mod)
-                return mod.AuditChainRecorder(
-                    log_path=log_path or mod.DEFAULT_AUDIT_LOG_PATH,
-                    key_path=key_path or mod.DEFAULT_KEY_PATH,
-                    mock=mock,
-                )
-
-    raise RuntimeError("Cannot resolve AuditChainRecorder from usr/libexec/mios/ai/audit_chain.py")
-
 
 class TetragonQuarantineMonitor:
     """Out-of-process Tetragon syscall tracer enforcing egress isolation (<65ms SLA) and Law 5 audit."""
@@ -777,22 +740,13 @@ class TetragonQuarantineMonitor:
     def __init__(
         self,
         authorized_ports: Optional[List[int]] = None,
-        audit_recorder: Optional[Any] = None,
-        audit_log_path: Optional[str] = None,
-        audit_key_path: Optional[str] = None,
-        mock_audit: bool = False,
         quarantine_sla_ms: float = 65.0,
+        *,
+        audit_recorder: Any,
     ) -> None:
         self.authorized_ports = set(_authorized_ai_ports(authorized_ports))
         self.quarantine_sla_ms = quarantine_sla_ms
-        self.mock_audit = mock_audit
-        self.audit_log_path = audit_log_path
-        self.audit_key_path = audit_key_path
-
-        if audit_recorder is not None:
-            self.recorder = audit_recorder
-        else:
-            self.recorder = resolve_audit_recorder(log_path=audit_log_path, key_path=audit_key_path, mock=mock_audit)
+        self.recorder = audit_recorder
 
     def is_destination_authorized(self, dest_ip: str, dest_port: int) -> bool:
         """Evaluates whether destination adheres to Architectural Law 5 (UNIFIED-AI-REDIRECTS)."""
@@ -814,7 +768,7 @@ class TetragonQuarantineMonitor:
         SLA requirements:
         - In-kernel Sigkill latency <= 2.0ms.
         - Container isolation & quarantine SLA < 65.0ms.
-        - Cryptographic Ed25519 Merkle-tree audit logging enforcing Law 5.
+        - The violation is recorded through the injected audit recorder (Law 5).
         """
         start_time = time.monotonic()
 
@@ -861,7 +815,7 @@ class TetragonQuarantineMonitor:
             "timestamp": now_iso,
         }
 
-        # 3. Cryptographically seal violation into Ed25519 Merkle audit chain
+        # 3. Record the violation
         audit_record = self.recorder.record_event(
             event_type="law5_egress_violation",
             payload=violation_payload,
@@ -887,7 +841,3 @@ class TetragonQuarantineMonitor:
             "merkle_root": audit_record.get("block", {}).get("block_hash"),
             "signature": audit_record.get("block", {}).get("signature"),
         }
-
-    def verify_audit_chain(self) -> Dict[str, Any]:
-        """Verifies full cryptographic chain integrity and Ed25519 signatures of the audit log."""
-        return self.recorder.verify_chain()

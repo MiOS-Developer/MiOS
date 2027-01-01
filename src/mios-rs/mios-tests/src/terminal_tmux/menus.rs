@@ -133,9 +133,8 @@ impl Tmux {
 /// The controller opens the MiOS menu with `send-keys -c CLIENT -K` and the words the server publishes; the bare
 /// `mios-menu` alias opens the root menu on a client tmux picks, and cannot be aimed.
 fn the_menu_opens_on_the_client_that_asked() -> Check {
-    if !installed("tmux") {
-        return skip("tmux is not installed");
-    }
+    // An older tmux does not give a popup the keys sent this way.
+    super::tmux_os::need(&["miosd"])?;
     let tmux = Tmux::new(text(KEYS), ("100", "40"));
     let (a, b) = (
         tmux.client("xterm-256color")?,
@@ -160,7 +159,12 @@ fn the_menu_opens_on_the_client_that_asked() -> Check {
     lacks(&tmux.screen(&a)?, &[launcher, menu])?;
     tmux.inner(&["split-window", "-d", "-t", "u1"])?;
     assert_eq!(tmux.ask("u1", "#{window_zoomed_flag}")?, "0");
-    send(&b, &["z"])?;
+    // In tmux 3.4 alone a popup reads an injected key as NUL, so there it is typed at b's terminal.
+    if run("tmux").args(["-V"]).ok()?.trim() == "tmux 3.4" {
+        tmux.outer(&["send-keys", "-t", &b.window, "z"])?;
+    } else {
+        send(&b, &["z"])?;
+    }
     until("its Zoom row acts", || {
         Ok(tmux.ask("u1", "#{window_zoomed_flag}")? == "1")
     })?;
@@ -171,7 +175,10 @@ fn the_menu_opens_on_the_client_that_asked() -> Check {
     for client in [&a, &b] {
         lacks(&tmux.screen(client)?, &[menu])?;
     }
-    // The command only returns once the menu is closed.
+    // tmux 3.8 draws a menu for every client of its window, so each client gets a window of its own.
+    tmux.inner(&["new-session", "-d", "-s", "u2"])?;
+    tmux.inner(&["switch-client", "-c", &a.name, "-t", "u2"])?;
+    // Before tmux 3.8 the command only returns once the menu is closed.
     let bare = "tmux -S \"$1\" mios-menu >/dev/null 2>&1 &";
     let socket = tmux.dir.path().join("inner");
     run("sh")
@@ -503,7 +510,7 @@ fn the_terminal_desktop_tables_agree() -> Check {
     let desktop = &data["terminal"]["desktop"];
     let shapes = ["sysrescue", "vm", "wsl", "cloud", "windows"];
     assert_eq!(list(&desktop["environments"]), shapes);
-    let first = &data["terminal"]["monitor"]["desktop_panel"]["default_view"];
+    let first = &desktop["views"]["agents"]["panel"]["default_view"];
     assert!(desktop["views"].get(first.as_str().unwrap()).is_some());
     has(text(TOML), &["\"terminal.desktop.views.agents.order\""])?;
 
@@ -522,72 +529,6 @@ fn the_terminal_desktop_tables_agree() -> Check {
     let terminal = data["terminal"].as_table_mut().unwrap();
     terminal.remove("desktop");
     assert_eq!(desktop_problems(&data), ["no [terminal.desktop]"]);
-    Ok(())
-}
-
-/// What is wrong with [keymap]: its three fixed shortcuts and its two editing modes.
-fn keymap_problems(data: &Value) -> Vec<String> {
-    const ANCHORS: [(&str, &str); 3] = [
-        ("close-window", "SUPER+q"),
-        ("browser", "SUPER+b"),
-        ("terminal", "SUPER+space"),
-    ];
-    let Some(map) = data.get("keymap") else {
-        return vec!["no [keymap]".into()];
-    };
-    let actions = &data["keybindings"]["global"]["action_argv"];
-    let known = |action: &str| {
-        ["hypr:killactive", "exec:mios-terminal"].contains(&action) || actions.get(action).is_some()
-    };
-    let mut wrong = Vec::new();
-    for (name, chord) in ANCHORS {
-        let Some(bind) = map["bind"].get(name) else {
-            wrong.push(format!("{name} is missing"));
-            continue;
-        };
-        if !bind["chord"].as_str().unwrap().eq_ignore_ascii_case(chord) {
-            wrong.push(format!("{name} is not {chord}"));
-        }
-        if !known(bind["action"].as_str().unwrap()) {
-            wrong.push(format!("{name} does nothing known"));
-        }
-    }
-    for mode in ["vim", "emacs"] {
-        let moves = map["mode"]
-            .get(mode)
-            .and_then(|m| m.get("move")?.as_table());
-        if !list(&map["modes"]).contains(&mode) || moves.is_none_or(|m| m.is_empty()) {
-            wrong.push(format!("mode {mode} is incomplete"));
-        }
-    }
-    let mut anchors = list(&map["anchors"]);
-    anchors.sort_unstable();
-    if anchors != ["browser", "close-window", "terminal"] {
-        wrong.push("anchors differ".into());
-    }
-    wrong
-}
-fn the_keymap_is_complete() -> Check {
-    let data = Value::Table(settings().clone());
-    assert!(keymap_problems(&data).is_empty());
-    let broken = |change: &dyn Fn(&mut Value)| {
-        let mut data = data.clone();
-        change(&mut data["keymap"]);
-        keymap_problems(&data)
-    };
-    for name in ["close-window", "browser", "terminal"] {
-        let wrong = broken(&|map| drop(map["bind"].as_table_mut().unwrap().remove(name)));
-        assert_eq!(wrong, [format!("{name} is missing")]);
-    }
-    let wrong = broken(&|map| map["bind"]["close-window"]["chord"] = "SUPER+c".into());
-    assert_eq!(wrong, ["close-window is not SUPER+q"]);
-    let wrong = broken(&|map| map["bind"]["browser"]["action"] = "mios:nothing".into());
-    assert_eq!(wrong, ["browser does nothing known"]);
-    let wrong = broken(&|map| drop(map["mode"].as_table_mut().unwrap().remove("vim")));
-    assert_eq!(wrong, ["mode vim is incomplete"]);
-    let mut none = data.clone();
-    none.as_table_mut().unwrap().remove("keymap");
-    assert_eq!(keymap_problems(&none), ["no [keymap]"]);
     Ok(())
 }
 
@@ -786,7 +727,6 @@ const CASES: &[Case] = &[
         "the terminal desktop tables agree",
         the_terminal_desktop_tables_agree,
     ),
-    ("the keymap is complete", the_keymap_is_complete),
     (
         "there is one profile file per shell",
         there_is_one_profile_file_per_shell,

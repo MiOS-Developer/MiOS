@@ -7,7 +7,7 @@ use crate::{
     inventory::{Act, Inventory},
     logs::{self, Logs, Settings, Source, Status},
     logview::LogView,
-    theme::{width, GlyphMode, Inks, Role},
+    theme::{self, width, GlyphMode, Inks, Role},
 };
 use crossterm::event::{
     self, Event, KeyCode as K, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
@@ -588,6 +588,9 @@ impl Ui {
         let mut b = panel("◈ Local system", soft, bg);
         if self.system {
             b = b.title_bottom(" F1–F5 views ");
+            if !own_history {
+                b = b.title_bottom(Line::from(format!(" {}ms ", self.pace)).right_aligned());
+            }
         }
         let mut r = b.inner(side);
         f.render_widget(b, side);
@@ -966,7 +969,7 @@ impl Ui {
             let w = a.width.min(94);
             let h = a.height.min(15);
             let pane = Rect::new((a.width - w) / 2, (a.height - h) / 2, w, h);
-            f.render_widget(Clear, pane);
+            theme::clear(f, pane);
             let b = panel("Snapshot", good, bg);
             let inner = b.inner(pane);
             f.render_widget(b, pane);
@@ -1044,7 +1047,7 @@ impl Ui {
             let w = a.width.min(72);
             let h = a.height.min(16);
             let help = Rect::new((a.width - w) / 2, (a.height - h) / 2, w, h);
-            f.render_widget(Clear, help);
+            theme::clear(f, help);
             let block = panel("Agent monitor · keyboard and mouse", hi, bg);
             let inner = block.inner(help);
             f.render_widget(block, help);
@@ -1565,6 +1568,7 @@ mod tests {
             {
                 assert_eq!(text.contains(part), on == '1', "{w}x{h}: {part}\n{text}");
             }
+            assert_eq!(text.contains(" 1000ms "), h < 28, "{w}x{h}: {text}");
             assert_eq!(text.contains("load 0.42"), w == 60 && h < 40, "{w}x{h}");
             assert_eq!(
                 text.contains("up 3h  ·  6.1"),

@@ -7,7 +7,7 @@ use crate::{arr, obj};
 use mios_runtime::support::Json;
 use std::{
     cell::Cell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     fs::{File, OpenOptions, TryLockError},
     io::{ErrorKind, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -315,7 +315,10 @@ pub fn handoff_check(
     }
     let holds = get(tasks, current.as_str().unwrap_or_default()).s("status");
     if get(row, "paused").truthy()
-        || matches!(holds, "paused" | "suspended" | "blocked" | "ownership_conflict")
+        || matches!(
+            holds,
+            "paused" | "suspended" | "blocked" | "ownership_conflict"
+        )
         || task.s("status") != "pending"
         || !(owner.as_str() == Some(worker) || (allow_claim && !owner.truthy()))
         || !eligible
@@ -585,18 +588,13 @@ fn cost(task: &Json) -> (bool, i64, &str) {
 pub fn fleet_registry_state(root: &Path) -> Res<Json> {
     registry_state(root, root, None)
 }
-/// The same of the head's own checkout SOURCE. What the primary checkout ROOT already gave away or closed stays so. With
-/// ISSUES an unreadable peer roster is named there and nothing is open; without them it refuses the read.
-pub fn registry_state(
-    root: &Path,
-    source: &Path,
-    issues: Option<&mut Vec<String>>,
-) -> Res<Json> {
-    let mut rows = registry_rows(source)?;
-    let closed = if source == root {
-        BTreeSet::new()
-    } else {
-        merge_claims(&mut rows, registry_rows(root)?)?
+/// The same for SOURCE, a worktree of ROOT: a claim or a closed task in either one counts. A damaged
+/// peer roster refuses the read; with ISSUES it is named there and no task is open.
+pub fn registry_state(root: &Path, source: &Path, issues: Option<&mut Vec<String>>) -> Res<Json> {
+    let mut rows = stored_rows(source)?;
+    let taken = match source == root {
+        true => HashSet::new(),
+        false => merge_rows(&mut rows, stored_rows(root)?),
     };
     let config = config()?;
     let place = need(&config, "mcp.agents")?;
@@ -606,71 +604,64 @@ pub fn registry_state(
             .map_or_else(|| home().join(".local/state"), PathBuf::from)
             .join(word(place, "state_directory")?),
     };
-    let mut unread = Vec::new();
-    let named = issues.is_some();
-    let rosters = mail::peer_rosters(&directory, None, named.then_some(&mut unread))?;
-    let ready = if unread.is_empty() {
-        // The task tool applies overrides, dependency edges, priority and non-epic filtering.
-        let next = fleet_task(source, &["next", "--json", "--limit", "5000"])?;
-        let Json::List(mut open) = strict_json(&next)? else {
-            return fail("the task tool did not answer with a list");
-        };
-        open.retain(|task| !closed.contains(task.s("id")));
-        mail::exclude_peer_claims(open, &rows, &rosters)
-    } else {
-        Vec::new()
-    };
-    if let Some(issues) = issues {
-        issues.append(&mut unread);
+    let (rosters, damaged) = mail::rosters(&directory, None);
+    let mut ready = Vec::new();
+    match (damaged.first(), issues) {
+        (None, _) => {
+            // The task tool applies overrides, dependency edges, priority and non-epic filtering.
+            let next = fleet_task(source, &["next", "--json", "--limit", "5000"])?;
+            let Json::List(mut eligible) = strict_json(&next)? else {
+                return fail("the task tool did not answer with a list");
+            };
+            eligible.retain(|task| !taken.contains(task.s("id")));
+            ready = mail::exclude_peer_claims(eligible, &rows, &rosters);
+        }
+        (_, Some(issues)) => issues.extend(damaged),
+        (Some(name), None) => return blocked(name),
     }
-    Ok(ranked(ready, rows))
-}
-/// Rank only eligible work, using full records after operator overrides.
-fn ranked(mut ready: Vec<Json>, rows: Vec<Json>) -> Json {
-    let by_id: HashMap<&str, &Json> = rows.iter().map(|row| (row.s("id"), row)).collect();
+    let rows = rows
+        .into_iter()
+        .map(|row| Ok((word(&row, "id")?.to_owned(), row)))
+        .collect::<Res<Vec<_>>>()?;
+    // Rank only eligible work, using full records after operator overrides.
+    let by_id: HashMap<&str, &Json> = rows.iter().map(|(id, row)| (id.as_str(), row)).collect();
     ready.sort_by_cached_key(|item| {
         let (unlinked, size, priority) = cost(by_id.get(item.s("id")).copied().unwrap_or(item));
         (unlinked, size, priority.to_owned())
     });
-    let rows = rows.into_iter().map(|row| (row.s("id").to_owned(), row));
-    arr![Json::List(ready), Json::Dict(rows.collect())]
+    Ok(arr![Json::List(ready), Json::Dict(rows)])
 }
-/// The store itself: the task tool omits completed and claimed records, which receipts are reconciled against.
-fn registry_rows(root: &Path) -> Res<Vec<Json>> {
-    let store = std::fs::read_to_string(root.join("tasks.jsonl"))?;
-    task_rows(&store, &std::fs::read_to_string(root.join("TASKS.md"))?)
-}
-/// Put the claims and stops of the primary checkout's PRIOR records on ROWS: the IDs no one may start from here.
-fn merge_claims(rows: &mut Vec<Json>, prior: Vec<Json>) -> Res<BTreeSet<String>> {
+/// Statuses of the primary checkout that a worktree's own, older row may not hide.
+#[rustfmt::skip]
+const STOPPED: [&str; 5] = ["paused", "suspended", "blocked", "cancelled", "canceled"];
+/// Puts what the primary checkout knows into a worktree's ROWS. Returns the tasks nobody may take.
+fn merge_rows(rows: &mut Vec<Json>, primary: Vec<Json>) -> HashSet<String> {
     let places = rows.iter().enumerate();
-    let places: HashMap<String, usize> = places.map(|(at, row)| (row.s("id").into(), at)).collect();
-    let mut closed = BTreeSet::new();
-    for prior in prior {
-        let id = prior.s("id").to_owned();
-        let Some(&at) = places.get(&id) else {
-            rows.push(prior);
-            closed.insert(id);
-            continue;
-        };
-        let (theirs, ours) = (get(&prior, "owner"), get(&rows[at], "owner"));
-        let status = field(&prior, "status")?.as_str().unwrap_or_default();
-        if theirs.truthy() && theirs != ours {
-            let conflict = obj! { "status" => "ownership_conflict", "owner" => "" };
-            rows[at] = if ours.truthy() {
-                prior.with(&conflict)
-            } else {
-                prior
-            };
-        } else if status != "pending" {
-            if ["paused", "suspended", "blocked", "cancelled", "canceled"].contains(&status) {
-                rows[at].put("status", status);
-            }
-        } else {
-            continue;
+    let places: HashMap<String, usize> = places.map(|(at, r)| (r.s("id").to_owned(), at)).collect();
+    let mut taken = HashSet::new();
+    for prior in primary {
+        let (id, owner, status) = (prior.s("id"), prior.s("owner"), prior.s("status"));
+        let row = places.get(id).map(|at| &mut rows[*at]);
+        let held = !owner.is_empty() && row.as_ref().is_some_and(|row| row.s("owner") != owner);
+        if row.is_none() || held || status != "pending" {
+            taken.insert(id.to_owned());
         }
-        closed.insert(id);
+        match row {
+            None => rows.push(prior),
+            Some(row) if held && row.s("owner").is_empty() => *row = prior,
+            Some(row) if held => {
+                *row = prior.with(&obj! { "status" => "ownership_conflict", "owner" => "" })
+            }
+            Some(row) if STOPPED.contains(&status) => row.put("status", status),
+            _ => {}
+        }
     }
-    Ok(closed)
+    taken
+}
+/// The task tool omits completed and claimed records, so receipts are reconciled against the store itself.
+fn stored_rows(root: &Path) -> Res<Vec<Json>> {
+    let read = |name: &str| std::fs::read_to_string(root.join(name));
+    task_rows(&read("tasks.jsonl")?, &read("TASKS.md")?)
 }
 /// The store's records in file order, one per ID, with the overrides block of TASKS.md applied.
 fn task_rows(store: &str, doc: &str) -> Res<Vec<Json>> {
@@ -1288,9 +1279,12 @@ pub fn retired_receipts(ctx: &Json, receipts: &[Json], relay_dir: &Path) -> BTre
         Json::Dict(_) => agent.get("expires").map_or(Some(0.0), Json::number),
         _ => None,
     };
-    retired(ctx, receipts.iter().filter(earlier), relay_dir, |_, agent| {
-        agent.is_none_or(|agent| expired(agent).is_some_and(|at| at <= now()))
-    })
+    retired(
+        ctx,
+        receipts.iter().filter(earlier),
+        relay_dir,
+        |_, agent| agent.is_none_or(|agent| expired(agent).is_some_and(|at| at <= now())),
+    )
 }
 /// Launch IDs of workers that no longer take a place, however they were started. Each receipt and its scope stay
 /// reserved for recovery. An agent the relay has forgotten counts only when the machine started again since.
@@ -1310,9 +1304,9 @@ fn capacity_retired(
             && started_earlier(row, ctx)
             && match get(row, "boot_id") {
                 Json::Null => true,
-                id => id.as_str().is_some_and(|id| {
-                    matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", id)
-                }),
+                id => id
+                    .as_str()
+                    .is_some_and(|id| matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", id)),
             }
     };
     let before = |row: &Json| match get(row, "boot_id").as_str() {
@@ -1325,15 +1319,18 @@ fn capacity_retired(
         }
         Some(id) => id != boot,
     };
-    retired(ctx, receipts.iter().filter(earlier), relay_dir, |row, agent| {
-        match agent {
+    retired(
+        ctx,
+        receipts.iter().filter(earlier),
+        relay_dir,
+        |row, agent| match agent {
             None => before(row),
             Some(agent) => agent
                 .get("expires")
                 .and_then(Json::number)
                 .is_some_and(|at| at <= now()),
-        }
-    })
+        },
+    )
 }
 fn retired<'a>(
     ctx: &Json,
@@ -1827,30 +1824,6 @@ mod tests {
             assert_eq!(got.dumps(false, true), want, "{change} {agent:?} {inbox}");
         }
 
-        // The head's own checkout never opens what the primary one gave away or closed.
-        for [ours, theirs, status, owner, open] in table(
-            r#"
-            {"status": "pending", "owner": ""} | {"status": "pending", "owner": ""} | pending | - | open
-            {"status": "pending", "owner": ""} | {"status": "in_progress", "owner": "a"} | in_progress | a | closed
-            {"status": "pending", "owner": "b"} | {"status": "in_progress", "owner": "a"} | ownership_conflict | - | closed
-            {"status": "in_progress", "owner": "a"} | {"status": "in_progress", "owner": "a"} | in_progress | a | closed
-            {"status": "pending", "owner": "a"} | {"status": "pending", "owner": "a"} | pending | a | open
-            {"status": "pending", "owner": ""} | {"status": "paused", "owner": ""} | paused | - | closed
-            {"status": "completed", "owner": ""} | {"status": "cancelled", "owner": ""} | cancelled | - | closed
-            {"status": "pending", "owner": ""} | {"status": "completed", "owner": ""} | pending | - | closed
-            {"status": "pending", "owner": "b"} | {"status": "pending"} | pending | b | open
-            - | {"status": "pending", "owner": ""} | pending | - | closed"#,
-        ) {
-            let row = |text| json(text).with(&obj! { "id" => "t" });
-            let mut rows: Vec<Json> = (ours != "-").then(|| row(ours)).into_iter().collect();
-            let closed = merge_claims(&mut rows, vec![row(theirs)]).unwrap();
-            let case = format!("{ours} {theirs}");
-            assert_eq!(rows.len(), 1, "{case}");
-            assert_eq!(rows[0].s("status"), status, "{case}");
-            assert_eq!(rows[0].s("owner"), owner.trim_matches('-'), "{case}");
-            assert_eq!(closed.is_empty(), open == "open", "{case}");
-        }
-
         pages_are_bounded_and_refill_only_what_is_verified();
         every_live_receipt_takes_a_place();
         assert_eq!(claim_args("new", "w"), ["claim", "new", "w", "--exact"]);
@@ -1933,6 +1906,31 @@ mod tests {
             ["first", "second", "small", "large", "unknown", "unlinked"]
         );
         assert!(task_rows(store, "no block").is_err());
+
+        // (a worktree's row, the primary checkout's row; the row that counts, may anybody take the task)
+        for [own, primary, want, free] in table(
+            r#"
+            ["", "pending"] | ["", "pending"] | ["", "pending"] | true
+            ["w", "pending"] | ["w", "pending"] | ["w", "pending"] | true
+            ["w", "pending"] | ["", "pending"] | ["w", "pending"] | true
+            ["", "pending"] | ["v", "pending"] | ["v", "pending"] | false
+            ["w", "pending"] | ["v", "pending"] | ["", "ownership_conflict"] | false
+            ["", "pending"] | ["", "completed"] | ["", "pending"] | false
+            ["", "pending"] | ["", "blocked"] | ["", "blocked"] | false
+            null | ["", "pending"] | ["", "pending"] | false
+            ["w", "pending"] | null | ["w", "pending"] | true"#,
+        ) {
+            let row = |text: &str| match json(text) {
+                Json::List(r) => {
+                    vec![obj! { "id" => "t", "owner" => r[0].clone(), "status" => r[1].clone() }]
+                }
+                _ => Vec::new(),
+            };
+            let mut rows = row(own);
+            let taken = merge_rows(&mut rows, row(primary));
+            assert_eq!(rows, row(want), "{own} {primary}");
+            assert_eq!(taken.is_empty(), free == "true", "{own} {primary}");
+        }
         assert!(task_rows(store, &doc.replace("task_2", "task_9")).is_err());
     }
 
@@ -2049,7 +2047,10 @@ mod tests {
     fn every_live_receipt_takes_a_place() {
         let places = (
             HashMap::from([("worker-live".to_owned(), 0)]),
-            HashMap::from([("task-original".to_owned(), 0), ("task-current".to_owned(), 1)]),
+            HashMap::from([
+                ("task-original".to_owned(), 0),
+                ("task-current".to_owned(), 1),
+            ]),
         );
         for [row, want] in table(
             r#"
@@ -2070,7 +2071,11 @@ mod tests {
             let mut lane = obj! {};
             let each = states.map(|state| attach_receipt(&mut lane, obj! { "state" => state }));
             assert_eq!(each.iter().sum::<usize>(), extra, "{states:?}");
-            assert_eq!(lane.at("receipt.state"), Some(&shown.to_json()), "{states:?}");
+            assert_eq!(
+                lane.at("receipt.state"),
+                Some(&shown.to_json()),
+                "{states:?}"
+            );
         }
 
         let run = |jobs: &[(&str, &str)]| {
@@ -2080,30 +2085,35 @@ mod tests {
             manifest().with(&obj! { "tasks" => tasks.collect::<Vec<_>>() })
         };
         // RECEIPTS are the states of the first lanes, OPEN the tasks the registry still offers.
-        let page = |run: &Json, target: i64, receipts: &[Json], done: &str, open: &[&str], extra| {
-            let mut plan = fleet_plan(run, "node-a").unwrap();
-            let Some(Json::List(mut lanes)) = plan.take("assignments") else {
-                panic!()
+        let page =
+            |run: &Json, target: i64, receipts: &[Json], done: &str, open: &[&str], extra| {
+                let mut plan = fleet_plan(run, "node-a").unwrap();
+                let Some(Json::List(mut lanes)) = plan.take("assignments") else {
+                    panic!()
+                };
+                let mut rows = BTreeMap::new();
+                for (at, lane) in lanes.iter_mut().enumerate() {
+                    let (id, held) = (lane.s("task_id").to_owned(), receipts.get(at));
+                    let owner = if held.is_some() {
+                        lane.s("worker_id")
+                    } else {
+                        ""
+                    };
+                    let mut row = obj! { "id" => &id, "status" => "pending", "owner" => owner };
+                    if id == done {
+                        row.put("status", "completed");
+                        row.put("verification_evidence", "reviewed");
+                    }
+                    rows.insert(id, row);
+                    if let Some(receipt) = held {
+                        lane.put("receipt", receipt.clone());
+                    }
+                }
+                let plan = plan.with(&obj! { "assignments" => lanes, "target" => target });
+                let open = open.iter().map(|id| rows[*id].clone()).collect::<Vec<_>>();
+                let registry = arr![open, Json::Dict(rows.into_iter().collect())];
+                fleet_window(plan, run, &registry, "new", extra).unwrap()
             };
-            let mut rows = BTreeMap::new();
-            for (at, lane) in lanes.iter_mut().enumerate() {
-                let (id, held) = (lane.s("task_id").to_owned(), receipts.get(at));
-                let owner = if held.is_some() { lane.s("worker_id") } else { "" };
-                let mut row = obj! { "id" => &id, "status" => "pending", "owner" => owner };
-                if id == done {
-                    row.put("status", "completed");
-                    row.put("verification_evidence", "reviewed");
-                }
-                rows.insert(id, row);
-                if let Some(receipt) = held {
-                    lane.put("receipt", receipt.clone());
-                }
-            }
-            let plan = plan.with(&obj! { "assignments" => lanes, "target" => target });
-            let open = open.iter().map(|id| rows[*id].clone()).collect::<Vec<_>>();
-            let registry = arr![open, Json::Dict(rows.into_iter().collect())];
-            fleet_window(plan, run, &registry, "new", extra).unwrap()
-        };
         let state = |state: &str| obj! { "state" => state, "generation" => "old" };
         let count = |page: &Json| {
             ["active_count", "recovery_count", "verified_count"].map(|key| page.int(key).unwrap())
@@ -2575,9 +2585,21 @@ mod tests {
             (obj! { "cli_pid" => own }, "", none, false, false),
             (obj! { "bootstrap_pid" => own }, "", none, false, false),
             (obj! { "cli_pid" => Json::Null }, "", none, false, false),
-            (obj! { "bootstrap_pid" => Json::Null }, "", none, false, false),
+            (
+                obj! { "bootstrap_pid" => Json::Null },
+                "",
+                none,
+                false,
+                false,
+            ),
             (obj! { "state" => "dispatching" }, "", none, false, false),
-            (obj! { "state" => "outcome_unknown" }, "", none, false, false),
+            (
+                obj! { "state" => "outcome_unknown" },
+                "",
+                none,
+                false,
+                false,
+            ),
             (execution("interactive"), "", none, false, true),
             (execution("interactive"), "", expired, false, true),
             (execution("legacy"), "", none, false, true),

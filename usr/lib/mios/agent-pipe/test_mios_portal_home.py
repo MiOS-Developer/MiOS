@@ -519,8 +519,14 @@ class TestPortalHome(unittest.TestCase):
         merged["desktop"]["hyprland"]["config"]["decoration"]["rounding"] = 32
         glass = portal_home.glass_tokens(merged)
         css = self._css(glass)
-        shared = ".mh-top,.mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}"
-        self.assertIn(shared, css)
+        # The header and cards may use separate geometry rules, but each must
+        # paint with all three properties of the same material.
+        for name in (".mh-top", ".mh-ask-row", ".mh-card"):
+            rules = [body for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+                     if name in selectors.strip().split(",")]
+            self.assertTrue(any(all(value in rule for value in (
+                "background:var(--mh-glass)", "border:1px solid var(--mh-line)", "border-radius:var(--mh-rad)"
+            )) for rule in rules), name)
         self.assertIn("--mh-rad:32px;", css)
         self.assertIn("--mh-corner-k:2;", css)
         curve = re.search(r"@supports \(corner-shape:superellipse\(1\)\)\{:where\(([^)]*)\)", css)
@@ -655,7 +661,7 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn(portal_glass.glass_css(merged), head)
         cfg = portal_app.app_config(merged)
         page = portal_app.desktop_html("/x", cfg, {"bg": "#101010", "fg": "#eeeeee"}, "MiOS desktop", glass=head)
-        own = page.split("</style>", 1)[1].split("<style>", 1)[1].split("</style>", 1)[0]
+        own = page.split(head, 1)[1].split("<style>", 1)[1].split("</style>", 1)[0]
         self.assertIn(head, page)
         for rule in ("#state{", "#bar a,#bar button{"):
             body = own.split(rule, 1)[1].split("}", 1)[0]

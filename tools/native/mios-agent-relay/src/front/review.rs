@@ -87,7 +87,10 @@ fn latest_review(
     }
     let mail = relay.list("messages");
     let complete = row.s("native_goal") == "complete";
-    if !complete && row.get("native_goal").is_some_and(|goal| *goal != Json::Null)
+    if !complete
+        && row
+            .get("native_goal")
+            .is_some_and(|goal| *goal != Json::Null)
         || mail
             .iter()
             .any(|m| m.s("to") == worker && m.s("status") == "queued")
@@ -333,11 +336,16 @@ mod tests {
         // `approved` is the report a head approved with this commit.
         let ask = |changes: &str| {
             let changes = json(changes);
-            let with = |base: &Json, key: &str| {
-                base.clone().with(changes.get(key).unwrap_or(&obj! {}))
-            };
-            let agent = with(&obj! { "parent_agent_id" => "h", "expires" => 100 }, "agent");
-            let task = with(&obj! { "id" => "t", "status" => "completed", "owner" => "w" }, "task");
+            let with =
+                |base: &Json, key: &str| base.clone().with(changes.get(key).unwrap_or(&obj! {}));
+            let agent = with(
+                &obj! { "parent_agent_id" => "h", "expires" => 100 },
+                "agent",
+            );
+            let task = with(
+                &obj! { "id" => "t", "status" => "completed", "owner" => "w" },
+                "task",
+            );
             let mut mail = vec![with(&review, "mail")];
             mail.extend(changes.list("more").iter().cloned());
             let relay = obj! { "agents" => obj! { "w" => agent }, "messages" => mail };
@@ -400,7 +408,10 @@ mod tests {
         );
         assert_eq!(ask(&typed), "interactive_review_unverified");
         let foreign = obj! { "row" => obj! { "worktree" => path("foreign").to_str() } };
-        assert_eq!(ask(&foreign.dumps(false, true)), "review_repository_mismatch");
+        assert_eq!(
+            ask(&foreign.dumps(false, true)),
+            "review_repository_mismatch"
+        );
         // Work on top of the review may not be landed for an approved next task.
         git(&work, "commit -q --allow-empty -m later");
         let rolling = r#"{"approved": "r", "more": [{"from": "w", "to": "h", "status": "received", "message_id": "r", "created": 30, "message": "done"}]}"#;
@@ -425,20 +436,41 @@ mod tests {
         let (read, send) = ("mios_agent_receive", "mios_agent_send");
         let inbox = obj! { "agent_id" => "w", "messages" => arr![] };
         let other = obj! { "agent_id" => "x", "messages" => arr![] };
-        let note = |to: &str, status: &str| obj! { "to" => to, "status" => status, "message_id" => "m" };
+        let note =
+            |to: &str, status: &str| obj! { "to" => to, "status" => status, "message_id" => "m" };
         let sent = note("head", "queued");
         let none = Json::Null;
         for (n, (stored, calls, proven)) in [
-            (obj! {}, vec![(SELF, &none), (read, &inbox), (send, &sent)], true),
-            (obj! {}, vec![(read, &inbox), (send, &sent)], false),
-            (obj! {}, vec![(SELF, &none), (send, &sent)], false),
-            (obj! {}, vec![(SELF, &none), (read, &other), (send, &sent)], false),
             (
                 obj! {},
-                vec![(SELF, &none), (read, &inbox), (send, &note("head", "outcome_unknown"))],
+                vec![(SELF, &none), (read, &inbox), (send, &sent)],
+                true,
+            ),
+            (obj! {}, vec![(read, &inbox), (send, &sent)], false),
+            (obj! {}, vec![(SELF, &none), (send, &sent)], false),
+            (
+                obj! {},
+                vec![(SELF, &none), (read, &other), (send, &sent)],
                 false,
             ),
-            (obj! {}, vec![(SELF, &none), (read, &inbox), (send, &note("peer", "queued"))], false),
+            (
+                obj! {},
+                vec![
+                    (SELF, &none),
+                    (read, &inbox),
+                    (send, &note("head", "outcome_unknown")),
+                ],
+                false,
+            ),
+            (
+                obj! {},
+                vec![
+                    (SELF, &none),
+                    (read, &inbox),
+                    (send, &note("peer", "queued")),
+                ],
+                false,
+            ),
             (
                 obj! { "generation" => "other" },
                 vec![(SELF, &none), (read, &inbox), (send, &sent)],
@@ -469,7 +501,10 @@ mod tests {
             obj! { "cli_start" => 1 },
             obj! { "agent" => "" },
         ] {
-            assert!(this_client(&row.clone().with(&change)).is_err(), "{change:?}");
+            assert!(
+                this_client(&row.clone().with(&change)).is_err(),
+                "{change:?}"
+            );
         }
     }
 }

@@ -215,15 +215,45 @@ function setMode(boot: Boot, given = ""): void {
   document.querySelectorAll("[data-peer-frame] iframe").forEach((f) => tellPeer(f as HTMLIFrameElement));
 }
 
+// A standalone visual viewport may omit part of an otherwise interactive
+// window. Probe the document, never the dimensions of the physical screen.
+function usableWindowEdge(vv: VisualViewport): boolean {
+  if (window.top !== window || vv.scale !== 1 || vv.offsetTop || vv.offsetLeft ||
+      !((navigator as Navigator & { standalone?: boolean }).standalone ||
+        window.matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches) ||
+      document.documentElement.hasAttribute("data-mios-native-dock")) return false;
+  let focus = document.activeElement;
+  if (focus instanceof HTMLIFrameElement) {
+    const inner = focus.contentDocument;
+    if (!inner) return false;
+    focus = inner.activeElement;
+  }
+  if (focus instanceof HTMLElement && focus.isContentEditable || focus?.matches("input,textarea,select")) return false;
+  const keyboard = (navigator as Navigator & { virtualKeyboard?: { boundingRect: DOMRect } }).virtualKeyboard;
+  return !keyboard?.boundingRect.height && !!document.elementFromPoint(window.innerWidth / 2, window.innerHeight - 1);
+}
+
 /** Iframes get their own layout viewport. Fit the parent too when a phone keyboard
  * reduces only the top-level visual viewport. Leave pinch zoom and the regular
  * dynamic/standalone CSS sizes intact. */
 function fitSessionFrames(): void {
   const vv = window.visualViewport;
-  if (!vv || vv.scale !== 1 || vv.height <= 0) return;
   const root = document.documentElement;
-  const reduced = vv.height < window.innerHeight;
-  if (reduced) root.style.setProperty("--mh-viewport", Math.floor(vv.height) + "px");
+  if (vv && vv.scale > 0 && vv.scale !== 1) return;
+  // Safari in standalone mode can report the safe content rectangle while
+  // layout and wallpaper already extend under the system bars. Reserve those
+  // insets for controls only. A software keyboard still reduces every frame.
+  const installed = (navigator as Navigator & { standalone?: boolean }).standalone ||
+    window.matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches ||
+    root.hasAttribute("data-mios-native-dock");
+  const style = getComputedStyle(root);
+  const safe = installed ? (parseFloat(style.getPropertyValue("--mh-screen-top")) || 0) +
+    (parseFloat(style.getPropertyValue("--mh-screen-bottom")) || 0) : 0;
+  const reduced = !!vv && vv.scale === 1 && vv.height > 0 && Math.abs(vv.width - window.innerWidth) <= 2 &&
+    window.innerHeight - vv.height > safe + 1 && !usableWindowEdge(vv);
+  root.toggleAttribute("data-window-fit", installed && !reduced && window.top === window &&
+    !root.hasAttribute("data-mios-native-dock"));
+  if (reduced) root.style.setProperty("--mh-viewport", Math.ceil(vv.height) + "px");
   else root.style.removeProperty("--mh-viewport");
   root.toggleAttribute("data-visual-fit", reduced);
   const active = document.activeElement;
@@ -906,7 +936,8 @@ function openPeerDesktop(src: string, link: string): void {
     // An installed iPhone app may leave the notch and Home bar areas out of the visible part: that is no keyboard.
     const areas = parseFloat(pad.paddingTop) + parseFloat(pad.paddingBottom);
     layer.removeAttribute("style");
-    if (vv && vv.scale === 1 && vv.height > 0 && vv.height < layer.offsetHeight - areas - 1) {
+    if (vv && vv.scale === 1 && vv.height > 0 && Math.abs(vv.width - window.innerWidth) <= 2 &&
+        vv.height < layer.offsetHeight - areas - 1 && !usableWindowEdge(vv)) {
       layer.style.top = vv.offsetTop + "px";
       layer.style.height = vv.height + "px";
     }
@@ -967,6 +998,93 @@ function closeMenus(): boolean {
   return true;
 }
 
+// Opt-in, local geometry only. No URL, account data, remote content or telemetry.
+function checkDisplay(): void {
+  if (embedded || document.querySelector(".mh-display-check")) return;
+  closeMenus();
+  const probe = document.createElement("div");
+  probe.className = "mh-display-check";
+  const report = document.createElement("pre");
+  const done = document.createElement("button");
+  const panel = document.createElement("section");
+  done.type = "button";
+  done.textContent = "Done";
+  done.className = "mh-btn";
+  panel.setAttribute("aria-label", "Display check");
+  panel.append(report, done);
+  const shellMarker = document.createElement("div");
+  const fixedMarker = document.createElement("div");
+  shellMarker.className = "mh-edge-shell";
+  fixedMarker.className = "mh-edge-fixed";
+  probe.append(shellMarker, fixedMarker, panel);
+  document.body.appendChild(probe);
+  const root = document.documentElement;
+  const viewport = window.visualViewport;
+  const px = (n: number): number => Math.round(n * 10) / 10;
+  const pair = (w: number, h: number): string => px(w) + " × " + px(h);
+  const box = (rect: DOMRect): string => pair(rect.width, rect.height) + " at " + px(rect.x) + ", " + px(rect.y);
+  const geometry = (): void => {
+    const win = probe.getBoundingClientRect();
+    const shell = document.querySelector(".mh-shell")?.getBoundingClientRect();
+    if (!shell) return;
+    const inset = getComputedStyle(probe);
+    const mode = (navigator as Navigator & { standalone?: boolean }).standalone ||
+      matchMedia("(display-mode: standalone)").matches ? "installed" :
+      matchMedia("(display-mode: fullscreen)").matches ? "fullscreen" : "tab";
+    const hit = (x: number, y: number): string => {
+      const item = document.elementFromPoint(x, y - 1);
+      return !item ? "outside" : item.closest(".mh-shell") ? "Home" : "page";
+    };
+    shellMarker.style.top = px(shell.bottom - win.top) + "px";
+    report.textContent = [
+      "Display check · " + mode + " · " + (win.width > win.height ? "landscape" : "portrait"),
+      "Home 2 · root " + (document.getElementById("mios-installed-window") ? "2" : "prior"),
+      "Screen " + pair(screen.width, screen.height) + " · DPR " + px(devicePixelRatio),
+      "Window " + pair(innerWidth, innerHeight) + " · client " + pair(root.clientWidth, root.clientHeight),
+      "Visual " + (viewport ? pair(viewport.width, viewport.height) + " at " + px(viewport.offsetLeft) + ", " +
+        px(viewport.offsetTop) + " · zoom " + px(viewport.scale) : "unavailable"),
+      "Root " + box(root.getBoundingClientRect()), "Body " + box(document.body.getBoundingClientRect()),
+      "Home " + box(shell), "Fixed " + box(win),
+      "Safe top " + inset.paddingTop + " · bottom " + inset.paddingBottom,
+      "Bottom hit · Home " + hit(win.width / 4, shell.bottom) + " · fixed " + hit(win.width * 3 / 4, win.bottom),
+      "Left line = Home edge · right line = fixed edge"
+    ].join("\n");
+  };
+  let pending = 0;
+  // Rotation and keyboard transitions can suspend animation frames in WebKit.
+  const queue = (): void => {
+    if (!pending) pending = window.setTimeout(() => { pending = 0; geometry(); }, 80);
+  };
+  const observer = typeof ResizeObserver === "function" ? new ResizeObserver(queue) : null;
+  observer?.observe(probe);
+  const shell = document.querySelector(".mh-shell");
+  if (shell) observer?.observe(shell);
+  const finish = (): void => {
+    if (pending) window.clearTimeout(pending);
+    observer?.disconnect();
+    window.removeEventListener("resize", queue);
+    viewport?.removeEventListener("resize", queue);
+    viewport?.removeEventListener("scroll", queue);
+    document.removeEventListener("keydown", escape, true);
+    window.removeEventListener("pagehide", finish);
+    window.removeEventListener("hashchange", finish);
+    probe.remove();
+    document.querySelector<HTMLElement>(".mh-user summary")?.focus({preventScroll:true});
+  };
+  const escape = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(); }
+  };
+  window.addEventListener("resize", queue);
+  viewport?.addEventListener("resize", queue);
+  viewport?.addEventListener("scroll", queue);
+  document.addEventListener("keydown", escape, true);
+  window.addEventListener("pagehide", finish);
+  window.addEventListener("hashchange", finish);
+  done.addEventListener("click", finish);
+  geometry();
+  done.focus({preventScroll:true});
+}
+
 function wire(s: HomeState): void {
   document.addEventListener("click", (e) => {
     const t = e.target as Element;
@@ -981,6 +1099,7 @@ function wire(s: HomeState): void {
       }
       return;
     }
+    if (name === "display-check") { checkDisplay(); return; }
     if (name === "nav-toggle") { setDrawer(s, !navShown(s)); return; }
     if (name === "copy") { toast(copyText(value) ? "Copied" : "Copy refused: select the text instead", true); return; }
     if (name === "nav-close") { setDrawer(s, false); return; }
@@ -1121,6 +1240,9 @@ function wire(s: HomeState): void {
   // In a frame the scheme is the outer page's, which says what it wants itself.
   if (!embedded) window.matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => setMode(s.boot));
   window.visualViewport?.addEventListener("resize", fitSessionFrames);
+  window.addEventListener("pageshow", fitSessionFrames);
+  window.addEventListener("focus", fitSessionFrames);
+  document.addEventListener("focusout", () => requestAnimationFrame(fitSessionFrames));
   fitSessionFrames();
   window.addEventListener("resize", () => {
     fitSessionFrames();
@@ -1212,6 +1334,7 @@ export function bootPortalHome(): void {
   document.body.appendChild(status);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
+      fitSessionFrames();
       void tick(s);
       if ("serviceWorker" in navigator) void navigator.serviceWorker.getRegistration("/").then((r) => r?.update()).catch(() => undefined);
     }

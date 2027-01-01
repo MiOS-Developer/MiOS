@@ -661,12 +661,62 @@ mod tests {
                 false,
             ),
             ("ai.firstboot_bound_images = []", None, true),
+            (
+                "ai.firstboot_bound_images = [{image = 'r/a:1'}]",
+                None,
+                false,
+            ),
         ] {
             let expected = (error.map(str::to_owned), written);
             assert_eq!(run("absent", config), expected, "{config}");
         }
         fs::write(&tsv, b"\xff").unwrap();
         assert!(recorded_digest(&tsv, "r/a:1").is_err());
+    }
+
+    #[test]
+    fn bound_images_are_retried_until_every_one_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        // Files named a, b and c are the images held; `refuse` and `lose` name pulls that go wrong.
+        script(
+            &file("podman"),
+            &format!(
+                "#!/bin/sh\ncd {}\ncase $1 in\nimage) [ -e \"$3\" ] ;;\n\
+                 pull) printf $2 >> pulls; grep -q $2 refuse && exit 125; grep -q $2 lose || : > $2 ;;\nesac\n",
+                dir.path().display()
+            ),
+        );
+        let config = "security.sigstore.firstboot_digest_pin = false\n\
+                      ai.firstboot_bound_images = [{image = 'a'}, {image = 'b'}, {image = 'c'}]";
+        let config = toml::from_str(config).unwrap();
+        for (label, held, refuse, lose, pulls, now, written) in [
+            ("one refused", "", "b", "", "abc", "ac", false),
+            ("tried again", "ac", "", "", "b", "abc", true),
+            ("offline, all held", "abc", "abc", "", "", "abc", true),
+            ("offline, none held", "", "abc", "", "abc", "", false),
+            ("pulled but not there", "", "", "b", "abc", "ac", false),
+        ] {
+            for image in ["a", "b", "c", "done"] {
+                let _ = fs::remove_file(file(image));
+            }
+            for image in held.chars() {
+                fs::write(file(&image.to_string()), "").unwrap();
+            }
+            fs::write(file("refuse"), refuse).unwrap();
+            fs::write(file("lose"), lose).unwrap();
+            fs::write(file("pulls"), "").unwrap();
+            let podman = file("podman").display().to_string();
+            let none = file("none");
+            provision(&config, &podman, &none, &none, &file("done")).unwrap();
+            assert_eq!(fs::read_to_string(file("pulls")).unwrap(), pulls, "{label}");
+            let there: String = ["a", "b", "c"]
+                .into_iter()
+                .filter(|i| file(i).exists())
+                .collect();
+            assert_eq!(there, now, "{label}");
+            assert_eq!(file("done").exists(), written, "{label}");
+        }
     }
 
     #[test]

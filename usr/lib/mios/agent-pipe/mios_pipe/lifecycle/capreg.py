@@ -117,24 +117,6 @@ def manifest_summary(manifest: "Sequence[dict]") -> dict:
         by_tier[c.get("tier", "?")] = by_tier.get(c.get("tier", "?"), 0) + 1
     return {"total": len(manifest or []), "by_kind": by_kind, "by_tier": by_tier}
 
-def load_recipes_from_toml(path: str) -> "Dict[str, dict]":
-    """Read the [recipes.*] table from mios.toml (file I/O, mirrors
-    mios_manifest.load_verbs_from_toml). Returns {} if absent/unparseable."""
-    try:
-        import tomllib as _toml
-    except ImportError:  # pragma: no cover -- py<3.11 fallback
-        try:
-            import tomli as _toml  # type: ignore
-        except ImportError:
-            return {}
-    try:
-        with open(path, "rb") as fh:
-            data = _toml.load(fh)
-    except (OSError, ValueError):
-        return {}
-    recs = data.get("recipes", {}) or {}
-    return {str(k): (v or {}) for k, v in recs.items() if isinstance(v, dict)}
-
 def load_skills_from_dir(skills_dir: str) -> "Dict[str, dict]":
     """Read the structured JSON skills (usr/share/mios/skills/*.json) -- each has
     body.steps[].verb, the DAG edges. Returns {name: spec}; {} if the dir is
@@ -203,51 +185,6 @@ def build_capability_dag(verbs: "Optional[Dict[str, dict]]",
             _visit(s, [])
     return {"nodes": nodes, "edges": edges,
             "cycles": sorted(set(cycles)), "dangling": sorted(dangling)}
-
-def _default_skills_dir(toml_path: str) -> str:
-    """skills/ sits beside mios.toml (usr/share/mios/{mios.toml,skills/})."""
-    import os
-    return os.path.join(os.path.dirname(os.path.abspath(toml_path)), "skills")
-
-def project_from_toml(toml_path: str, *, ceiling: str = "interactive",
-                      verbs: "Optional[Dict[str, dict]]" = None,
-                      skills_dir: "Optional[str]" = None) -> "List[dict]":
-    """Load [verbs.*] (via mios_manifest) + [recipes.*] + the structured JSON
-    skills and project the unified capability manifest at `ceiling` (default
-    interactive = the full known-tier surface, the committed-artifact view).
-    Platform-agnostic (lists every recipe's platforms). `skills_dir` defaults to
-    the skills/ directory beside mios.toml."""
-    if verbs is None:
-        try:
-            import mios_manifest as _man   # sibling; loads [verbs.*]
-            verbs = _man.load_verbs_from_toml(toml_path)
-        except Exception:  # noqa: BLE001
-            verbs = {}
-    skills = load_skills_from_dir(skills_dir or _default_skills_dir(toml_path))
-    return build_capability_manifest(verbs, load_recipes_from_toml(toml_path),
-                                     ceiling=ceiling, skills=skills)
-
-def diff_capabilities(generated: "Sequence[dict]",
-                      committed: "Sequence[dict]") -> "List[str]":
-    """Human-readable drift between a freshly-projected manifest and the committed
-    one, keyed by (kind, name). [] == in sync (used by the regen-diff gate)."""
-    def _key(c):
-        return (str(c.get("kind", "")), str(c.get("name", "")))
-    gen = {_key(c): c for c in (generated or [])}
-    com = {_key(c): c for c in (committed or [])}
-    diffs: "List[str]" = []
-    for k in sorted(set(gen) - set(com)):
-        diffs.append(f"+ {k[0]}:{k[1]} (in SSOT, missing from committed)")
-    for k in sorted(set(com) - set(gen)):
-        diffs.append(f"- {k[0]}:{k[1]} (committed, no longer in SSOT)")
-    for k in sorted(set(gen) & set(com)):
-        g, c = gen[k], com[k]
-        if g.get("tier") != c.get("tier"):
-            diffs.append(f"~ {k[0]}:{k[1]} tier {c.get('tier')!r} -> {g.get('tier')!r}")
-        if sorted(g.get("platforms") or []) != sorted(c.get("platforms") or []):
-            diffs.append(f"~ {k[0]}:{k[1]} platforms {c.get('platforms')} -> {g.get('platforms')}")
-    return diffs
-
 
 # MCP resources/list rows: one projection per capability kind (skill/recipe/verb),
 # served by federation/http_caps.

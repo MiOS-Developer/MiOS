@@ -8,6 +8,7 @@ from mios_lanes_resolver import _pick_inference_backend, _inference_headers
 
 import json
 import asyncio
+import inspect
 import uuid
 import logging
 import re
@@ -300,6 +301,7 @@ _TC: dict = {"enabled": True, "live": None, "stream": None, "client": None,
              "tool_backend": None, "inner": None, "loop": None, "sse": None,
              "wrap": None, "inject_identity": None, "prune": None, "tool_ctx": None,
              "binding": None, "timeout_s": 8.0, "settle_s": 1.0, "max_tokens": 96, "thinking_max_tokens": 0, "read_tools": None,
+             "record_contributions": None,
              "quiet_s": 0.0, "talk_max_s": 0.0,
              "beside": True}
 
@@ -570,11 +572,13 @@ async def _tools_council(messages: list, emit=None, *, followup: bool = False,
                 if isinstance(r, tuple) and len(r)==2 and isinstance(r[1], str) and r[1].strip()]
     while not q.empty():
         await _consume(q.get_nowait())
-    out = []
+    out, completed = [], []
     for (name, _cfg), result in zip(members, results):
         complete = isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], str) and result[1].strip()
         if complete:
-            out.append((name, _tc_sanitize_identity(result[1].strip())))
+            text = _tc_sanitize_identity(result[1].strip())
+            out.append((name, text))
+            completed.append((name, text))
             await _deliver(name, "done", finish_reason="stop")
             status = "returned"
         else:
@@ -588,9 +592,15 @@ async def _tools_council(messages: list, emit=None, *, followup: bool = False,
                         else f"[council status: {status}; no model text received]"))
         if emit_event is None and callable(emit_node):
             result = emit_node(name, f"\n[council status: {status}]\n")
-            import inspect
             if inspect.isawaitable(result):
                 await result
+    if completed and callable(_TC["record_contributions"]):
+        try:
+            recorded = _TC["record_contributions"](turn_id, completed)
+            if inspect.isawaitable(recorded):
+                await recorded
+        except Exception as exc:  # noqa: BLE001 -- reputation cannot fail a completed answer
+            log.warning("tools-council reputation update failed: %s", type(exc).__name__)
     silent = [labels[n] for n, _ in members if n not in started]
     if silent and emit_event is None:
         await emit_stream_event(_emit, f"\n\n_No reply within {timeout_s:g}s: {', '.join(silent)}_" )

@@ -19,7 +19,7 @@ pub fn terminal_config(
         Ok(value)
     };
     let selected = if requested.is_empty() && default_action {
-        text(config, "/terminal/default_action")?
+        text(config, "/terminal/desktop/default_action")?
     } else {
         requested.into()
     };
@@ -46,9 +46,9 @@ pub fn terminal_config(
         Ok(value)
     };
     Ok([
-        identifier("/keybindings/socket_name", false)?,
-        identifier("/keybindings/terminal_session", false)?,
-        identifier("/mcp/agents/observation/window_name", true)?,
+        identifier("/terminal/desktop/namespace", false)?,
+        identifier("/terminal/desktop/session", false)?,
+        identifier("/terminal/desktop/views/agents/window_name", true)?,
         action("agents", "command")?,
         if selected.is_empty() {
             String::new()
@@ -61,8 +61,8 @@ pub fn terminal_config(
             action(&selected, "label")?
         },
         selected,
-        path("/terminal/start_directory")?,
-        path("/terminal/socket_root")?,
+        path("/terminal/desktop/start_directory")?,
+        path("/terminal/desktop/socket_root")?,
     ])
 }
 
@@ -250,8 +250,8 @@ pub fn host_tmux_args(config: &Value, config_path: &str) -> Result<Vec<String>, 
     if text(config, "/terminal/windows/backend")? != "native-tmux" {
         return Err("Unsupported SSOT terminal.windows.backend".into());
     }
-    let socket = text(config, "/terminal/windows/socket_name")?;
-    let session = text(config, "/terminal/windows/session_name")?;
+    let socket = text(config, "/terminal/desktop/env/windows/namespace")?;
+    let session = text(config, "/terminal/desktop/env/windows/session")?;
     for name in [&socket, &session] {
         if !name
             .bytes()
@@ -467,18 +467,18 @@ pub fn render_monitor(
     shell: &str,
     portrait: bool,
 ) -> Result<Vec<String>, String> {
-    if text(config, "/terminal/monitor/windows_backend")? != "windows-terminal" {
-        return Err("Unsupported SSOT terminal.monitor.windows_backend".into());
+    if text(config, "/terminal/desktop/env/windows/monitor_backend")? != "windows-terminal" {
+        return Err("Unsupported SSOT terminal.desktop.env.windows.monitor_backend".into());
     }
     let dimension = |key: &str| {
-        config["terminal"]["monitor"][key]
+        config["terminal"]["desktop"]["layout"]["monitor"][key]
             .as_u64()
             .filter(|n| *n > 0 && *n <= 32767)
-            .ok_or_else(|| format!("Invalid SSOT terminal.monitor.{key}"))
+            .ok_or_else(|| format!("Invalid SSOT terminal.desktop.layout.monitor.{key}"))
     };
     let mut args = vec![
         "-w".into(),
-        text(config, "/terminal/monitor/window_name")?,
+        text(config, "/terminal/desktop/env/windows/monitor_window_name")?,
         "--size".into(),
         format!("{},{}", dimension("cols")?, dimension("rows")?),
     ];
@@ -499,21 +499,21 @@ pub fn render_monitor(
     // ONE head share for every head/monitor split, shared with the Linux tmux
     // workspace; the monitor always takes the rest, in both orientations.
     let portrait_head = percent(
-        &config["mcp"]["tmux"]["workspace"],
-        "mcp.tmux.workspace",
+        &config["terminal"]["desktop"]["layout"]["workspace"],
+        "terminal.desktop.layout.workspace",
         "head_percent",
     )?;
     let landscape_monitor = 100 - portrait_head;
     let worker_split = (percent(
-        &config["terminal"]["monitor"],
-        "terminal.monitor",
+        &config["terminal"]["desktop"]["layout"]["monitor"],
+        "terminal.desktop.layout.monitor",
         "worker_split_percent",
     )? as f64
         / 100.0)
         .to_string();
     let profile = text(config, "/theme/terminal/profile_name")?;
     let scheme = text(config, "/theme/terminal/scheme_name")?;
-    let title = text(config, "/terminal/monitor/title")?;
+    let title = text(config, "/terminal/desktop/env/windows/monitor_title")?;
     let shell = argument(shell)?;
     let monitor = monitor
         .iter()
@@ -590,13 +590,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     fn fixture() -> Value {
-        json!({"terminal":{"default_action":"ai","start_directory":"/","socket_root":"/tmp","scrollback_rows":9000,
-            "windows":{"backend":"native-tmux","socket_name":"host","session_name":"MiOS-WIN","shell":"cmd.exe"},
-            "monitor":{"windows_backend":"windows-terminal","window_name":"monitor","title":"Build","cols":80,"rows":20,
-                "worker_split_percent":50}},
-            "keybindings":{"mouse":true,"socket_name":"guest","terminal_session":"MiOS","actions":[{"id":"agents","command":"mios agents --watch","label":"Agents"},{"id":"ai","command":"mios ai","label":"AI"}]},
-            "mcp":{"agents":{"observation":{"window_name":"MiOS Agents"}},"tmux":{"workspace":{"head_percent":38}}},
-            "theme":{"launch_mode":"focus","terminal":{"profile_name":"MiOS-WIN","scheme_name":"MiOS"}}})
+        json!({"terminal":{"desktop":{"namespace":"guest","session":"MiOS","socket_root":"/tmp","default_action":"ai","start_directory":"/","layout":{"monitor":{"cols":80,"rows":20,"worker_split_percent":50},"workspace":{"head_percent":38}},"views":{"agents":{"window_name":"MiOS Agents"}},"env":{"windows":{"namespace":"host","session":"MiOS-WIN","monitor_backend":"windows-terminal","monitor_window_name":"monitor","monitor_title":"Build"}}},"windows":{"backend":"native-tmux","shell":"cmd.exe"},"scrollback_rows":9000},"keybindings":{"mouse":true,"actions":[{"id":"agents","command":"mios agents --watch","label":"Agents"},{"id":"ai","command":"mios ai","label":"AI"}]},"mcp":{"tmux":{"workspace":{}}},"theme":{"launch_mode":"focus","terminal":{"profile_name":"MiOS-WIN","scheme_name":"MiOS"}}})
     }
     #[test]
     fn the_installed_native_mios_tmux_is_preferred_over_path_tmux() {
@@ -644,8 +638,8 @@ mod tests {
         let mut config = fixture();
         assert_eq!(terminal_config(&config, "", true).unwrap()[6], "ai");
         assert_eq!(terminal_config(&config, "", false).unwrap()[4], "");
-        config["keybindings"]["socket_name"] = json!("custom-guest");
-        config["terminal"]["socket_root"] = json!("/run/user/1000");
+        config["terminal"]["desktop"]["namespace"] = json!("custom-guest");
+        config["terminal"]["desktop"]["socket_root"] = json!("/run/user/1000");
         let policy = terminal_config(&config, "agents", false).unwrap();
         assert_eq!(policy[0], "custom-guest");
         assert_eq!(policy[8], "/run/user/1000");
@@ -686,7 +680,7 @@ mod tests {
     fn invalid_config_and_command_separators_fail_before_launch() {
         let mut config = fixture();
         assert!(terminal_config(&config, "unknown", false).is_err());
-        config["keybindings"]["socket_name"] = json!("bad\nname");
+        config["terminal"]["desktop"]["namespace"] = json!("bad\nname");
         assert!(terminal_config(&config, "", true).is_err());
         let mut config = fixture();
         config["mcp"]["tmux"]["workspace"]["head_percent"] = json!(100);
@@ -702,7 +696,7 @@ mod tests {
             );
         }
         config = fixture();
-        config["terminal"]["windows"]["socket_name"] = json!("bad socket");
+        config["terminal"]["desktop"]["env"]["windows"]["namespace"] = json!("bad socket");
         assert!(host_tmux_args(&config, "host.conf").is_err());
     }
 }

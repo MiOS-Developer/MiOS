@@ -52,33 +52,6 @@ def _configure(domains=None, enable=True):
     )
     return fired
 
-class TestClassifyIntent(unittest.TestCase):
-    def setUp(self):
-        _configure()
-        self._real = M.httpx.AsyncClient
-
-    def tearDown(self):
-        M.httpx.AsyncClient = self._real
-
-    def test_empty_returns_none(self):
-        self.assertIsNone(asyncio.run(M.classify_intent("")))
-        self.assertIsNone(asyncio.run(M.classify_intent("   ")))
-
-    def test_parses_verdict_and_fires_event(self):
-        fired = _configure()
-        _FakeClient._resp = (200, {"choices": [
-            {"message": {"content": '{"action":"chat","reply":"hi"}'}}]})
-        M.httpx.AsyncClient = _FakeClient
-        out = asyncio.run(M.classify_intent("hello there"))
-        self.assertEqual(out, {"action": "chat", "reply": "hi"})
-        self.assertEqual(len(fired), 1)                    # event row fired
-        self.assertEqual(fired[0]["fields"]["kind"], "classify")
-
-    def test_non_200_degrades_to_none(self):
-        _FakeClient._resp = (500, {})
-        M.httpx.AsyncClient = _FakeClient
-        self.assertIsNone(asyncio.run(M.classify_intent("hello there")))
-
 class TestRouteDomain(unittest.TestCase):
     def setUp(self):
         self._real = M.httpx.AsyncClient
@@ -189,9 +162,9 @@ class TestConversationStaysConversation(unittest.TestCase):
 
 
 class TestCanonicalMicroModel(unittest.TestCase):
-    """Exercise the shipped TOML, real config reader and both classifier payloads."""
+    """Exercise the shipped TOML, real config reader and the classifier payload."""
 
-    def test_canonical_micro_model_reaches_router_and_domain_planner(self):
+    def test_canonical_micro_model_reaches_the_domain_planner(self):
         root = Path(__file__).resolve().parents[4]
         vendor = root / "usr/share/mios/mios.toml"
         source = vendor.read_text()
@@ -215,7 +188,7 @@ calls = []
 class Response:
     status_code = 200
     def json(self):
-        return {"choices": [{"message": {"content": json.dumps({"action": "chat", "domain": "web"})}}]}
+        return {"choices": [{"message": {"content": json.dumps({"domain": "web"})}}]}
 class Client:
     def __init__(self, **kwargs): pass
     async def __aenter__(self): return self
@@ -228,9 +201,8 @@ classify.configure(verb_catalog={"web_search": {}},
     routing_domains={"web": {"desc": "web research", "verbs": ["web_search"]}},
     routing_enable=True, db_create=lambda *args, **kwargs: {},
     db_post=lambda row: row, db_fire=lambda row: None)
-assert asyncio.run(classify.classify_intent("hello"))["action"] == "chat"
 assert asyncio.run(classify._route_domain("research today's news")) == "web"
-assert len(calls) == 2 and all(model == expected for _, model in calls), calls
+assert len(calls) == 1 and all(model == expected for _, model in calls), calls
 print(json.dumps({"micro": c._MICRO_MODEL, "router": c.ROUTER_MODEL,
                   "primary": c._STACK_MODEL, "planner": c.PLANNER_MODEL,
                   "classifier_calls": len(calls)}))
@@ -249,7 +221,7 @@ print(json.dumps({"micro": c._MICRO_MODEL, "router": c.ROUTER_MODEL,
             result = subprocess.run([sys.executable, "-c", child, expected], env=env,
                                     capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["classifier_calls"], 2)
+            self.assertEqual(json.loads(result.stdout)["classifier_calls"], 1)
             # Recreate the original misplaced field in a private full-vendor copy.
             line, = [line for line in source.splitlines(keepends=True)
                      if line.startswith("micro_model ")]

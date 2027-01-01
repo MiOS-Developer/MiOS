@@ -323,6 +323,15 @@ pub const CASES: &[Case] = &[
             [{"host": {"fixedSteps": 0, "paced": false, "still": false}}, [], true, []],
             [{"host": {"fixedSteps": 0, "paced": false, "still": true, "settling": true}}, [], true, []],
             [{"host": {"fixedSteps": 0, "paced": false, "still": true, "settling": false}}, [], false, []]]"#;
+        // A desktop watched only over a network plays the intro slowly and then holds its picture.
+        let still = r#"[
+            [{"remoteOnly": true, "fixedSteps": 0, "remoteFps": 0}, [], true, []],
+            [{"remoteOnly": true, "fixedSteps": 0, "remoteFps": 2}, [], false, []],
+            [{"remoteOnly": false, "fixedSteps": 0, "remoteFps": 0}, [], false, []]]"#;
+        let rate = r#"[
+            [{"remoteOnly": true, "fixedSteps": 0, "fps": 60, "still": true, "remoteFps": 0}, [], 5, []],
+            [{"remoteOnly": true, "fixedSteps": 0, "fps": 60, "still": false, "remoteFps": 12}, [], 12, []],
+            [{"remoteOnly": false, "fixedSteps": 0, "fps": 60, "still": false, "remoteFps": 12}, [], 60, []]]"#;
         let frame = r#"[
             [{"host": {"paced": true, "introMs": 0, "simTime": "@time"}, "win": {"visible": true, "update": "@update"},
               "ocean": {"step": "@step"}}, [], null, ["time", "step", "update"]],
@@ -342,6 +351,8 @@ pub const CASES: &[Case] = &[
             (HOST, "function pacedFrom(", told),
             (HOST, "readonly property bool paced:", paced),
             (HOST, "        running:", timer),
+            (HOST, "readonly property bool still:", still),
+            (HOST, "readonly property real rate:", rate),
             (HOST, "onAfterAnimating: {", frame),
             (HOST, checks, check),
             (HOST, "function refusePacing(", refuse),

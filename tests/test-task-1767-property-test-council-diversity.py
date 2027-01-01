@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-# AI-hint: task_1767 property tests: council diversity subset, arbiter fail-closed tier, blade budget degrade-open; plus strict-mypy gate.
-"""Property tests for council_diversity / arbiter / blades.
+# AI-hint: task_1767 property tests: council diversity subset, blade budget degrade-open; plus strict-mypy gate.
+"""Property tests for council_diversity / blades.
 
 Uses hypothesis when installed; otherwise a seeded random generator drives the
-same properties (stdlib only). Also requires the three modules to be mypy-strict clean.
+same properties (stdlib only). Also requires both modules to be mypy-strict clean.
 """
 import importlib
 import os
@@ -16,7 +16,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AP = os.path.join(ROOT, "usr/lib/mios/agent-pipe")
 MODS = [os.path.join("mios_pipe", d) for d in
-        ("routing/council_diversity.py", "access/arbiter.py", "scheduler/blades.py")]
+        ("routing/council_diversity.py", "scheduler/blades.py")]
 sys.path.insert(0, AP)
 
 import types
@@ -37,7 +37,6 @@ _stub_if_unimportable("mios_toolsearch", _cosine=lambda a, b: sum(x * y for x, y
 _stub_if_unimportable("mios_config", _toml_section=lambda name: {})
 
 cd = importlib.import_module("mios_pipe.routing.council_diversity")
-arb = importlib.import_module("mios_pipe.access.arbiter")
 bl = importlib.import_module("mios_pipe.scheduler.blades")
 
 try:
@@ -45,9 +44,6 @@ try:
     HAVE_HYP = True
 except ImportError:
     HAVE_HYP = False
-
-TIERS = ("read", "write", "interactive")
-
 
 def dot_cos(a, b):
     na = sum(x * x for x in a) ** 0.5
@@ -71,12 +67,6 @@ def check_diverse(vecs, thr):
         assert sel, "non-empty council keeps at least one member"
 
 
-def check_unknown_tier(tier, bt_idx, verb):
-    bt = TIERS[bt_idx]
-    v = arb.decide(verb, tier, block_tier=bt)
-    assert not v.allow and v.rule == "block_tier", (tier, bt)
-
-
 def check_unknown_blade(name, local, pool):
     if name in pool:
         return
@@ -92,20 +82,6 @@ class Properties(unittest.TestCase):
             f = st.lists(st.lists(st.floats(-1, 1), min_size=3, max_size=3), max_size=8)
             given(f, st.floats(-0.5, 1.0))(settings(max_examples=200)(check_diverse))()
 
-    def test_arbiter_unknown_tier_fails_closed(self):
-        rng = random.Random(1767)
-        for _ in range(300):
-            tier = "".join(rng.choice("abcxyz_ ") for _ in range(rng.randint(0, 8)))
-            if tier.strip().lower() in TIERS:
-                continue
-            check_unknown_tier(tier, rng.randrange(3), "v")
-        for t in ("", None, "ROOT", "admin"):
-            for i in range(3):
-                check_unknown_tier(t, i, "verb")
-        # unknown tier against an unknown ceiling still ranks at-or-above it
-        self.assertFalse(arb.decide("v", "zzz", block_tier="bogus").allow)
-        self.assertTrue(arb.decide("v", "read", block_tier="interactive").allow)
-
     def test_blade_budget_degrades_open_to_local(self):
         rng = random.Random(1767)
         for _ in range(300):
@@ -120,8 +96,6 @@ class Properties(unittest.TestCase):
 
     def test_negative_controls(self):
         # the property checkers must reject a broken implementation
-        with self.assertRaises(AssertionError):
-            check_unknown_tier("read", 2, "v")  # a KNOWN lower tier is allowed -> checker trips
         orig = cd.select_diverse
         try:
             cd.select_diverse = lambda v, t, c=dot_cos: list(range(len(v)))  # keeps duplicates

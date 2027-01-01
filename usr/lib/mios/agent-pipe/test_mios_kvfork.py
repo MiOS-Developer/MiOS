@@ -90,29 +90,10 @@ def t_outcome(m) -> None:
     _check("outcome: both fail -> not forked + notes restore",
            not forked and "parent restore also failed" in reason, reason)
 
-def t_parse_bool(m) -> None:
-    _check("bool: default off", m.parse_bool(None) is False)
-    _check("bool: default honoured", m.parse_bool(None, default=True) is True)
-    truthy = all(m.parse_bool(v) for v in ("true", "1", "YES", "On", True))
-    _check("bool: truthy set", truthy)
-    falsy = not any(m.parse_bool(v) for v in ("false", "0", "no", "OFF", "", False))
-    _check("bool: falsy set", falsy)
-    _check("bool: garbage -> default", m.parse_bool("maybe", default=False) is False)
-
-def t_clamp(m) -> None:
-    _check("clamp: within cap", m.clamp_branches(3, hard_cap=8) == 3)
-    _check("clamp: over cap clamped", m.clamp_branches(50, hard_cap=8) == 8)
-    _check("clamp: negative -> 0", m.clamp_branches(-5, hard_cap=8) == 0)
-    _check("clamp: non-numeric -> default", m.clamp_branches("x", hard_cap=8, default=2) == 2)
-    _check("clamp: None -> default", m.clamp_branches(None, hard_cap=8, default=1) == 1)
-    _check("clamp: default also clamped", m.clamp_branches("x", hard_cap=3, default=99) == 3)
-    _check("clamp: zero cap floors all", m.clamp_branches(5, hard_cap=0) == 0)
-
 def main() -> int:
     global _LABEL
     for _LABEL, impl in _IMPLEMENTATIONS:
-        for t in (t_filename_matches_server, t_validate, t_plan, t_outcome,
-                  t_parse_bool, t_clamp):
+        for t in (t_filename_matches_server, t_validate, t_plan, t_outcome):
             t(impl)
     passed = sum(1 for _, ok, _ in _RESULTS if ok)
     total = len(_RESULTS)

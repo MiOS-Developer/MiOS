@@ -614,11 +614,11 @@ pub fn from_database(query: Query, layer: Option<i64>, vendor: Option<Table>) ->
 
 // ---- the artifact ----
 
-/// Find the leaves of `rows` whose canonical name is in `keys`: the rule by which the seeder keeps a
+/// Find the leaves of `rows` whose canonical name or dotted path is in `listed`: the rule by which the seeder keeps a
 /// credential out of the database.
 fn secrets<'a>(
     rows: &'a Table,
-    keys: &BTreeSet<String>,
+    listed: &[BTreeSet<String>; 2],
     path: &[&'a str],
     found: &mut Vec<(Vec<&'a str>, &'a Value)>,
 ) {
@@ -626,11 +626,15 @@ fn secrets<'a>(
         let path = [path, &[key.as_str()]].concat();
         match value {
             Value::Object(rows) if path != ["routing", "domains"] => {
-                secrets(rows, keys, &path, found);
+                secrets(rows, listed, &path, found);
             }
             Value::Object(_) => {}
-            _ if keys.contains(&canonical_name(&path.join("."))) => found.push((path, value)),
-            _ => {}
+            _ => {
+                let (dotted, [keys, paths]) = (path.join("."), listed);
+                if paths.contains(&dotted) || keys.contains(&canonical_name(&dotted)) {
+                    found.push((path, value));
+                }
+            }
         }
     }
 }
@@ -641,15 +645,18 @@ fn secrets<'a>(
 fn carry_secrets(config: &mut Table, previous: &Table) -> Outcome<usize> {
     let list = |from: &Table| from.get("security")?.get("secret_keys").cloned();
     let rule = list(config).or_else(|| list(previous)).filter(truthy);
-    let keys = match &rule {
-        Some(rule) if !rule.is_object() || rule.get("keys").is_some() => {
-            serde_json::from_value(rule.get("keys").cloned().unwrap_or_default())
-                .map_err(|_| "[security.secret_keys].keys is not a list of names")?
-        }
-        _ => BTreeSet::new(),
+    let names = |of: &str| -> Outcome<BTreeSet<String>> {
+        Ok(match &rule {
+            Some(rule) if !rule.is_object() || rule.get(of).is_some() => {
+                serde_json::from_value(rule.get(of).cloned().unwrap_or_default())
+                    .map_err(|_| format!("[security.secret_keys].{of} is not a list of names"))?
+            }
+            _ => BTreeSet::new(),
+        })
     };
+    let listed = [names("keys")?, names("paths")?];
     let mut found = Vec::new();
-    secrets(previous, &keys, &[], &mut found);
+    secrets(previous, &listed, &[], &mut found);
     for (path, value) in &found {
         if let Some((leaf, parents)) = path.split_last() {
             let node = parents
@@ -1060,6 +1067,10 @@ k = 1
                 ("web".to_owned(), "integer", "float")
             ]
         );
+        let paths = json!({"secret_keys": {"paths": ["auth.deep.n"]}});
+        let mut by_path = object(json!({"security": paths}));
+        assert_eq!(carry_secrets(&mut by_path, &file).unwrap(), 1);
+        assert_eq!(by_path["auth"], json!({"deep": {"n": 1}}));
         config.insert("security".into(), rule(json!("MIOS_AUTH_DEEP_TOKEN")));
         assert!(carry_secrets(&mut config, &file).is_err());
     }

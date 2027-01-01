@@ -41,7 +41,8 @@ fn list(title: &str, items: &str, cols: usize, footer: &str, mode: GlyphMode) ->
     let items: Vec<_> = items.lines().filter(|l| !l.trim().is_empty()).collect();
     let count = format!("{} {}", glyphs.sep_left, items.len());
     let bar = if cols < 50 {
-        cut(&format!("{}{title}", glyphs.focus), cols)
+        let room = cols.saturating_sub(width(glyphs.focus));
+        format!("{}{}", glyphs.focus, cut(title, room))
     } else {
         let left = format!("{}{title} {}", glyphs.focus, glyphs.sep_right);
         // The count ends one column before the edge and keeps one free column to its left.
@@ -82,7 +83,7 @@ mod tests {
                 "footer",
                 "|Laun~\n| abc~\n  foo~\n",
             ),
-            (1, Unicode, "日本", "ab", "", "…\n▌ …\n"),
+            (1, Unicode, "日本", "ab", "", "▌\n▌ \n"),
             // The count needs a free column on both sides.
             (
                 80,

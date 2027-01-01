@@ -2,7 +2,7 @@
 // AI-related: /usr/share/mios/portal/home.js, /usr/lib/mios/ts/portal/app.ts, /automation/98-drift-checks.sh, /tests/test-portal-home.sh
 // AI-functions: MODULES, stripTypes, bundleModule, vendorStyle, vendorStylePrelude, buildBundle, editorSeed, buildEditor, main
 
-import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, realpathSync, renameSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as nodeModule from "node:module";
@@ -181,4 +181,5 @@ function main(argv: string[]): number {
   return bad;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(main(process.argv.slice(2)));
+// The module's address has no links in it, so a checkout behind a link (/root on MiOS) compares by its real path.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(main(process.argv.slice(2)));

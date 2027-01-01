@@ -1,5 +1,5 @@
 // AI-hint: Tier-1 Wasm sandbox runtime on wasmtime: fuel-bounded, 64 MiB memory cap, and a guest surface limited to the mios_sys_* host imports (task_3251).
-// AI-related: src/mios-rs/mios-node/src/exec.rs, src/mios-rs/mios-node/src/device.rs, usr/libexec/mios/node/wasm_sandbox.py, usr/share/doc/mios/adr/0020-edge-mesh-binary-wire-protocol-and-dual-tier-sandboxing.md
+// AI-related: src/mios-rs/mios-node/src/exec.rs, src/mios-rs/mios-node/src/device.rs, usr/share/doc/mios/adr/0020-edge-mesh-binary-wire-protocol-and-dual-tier-sandboxing.md
 //! MiOS Tier-1 WebAssembly sandbox runtime.
 //!
 //! A guest module is compiled and run by `wasmtime` with three hard bounds:
@@ -56,7 +56,6 @@ pub const IMPORT_PREFIX: &str = "mios_sys_";
 /// Hard ceiling on guest linear memory. No limit a caller passes can raise it.
 pub const MEMORY_CAP_BYTES: usize = 64 * 1024 * 1024;
 /// Fuel budget of one run unless the caller sets another.
-/// Parity twin: usr/libexec/mios/node/wasm_sandbox.py (WasmExecutionConfig.max_fuel)
 pub const DEFAULT_FUEL: u64 = 1_000_000;
 /// Largest module accepted for compilation (the wire protocol's largest payload class).
 pub const MAX_MODULE_BYTES: usize = 1024 * 1024;
@@ -73,10 +72,8 @@ const HOST_CALL_FUEL: u64 = 16;
 const HOST_BYTES_PER_FUEL: u64 = 8;
 
 /// Exit code of a run that exhausted its fuel.
-/// Parity twin: usr/libexec/mios/node/wasm_sandbox.py (exit_code 124)
 pub const EXIT_FUEL_EXHAUSTED: i32 = 124;
 /// Exit code of a run stopped by the memory cap.
-/// Parity twin: usr/libexec/mios/node/wasm_sandbox.py (exit_code 137)
 pub const EXIT_MEMORY_LIMIT: i32 = 137;
 /// Exit code of a guest that trapped.
 pub const EXIT_TRAP: i32 = 134;
@@ -138,7 +135,6 @@ pub enum Termination {
 }
 
 /// Structured result of one sandboxed run.
-/// Parity twin: usr/libexec/mios/node/wasm_sandbox.py (ExecutionResult)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WasmOutcome {
     /// True only when the guest ran to an exit code of 0.

@@ -339,6 +339,7 @@ fn agent_command(
     relay: impl FnOnce(&str, &Json) -> Res<Json>,
 ) -> Res<Json> {
     let operation = plan.s("operation");
+    let read = |key| plan.get(key).ok_or("invalid agent command");
     match operation {
         "spawn" | "stop" => fail(format!("native agent lifecycle unavailable: {operation}")),
         "list" => {
@@ -351,7 +352,7 @@ fn agent_command(
             Ok(relay("mios_agent_list", &obj! {})?.with(&obj! { "catalog" => rows }))
         }
         "status" => {
-            let asked = obj! { "agent_id" => need(plan, "agent_id")?, "action" => "get" };
+            let asked = obj! { "agent_id" => read("agent_id")?, "action" => "get" };
             relay("mios_agent_status", &asked)
         }
         "send" => {
@@ -360,8 +361,8 @@ fn agent_command(
             }
             let mut call = arguments.clone();
             call.take("command");
-            call.put("to", need(plan, "to")?);
-            call.put("message", need(plan, "message")?);
+            call.put("to", read("to")?.clone());
+            call.put("message", read("message")?.clone());
             relay("mios_agent_send", &call)
         }
         _ => fail("unsupported agent command"),
@@ -740,6 +741,11 @@ mod tests {
                 Err("native agent lifecycle unavailable: stop"),
             ),
             (obj! {}, &held, Err("unsupported agent command")),
+            (
+                obj! { "operation" => "status" },
+                &held,
+                Err("invalid agent command"),
+            ),
         ] {
             let mut asked = None;
             let done = agent_command(&plan, arguments, &catalog, |name, arguments| {

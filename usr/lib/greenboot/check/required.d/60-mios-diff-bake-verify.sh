@@ -62,7 +62,7 @@ for pair in "${PAIRS[@]}"; do
     fi
 done
 
-mkdir -p "$STATE_DIR" 2>/dev/null || true
+[[ -d "$STATE_DIR" ]] || { echo "[greenboot] ERROR: state directory not provisioned: $STATE_DIR" >&2; exit 1; }
 if [[ ${#failed[@]} -eq 0 ]]; then
     rm -f "$STATE_DIR/diff-bake-failure" 2>/dev/null || true
     exit 0

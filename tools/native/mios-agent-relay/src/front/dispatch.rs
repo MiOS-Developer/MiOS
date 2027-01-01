@@ -1,8 +1,6 @@
 // AI-hint: Relay calls of a workspace session, task dispatch runs, plans, repair and worker refill.
 // AI-related: usr/lib/mios/mios_worker_launch.py
-use super::{
-    common::*, delivery, fleet, headctx, ledger, mail, names::*, relay, review, worker,
-};
+use super::{common::*, delivery, fleet, headctx, ledger, mail, names::*, relay, review, worker};
 use crate::{arr, obj};
 use ledger::Ledger;
 use mail::HeadKey;
@@ -328,8 +326,10 @@ fn dispatch_one(
         return blocked("claim_changed");
     }
     let relay_dir = ledger.root.parent().ok_or("no relay directory")?;
-    let issues = (action == "continue").then_some(&mut unread);
-    let rosters = mail::peer_rosters(relay_dir, None, issues)?;
+    let (rosters, damaged) = mail::rosters(relay_dir, None);
+    if let Some(name) = damaged.first().filter(|_| action != "continue") {
+        return blocked(name);
+    }
     if mail::exclude_peer_claims(vec![task.clone()], &rows, &rosters).is_empty() {
         return blocked("peer_claim");
     }
@@ -647,7 +647,7 @@ pub fn relay_call(name: &str, args: &Json, own_stdio: bool) -> Res<Json> {
     if !WORKER_MAIL.contains(&name) {
         return blocked("worker_relay_action_not_allowed");
     }
-    let launch = text_at(&row, "launch_id")?;
+    let launch = text_at(row, "launch_id")?;
     let token = ledger.read_lease(launch)?;
     let request = if name == "mios_agent_send" && args.get("to") != row.get("head_id") {
         let relay_dir = ledger.root.parent().ok_or("no relay directory")?;
@@ -745,7 +745,7 @@ pub fn worker_next(brief: bool, recovery: bool) -> Res<Json> {
         .partition(|row| headctx::matches_head(row, &ctx));
     let view = if recovery {
         let relay_dir = ledger.root.parent().ok_or("no relay directory")?;
-        let peers = mail::peer_rosters(relay_dir, None, Some(&mut Vec::new()))?;
+        let (peers, _) = mail::rosters(relay_dir, None);
         let held = items(&peers)
             .iter()
             .flat_map(|peer| peer.get("members").map(Json::rows).unwrap_or_default());
@@ -755,7 +755,11 @@ pub fn worker_next(brief: bool, recovery: bool) -> Res<Json> {
             .filter(|row| headctx::same_lineage(row, &ctx))
             .map(|row| {
                 let task = row.s("current_task_id");
-                let task = if task.is_empty() { row.s("task_id") } else { task };
+                let task = if task.is_empty() {
+                    row.s("task_id")
+                } else {
+                    task
+                };
                 let claim = index.get(task).unwrap_or(&Json::Null);
                 earlier_entry(row, &ctx, claim, &state, &held, !issues.is_empty())
             })
@@ -939,7 +943,8 @@ fn board(desk: &Desk, launches: &[Json], view: View) -> Res<Json> {
         let evidence = fleet::handoff_delivery(row, items(inbox));
         let unverified = evidence.truthy() && !fleet::handoff_goal_verified(row, &evidence);
         if evidence.truthy() && !unverified {
-            let goal = obj! { "worker" => w, "task" => active, "native_goal" => row.get("native_goal") };
+            let goal =
+                obj! { "worker" => w, "task" => active, "native_goal" => row.get("native_goal") };
             goals.push(goal.with(&evidence));
         }
         if let View::Recovery(held, _) = &view {
@@ -1287,7 +1292,7 @@ fn check_rolling(
     let [from, to] = both;
     let rows: Vec<Json> = rows.rows().iter().map(|row| row.1.clone()).collect();
     let relay_dir = around.ledger.root.parent().ok_or("no relay directory")?;
-    let peers = mail::peer_rosters(relay_dir, None, None)?;
+    let peers = mail::peer_rosters(relay_dir, None)?;
     if mail::exclude_peer_claims(vec![from?, to?], &rows, &peers).len() != 2 {
         return blocked("peer_claim");
     }
@@ -1342,7 +1347,10 @@ fn bind_handoff(
         ledger.write(&row)?;
         if let Some(approved) = approved {
             let message = format!("/goal {target} {}", approved.objective);
-            let (to, id) = (text_at(&row, "worker_id")?, text_at(&row, "handoff_message_id")?);
+            let (to, id) = (
+                text_at(&row, "worker_id")?,
+                text_at(&row, "handoff_message_id")?,
+            );
             send(approved.binding, to, id, message)?;
             state = relay_state(ledger)?;
         }
@@ -1498,21 +1506,39 @@ mod tests {
             };
             assert_eq!(answer.at("readiness.summary"), Some(&summary), "{case}");
             assert_eq!(!answer.list("waiting").is_empty(), waiting, "{case}");
-            assert!(!answer.compact(false, true).contains("2222"), "{case}");
+            assert!(
+                !format!("{:?}", answer.list("waiting")).contains("2222"),
+                "{case}"
+            );
         }
         // A finished goal frees its worker only with a read report, a completed task, a current checkout and the same
         // reviewer.
         for (fields, delivery, why) in [
             (obj! {}, "received", ""),
             (obj! {}, "queued", "completion_report_unacknowledged"),
-            (obj! { "task_id" => "T-3" }, "received", "review_task_not_completed"),
-            (obj! { "checkout_status" => "operation" }, "received", "review_checkout"),
-            (obj! { "verified_reviewer_pid" => 8 }, "received", "reviewer_unverified"),
+            (
+                obj! { "task_id" => "T-3" },
+                "received",
+                "review_task_not_completed",
+            ),
+            (
+                obj! { "checkout_status" => "operation" },
+                "received",
+                "review_checkout",
+            ),
+            (
+                obj! { "verified_reviewer_pid" => 8 },
+                "received",
+                "reviewer_unverified",
+            ),
         ] {
             let answer = brief(fields, delivery);
             let held = answer.at("readiness.release_blockers").unwrap();
             let held: Vec<_> = items(held).iter().map(|row| row.s("reason")).collect();
-            let want: Vec<_> = Some(why).filter(|why| !why.is_empty()).into_iter().collect();
+            let want: Vec<_> = Some(why)
+                .filter(|why| !why.is_empty())
+                .into_iter()
+                .collect();
             assert_eq!(held, want, "{delivery}");
             let refill = answer.list("proposed_refill").len();
             assert_eq!(refill, usize::from(why.is_empty()), "{why}");
@@ -1523,10 +1549,26 @@ mod tests {
             r#"{"worker_id":"w2","task_id":"T-2","execution":"interactive"}"#,
         ))];
         for (proof, view, want) in [
-            (Ok("r2"), View::Full, r#"{"registry":"/r/tasks.jsonl","waiting":[{"launch_id":"3333","worker_id":"w2","from_task_id":"T-2","report_id":"r2","acknowledged":true,"waiting_since":20,"dispatch_mode":"legacy","owned":[]}],"available":2,"proposed_refill":[{"worker_id":"w2","launch_id":"3333","from_task_id":"T-2","report_id":"r2","task_id":"T-5"}],"dispatch_attention":[],"readiness":{"counts":{},"workers":[],"claim_blockers":["peer_roster_invalid:x"],"verified_goals":[],"truncated":false,"summary":{"tracked_launches":1,"running_reported":0,"blocked":0,"reports_to_review":0,"reports_acknowledged":1},"review_request_count":0,"review_requests":[],"interactive_review":[{"worker_id":"w2","task_id":"T-2","status":"review_verified_on_main"}],"release_blockers":[]},"candidates":[{"id":"T-5","number":5,"priority":null,"size":null,"title":null,"workstream":null,"goal":"g","epic":null}]}"#),
-            (Ok("r2"), peers(""), r#"{"head":"h","batches":[],"review":[{"worker":"w2","task":"T-2","reason":"review_verified_refill_ready","checkout":"current","goal":"active"}],"claim_blockers":["peer_roster_invalid:x"],"dispatch_attention":[],"review_requests":[]}"#),
-            (Err("review_checkout_dirty"), View::Full, r#"{"registry":"/r/tasks.jsonl","waiting":[],"available":2,"proposed_refill":[],"dispatch_attention":[],"readiness":{"counts":{"review_checkout_dirty":1},"workers":[{"worker_id":"w2","task_id":"T-2","reason":"review_checkout_dirty"}],"claim_blockers":["peer_roster_invalid:x"],"verified_goals":[],"truncated":false,"summary":{"tracked_launches":1,"running_reported":0,"blocked":1,"reports_to_review":0,"reports_acknowledged":0},"review_request_count":0,"review_requests":[],"interactive_review":[{"worker_id":"w2","task_id":"T-2","status":"review_checkout_dirty"}],"release_blockers":[]},"candidates":[]}"#),
-            (Err("review_checkout_dirty"), peers(""), r#"{"head":"h","batches":[],"review":[{"worker":"w2","task":"T-2","reason":"review_checkout_dirty","checkout":"current","goal":"active"}],"claim_blockers":["peer_roster_invalid:x"],"dispatch_attention":[],"review_requests":[]}"#),
+            (
+                Ok("r2"),
+                View::Full,
+                r#"{"registry":"/r/tasks.jsonl","waiting":[{"launch_id":"3333","worker_id":"w2","from_task_id":"T-2","report_id":"r2","acknowledged":true,"waiting_since":20,"dispatch_mode":"legacy","owned":[]}],"available":2,"proposed_refill":[{"worker_id":"w2","launch_id":"3333","from_task_id":"T-2","report_id":"r2","task_id":"T-5"}],"dispatch_attention":[],"readiness":{"counts":{},"workers":[],"claim_blockers":["peer_roster_invalid:x"],"verified_goals":[],"truncated":false,"summary":{"tracked_launches":1,"running_reported":0,"blocked":0,"reports_to_review":0,"reports_acknowledged":1},"review_request_count":0,"review_requests":[],"interactive_review":[{"worker_id":"w2","task_id":"T-2","status":"review_verified_on_main"}],"release_blockers":[]},"candidates":[{"id":"T-5","number":5,"priority":null,"size":null,"title":null,"workstream":null,"goal":"g","epic":null}]}"#,
+            ),
+            (
+                Ok("r2"),
+                peers(""),
+                r#"{"head":"h","batches":[],"review":[{"worker":"w2","task":"T-2","reason":"review_verified_refill_ready","checkout":"current","goal":"active"}],"claim_blockers":["peer_roster_invalid:x"],"dispatch_attention":[],"review_requests":[]}"#,
+            ),
+            (
+                Err("review_checkout_dirty"),
+                View::Full,
+                r#"{"registry":"/r/tasks.jsonl","waiting":[],"available":2,"proposed_refill":[],"dispatch_attention":[],"readiness":{"counts":{"review_checkout_dirty":1},"workers":[{"worker_id":"w2","task_id":"T-2","reason":"review_checkout_dirty"}],"claim_blockers":["peer_roster_invalid:x"],"verified_goals":[],"truncated":false,"summary":{"tracked_launches":1,"running_reported":0,"blocked":1,"reports_to_review":0,"reports_acknowledged":0},"review_request_count":0,"review_requests":[],"interactive_review":[{"worker_id":"w2","task_id":"T-2","status":"review_checkout_dirty"}],"release_blockers":[]},"candidates":[]}"#,
+            ),
+            (
+                Err("review_checkout_dirty"),
+                peers(""),
+                r#"{"head":"h","batches":[],"review":[{"worker":"w2","task":"T-2","reason":"review_checkout_dirty","checkout":"current","goal":"active"}],"claim_blockers":["peer_roster_invalid:x"],"dispatch_attention":[],"review_requests":[]}"#,
+            ),
         ] {
             let witness = |_: &Json, _: &Json| proof.map(|id| obj! { "receipt_id" => id });
             let desk = Desk {
@@ -1601,7 +1643,8 @@ mod tests {
             answer | {} | review_inbox_or_hold"#,
         ) {
             let claim = obj! { "owner" => "w3", "status" => "in_progress" };
-            let job = obj! { "worker" => "w3", "task" => "T-3", "objective" => "Go", "action" => action };
+            let job =
+                obj! { "worker" => "w3", "task" => "T-3", "objective" => "Go", "action" => action };
             let told = next_message(&row.clone().with(&parse(change)), &state, &claim, &job);
             let told = told.or_else(|why| match why {
                 Fail::Blocked(code) => Ok::<_, Fail>(code),
@@ -1619,9 +1662,13 @@ mod tests {
             assert_eq!(held_by(&claim, "w"), held, "{owner} {status}");
         }
         // A refill waits for its unread report, and never doubles a task that some launch holds.
-        let unread = parse(r#"{"messages":[{"from":"w","to":"h","message_id":"r","status":"queued"}]}"#);
+        let unread =
+            parse(r#"{"messages":[{"from":"w","to":"h","message_id":"r","status":"queued"}]}"#);
         let told = ["r", "other"].map(|id| report_unread(&unread, id, "w", "h"));
-        assert_eq!((told, report_unread(&unread, "r", "x", "h")), ([true, false], false));
+        assert_eq!(
+            (told, report_unread(&unread, "r", "x", "h")),
+            ([true, false], false)
+        );
         for (state, task, want) in [
             ("cli_started", "T-4", true),
             ("dispatching", "T-4", true),
