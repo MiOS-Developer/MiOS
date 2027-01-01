@@ -80,7 +80,7 @@ pub const CASES: &[Case] = &[
                 .filter_map(|t| t.get("generator")?.as_str()),
         );
         let (dir, bin) = (tree(&paths), tempfile::tempdir()?);
-        stand_in(bin.path(), "cargo", "#!/bin/sh\n");
+        stand_in(bin.path(), "xtask", "#!/bin/sh\n");
         stand_in(bin.path(), "mios-gen", "#!/bin/sh\n");
         let out = drift(check, dir.path()).path_first(bin.path()).ok()?;
         for kind in ["", "-container", "-pod", "-network", "-volume"] {

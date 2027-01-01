@@ -27667,7 +27667,7 @@ required_markers = ["-- paste into", "## Mandate", "Sub-instructions", "Delivera
 required_ordered = ["-- paste into", "## Mandate", "## Step 1", "No-op rule", "Sub-instructions", "Deliverables", "Self-verification ladder", "## Report and verdict"]
 generated = true
 generator = "tools/native/xtask/src/main.rs"
-generator_check = "cargo run -q -p xtask -- artifact-prompt --root {root} --check"
+generator_check = "xtask artifact-prompt --root {root} --check"
 scaffold = true
 fixed_name = "ARTIFACT-PROMPT.md"
 
