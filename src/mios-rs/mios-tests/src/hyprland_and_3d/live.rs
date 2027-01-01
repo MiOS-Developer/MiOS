@@ -47,6 +47,7 @@ pub const CASES: &[&[Case]] = &[
     room::CASES,
     shaderglass::CASES,
     shell::CASES,
+    shell::design::CASES,
     spawn::CASES,
 ];
 

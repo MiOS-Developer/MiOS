@@ -6,6 +6,8 @@
 use super::{pip::each, *};
 use std::collections::BTreeSet;
 
+pub mod design;
+
 // What tests of the shell share.
 
 /// A QML file of this checkout's shell.
