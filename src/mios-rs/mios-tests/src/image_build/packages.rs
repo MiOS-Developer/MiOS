@@ -258,9 +258,22 @@ fn build_profiles() -> Check {
             .env("MIOS_ROOT", repo())
             .ok()
     };
-    assert_eq!(chosen("full")?.trim(), "*");
+    // Full names its sections: all that core has, and its own additions, but no extra.
+    let full = chosen("full")?;
+    let full: Vec<&str> = full.lines().collect();
+    let named = |path: &[&str]| -> Vec<&str> {
+        let list = setting(path).as_array().unwrap().iter();
+        list.filter_map(|name| name.as_str()).collect()
+    };
+    for section in named(&["profiles", "full", "package_sections"]) {
+        assert!(full.contains(&section), "{section}");
+    }
+    for extra in named(&["profiles", "extras_sections"]) {
+        assert!(!full.contains(&extra), "{extra}");
+    }
     let core = chosen("core")?;
     let core: Vec<&str> = core.lines().collect();
+    assert!(core.iter().all(|section| full.contains(section)));
     // The tools stage, which core runs, builds mios-tmux.
     assert!(core.contains(&"utils") && core.contains(&"tmux-desktop-build"));
     assert!(!core.contains(&"gaming"));
@@ -743,6 +756,7 @@ _post_image_digests"#
         .env("RESOLVER", resolver)
         .env("DIGEST", DIGEST)
         .env("ASKED", dir.path().join("asked"))
+        .env("MIOS_TOML_GET", bin.join("toml-get"))
         .env("MIOS_TOML", dir.path().join("mios.toml"))
         .done()?;
     let versions = fs::read_to_string(dir.path().join("versions")).unwrap_or_default();
@@ -1159,14 +1173,27 @@ fn containerfile_defaults() -> Check {
     let unset = "unset MIOS_USER_PASSWORD_HASH MIOS_PASSWORD_HASH;";
     has(start, &[unset])?;
     for (script, left) in [(start.to_string(), ""), (start.replace(unset, ""), "x")] {
-        let shown = run("bash")
-            .args([
-                "-c",
-                &format!("{script}\necho \"${{MIOS_USER_PASSWORD_HASH:-}}\""),
-            ])
-            .env("MIOS_USER_PASSWORD_HASH", "x")
-            .ok()?;
-        assert_eq!(shown.trim(), left);
+        let shown = || {
+            run("bash")
+                .args([
+                    "-c",
+                    &format!("{script}\necho \"${{MIOS_USER_PASSWORD_HASH:-}}\""),
+                ])
+                .env("MIOS_USER_PASSWORD_HASH", "x")
+        };
+        // The step itself refuses to build anything but core, without images in it.
+        for (profile, bake, core) in [
+            ("full", "0", false),
+            ("core", "1", false),
+            ("core", "0", true),
+        ] {
+            let shown = shown().env("MIOS_PROFILES_DEFAULT", profile);
+            let shown = shown.env("MIOS_BAKE_BOUND_IMAGES", bake).done()?;
+            assert_eq!(
+                (shown.code, shown.out.trim()),
+                if core { (0, left) } else { (1, "") }
+            );
+        }
     }
     let dir = tempfile::tempdir()?;
     built(dir.path(), "mios-resolver");
@@ -1304,36 +1331,42 @@ echo "with super-secret-12345 in it" | mask_filter"#,
     lacks(&traced.err, &["from-env"])
 }
 
-/// Flatpaks come with the image as install lists, and only the dev profile gets the Rust toolchain.
+/// Flatpaks come with the image as install lists, and only the core image, which has every development tool, brings the Rust toolchain.
 fn keeps_image_small(delivery: &str, folder: &str, version: &str, profiles: &[&str]) -> bool {
     let version: Vec<u32> = version.split('.').filter_map(|n| n.parse().ok()).collect();
     delivery == "preinstall.d"
         && folder.starts_with("/usr/share/flatpak/preinstall.d")
         && version >= vec![1, 17]
-        && profiles == ["dev"]
+        && profiles == ["core"]
 }
 fn image_size() -> Check {
     let flatpak = |key| setting(&["flatpak", key]).as_str().unwrap();
     let (delivery, folder) = (flatpak("delivery"), flatpak("preinstall_dir"));
     let version = flatpak("min_flatpak");
     let profiles = setting(&["build", "toolchain", "profiles"]).as_array();
-    let dev: Vec<&str> = profiles.unwrap().iter().flat_map(|p| p.as_str()).collect();
-    assert!(keeps_image_small(delivery, folder, version, &dev));
-    assert!(!keeps_image_small("bake", folder, version, &dev));
+    let core: Vec<&str> = profiles.unwrap().iter().flat_map(|p| p.as_str()).collect();
+    assert!(keeps_image_small(delivery, folder, version, &core));
+    assert!(!keeps_image_small("bake", folder, version, &core));
     assert!(!keeps_image_small(
         delivery,
         "/var/lib/flatpak",
         version,
-        &dev
+        &core
     ));
-    assert!(!keeps_image_small(delivery, folder, "1.16", &dev));
+    assert!(!keeps_image_small(delivery, folder, "1.16", &core));
     assert!(!keeps_image_small(
         delivery,
         folder,
         version,
-        &["dev", "core"]
+        &["core", "full"]
     ));
-    assert!(!keeps_image_small(delivery, folder, version, &[]));
+    for other in [&["full"][..], &[]] {
+        assert!(!keeps_image_small(delivery, folder, version, other));
+    }
+    assert_eq!(
+        setting(&["profiles", "core", "floor"]).as_bool(),
+        Some(true)
+    );
     Ok(())
 }
 
