@@ -60,7 +60,8 @@ false and `adaptive.band` stays 0. `mode = "native"` does neither.
 - **Evidence:** the GPU times and timeline of `hyprctl mios-pacing status`. A sample older than `observation_ms`, a
   repeated frame or a missing one decides nothing and restarts the wait for recovery.
 - **Down:** after `fast_degrade_windows` observations in a row whose p95 GPU time exceeds the budget, or whose share of
-  GPU-late frames reaches `miss_fraction`. Each observation covers the last two seconds.
+  GPU-late frames reaches `miss_fraction`. Each observation covers the last two seconds. Late means behind the display's
+  next refresh, so for a view paced below the refresh only the GPU time counts.
 - **Up:** after `recover_hold_ms` with p95 below `gpu_budget_fraction` (0.8 by default) of the budget. A recovery that does
   not last doubles the next wait, up to eight times.
 - **Order:** wallpaper rate, then glass rate and resolution in two steps, then the 3D scene. The scene is a step only with
@@ -78,6 +79,10 @@ Every output gets the best mode that is verified as a whole: resolution, refresh
 function on the same link at the same time. Two separate maxima never add up to a mode. There is no fixed MiOS ceiling, and no
 monitor value is written into the source.
 
+- **Target:** the deepest full-chroma picture, RGB or YCbCr 4:4:4, in BT.2020 with PQ or another negotiated color mode. Local,
+  remote and virtual outputs follow the same rule. Reduced chroma is a compromise: it is reported and never chosen silently.
+- **3D room:** windows keep the compositor's 16-bit float on every copy, also on a rotated output and for a window larger than
+  the output. An 8-bit copy turned linear 3.0 into 1.0 and 0.0012 into 0 on b550.
 - **Profile:** one profile for each output holds refresh, depth, primaries, transfer function, reference white and peak
   luminance. It is worked out again on hotplug, on a mode change and when a window moves to another output. User
   preferences win.

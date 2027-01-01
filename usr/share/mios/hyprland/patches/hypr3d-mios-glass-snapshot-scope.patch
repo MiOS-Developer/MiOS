@@ -1,4 +1,4 @@
-# AI-hint: Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves current 2D client dimensions on room entry (including tiled and floating windows and native ShaderGlass owner-window selection and local atlas curvature and inverse display-space slab contour, per-owner preset cycling and client-local SVG scanlines and unified owner toggle/off/status, bounded linear HDR client-local SVG CRT transmission and shared per-owner 2D-room preset identity and GPU pass scopes for the mios-pacing timer).
+# AI-hint: Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves current 2D client dimensions on room entry (including tiled and floating windows and native ShaderGlass owner-window selection and local atlas curvature and inverse display-space slab contour, per-owner preset cycling and client-local SVG scanlines and unified owner toggle/off/status, bounded linear HDR client-local SVG CRT transmission and shared per-owner 2D-room preset identity and GPU pass scopes for the mios-pacing timer and 16-bit float window copies for HDR on rotated outputs and oversized windows).
 # AI-related: usr/share/mios/mios.toml, usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer.hpp, tests/test-hypr3d-input-transitions.py, tests/test-hypr3d-dock-capture.py, tests/test-hypr3d-glass-snapshot-scope.py
 # Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch
 # MiOS room input for Hypr3D (applies after hypr3d-mios-pip-theatre.patch; spec docs/design/mios-global-bindings-final.md P1).
@@ -799,7 +799,7 @@ index 7225a76..af4c879 100644
 + set_tests_properties(mios-dock-capture-feedback PROPERTIES TIMEOUT 5)
 +endif()
 diff --git a/src/HyprlandCompat/WindowCapture.cpp b/src/HyprlandCompat/WindowCapture.cpp
-index 78f4d3f..1e0a4df 100644
+index 78f4d3f..4da41c4 100644
 --- a/src/HyprlandCompat/WindowCapture.cpp
 +++ b/src/HyprlandCompat/WindowCapture.cpp
 @@ -22,7 +22,9 @@
@@ -812,6 +812,34 @@ index 78f4d3f..1e0a4df 100644
  
  namespace H3D::Compat {
  
+@@ -74,14 +76,14 @@ void destroyTexture(unsigned int& tex) {
+     tex = 0;
+ }
+ 
+-GLuint createBlankTexture(int width, int height) {
++GLuint createBlankTexture(int width, int height, bool fp16) {
+     GLuint tex = 0;
+     glGenTextures(1, &tex);
+ 
+     // Zero-filled, not nullptr: glTexImage2D with null data leaves the
+     // contents UNDEFINED, and any tile that fails to capture would then show
+     // garbage instead of a clean black patch until the next frame retries.
+-    std::vector<unsigned char> blank(static_cast<size_t>(width) * height * 4, 0);
++    std::vector<unsigned char> blank(static_cast<size_t>(width) * height * (fp16 ? 8 : 4), 0);
+ 
+     glBindTexture(GL_TEXTURE_2D, tex);
+ 
+@@ -91,8 +93,8 @@ GLuint createBlankTexture(int width, int height) {
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+ 
+     glTexImage2D(
+-        GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+-        blank.data());
++        GL_TEXTURE_2D, 0, (fp16 ? GL_RGBA16F : GL_RGBA8), width, height, 0, GL_RGBA,
++        (fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE), blank.data());
+ 
+     glBindTexture(GL_TEXTURE_2D, 0);
+     return tex;
 @@ -385,10 +387,49 @@ void finishSkirtMask(CWindowCapture::SSkirtState& state,
  // transformers (wobble, motion blur) are not applied to snapshots, and the 3D face
  // draws the desktop's stack itself -- pane, client, edge pass -- same preset.
@@ -870,6 +898,90 @@ index 78f4d3f..1e0a4df 100644
          if (m_window) {
              auto& pool = opaqueAlphas();
              for (size_t i = 0; i < CHANNELS.size(); ++i) {
+@@ -471,6 +513,12 @@ static void recordWindowLook(const PHLWINDOW& window, CWindowCapture::SSnapshot&
+     };
+ }
+ 
++// MiOS HDR: a copy keeps the snapshot's format. Eight bits clip linear
++// highlights to 1.0 and crush the darkest tones to 0, without a GL error.
++static bool isFp16(const SP<Render::IFramebuffer>& fb) {
++    return fb && (fb->m_drmFormat == DRM_FORMAT_ABGR16161616F || fb->m_drmFormat == DRM_FORMAT_XBGR16161616F);
++}
++
+ // MiOS rotated outputs (hypr3d-mios-transform.patch): Hyprland renders a
+ // snapshot into a buffer-oriented framebuffer through the output transform.
+ // The room samples snapshots in the output's logical (upright) orientation, so
+@@ -561,7 +609,7 @@ void main() {
+     }
+ 
+     auto out = g_pHyprRenderer->createFB("hypr3d upright snapshot");
+-    if (!out || !out->alloc(W, H, DRM_FORMAT_ABGR8888))
++    if (!out || !out->alloc(W, H, isFp16(fb) ? DRM_FORMAT_ABGR16161616F : DRM_FORMAT_ABGR8888))
+         return fb;
+     out->setImageDescription(monitor->workBufferImageDescription());
+     auto* DSTFB = dynamic_cast<Render::GL::CGLFramebuffer*>(out.get());
+@@ -828,20 +876,15 @@ bool CWindowCapture::makeTiledSnapshot(
+         boxEquals(IT->second.fullBox, fullBox))
+         return true;
+ 
+-    // Reuse the composite texture while the box size is unchanged.
++    // Reuse the composite texture while the box size and format are unchanged.
++    // It is created at the first tile, whose snapshot names the format.
+     GLuint       bigTex = 0;
++    bool         bigFp16 = false;
+     if (IT != m_snapshots.end() && IT->second.bigTex &&
+         static_cast<int>(IT->second.texSpan.x) == static_cast<int>(fullBox.w) &&
+         static_cast<int>(IT->second.texSpan.y) == static_cast<int>(fullBox.h)) {
+-        bigTex = IT->second.bigTex;
+-    } else {
+-        if (IT != m_snapshots.end() && IT->second.bigTex)
+-            destroyTexture(IT->second.bigTex);
+-
+-        bigTex = createBlankTexture(TEXW, TEXH);
+-
+-        if (!bigTex)
+-            return false;
++        bigTex  = IT->second.bigTex;
++        bigFp16 = IT->second.bigFp16;
+     }
+ 
+     const auto WORKSPACE = window->m_workspace;
+@@ -892,6 +935,15 @@ bool CWindowCapture::makeTiledSnapshot(
+             if (!GLFB)
+                 continue;
+ 
++            if (!bigTex || bigFp16 != isFp16(fb)) {
++                if (IT != m_snapshots.end() && IT->second.bigTex)
++                    destroyTexture(IT->second.bigTex);
++                bigFp16 = isFp16(fb);
++                bigTex  = createBlankTexture(TEXW, TEXH, bigFp16);
++                if (!bigTex)
++                    continue;
++            }
++
+             const int SRCW = static_cast<int>(std::lround(TILE_W * SX));
+             const int SRCH = static_cast<int>(std::lround(TILE_H * SY));
+ 
+@@ -925,6 +977,7 @@ bool CWindowCapture::makeTiledSnapshot(
+     snapshot.fb     = nullptr;
+     snapshot.texID  = 0;
+     snapshot.bigTex = bigTex;
++    snapshot.bigFp16 = bigFp16;
+     snapshot.width  = TEXW;
+     snapshot.height = TEXH;
+ 
+diff --git a/src/HyprlandCompat/WindowCapture.hpp b/src/HyprlandCompat/WindowCapture.hpp
+index 242697b..bdad024 100644
+--- a/src/HyprlandCompat/WindowCapture.hpp
++++ b/src/HyprlandCompat/WindowCapture.hpp
+@@ -27,6 +27,7 @@ class CWindowCapture {
+         // the whole decorated box, so the UV subrect is the full [0..1] range
+         // and texID stays 0.
+         unsigned int             bigTex = 0;
++        bool                     bigFp16 = false; // MiOS HDR: bigTex holds 16-bit float
+         int                      width  = 0;
+         int                      height = 0;
+ 
 diff --git a/src/HyprlandCompat/WindowsCompat.cpp b/src/HyprlandCompat/WindowsCompat.cpp
 index 6fb7237..56d602e 100644
 --- a/src/HyprlandCompat/WindowsCompat.cpp

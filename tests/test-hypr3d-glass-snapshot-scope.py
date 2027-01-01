@@ -217,6 +217,17 @@ class ScopeUse(unittest.TestCase):
         self.assertIn(SYMBOL, head)
 
 
+class HdrCopies(unittest.TestCase):
+    """A copy of a 16-bit float snapshot stays 16-bit float (measured on b550: 8-bit turns 3.0 into 1.0)."""
+
+    def test_rotated_and_oversized_copies_follow_the_snapshot(self):
+        cap = added(H3D, "src/HyprlandCompat/WindowCapture.cpp")
+        self.assertIn("out->alloc(W, H, isFp16(fb) ? DRM_FORMAT_ABGR16161616F : DRM_FORMAT_ABGR8888)", cap)
+        self.assertIn("bigFp16 != isFp16(fb)", cap, "a format change replaces the oversized window's texture")
+        self.assertIn("(fp16 ? GL_RGBA16F : GL_RGBA8)", cap)
+        self.assertIn("* (fp16 ? 8 : 4)", cap, "the cleared pixels match the texel size")
+
+
 class Ssot(unittest.TestCase):
     def test_patch_trails_the_stack(self):
         patches = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["desktop"]["hyprland"]["hypr3d"]["patches"]

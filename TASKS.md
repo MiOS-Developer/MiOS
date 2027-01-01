@@ -65,8 +65,8 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1878 |
-| in_progress | 106 |
+| pending | 1877 |
+| in_progress | 107 |
 | completed | 1955 |
 | incomplete | 21 |
 | cancelled | 25 |
@@ -3481,7 +3481,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3975` [ANR-100](usr/share/doc/mios/framerate.md#anr-100) Roll out by compatible device cohort -- pending · P0 · size M · depends_on task_3974
 - `task_3983` Verify refresh, depth and chroma together on each display link -- pending · P0 · size M · depends_on task_3882
 - `task_3984` Keep one color and refresh profile for each output -- pending · P0 · size L · depends_on task_3882
-- `task_3985` Carry native HDR through every renderer handoff -- pending · P0 · size L · depends_on task_3934, task_3945
+- `task_3985` Carry native HDR through every renderer handoff -- in_progress · P0 · size L · depends_on task_3934, task_3945
 
 ## WS-RESOLVER
 
