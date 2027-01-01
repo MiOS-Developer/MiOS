@@ -604,6 +604,7 @@ mod tests {
                 &obj! {},
             )),
             "witness" => startup_witness(&row, ask.s("launch")),
+            "slot" => Ok(slot_worker().to_json()),
             "auth" => provider_preflight(&row).map(|text| text.to_json()),
             _ => native_executable(&row).map(|path| path.to_string_lossy().to_json()),
         };
@@ -837,6 +838,103 @@ mod tests {
         });
     }
 
+    /// A worker of a nested workflow has a tagged pane and no receipt.
+    fn slot(desk: &Desk) {
+        let ask = |dir: &str, env: Json| {
+            let ask = obj! { "do" => "slot", "env" => env };
+            desk.ask(Some("%1"), dir, ask, |_| ()).take("ok").unwrap()
+        };
+        let none = || obj! {};
+        assert_eq!(ask("repo", none()), Json::Null);
+        for (name, value) in [("worker", "%0"), ("slot", "3"), ("task-id", "T-1")] {
+            desk.tag("%1", &format!("@mios-workspace-{name}"), value);
+        }
+        assert_eq!(ask("repo", none()), Json::Null);
+        desk.tag("%1", "@mios-mcp-owner", "lease");
+        let found = ask("repo/sub", obj! { "MIOS_WORKER_AGENT_ID" => "w1" });
+        let revision = ledger::worktree_identity(&desk.path("repo")).unwrap().0;
+        let want = obj! {
+            "source" => "nested_workflow", "head_pane" => "%0", "pane" => "%1", "worktree" => desk.path("repo"),
+            "revision" => revision, "slot" => 3, "task_id" => "T-1", "current_task_id" => "T-1", "worker_id" => "w1",
+        };
+        assert_eq!(ledger::canonical(&found), ledger::canonical(&want));
+        // Outside a checkout, as a named launch, or with a task that is no ID, it is no slot.
+        assert_eq!(ask("cli", none()), Json::Null);
+        assert_eq!(
+            ask("repo", obj! { "MIOS_WORKER_LAUNCH_ID" => "a".repeat(64) }),
+            Json::Null
+        );
+        desk.tag("%1", "@mios-workspace-task-id", "no id");
+        assert_eq!(ask("repo", none()), Json::Null);
+        for name in [
+            "workspace-worker",
+            "workspace-slot",
+            "workspace-task-id",
+            "mcp-owner",
+        ] {
+            desk.tmux(&["set", "-pu", "-t", "%1", &format!("@mios-{name}")]);
+        }
+    }
+
+    /// Only an earlier generation of the same head, account, tmux server and repository is this head's own.
+    fn lineage() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        for name in ["a", "b"] {
+            let git = "git -c user.name=t -c user.email=t@t";
+            let script = format!("git init -q {name}; cd {name}; {git} commit -q --allow-empty -m t; git worktree add -q --detach ../{name}2");
+            run(Command::new("sh").args(["-ec", &script]).current_dir(&root));
+        }
+        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let home = account_home().to_string_lossy().into_owned();
+        let row = obj! {
+            "head_id" => "h-old1", "generation" => "old1", "socket" => "/s", "profile" => obj! { "HOME" => &*home },
+            "worktree" => at("a2"), "head_worktree" => at("a"),
+        };
+        let ctx = obj! {
+            "head_id" => "h-new1", "generation" => "new1", "socket" => "/s", "profile" => obj! { "HOME" => &*home },
+            "head_worktree" => at("a"),
+        };
+        for (here, now, want) in [
+            (obj! {}, obj! {}, true),
+            (
+                obj! { "worktree" => at("gone"), "head_worktree" => Json::Null },
+                obj! {},
+                true,
+            ),
+            (
+                obj! { "profile" => Json::Null },
+                obj! { "profile" => Json::Null },
+                true,
+            ),
+            (
+                obj! { "generation" => "", "head_id" => "h-0123abcd" },
+                obj! {},
+                true,
+            ),
+            (
+                obj! {},
+                obj! { "head_worktree" => Json::Null, "worktree" => at("a2") },
+                true,
+            ),
+            (obj! { "head_id" => "i-old1" }, obj! {}, false),
+            (obj! { "generation" => "old2" }, obj! {}, false),
+            (obj! { "socket" => "/t" }, obj! {}, false),
+            (obj! { "socket" => "" }, obj! { "socket" => "" }, false),
+            (
+                obj! { "profile" => obj! { "HOME" => "/other" } },
+                obj! {},
+                false,
+            ),
+            (obj! { "worktree" => at("b2") }, obj! {}, false),
+            (obj! {}, obj! { "head_worktree" => at("b") }, false),
+            (obj! {}, obj! { "head_worktree" => at("gone") }, false),
+        ] {
+            let (here, now) = (row.clone().with(&here), ctx.clone().with(&now));
+            assert_eq!(same_lineage(&here, &now), want, "{here:?} {now:?}");
+        }
+    }
+
     fn head(desk: &Desk) {
         let head = |dir: &str, strict: bool, from: &str| {
             let ask = obj! { "do" => "head", "strict" => strict, "from" => from };
@@ -896,7 +994,9 @@ mod tests {
 
     #[test]
     fn panes_and_programs_are_proved_live() {
+        lineage();
         let desk = Desk::new();
+        slot(&desk);
         worker(&desk);
         head(&desk);
         program(&desk);

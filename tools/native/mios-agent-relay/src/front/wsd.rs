@@ -916,7 +916,8 @@ impl Service {
         Ok(service)
     }
     fn open(data: &Json) -> Res<Service> {
-        let state = env("XDG_STATE_HOME").map_or_else(|| home().join(".local/state"), PathBuf::from);
+        let state =
+            env("XDG_STATE_HOME").map_or_else(|| home().join(".local/state"), PathBuf::from);
         Service::new(data, &state)
     }
     fn new(data: &Json, state_home: &Path) -> Res<Service> {
@@ -2945,6 +2946,17 @@ fn queued_in(home: &Path, thread: &str, stale_before: Option<i64>) -> Res<bool> 
         });
     }
     Ok(false)
+}
+
+/// Why a worker's pane is not free for its head's next task ("" = it is). It reads and never types.
+pub fn hand_blocker(data: &Json, socket: &str, pane: &str, head: &str) -> Res<&'static str> {
+    let mut service = Service::new(data, Path::new(""))?;
+    service.socket = socket.into();
+    let (why, _) = service.wake_owner(pane, head, false)?;
+    if !why.is_empty() {
+        return Ok(why);
+    }
+    Ok(service.wake_blocker(&service.wake_capture(pane)?))
 }
 
 /// ARGS is argv with the program name first; the exit status.

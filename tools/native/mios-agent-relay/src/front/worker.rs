@@ -1,9 +1,9 @@
 // AI-hint: The native worker tools: their rows and the call that admits, reports, stops or adopts a worker.
 // AI-related: usr/lib/mios/mios_worker_launch.py
-use super::{adopt, common::*, fleet, headctx, ledger, mail, names::*, trust};
+use super::{adopt, common::*, fleet, headctx, ledger, mail, names::*, recover, review, trust};
 use crate::obj;
 use mios_runtime::support::Json;
-use std::cell::Cell;
+use std::{cell::Cell, path::Path};
 
 const RUN_ID: (&str, &str) = ("run_id", "Run ID from fleet_workflow.");
 const GENERATION: (&str, &str) = ("generation", "Witnessed head generation.");
@@ -203,8 +203,12 @@ fn answer(name: &str, args: &Json) -> Res<Json> {
             return blocked("invalid_worker_context_arguments");
         }
         return match headctx::find_worker()? {
-            Some((_, row)) => Ok(ledger::public(&row)),
-            None => blocked("worker_context_unavailable"),
+            Some(held) => {
+                review::observe(&held, SELF, &Json::Null);
+                Ok(ledger::public(&held.1))
+            }
+            None => headctx::slot_worker()
+                .ok_or_else(|| Fail::Blocked("worker_context_unavailable".into())),
         };
     }
     if name == ADOPT {
@@ -242,19 +246,32 @@ fn answer(name: &str, args: &Json) -> Res<Json> {
             }
             let store = headctx::ledger(None)?;
             match store.get(args.s("launch_id"))? {
-                Some(row) if headctx::matches_head(&row, &ctx) => {
-                    if row.is_true("adopted") {
-                        adopt::adopted_status(&store, &row)
-                    } else {
-                        Ok(ledger::public(&row))
-                    }
-                }
-                _ => blocked("receipt_not_in_workspace"),
+                Some(row) => status(&ctx, &store, &row),
+                None => blocked("receipt_not_in_workspace"),
             }
         }
         LAUNCH => launch(&ctx, &args),
         _ => blocked("unknown_worker_tool"),
     }
+}
+
+/// What is known of ROW, also when an earlier generation of this head launched it.
+fn status(ctx: &Json, store: &ledger::Ledger, row: &Json) -> Res<Json> {
+    let current = headctx::matches_head(row, ctx);
+    if !current && !headctx::same_lineage(row, ctx) {
+        return blocked("receipt_not_in_workspace");
+    }
+    let seen = match row.is_true("adopted") {
+        true => adopt::adopted_status(store, row)?,
+        false => ledger::public(row),
+    };
+    if current {
+        return Ok(seen);
+    }
+    let stale = !Path::new(row.s("worktree")).is_dir()
+        || ["exited", "blocked", "outcome_unknown"].contains(&row.s("state"))
+        || ledger::reclaimable(row, ctx);
+    Ok(seen.with(&obj! { "prior_generation" => true, "stale" => stale }))
 }
 
 /// The CLI rows. A table without them is broken configuration, not an empty catalogue.
@@ -329,12 +346,80 @@ fn launch(ctx: &Json, args: &Json) -> Res<Json> {
         return blocked("workspace_not_visible");
     }
     let cfg = headctx::settings()?;
+    let recovers = args.s("task").starts_with(ledger::RECOVER);
     let cli = agent_cli_config()?;
     let catalog = tools(&cli)?;
     let templates = ledger::worker_prompt_templates(&cfg)?;
-    let fleet = fleet::fleet_workflow(ctx, Some(args))?;
+    let fleet = match recovers {
+        true => None,
+        false => fleet::fleet_workflow(ctx, Some(args))?,
+    };
     let home = account_home().to_string_lossy().into_owned();
+    // ASKED is ARGS with its worktree made: check it, reserve its receipt and open its tile.
+    let admit = |asked: &Json, recovery: Option<(&recover::Adoption, ledger::Recovery)>| {
+        let bound = |table: &str, key: &str| {
+            let value = need(&cfg, table)?.int(key);
+            value.ok_or_else(|| Fail::Other(format!("[{table}].{key} is not an integer")))
+        };
+        let mut payload = ledger::validate_request(
+            asked,
+            ctx,
+            catalog,
+            &templates,
+            bound("mcp.agents", "max_message_bytes")?,
+            &home,
+            &headctx::provider_preflight,
+        )?;
+        if let Some((adoption, _)) = &recovery {
+            recover::apply(adoption, payload.s("worktree"))?;
+            payload.put("recovered_worktree", true);
+            payload.put("adopt_old_task_id", adoption.s("old_task_id"));
+        }
+        let tool = catalog.iter().find(|r| r.s("name") == payload.s("agent"));
+        headctx::native_executable(tool.ok_or("harness left the catalogue")?)?;
+        // A retry repeats the caller's own words, so "auto" is fingerprinted, not the worktree made for it.
+        let mut words = args.clone();
+        words.take("head_token");
+        payload.put("request_fingerprint", ledger::digest(&words));
+        if fleet.is_some() {
+            fleet::fleet_workflow(ctx, Some(args))?;
+        }
+        let split = |row: &Json| {
+            let slots = bound("mcp.tmux", "max_slots")?;
+            let slots = adopt::worker_slot_budget(&store, ctx, slots)?;
+            adopt::split_tile(ctx, &store, row, slots)
+        };
+        ledger::admit(
+            &store,
+            &payload,
+            &|row| match &fleet {
+                None => split(row),
+                Some(plan) => {
+                    let splitting = Cell::new(false);
+                    let result = claim_and_split(ctx, plan, row, &|| {
+                        splitting.set(true);
+                        split(row)
+                    });
+                    match result {
+                        // A tile may exist once splitting began, and a silent command may have acted: outcome unknown.
+                        Err(Fail::Other(_)) if !splitting.get() => claim_failed(),
+                        Err(Fail::Blocked(_)) => claim_failed(),
+                        result => result,
+                    }
+                }
+            },
+            recovery.map(|held| held.1),
+        )
+    };
     let mut asked = args.clone();
+    let roots = recover::Roots::installed();
+    let recovery = match recovers {
+        true => Some(recovery(ctx, &store, args, &cfg, &roots)?),
+        false => None,
+    };
+    if recovers {
+        asked.put("execution", "headless");
+    }
     if args.s("worktree") == "auto" {
         let made = trust::ensure_worker_worktree(
             ctx.s("head_worktree"),
@@ -345,54 +430,71 @@ fn launch(ctx: &Json, args: &Json) -> Res<Json> {
         )?;
         asked.put("worktree", made);
     }
-    let bound = |table: &str, key: &str| {
-        let value = need(&cfg, table)?.int(key);
-        value.ok_or_else(|| Fail::Other(format!("[{table}].{key} is not an integer")))
+    let Some((adoption, old)) = recovery else {
+        return admit(&asked, None);
     };
-    let mut payload = ledger::validate_request(
-        &asked,
-        ctx,
-        catalog,
-        &templates,
-        bound("mcp.agents", "max_message_bytes")?,
-        &home,
-        &headctx::provider_preflight,
-    )?;
-    let tool = catalog.iter().find(|r| r.s("name") == payload.s("agent"));
-    headctx::native_executable(tool.ok_or("harness left the catalogue")?)?;
-    // A retry repeats the caller's own words, so "auto" is fingerprinted, not the worktree made for it.
-    let mut words = args.clone();
-    words.take("head_token");
-    payload.put("request_fingerprint", ledger::digest(&words));
-    if fleet.is_some() {
-        fleet::fleet_workflow(ctx, Some(args))?;
+    let head = ctx.s("head_worktree");
+    let remove = |path: &str| recover::remove_worktree(head, path, args.s("revision"));
+    let guard = |data: &Json, held: &[(Json, bool)]| {
+        let held = !held.is_empty();
+        fleet::fleet_try_locked(|| {
+            recover::predecessor(&roots, &cfg, (ctx, &store), data, held, &adoption)
+        })
+    };
+    let done = admit(&asked, Some((&adoption, &guard)));
+    let Ok(shown) = &done else {
+        // Without a receipt nobody else will ever take this worktree away.
+        if matches!(store.retry(ctx.s("head_id"), args), Ok(None))
+            && remove(asked.s("worktree")).is_err()
+        {
+            return blocked("adopt_rollback_unverified");
+        }
+        return done;
+    };
+    let id = shown.s("launch_id");
+    if shown.s("state") == "blocked" && store.rollback_adoption(id, &old, remove).is_err() {
+        return Ok(obj! {
+            "state" => "outcome_unknown", "blocker" => "adopt_rollback_unverified", "launch_id" => id,
+        });
     }
-    let split = |row: &Json| {
-        let slots = bound("mcp.tmux", "max_slots")?;
-        let slots = adopt::worker_slot_budget(&store, ctx, slots)?;
-        adopt::split_tile(ctx, &store, row, slots)
-    };
-    ledger::admit(
-        &store,
-        &payload,
-        &|row| match &fleet {
-            None => split(row),
-            Some(plan) => {
-                let splitting = Cell::new(false);
-                let result = claim_and_split(ctx, plan, row, &|| {
-                    splitting.set(true);
-                    split(row)
-                });
-                match result {
-                    // A tile may exist once splitting began, and a silent command may have acted: outcome unknown.
-                    Err(Fail::Other(_)) if !splitting.get() => claim_failed(),
-                    Err(Fail::Blocked(_)) => claim_failed(),
-                    result => result,
-                }
-            }
-        },
-        None,
-    )
+    done
+}
+
+/// The checked manifest of a launch that takes over a dead worker's files, and the launch ID of that worker.
+fn recovery(
+    ctx: &Json,
+    store: &ledger::Ledger,
+    args: &Json,
+    cfg: &Json,
+    roots: &recover::Roots,
+) -> Res<(recover::Adoption, String)> {
+    let sum = args.s("adopt_manifest_sha256");
+    let adoption = recover::load_manifest(&roots.adopt, args.s("adopt_manifest"), sum)?;
+    let (head, _) = ledger::worktree_identity(ctx.s("head_worktree"))?;
+    let bound = [
+        ("worker_id", "new_worker_id"),
+        ("task_id", "new_task_id"),
+        ("revision", "base_revision"),
+    ];
+    let holds = is_hex(args.s("request_id"))
+        && mail::bound_head()?.is_some()
+        && bound
+            .iter()
+            .all(|(asked, held)| args.s(asked) == adoption.s(held))
+        && args.s("worker_id") != adoption.s("old_worker_id")
+        && args.s("generation") == ctx.s("generation")
+        && args.s("revision") == head
+        && (args.s("worktree"), args.s("agent")) == ("auto", "codex")
+        && ["", "headless"].contains(&args.s("execution"));
+    if !holds {
+        return blocked("adopt_manifest_binding_changed");
+    }
+    let data = args.clone().with(&obj! {
+        "head_id" => ctx.get("head_id"), "profile" => ctx.get("profile"),
+    });
+    let check = || recover::predecessor(roots, cfg, (ctx, store), &data, false, &adoption);
+    let (old, _) = store.locked(|| fleet::fleet_try_locked(check))?;
+    Ok((adoption, old))
 }
 
 fn claim_failed() -> Res<Json> {
@@ -638,6 +740,84 @@ mod tests {
             let refused = ids.map(|id| crate::arr![id, "fleet_registry_mismatch"]);
             assert_eq!(done, Ok(obj! { "receipts" => refused.to_vec() }));
         }
+        // A launch of an earlier generation of this head is shown, never signalled; a stranger's is neither.
+        let id = answers[10].s("launch_id");
+        let store = headctx::ledger(None).unwrap();
+        let held = store.get(id).unwrap().unwrap();
+        for (change, prior, stop) in [
+            (
+                obj! { "generation" => "g0" },
+                Ok(true),
+                "target_exited_before_signal",
+            ),
+            // Its caller may still be at work.
+            (
+                obj! { "generation" => "g0", "state" => "dispatching" },
+                Ok(false),
+                "worker_stop_identity_unverified",
+            ),
+            (
+                obj! { "generation" => "g0", "state" => "dispatching", "worktree" => "/gone" },
+                Ok(true),
+                "worker_stop_identity_unverified",
+            ),
+            (
+                obj! { "generation" => "g0", "adopted" => true, "lane_state" => "finished" },
+                Ok(true),
+                "receipt_changed",
+            ),
+            (
+                obj! { "generation" => "g0", "stop" => obj! { "request_id" => "s", "state" => "signal_requested" } },
+                Ok(true),
+                "signal_requested",
+            ),
+            (
+                obj! { "generation" => "g0", "head_id" => "other" },
+                Err(()),
+                "receipt_not_in_workspace",
+            ),
+            (
+                obj! { "generation" => "g0", "socket" => "/other" },
+                Err(()),
+                "receipt_not_in_workspace",
+            ),
+        ] {
+            let base = held.s("head_id").strip_suffix("g1").unwrap();
+            let old = held
+                .clone()
+                .with(&obj! { "head_id" => format!("{base}g0") });
+            store.write(&old.with(&change)).unwrap();
+            let seen = call(STATUS, &obj! { "launch_id" => id });
+            match prior {
+                Ok(stale) => {
+                    assert!(seen.is_true("prior_generation"), "{change:?} {seen:?}");
+                    assert_eq!(seen.get("stale"), Some(&Json::Bool(stale)), "{change:?}");
+                }
+                Err(()) => assert_eq!(seen.s("blocker"), "receipt_not_in_workspace", "{change:?}"),
+            }
+            if !change.is_true("adopted") {
+                let ask = obj! { "request_id" => "s", "launch_id" => id, "generation" => "g1" };
+                let done = call(STOP_WORKER, &ask);
+                let said = if done.s("blocker").is_empty() {
+                    done.s("state")
+                } else {
+                    done.s("blocker")
+                };
+                assert_eq!(said, stop, "{change:?}");
+            }
+        }
+        store.write(&held).unwrap();
+        // A recovery reads the operator's manifest before it makes anything.
+        let sum = "a".repeat(64);
+        let recover = obj! {
+            "request_id" => &*sum, "generation" => "g1", "worker_id" => "w9", "task_id" => "t9", "agent" => "codex",
+            "worktree" => "auto", "revision" => held.s("revision"), "task" => "recover-local:r",
+            "adopt_manifest" => "/etc/passwd", "adopt_manifest_sha256" => &*sum,
+            "offline_fence" => format!("peer-0123456789abcdef-members.json:{sum}:{sum}"),
+        };
+        let refused = call(LAUNCH, &recover);
+        assert_eq!(refused.s("blocker"), "adopt_manifest_path_invalid");
+        dispatch::tests::an_approved_task_is_bound_and_sent_once(&dir);
         set_verified_workspace(None);
         let ctx = headctx::head_context(false).unwrap();
         let blocker = "worktree_root_required";
@@ -675,6 +855,7 @@ cat > bin/relay <<'S'
 #!/bin/sh
 cd "$WORKER_FIXTURE"; ask=$(cat); mode=$(cat mode)
 case "$1$ask" in
+  *'"message":'*) printf '%s\n' "$ask" >> sent; result='{"status":"queued"}' ;;
   --state*) [ "$mode" != expire ] || { echo '{"ok":false,"error":"expired"}'; exit 1; }
     id=$(printf %s "$ask" | sed 's/.*"agent_id": *"\([^"]*\)".*/\1/'); result="{\"agent_id\":\"$id\",\"messages\":[]}" ;;
   *launch-context*) result='{"managed":true,"head":"%0","window":"@0","generation":"g1","visible":true}' ;;
@@ -774,7 +955,8 @@ tmux -S "$PWD/mux" set-option -p -t %0 @mios-workspace-head %0 \; set-option -p 
                 "receipt_not_in_workspace",
                 "outcome_unknown post_dispatch_outcome_unknown false",
                 "invalid_worker_stop_arguments",
-                "receipt_not_in_workspace",
+                // Another pane, but the same head's work.
+                "outcome_unknown post_dispatch_outcome_unknown false",
                 "receipt_not_in_workspace",
                 "  false",
                 "not_workspace_head",

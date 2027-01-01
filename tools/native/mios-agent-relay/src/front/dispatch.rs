@@ -1,6 +1,6 @@
 // AI-hint: Relay calls of a workspace session, task dispatch runs, plans, repair and worker refill.
 // AI-related: usr/lib/mios/mios_worker_launch.py
-use super::{common::*, delivery, fleet, headctx, ledger, mail, names::*, relay, worker};
+use super::{common::*, delivery, fleet, headctx, ledger, mail, names::*, relay, review, worker};
 use crate::{arr, obj};
 use ledger::Ledger;
 use mail::HeadKey;
@@ -9,11 +9,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     os::unix::fs::MetadataExt,
     path::Path,
+    process::{Command, Stdio},
     sync::Mutex,
     time::{Duration, Instant},
 };
 
-const LIVE_CLAIM: [&str; 2] = ["pending", "in_progress"];
 const CURRENT: [&str; 2] = ["current", "updated"];
 
 struct Pending {
@@ -23,6 +23,16 @@ struct Pending {
     jobs: Vec<Json>,
 }
 static PENDING_RUNS: Mutex<BTreeMap<HeadKey, Pending>> = Mutex::new(BTreeMap::new());
+/// A confirmed refill whose report the head has not acknowledged yet, by its head and report.
+struct Waiting {
+    made: Instant,
+    revision: String,
+    job: Json,
+    launch: String,
+    task: String,
+}
+static WAITING: Mutex<BTreeMap<(HeadKey, String), Waiting>> = Mutex::new(BTreeMap::new());
+const CONFIRM_WITHIN: Duration = Duration::from_secs(600);
 
 /// `row[key]` for a string.
 fn text_at<'a>(row: &'a Json, key: &str) -> Res<&'a str> {
@@ -103,27 +113,32 @@ fn agent<'a>(state: &'a Json, id: &str) -> &'a Json {
     let found = state.get("agents").and_then(|agents| agents.get(id));
     found.unwrap_or(&Json::Null)
 }
-/// (eligible tasks, every task) of the canonical registry.
-fn tasks(root: &Path) -> Res<(Vec<Json>, Vec<Json>)> {
-    if let Json::List(parts) = fleet::fleet_registry_state(root)? {
+/// (eligible tasks, every task) as the head's own checkout and the primary one have them.
+fn tasks(ctx: &Json, issues: Option<&mut Vec<String>>) -> Res<(Vec<Json>, Vec<Json>)> {
+    let root = fleet::fleet_registry(ctx)?;
+    if let Json::List(parts) = fleet::registry_state(&root, source(ctx, &root), issues)? {
         if let Ok([Json::List(ready), Json::Dict(rows)]) = <[Json; 2]>::try_from(parts) {
             return Ok((ready, rows.into_iter().map(|row| row.1).collect()));
         }
     }
     fail("malformed task registry")
 }
-/// Every claim by its ID and by its numeric alias; an alias of two claims refuses the whole read.
-fn claims(rows: &[Json]) -> Res<BTreeMap<String, Json>> {
-    let Json::Dict(index) = mail::claim_index(rows) else {
-        return fail("malformed task registry");
-    };
-    let index: BTreeMap<String, Json> = index.into_iter().collect();
-    let numbers = rows.iter().filter_map(|row| row.int("number"));
-    let mut aliases = numbers.map(|number| format!("task_{number}"));
-    if aliases.any(|alias| !index.contains_key(&alias)) {
-        return blocked("ambiguous_task_alias");
+fn source<'a>(ctx: &'a Json, root: &'a Path) -> &'a Path {
+    match ctx.s("head_worktree") {
+        "" => root,
+        own => Path::new(own),
     }
-    Ok(index)
+}
+/// Every claim by its ID and by its numeric alias; an alias of two claims names neither.
+fn claims(rows: &[Json]) -> BTreeMap<String, Json> {
+    match mail::claim_index(rows) {
+        Json::Dict(index) => index.into_iter().collect(),
+        _ => BTreeMap::new(),
+    }
+}
+/// An open claim of this worker.
+fn held_by(claim: &Json, worker: &str) -> bool {
+    claim.s("owner") == worker && ["pending", "in_progress"].contains(&claim.s("status"))
 }
 fn head_live(ctx: &Json, head: &Json) -> bool {
     truth(ctx, "visible")
@@ -176,34 +191,49 @@ fn plan_item(item: &Json, keys: &[&str]) -> bool {
             .iter()
             .all(|key| is_id(item.s(key)))
 }
-fn check_jobs(jobs: Option<&Json>) -> Res<Vec<Json>> {
+/// The jobs of a run. A plan names no actions: each of its items continues a task.
+fn check_jobs(jobs: Option<&Json>, plan: bool) -> Res<Vec<Json>> {
     let jobs = jobs.map(items).unwrap_or_default();
     if !(1..=64).contains(&jobs.len()) {
         return blocked("invalid_plan");
     }
     let mut seen = BTreeSet::new();
+    let mut checked = Vec::new();
     for job in jobs {
-        if !plan_item(job, &["worker", "task", "id", "objective", "action"])
-            || !["continue", "launch", "answer"].contains(&job.s("action"))
+        if plan && job.has("action") {
+            return blocked("invalid_plan_item");
+        }
+        let mut job = job.clone();
+        if plan && matches!(job, Json::Dict(_)) {
+            job.put("action", "continue");
+        }
+        if !plan_item(&job, &["worker", "task", "id", "objective", "action"])
+            || !["continue", "launch", "answer", "refill"].contains(&job.s("action"))
             || !["worker", "task", "id"]
                 .iter()
-                .all(|key| seen.insert((*key, job.s(key))))
+                .all(|key| seen.insert((*key, job.s(key).to_owned())))
             || left_stripped(job.s("objective")).starts_with('/')
         {
             return blocked("invalid_plan_item");
         }
+        checked.push(job);
     }
-    Ok(jobs.to_vec())
+    Ok(checked)
 }
 
-/// The first call previews the jobs. The second consumes the confirmation and dispatches them in order.
+/// A plan of continuations is sent at once. Of other jobs the first call gives a preview, and the second consumes its
+/// confirmation and dispatches them in order.
 pub fn dispatch_run(args: &Json) -> Res<Json> {
     let Some(binding) = mail::bound_head()? else {
         return blocked("verified_head_required");
     };
     let only = |key| args.rows().len() == 1 && args.has(key);
+    if only("plan") {
+        let jobs = check_jobs(args.get("plan"), true)?;
+        return Ok(send_jobs(&binding, "", &jobs, None));
+    }
     if only("prepare") {
-        let jobs = check_jobs(args.get("prepare"))?;
+        let jobs = check_jobs(args.get("prepare"), false)?;
         let ctx = headctx::head_context(true)?;
         let revision = ledger::worktree_identity(text_at(&ctx, "head_worktree")?)?.0;
         let confirm = token_hex(16)?;
@@ -222,10 +252,31 @@ pub fn dispatch_run(args: &Json) -> Res<Json> {
         return blocked("invalid_confirmation");
     }
     let run = take_confirmed(&mut lock(&PENDING_RUNS), &binding, args.s("confirm"))?;
-    Ok(in_order(&run.jobs, |job| match mail::bound_head()? {
-        Some(now) if now == binding => dispatch_one(&binding, &run.revision, job),
+    Ok(send_jobs(&binding, &run.revision, &run.jobs, None))
+}
+fn send_jobs(
+    binding: &HeadKey,
+    revision: &str,
+    jobs: &[Json],
+    expected: Option<(&str, &str)>,
+) -> Json {
+    in_order(jobs, |job| match mail::bound_head()? {
+        Some(now) if now == *binding => dispatch_one(binding, revision, job, expected),
         _ => blocked("head_changed"),
-    }))
+    })
+}
+/// The refill that waited for this report, now that the head has acknowledged it.
+fn acknowledged(head: &HeadKey, mut receipt: Json) -> Json {
+    if receipt.s("status") == "received" {
+        let key = (head.clone(), receipt.s("message_id").to_owned());
+        let held = lock(&WAITING).remove(&key);
+        if let Some(run) = held.filter(|run| run.made.elapsed() <= CONFIRM_WITHIN) {
+            let same = Some((&*run.launch, &*run.task));
+            let done = send_jobs(head, &run.revision, std::slice::from_ref(&run.job), same);
+            receipt.put("refill", done);
+        }
+    }
+    receipt
 }
 /// Every job is tried once, whatever became of the one before.
 fn in_order(jobs: &[Json], mut each: impl FnMut(&Json) -> Res<Json>) -> Json {
@@ -239,7 +290,7 @@ fn take_confirmed(
 ) -> Res<Pending> {
     if runs
         .get(binding)
-        .is_some_and(|run| run.confirm == confirm && run.made.elapsed() <= Duration::from_secs(600))
+        .is_some_and(|run| run.confirm == confirm && run.made.elapsed() <= CONFIRM_WITHIN)
     {
         runs.remove(binding)
             .ok_or_else(|| Fail::Blocked("stale_confirmation".into()))
@@ -255,38 +306,48 @@ fn outcome(done: Res<Json>) -> Json {
     })
 }
 
-fn dispatch_one(binding: &HeadKey, revision: &str, job: &Json) -> Res<Json> {
+/// One job, checked against everything as it is now. EXPECTED is the launch and task a waiting refill was made for.
+fn dispatch_one(
+    binding: &HeadKey,
+    revision: &str,
+    job: &Json,
+    expected: Option<(&str, &str)>,
+) -> Res<Json> {
     let ctx = headctx::head_context(true)?;
     let ledger = headctx::ledger(None)?;
     let (w, key, id) = (job.s("worker"), job.s("task"), job.s("id"));
-    let (_, rows) = tasks(&fleet::fleet_registry(&ctx)?)?;
-    let index = claims(&rows)?;
+    let (action, refill) = (job.s("action"), job.s("action") == "refill");
+    // Work already held goes on while a peer's roster cannot be read; new work does not.
+    let mut unread = Vec::new();
+    let (_, rows) = tasks(&ctx, (action == "continue").then_some(&mut unread))?;
+    let index = claims(&rows);
     let task = index.get(key).unwrap_or(&Json::Null);
-    if task.s("owner") != w || !LIVE_CLAIM.contains(&task.s("status")) {
+    if !held_by(task, w) {
         return blocked("claim_changed");
     }
-    let head_id = text_at(&ctx, "head_id")?;
     let relay_dir = ledger.root.parent().ok_or("no relay directory")?;
-    let rosters = mail::peer_rosters(relay_dir, Some(head_id))?;
+    let (rosters, damaged) = mail::rosters(relay_dir, None);
+    if let Some(name) = damaged.first().filter(|_| action != "continue") {
+        return blocked(name);
+    }
     if mail::exclude_peer_claims(vec![task.clone()], &rows, &rosters).is_empty() {
         return blocked("peer_claim");
     }
     let state = relay_state(&ledger)?;
-    if !head_live(&ctx, agent(&state, head_id)) {
+    if !head_live(&ctx, agent(&state, text_at(&ctx, "head_id")?))
+        || mail::bound_head()?.as_ref() != Some(binding)
+    {
         return blocked("head_changed");
     }
-    if message_known(&state, id) {
+    if !refill && message_known(&state, id) {
         return blocked("existing_receipt");
     }
-    if job.s("action") == "continue" {
-        let row = pick(job, &["worker", "task", "id", "objective"]);
-        let done = head_plan(&obj! { "plan" => arr![row] })?;
-        let status = done.list("receipts").first().and_then(|r| items(r).get(1));
-        return Ok(status.ok_or("no receipt")?.clone());
-    }
     let mut started = receipts(&ledger)?;
+    if refill && taken(&started, key) {
+        return blocked("task_already_bound");
+    }
     started.retain(|row| row.s("worker_id") == w && row.s("state") == "cli_started");
-    if job.s("action") == "launch" {
+    if action == "launch" {
         let worktree = text_at(&ctx, "head_worktree")?;
         if !started.is_empty()
             || state.get("agents").is_some_and(|agents| agents.has(w))
@@ -308,20 +369,86 @@ fn dispatch_one(binding: &HeadKey, revision: &str, job: &Json) -> Res<Json> {
     if !headctx::matches_head(row, &ctx) {
         return blocked("ambiguous_launch");
     }
-    if active_task(row)? != key
-        || !["blocked", "goal_dispatch_deferred_blocked"].contains(&row.s("native_goal"))
-    {
+    if !refill {
+        return send(binding, w, id, next_message(row, &state, task, job)?);
+    }
+    let (launch, active) = (text_at(row, "launch_id")?, active_task(row)?);
+    if expected.is_some_and(|expected| expected != (launch, active)) {
         return blocked("binding_changed");
     }
-    let mail = Json::List(inbox(&state, w));
-    let blocker = fleet::worker_refill_blocker(row, agent(&state, w), task, &mail, now());
-    if blocker.as_str() != Some("native_goal_blocked")
-        || row.s("headless_status") != "waiting"
-        || items(&mail).iter().any(|m| m.s("status") == "queued")
-    {
-        return blocked("review_inbox_or_hold");
+    if report_unread(&state, id, w, &binding.0) {
+        let run = Waiting {
+            made: Instant::now(),
+            revision: revision.into(),
+            job: job.clone(),
+            launch: launch.into(),
+            task: active.into(),
+        };
+        let mut waiting = lock(&WAITING);
+        waiting.retain(|_, run| run.made.elapsed() <= CONFIRM_WITHIN);
+        waiting.insert((binding.clone(), id.into()), run);
+        return Ok("awaiting_report_ack".to_json());
     }
-    send(binding, w, id, format!("For {key}: {}", job.s("objective")))
+    let item = obj! {
+        "launch_id" => launch, "worker_id" => w, "task_id" => key, "from_task_id" => active, "report_id" => id,
+    };
+    let next = Rolling {
+        binding,
+        commit: revision,
+        objective: job.s("objective"),
+    };
+    let done = handoff(&arr![item], false, Some(&next))?;
+    Ok(items(&done).first().ok_or("no result")?.clone())
+}
+/// Whether a launch that may still run holds TASK.
+fn taken(launches: &[Json], task: &str) -> bool {
+    launches.iter().any(|row| {
+        !["blocked", "exited"].contains(&row.s("state")) && active_task(row).ok() == Some(task)
+    })
+}
+/// Whether the worker's report ID still waits for its head.
+fn report_unread(state: &Json, id: &str, worker: &str, head: &str) -> bool {
+    state.list("messages").iter().any(|m| {
+        m.s("message_id") == id
+            && (m.s("from"), m.s("to"), m.s("status")) == (worker, head, "queued")
+    })
+}
+/// What an idle worker is told to go on with its task, or to have its question answered.
+fn next_message(row: &Json, state: &Json, claim: &Json, job: &Json) -> Res<String> {
+    let (worker, task, objective) = (job.s("worker"), job.s("task"), job.s("objective"));
+    if active_task(row)? != task {
+        return blocked("binding_changed");
+    }
+    let mail = Json::List(inbox(state, worker));
+    let blocker = fleet::worker_refill_blocker(row, agent(state, worker), claim, &mail, now());
+    let blocker = blocker.as_str();
+    if job.s("action") != "continue" {
+        let held = ["blocked", "goal_dispatch_deferred_blocked"].contains(&row.s("native_goal"));
+        if !held
+            || blocker != Some("native_goal_blocked")
+            || row.s("headless_status") != "waiting"
+            || items(&mail).iter().any(|m| m.s("status") == "queued")
+        {
+            return blocked("review_inbox_or_hold");
+        }
+        return Ok(format!("For {task}: {objective}"));
+    }
+    if let Some(blocker) = blocker {
+        return blocked(blocker);
+    }
+    if row.s("native_goal") == "complete" {
+        return blocked("review_completed_goal");
+    }
+    if !CURRENT.contains(&row.s("checkout_status")) {
+        return blocked("checkout_review");
+    }
+    if truth(row, "handoff_message_id") {
+        let evidence = fleet::handoff_delivery(row, items(&mail));
+        if !evidence.truthy() || !fleet::handoff_goal_verified(row, &evidence) {
+            return blocked("verify_handoff_first");
+        }
+    }
+    Ok(format!("/goal {task} {objective}"))
 }
 fn send(binding: &HeadKey, to: &str, id: &str, message: String) -> Res<Json> {
     let args = obj! { "to" => to, "message_id" => id, "message" => message };
@@ -410,9 +537,8 @@ fn dispatched_as(row: &Json, ctx: &Json, old: &str) -> bool {
 /// The verified sender previews a replacement, then binds it after delivery.
 pub fn repair_dispatch(old: &str) -> Res<Json> {
     let ctx = headctx::head_context(true)?;
-    let root = fleet::fleet_registry(&ctx)?;
     let ledger = headctx::ledger(None)?;
-    let index = claims(&tasks(&root)?.1)?;
+    let index = claims(&tasks(&ctx, None)?.1);
     let mut found = receipts(&ledger)?;
     found.retain(|row| dispatched_as(row, &ctx, old));
     let ([one], true) = (&found[..], truth(&ctx, "visible")) else {
@@ -432,8 +558,7 @@ pub fn repair_dispatch(old: &str) -> Res<Json> {
         let none = Json::List(Vec::new());
         if !under_head(head)?
             || !head_live(&ctx, head)
-            || task.s("owner") != worker
-            || !LIVE_CLAIM.contains(&task.s("status"))
+            || !held_by(task, worker)
             || fleet::worker_refill_blocker(&row, agent(&state, worker), task, &none, now())
                 .truthy()
             || !worker_processes_unchanged(&row)?
@@ -449,109 +574,6 @@ pub fn repair_dispatch(old: &str) -> Res<Json> {
         }
         Ok(result)
     })
-}
-
-fn check_plan(plan: Option<&Json>) -> Res<&[Json]> {
-    let plan = plan.map(items).unwrap_or_default();
-    if !(1..=64).contains(&plan.len()) {
-        return blocked("invalid_plan");
-    }
-    let mut seen = BTreeSet::new();
-    for item in plan {
-        let (worker, id) = (item.s("worker"), item.s("id"));
-        if !plan_item(item, &["worker", "task", "objective", "id"])
-            || seen.contains(worker)
-            || seen.contains(id)
-        {
-            return blocked("invalid_plan_item");
-        }
-        seen.extend([worker, id]);
-    }
-    Ok(plan)
-}
-/// Why this idle worker may not continue its task now.
-fn check_continuation(row: &Json, state: &Json, claim: &Json, item: &Json) -> Res<()> {
-    let (worker, task) = (item.s("worker"), item.s("task"));
-    if row.s("worker_id") != worker
-        || active_task(row)? != task
-        || claim.s("owner") != worker
-        || !LIVE_CLAIM.contains(&claim.s("status"))
-    {
-        return blocked("claim_changed");
-    }
-    let mail = Json::List(inbox(state, worker));
-    let reason = fleet::worker_refill_blocker(row, agent(state, worker), claim, &mail, now());
-    if let Some(reason) = reason.as_str() {
-        return blocked(reason);
-    }
-    if row.s("native_goal") == "complete" {
-        return blocked("review_completed_goal");
-    }
-    if !CURRENT.contains(&row.s("checkout_status")) {
-        return blocked("checkout_review");
-    }
-    if truth(row, "handoff_message_id") {
-        let evidence = fleet::handoff_delivery(row, items(&mail));
-        if !evidence.truthy() || !fleet::handoff_goal_verified(row, &evidence) {
-            return blocked("verify_handoff_first");
-        }
-    }
-    if message_known(state, item.s("id")) {
-        return blocked("existing_receipt");
-    }
-    Ok(())
-}
-
-fn continue_task(
-    row: &Json,
-    state: &Json,
-    claim: &Json,
-    item: &Json,
-    send: impl FnOnce(String) -> Res<Json>,
-) -> Res<Json> {
-    check_continuation(row, state, claim, item)?;
-    send(format!("/goal {} {}", item.s("task"), item.s("objective")))
-}
-
-/// Send independent continuations under the current head lease only.
-pub fn head_plan(args: &Json) -> Res<Json> {
-    let Some(binding) = mail::bound_head()? else {
-        return blocked("verified_head_required");
-    };
-    let plan = check_plan(args.get("plan"))?;
-    let ctx = headctx::head_context(true)?;
-    let ledger = headctx::ledger(None)?;
-    let index = claims(&tasks(&fleet::fleet_registry(&ctx)?)?.1)?;
-    let mut launches = receipts(&ledger)?;
-    launches.retain(|row| headctx::matches_head(row, &ctx) && row.s("state") == "cli_started");
-    let run = |item: &Json| -> Res<Json> {
-        let (worker, task) = (item.s("worker"), item.s("task"));
-        let mut mine = launches.iter().filter(|row| row.s("worker_id") == worker);
-        let (Some(launch), None) = (mine.next(), mine.next()) else {
-            return blocked("ambiguous_launch");
-        };
-        let row = ledger.get(launch.s("launch_id"))?;
-        let state = relay_state(&ledger)?;
-        if !head_live(&ctx, agent(&state, text_at(&ctx, "head_id")?))
-            || mail::bound_head()?.as_ref() != Some(&binding)
-        {
-            return blocked("head_changed");
-        }
-        let Some(row) = row.filter(|row| headctx::matches_head(row, &ctx)) else {
-            return blocked("claim_changed");
-        };
-        let claim = index.get(task).unwrap_or(&Json::Null);
-        continue_task(&row, &state, claim, item, |message| {
-            send(&binding, worker, item.s("id"), message)
-        })
-    };
-    Ok(plan_receipts(plan, run))
-}
-fn plan_receipts(plan: &[Json], run: impl Fn(&Json) -> Res<Json>) -> Json {
-    let each = plan
-        .iter()
-        .map(|item| arr![item.s("id"), outcome(run(item))]);
-    obj! { "receipts" => each.collect::<Vec<_>>() }
 }
 
 /// The witnessed head's list arguments. Malformed values are refused, never defaulted.
@@ -602,11 +624,7 @@ pub fn relay_call(name: &str, args: &Json, own_stdio: bool) -> Res<Json> {
         return worker_next(true, false);
     }
     if name == "mios_agent_plan" {
-        return if args.rows().len() == 1 && args.has("plan") {
-            head_plan(args)
-        } else {
-            dispatch_run(args)
-        };
+        return dispatch_run(args);
     }
     let binding = headctx::find_worker()?;
     if binding.is_none()
@@ -614,28 +632,33 @@ pub fn relay_call(name: &str, args: &Json, own_stdio: bool) -> Res<Json> {
             || ["mios_agent_register", "mios_agent_unregister"].contains(&name))
     {
         if let Some(head) = mail::bound_head()? {
-            return mail::head_mail(&head, name, args);
+            let receipt = mail::head_mail(&head, name, args)?;
+            return Ok(match name {
+                "mios_agent_ack" => acknowledged(&head, receipt),
+                _ => receipt,
+            });
         }
     }
-    let (ledger, row) = match binding {
+    let held = match binding {
         Some(binding) if !WORKER_READ.contains(&name) => binding,
         binding => return relay_read(name, args, binding.is_some(), own_stdio),
     };
+    let (ledger, row) = &held;
     if !WORKER_MAIL.contains(&name) {
         return blocked("worker_relay_action_not_allowed");
     }
-    let launch = text_at(&row, "launch_id")?;
+    let launch = text_at(row, "launch_id")?;
     let token = ledger.read_lease(launch)?;
     let request = if name == "mios_agent_send" && args.get("to") != row.get("head_id") {
         let relay_dir = ledger.root.parent().ok_or("no relay directory")?;
-        let note = mail::peer_note(relay_dir, &row, args, now())?;
-        mail::relay_args(&row, name, &note, &token)?
+        let note = mail::peer_note(relay_dir, row, args, now())?;
+        mail::relay_args(row, name, &note, &token)?
     } else {
-        mail::relay_args(&row, name, args, &token)?
+        mail::relay_args(row, name, args, &token)?
     };
-    answered(
+    let answer = answered(
         name,
-        (&row, &token),
+        (row, &token),
         || relay::agent_relay_call(name, &request),
         || {
             let Some((ledger, now)) = headctx::find_worker()? else {
@@ -643,7 +666,9 @@ pub fn relay_call(name: &str, args: &Json, own_stdio: bool) -> Res<Json> {
             };
             Ok(Some((now, ledger.read_lease(launch)?)))
         },
-    )
+    )?;
+    review::observe(&held, name, &answer);
+    Ok(answer)
 }
 /// CALL's answer. A mail read that got none is tried once more, if SEEN still finds the same worker and lease.
 fn answered(
@@ -692,8 +717,8 @@ fn relay_read(name: &str, args: &Json, worker: bool, own_stdio: bool) -> Res<Jso
 enum View {
     Full,
     Brief,
-    /// The tasks peer heads hold.
-    Recovery(BTreeSet<String>),
+    /// The tasks peer heads hold, and the launches of this head's earlier generations.
+    Recovery(BTreeSet<String>, Vec<Json>),
 }
 
 /// Current task options and the head's workers, read fresh, never from saved mappings.
@@ -702,52 +727,169 @@ pub fn worker_next(brief: bool, recovery: bool) -> Res<Json> {
     let root = fleet::fleet_registry(&ctx)?;
     let ledger = headctx::ledger(None)?;
     let state = relay_state(&ledger)?;
-    let head_id = text_at(&ctx, "head_id")?;
-    let head = agent(&state, head_id);
+    let head = agent(&state, text_at(&ctx, "head_id")?);
     if !head_live(&ctx, head) {
         return blocked("handoff_lease_unavailable");
     }
     if !under_head(head)? {
         return blocked("handoff_head_changed");
     }
-    let (eligible, rows) = tasks(&root)?;
-    let index = claims(&rows)?;
+    let mut issues = Vec::new();
+    let (eligible, rows) = tasks(&ctx, Some(&mut issues))?;
+    let index = claims(&rows);
+    let mut launches = receipts(&ledger)?;
+    // Adopted viewer tiles are not workers: no refill, no target accounting.
+    launches.retain(|row| !row.is_true("adopted"));
+    let (launches, others): (Vec<_>, Vec<_>) = launches
+        .into_iter()
+        .partition(|row| headctx::matches_head(row, &ctx));
     let view = if recovery {
         let relay_dir = ledger.root.parent().ok_or("no relay directory")?;
-        let peers = mail::peer_rosters(relay_dir, Some(head_id))?;
+        let (peers, _) = mail::rosters(relay_dir, None);
         let held = items(&peers)
             .iter()
             .flat_map(|peer| peer.get("members").map(Json::rows).unwrap_or_default());
-        View::Recovery(held.filter_map(|m| Some(m.1.as_str()?.into())).collect())
+        let held = held.filter_map(|m| Some(m.1.as_str()?.into())).collect();
+        let earlier = others
+            .iter()
+            .filter(|row| headctx::same_lineage(row, &ctx))
+            .map(|row| {
+                let task = row.s("current_task_id");
+                let task = if task.is_empty() {
+                    row.s("task_id")
+                } else {
+                    task
+                };
+                let claim = index.get(task).unwrap_or(&Json::Null);
+                earlier_entry(row, &ctx, claim, &state, &held, !issues.is_empty())
+            })
+            .collect();
+        View::Recovery(held, earlier)
     } else if brief {
         View::Brief
     } else {
         View::Full
     };
-    let mut launches = receipts(&ledger)?;
-    // Adopted viewer tiles are not workers: no refill, no target accounting.
-    launches.retain(|row| headctx::matches_head(row, &ctx) && !row.is_true("adopted"));
-    let registry = root.join("tasks.jsonl").to_string_lossy().into_owned();
+    let registry = source(&ctx, &root).join("tasks.jsonl");
+    let time = now();
     board(
-        head_id,
-        &state,
-        (&eligible, &index),
+        &Desk {
+            head_id: ctx.s("head_id"),
+            state: &state,
+            eligible: &eligible,
+            index: &index,
+            issues: &issues,
+            registry: &registry.to_string_lossy(),
+            time,
+            witness: &|row, claim| review::release_witness(row, &ctx, claim, &state, time, None),
+        },
         &launches,
-        &view,
-        &registry,
+        view,
     )
 }
-
-fn board(
-    head_id: &str,
+fn held_by_peer(held: &BTreeSet<String>, active: &str, claim: &Json) -> bool {
+    let id = claim.get("id").and_then(Json::as_str);
+    let alias = claim.int("number").map(|n| format!("task_{n}"));
+    held.contains(active)
+        || id.is_some_and(|id| held.contains(id))
+        || alias.is_some_and(|alias| held.contains(&alias))
+}
+/// What is left of a worker an earlier generation of this head started, for the operator to judge.
+fn earlier_entry(
+    row: &Json,
+    ctx: &Json,
+    claim: &Json,
     state: &Json,
-    (eligible, index): (&[Json], &BTreeMap<String, Json>),
-    launches: &[Json],
-    view: &View,
-    registry: &str,
-) -> Res<Json> {
+    held: &BTreeSet<String>,
+    unread: bool,
+) -> Json {
+    let worker = row.s("worker_id");
+    let active = Some(row.s("current_task_id")).filter(|task| !task.is_empty());
+    let reason = if unread {
+        "peer_reservations_unverified"
+    } else if held_by_peer(held, active.unwrap_or(row.s("task_id")), claim) {
+        "peer_claim"
+    } else if !ledger::reclaimable(row, ctx) {
+        "prior_generation_live"
+    } else if worker.is_empty() || !held_by(claim, worker) {
+        "review_claim"
+    } else {
+        "prior_generation_recovery"
+    };
+    let mut entry = mail::recovery_entry(row, claim, reason, &Json::Null);
+    for key in [
+        "generation",
+        "head_id",
+        "state",
+        "agent",
+        "execution",
+        "worktree",
+        "resume_chat",
+    ] {
+        entry.put(key, row.get(key));
+    }
+    let seat = agent(state, worker);
+    let checkpoint = Some(row.s("checkpoint_revision")).filter(|commit| !commit.is_empty());
+    let mut entry = entry.with(&obj! {
+        "prior_generation" => true, "launch_id" => row.get("launch_id"), "worktree_dirty" => Json::Null,
+        "revision" => checkpoint.map_or(row.get("revision").to_json(), |commit| commit.to_json()),
+        "claim_owner" => claim.get("owner"), "claim_status" => claim.get("status"),
+        "lease_active" => !truth(seat, "closed") && !truth(seat, "paused")
+            && number_at(seat, "expires") > now() && seat.get("parent_agent_id") == row.get("head_id"),
+    });
+    let worktree = row.s("worktree");
+    if !Path::new(worktree).is_dir() {
+        entry.put("worktree_missing", true);
+        return entry;
+    }
+    let looked = || -> Res<(String, bool)> {
+        let revision = ledger::worktree_identity(worktree)?.0;
+        let status = ["status", "--porcelain", "--untracked-files=normal"];
+        let mut git = Command::new("git");
+        git.args(["-C", worktree])
+            .args(status)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .stdin(Stdio::null());
+        let status = capture(git, None, Duration::from_secs(5))?;
+        if status.code != 0 {
+            return blocked("checkout_unverified");
+        }
+        Ok((revision, !status.stdout.trim_ascii().is_empty()))
+    };
+    match looked() {
+        Ok((revision, dirty)) => {
+            entry.put("worktree_revision", revision);
+            entry.put("worktree_dirty", dirty);
+        }
+        Err(Fail::Blocked(code)) => entry.put("worktree_blocker", code),
+        Err(_) => entry.put("worktree_blocker", "checkout_unverified"),
+    }
+    entry
+}
+
+/// What the board reads beside the launches.
+struct Desk<'a> {
+    head_id: &'a str,
+    state: &'a Json,
+    eligible: &'a [Json],
+    index: &'a BTreeMap<String, Json>,
+    /// The peer rosters nobody could read.
+    issues: &'a [String],
+    registry: &'a str,
+    time: f64,
+    /// The proven review of a launch and its claim, or why there is none.
+    witness: &'a dyn Fn(&Json, &Json) -> Result<Json, &'static str>,
+}
+fn board(desk: &Desk, launches: &[Json], view: View) -> Res<Json> {
+    let Desk {
+        head_id,
+        state,
+        eligible,
+        index,
+        time,
+        ..
+    } = *desk;
     let claim_of = |id: &str| index.get(id).unwrap_or(&Json::Null);
-    let time = now();
     let mut by_worker: BTreeMap<&str, Vec<Json>> = BTreeMap::new();
     let mut replies_by: BTreeMap<&str, Vec<Json>> = BTreeMap::new();
     for m in state.list("messages") {
@@ -769,39 +911,50 @@ fn board(
     let (mut recovery, mut released, mut workers) = (Vec::new(), BTreeSet::new(), Vec::new());
     let (mut continuations, mut attention) = (Vec::new(), Vec::new());
     let (mut reviews, mut interactive) = (Vec::new(), Vec::new());
+    let (mut goals, mut unreleased) = (Vec::new(), Vec::new());
     for row in launches {
         let w = text_at(row, "worker_id")?;
         let active = active_task(row)?;
         let (claim, seat) = (claim_of(active), agent(state, w));
         let replies = replies_by.get(w).map(Vec::as_slice).unwrap_or_default();
         let witnessed = mail::review_requests(row, seat, replies, time);
-        if row.s("execution") == "interactive" && row.s("state") == "cli_started" {
-            let status = if witnessed.truthy() {
-                "review_outcome_unrecorded"
-            } else {
-                "no_bound_review_receipt"
-            };
-            interactive.push(obj! { "worker_id" => w, "task_id" => active, "status" => status });
-        }
-        reviews.extend_from_slice(items(&witnessed));
         let inbox = inboxes.get(w).unwrap_or(&no_mail);
-        let blocker = fleet::worker_refill_blocker(row, seat, claim, inbox, time);
-        let blocker = blocker.as_str();
+        let (seen, blocker) = if row.s("execution") == "interactive"
+            && row.s("state") == "cli_started"
+        {
+            let seen = (desk.witness)(row, claim);
+            let blocker = seen.as_ref().err().copied();
+            let status = blocker.unwrap_or("review_verified_on_main");
+            interactive.push(obj! { "worker_id" => w, "task_id" => active, "status" => status });
+            (seen.ok(), blocker.map(str::to_owned))
+        } else {
+            let blocker = fleet::worker_refill_blocker(row, seat, claim, inbox, time);
+            let look = !blocker.truthy() && row.s("execution") == "headless" && witnessed.truthy();
+            let seen = look.then(|| (desk.witness)(row, claim).ok()).flatten();
+            (seen, blocker.as_str().map(str::to_owned))
+        };
+        let blocker = blocker.as_deref();
+        let verified = seen.as_ref().map(|seen| seen.s("receipt_id"));
+        for review in items(&witnessed) {
+            let same = verified == Some(review.s("receipt_id"));
+            reviews.push(seen.clone().filter(|_| same).unwrap_or(review.clone()));
+        }
         // An exact pending receipt is shown even if its unread mail also blocks refill.
         let evidence = fleet::handoff_delivery(row, items(inbox));
         let unverified = evidence.truthy() && !fleet::handoff_goal_verified(row, &evidence);
-        if let View::Recovery(held) = view {
-            let id = claim.get("id").and_then(Json::as_str);
-            let alias = claim.int("number").map(|n| format!("task_{n}"));
+        if evidence.truthy() && !unverified {
+            let goal =
+                obj! { "worker" => w, "task" => active, "native_goal" => row.get("native_goal") };
+            goals.push(goal.with(&evidence));
+        }
+        if let View::Recovery(held, _) = &view {
             let why = if unverified {
                 "review_handoff"
-            } else if held.contains(active)
-                || id.is_some_and(|id| held.contains(id))
-                || alias.is_some_and(|alias| held.contains(&alias))
-            {
+            } else if held_by_peer(held, active, claim) {
                 "peer_claim"
             } else {
-                blocker.unwrap_or_default()
+                let ready = verified.map(|_| "review_verified_refill_ready");
+                blocker.or(ready).unwrap_or_default()
             };
             recovery.push(mail::recovery_entry(row, claim, why, inbox));
         }
@@ -818,10 +971,28 @@ fn board(
             note(w, active, blocker);
             continue;
         }
+        let owned = eligible
+            .iter()
+            .filter(|t| t.s("owner") == w && t.s("id") != active)
+            .map(|t| t.s("id"));
+        let worker = |report: &Json, acknowledged: bool, since: &Json| {
+            obj! {
+                "launch_id" => row.get("launch_id"), "worker_id" => w, "from_task_id" => active,
+                "report_id" => report.get("message_id"), "acknowledged" => acknowledged,
+                "waiting_since" => since.get("created"), "dispatch_mode" => fleet::goal_dispatch_mode(row),
+                "owned" => owned.collect::<Vec<_>>(),
+            }
+        };
+        if let Some(id) = verified {
+            let mut read = replies.iter().filter(|m| m.s("status") == "received");
+            let report = read.find(|m| m.s("message_id") == id).ok_or("no report")?;
+            released.insert(w);
+            workers.push(worker(report, true, report));
+            continue;
+        }
         let checkout = CURRENT.contains(&row.s("checkout_status"));
         let complete = row.s("native_goal") == "complete";
-        if claim.s("owner") == w && LIVE_CLAIM.contains(&claim.s("status")) && checkout && !complete
-        {
+        if held_by(claim, w) && checkout && !complete {
             continuations.push(arr![w, active, claim.get("number")]);
         }
         let created = |m: &Json| number_at(m, "created");
@@ -847,27 +1018,28 @@ fn board(
         };
         let acknowledged = report.s("status") == "received";
         let pid = |key| row.get(key).filter(|pid| **pid != Json::Null);
-        if complete
-            && acknowledged
-            && claim.s("status") == "completed"
-            && checkout
-            && pid("verified_reviewer_pid") == pid("cli_pid")
-        {
-            released.insert(w);
+        if complete {
+            let reason = if !acknowledged {
+                "completion_report_unacknowledged"
+            } else if claim.s("status") != "completed" {
+                "review_task_not_completed"
+            } else if !checkout {
+                "review_checkout"
+            } else if pid("verified_reviewer_pid") != pid("cli_pid") {
+                "reviewer_unverified"
+            } else {
+                ""
+            };
+            if reason.is_empty() {
+                released.insert(w);
+            } else {
+                unreleased.push(obj! { "worker_id" => w, "task_id" => active, "reason" => reason });
+            }
         }
-        let owned: Vec<_> = eligible
-            .iter()
-            .filter(|t| t.s("owner") == w && t.s("id") != active)
-            .map(|t| t.s("id"))
-            .collect();
-        workers.push(obj! {
-            "launch_id" => row.get("launch_id"), "worker_id" => w, "from_task_id" => active,
-            "report_id" => report.get("message_id"), "acknowledged" => acknowledged,
-            "waiting_since" => oldest.get("created"), "dispatch_mode" => fleet::goal_dispatch_mode(row),
-            "owned" => owned,
-        });
+        workers.push(worker(report, acknowledged, oldest));
     }
-    if let View::Recovery(_) = view {
+    if let View::Recovery(_, earlier) = view {
+        recovery.extend(earlier);
         recovery.sort_by(|a, b| a.s("worker").cmp(b.s("worker")));
         let (issues, ready): (Vec<Json>, Vec<Json>) =
             recovery.into_iter().partition(|item| item.has("reason"));
@@ -882,6 +1054,7 @@ fn board(
             .collect();
         return Ok(obj! {
             "head" => head_id, "batches" => batches, "review" => issues,
+            "claim_blockers" => desk.issues,
             "dispatch_attention" => attention, "review_requests" => first(&reviews, 32),
         });
     }
@@ -919,13 +1092,15 @@ fn board(
         "reports_acknowledged" => acknowledged,
     };
     let mut readiness = obj! {
-        "counts" => counts, "workers" => first(&blockers, shown), "truncated" => blockers.len() > shown,
+        "counts" => counts, "workers" => first(&blockers, shown), "claim_blockers" => desk.issues,
+        "verified_goals" => first(&goals, 32), "truncated" => blockers.len() > shown,
         "summary" => summary, "review_request_count" => reviews.len(),
         "review_requests" => first(&reviews, shown), "interactive_review" => first(&interactive, shown),
+        "release_blockers" => first(&unreleased, shown),
     };
     let offered = &free[..free.len().min(workers.len())];
+    let refill = propose_refill(&workers, &released, &free);
     if !brief {
-        let refill = propose_refill(&workers, &released, &free);
         let keys = [
             "id",
             "number",
@@ -945,7 +1120,7 @@ fn board(
         });
         let candidates: Vec<_> = candidates.collect();
         return Ok(obj! {
-            "registry" => registry, "waiting" => workers, "available" => free.len(),
+            "registry" => desk.registry, "waiting" => workers, "available" => free.len(),
             "proposed_refill" => refill, "dispatch_attention" => attention,
             "readiness" => readiness, "candidates" => candidates,
         });
@@ -965,11 +1140,11 @@ fn board(
     let waiting: Vec<_> = waiting.collect();
     let candidates: Vec<_> = offered.iter().map(|t| t.get("number")).collect();
     Ok(obj! {
-        "registry" => registry, "available" => free.len(), "continuations" => first(&continuations, 8),
+        "registry" => desk.registry, "available" => free.len(), "continuations" => first(&continuations, 8),
         "continuation_count" => continuations.len(), "dispatch_attention" => first(&attention, 3),
         "readiness" => readiness,
         "columns" => ["worker_id", "current_number", "acknowledged", "other_eligible_numbers"],
-        "waiting" => waiting, "candidates" => candidates,
+        "waiting" => waiting, "candidates" => candidates, "proposed_refill" => first(&refill, 8),
     })
 }
 
@@ -991,39 +1166,55 @@ fn propose_refill(workers: &[Json], released: &BTreeSet<&str>, free: &[&Json]) -
         .collect()
 }
 
-/// (inode, modification time) of the registry files.
-fn revision(root: &Path) -> Res<[(u64, i64, i64); 2]> {
-    let of = |name| -> Res<_> {
-        let info = std::fs::metadata(root.join(name))?;
-        Ok((info.ino(), info.mtime(), info.mtime_nsec()))
-    };
-    Ok([of("tasks.jsonl")?, of("TASKS.md")?])
+/// (inode, modification time) of the registry files in both checkouts.
+fn revision(places: [&Path; 2]) -> Res<Vec<(u64, i64, i64)>> {
+    let files = places
+        .into_iter()
+        .flat_map(|place| ["tasks.jsonl", "TASKS.md"].map(|name| place.join(name)));
+    files
+        .map(|file| {
+            let info = std::fs::metadata(file)?;
+            Ok((info.ino(), info.mtime(), info.mtime_nsec()))
+        })
+        .collect()
 }
 
-/// Head-only local command: bind reviewed transitions, claiming first with `claim`. It sends no message.
-pub fn handoff(list: &Json, claim: bool) -> Res<Json> {
+/// A next task the operator's head approved with the review of the last one: it is dispatched as it is bound.
+pub struct Rolling<'a> {
+    pub binding: &'a HeadKey,
+    pub commit: &'a str,
+    pub objective: &'a str,
+}
+
+/// Head-only local command: bind reviewed transitions, claiming first with `claim`. It sends no message, unless the
+/// next task was approved with its objective.
+pub fn handoff(list: &Json, claim: bool, approved: Option<&Rolling>) -> Res<Json> {
     if items(list).is_empty() {
         return blocked("invalid_handoff_batch");
     }
     let ctx = headctx::head_context(true)?;
     let root = fleet::fleet_registry(&ctx)?;
+    let source = source(&ctx, &root);
     let ledger = headctx::ledger(None)?;
-    let read = || -> Res<_> { Ok((revision(&root)?, fleet::fleet_registry_state(&root)?)) };
+    let stamp = || revision([&root, source]);
+    let read = || -> Res<_> { Ok((stamp()?, fleet::registry_state(&root, source, None)?)) };
     let held = std::cell::RefCell::new(read()?);
     let bind = |item: &Json, launch: &str| {
         let (baseline, registry) = &*held.borrow();
-        ledger.locked(|| {
-            bind_handoff(&ledger, &ctx, item, launch, claim, registry, || {
-                Ok(revision(&root)? == *baseline)
-            })
-        })
+        let around = Around {
+            ledger: &ledger,
+            ctx: &ctx,
+            registry,
+            unchanged: &|| Ok(stamp()? == *baseline),
+        };
+        ledger.locked(|| bind_handoff(&around, item, launch, claim, approved))
     };
     // The claim is a compare-and-set outside the launch lock. The whole live
     // binding, owner and lease are checked again after it.
     let take = |item: &Json| {
         let claim = fleet::claim_args(item.s("task_id"), item.s("worker_id"));
-        fleet::fleet_task(&root, &claim)?;
-        handoff(&arr![item], false)
+        fleet::fleet_task(source, &claim)?;
+        handoff(&arr![item], false, None)
     };
     bind_all(items(list), bind, take, || {
         held.replace(read()?);
@@ -1060,18 +1251,69 @@ fn bind_all(
     }
     Ok(Json::List(results))
 }
+/// What a handoff is checked against.
+struct Around<'a> {
+    ledger: &'a Ledger,
+    ctx: &'a Json,
+    registry: &'a Json,
+    /// Whether the registry files are still those of `registry`.
+    unchanged: &'a dyn Fn() -> Res<bool>,
+}
+/// Before an approved next task replaces the last one: the same head, a worker that can take an exact goal in this
+/// chat, the approved report landed on main, and no peer on either task.
+fn check_rolling(
+    around: &Around,
+    row: &Json,
+    state: &Json,
+    item: &Json,
+    now: f64,
+    approved: &Rolling,
+) -> Res<()> {
+    let from = item.s("from_task_id");
+    let headless = row.s("execution") == "headless";
+    let goal = Some(row.s("goal_task_id")).filter(|task| !task.is_empty());
+    if mail::bound_head()?.as_ref() != Some(approved.binding)
+        || !(headless || row.s("execution") == "interactive")
+        || fleet::goal_dispatch_mode(row).as_str() != Some("exact")
+        || headless && (!truth(row, "resume_chat") || goal.is_some_and(|task| task != from))
+        || truth(row, "blocker")
+    {
+        return blocked("rolling_release_unverified");
+    }
+    let rows = items(around.registry).get(1).unwrap_or(&Json::Null);
+    let report = review::Approved {
+        report_id: item.s("report_id"),
+        commit: approved.commit,
+    };
+    let done = rows.get(from).unwrap_or(&Json::Null);
+    review::release_witness(row, around.ctx, done, state, now, Some(&report))
+        .map_err(|why| Fail::Blocked(why.into()))?;
+    let both = [from, item.s("task_id")].map(|id| rows.get(id).cloned().ok_or("unknown task"));
+    let [from, to] = both;
+    let rows: Vec<Json> = rows.rows().iter().map(|row| row.1.clone()).collect();
+    let relay_dir = around.ledger.root.parent().ok_or("no relay directory")?;
+    let peers = mail::peer_rosters(relay_dir, None)?;
+    if mail::exclude_peer_claims(vec![from?, to?], &rows, &peers).len() != 2 {
+        return blocked("peer_claim");
+    }
+    Ok(())
+}
 /// Under the ledger lock: the bound receipt, or None when the task must be claimed first.
 fn bind_handoff(
-    ledger: &Ledger,
-    ctx: &Json,
+    around: &Around,
     item: &Json,
     launch: &str,
     claim: bool,
-    registry: &Json,
-    unchanged: impl FnOnce() -> Res<bool>,
+    approved: Option<&Rolling>,
 ) -> Res<Option<Json>> {
+    let Around {
+        ledger,
+        ctx,
+        registry,
+        unchanged,
+    } = *around;
     let mut row = ledger.get(launch)?.unwrap_or(Json::Null);
-    let state = relay_state(ledger)?;
+    let mut state = relay_state(ledger)?;
     let time = now().floor();
     let change = fleet::handoff_check(&row, ctx, item, registry, &state, time, claim)?.truthy();
     if !under_head(agent(&state, text_at(ctx, "head_id")?))? {
@@ -1079,6 +1321,9 @@ fn bind_handoff(
     }
     if !worker_pane_unchanged(ctx, &row)? || !worker_processes_unchanged(&row)? {
         return blocked("handoff_worker_changed");
+    }
+    if let Some(approved) = approved.filter(|_| change) {
+        check_rolling(around, &row, &state, item, time, approved)?;
     }
     if !unchanged()? {
         return blocked("handoff_registry_changed");
@@ -1094,7 +1339,21 @@ fn bind_handoff(
         row.put("handoff_digest", ledger::digest(item));
         row.put("updated", now_ns());
         row = fleet::bind_dispatch_mode(&row)?;
+        if let Some(approved) = approved {
+            row.put("handoff_report_id", item.s("report_id"));
+            row.put("handoff_from_task_id", item.s("from_task_id"));
+            row.put("handoff_review_revision", approved.commit);
+        }
         ledger.write(&row)?;
+        if let Some(approved) = approved {
+            let message = format!("/goal {target} {}", approved.objective);
+            let (to, id) = (
+                text_at(&row, "worker_id")?,
+                text_at(&row, "handoff_message_id")?,
+            );
+            send(approved.binding, to, id, message)?;
+            state = relay_state(ledger)?;
+        }
     }
     let exact = truth(&row, "handoff_message_id");
     let mut result = obj! {
@@ -1109,7 +1368,7 @@ fn bind_handoff(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::cell::Cell;
 
@@ -1162,18 +1421,30 @@ mod tests {
             DISPATCHED,
         ]
         .map(|fields| launch(&parse(fields)));
-        let index = claims(&rows).unwrap();
-        let show = |view| {
-            let tasks = (&eligible[..], &index);
-            board("h", &state, tasks, &launches, &view, "/r/tasks.jsonl").unwrap()
+        let index = claims(&rows);
+        let ctx = obj! { "head_id" => "h", "generation" => "g" };
+        let witness = |row: &Json, claim: &Json| {
+            review::release_witness(row, &ctx, claim, &state, now(), None)
         };
+        let desk = Desk {
+            head_id: "h",
+            state: &state,
+            eligible: &eligible,
+            index: &index,
+            issues: &[],
+            registry: "/r/tasks.jsonl",
+            time: now(),
+            witness: &witness,
+        };
+        let show = |view| board(&desk, &launches, view).unwrap();
+        let peers = |task: &str| View::Recovery([task.to_owned()].into(), Vec::new());
         assert_eq!(
             show(View::Brief).compact(false, true),
-            r#"{"registry":"/r/tasks.jsonl","available":2,"continuations":[["w3","T-3",3]],"continuation_count":1,"dispatch_attention":[{"worker_id":"w0","task_id":"T-0","message_id":"dispatch-28f0bf154d05cd4f988f02e5275ca478ffe00e809797","state":"queued","goal_state":null}],"readiness":{"counts":{"no_recent_worker_report":1,"running":1,"unread_mail":1},"workers":[{"worker_id":"w0","task_id":"T-0","reason":"unread_mail"},{"worker_id":"w3","task_id":"T-3","reason":"no_recent_worker_report"},{"worker_id":"w1","task_id":"T-1","reason":"running"}],"truncated":false,"summary":{"tracked_launches":4,"running_reported":1,"blocked":2,"reports_to_review":0,"reports_acknowledged":1},"review_request_count":0,"review_requests":[],"interactive_review":[{"worker_id":"w1","task_id":"T-1","status":"no_bound_review_receipt"}],"attention_total":1},"columns":["worker_id","current_number","acknowledged","other_eligible_numbers"],"waiting":[["w2",2,true,[]]],"candidates":[5]}"#
+            r#"{"registry":"/r/tasks.jsonl","available":2,"continuations":[["w3","T-3",3]],"continuation_count":1,"dispatch_attention":[{"worker_id":"w0","task_id":"T-0","message_id":"dispatch-28f0bf154d05cd4f988f02e5275ca478ffe00e809797","state":"queued","goal_state":null}],"readiness":{"counts":{"no_recent_worker_report":1,"review_task_not_completed":1,"unread_mail":1},"workers":[{"worker_id":"w0","task_id":"T-0","reason":"unread_mail"},{"worker_id":"w1","task_id":"T-1","reason":"review_task_not_completed"},{"worker_id":"w3","task_id":"T-3","reason":"no_recent_worker_report"}],"claim_blockers":[],"verified_goals":[],"truncated":false,"summary":{"tracked_launches":4,"running_reported":0,"blocked":3,"reports_to_review":0,"reports_acknowledged":1},"review_request_count":0,"review_requests":[],"interactive_review":[{"worker_id":"w1","task_id":"T-1","status":"review_task_not_completed"}],"release_blockers":[],"attention_total":1},"columns":["worker_id","current_number","acknowledged","other_eligible_numbers"],"waiting":[["w2",2,true,[]]],"candidates":[5],"proposed_refill":[{"worker_id":"w2","launch_id":"2222","from_task_id":"T-2","report_id":"r1","task_id":"T-5"}]}"#
         );
         assert_eq!(
-            show(View::Recovery(["task_1".to_owned()].into())).compact(false, true),
-            r#"{"head":"h","batches":[{"plan":[{"worker":"w3","task":"T-3","id":"recover-ecde51256459625bd51b9620a2135e95adeca0f1","objective":"Continue your current owned implementation in this worktree. Preserve edits, finish the missing acceptance criteria, run a focused check and send changed paths, commit or exact blocker to your head over MCP."}]}],"review":[{"worker":"w0","task":"T-0","reason":"review_handoff","checkout":"current","goal":null},{"worker":"w1","task":"T-1","reason":"peer_claim","checkout":"current","goal":null},{"worker":"w2","task":"T-2","reason":"review_completion","checkout":"current","goal":"complete"}],"dispatch_attention":[{"worker_id":"w0","task_id":"T-0","message_id":"dispatch-28f0bf154d05cd4f988f02e5275ca478ffe00e809797","state":"queued","goal_state":null}],"review_requests":[]}"#
+            show(peers("task_1")).compact(false, true),
+            r#"{"head":"h","batches":[{"plan":[{"worker":"w3","task":"T-3","id":"recover-ecde51256459625bd51b9620a2135e95adeca0f1","objective":"Continue your current owned implementation in this worktree. Preserve edits, finish the missing acceptance criteria, run a focused check and send changed paths, commit or exact blocker to your head over MCP."}]}],"review":[{"worker":"w0","task":"T-0","reason":"review_handoff","checkout":"current","goal":null},{"worker":"w1","task":"T-1","reason":"peer_claim","checkout":"current","goal":null},{"worker":"w2","task":"T-2","reason":"review_completion","checkout":"current","goal":"complete"}],"claim_blockers":[],"dispatch_attention":[{"worker_id":"w0","task_id":"T-0","message_id":"dispatch-28f0bf154d05cd4f988f02e5275ca478ffe00e809797","state":"queued","goal_state":null}],"review_requests":[]}"#
         );
         let mut full = show(View::Full);
         assert_eq!(full.take("readiness").unwrap().list("workers").len(), 3);
@@ -1183,8 +1454,11 @@ mod tests {
         );
         // A peer that holds no task claims nothing, not even a launch whose task is unknown.
         let recovery = |rows: &[Json]| {
-            let none = View::Recovery(BTreeSet::new());
-            board("h", &state, (&[], &index), rows, &none, "").unwrap()
+            let desk = Desk {
+                eligible: &[],
+                ..desk
+            };
+            board(&desk, rows, View::Recovery(BTreeSet::new(), Vec::new())).unwrap()
         };
         for (goal, offered) in [
             ("active", true),
@@ -1207,8 +1481,11 @@ mod tests {
                 items(&mail).iter().map(seen).collect::<Vec<_>>(),
             );
             let row = [launches[2].clone().with(&fields)];
-            let tasks = (&eligible[..], &index);
-            board("h", &state, tasks, &row, &View::Brief, "").unwrap()
+            let desk = Desk {
+                state: &state,
+                ..desk
+            };
+            board(&desk, &row, View::Brief).unwrap()
         };
         for (fields, delivery, [running, stopped, unread, read], waiting) in [
             (obj! {}, "received", [0, 0, 0, 1], true),
@@ -1229,7 +1506,78 @@ mod tests {
             };
             assert_eq!(answer.at("readiness.summary"), Some(&summary), "{case}");
             assert_eq!(!answer.list("waiting").is_empty(), waiting, "{case}");
-            assert!(!answer.compact(false, true).contains("2222"), "{case}");
+            assert!(
+                !format!("{:?}", answer.list("waiting")).contains("2222"),
+                "{case}"
+            );
+        }
+        // A finished goal frees its worker only with a read report, a completed task, a current checkout and the same
+        // reviewer.
+        for (fields, delivery, why) in [
+            (obj! {}, "received", ""),
+            (obj! {}, "queued", "completion_report_unacknowledged"),
+            (
+                obj! { "task_id" => "T-3" },
+                "received",
+                "review_task_not_completed",
+            ),
+            (
+                obj! { "checkout_status" => "operation" },
+                "received",
+                "review_checkout",
+            ),
+            (
+                obj! { "verified_reviewer_pid" => 8 },
+                "received",
+                "reviewer_unverified",
+            ),
+        ] {
+            let answer = brief(fields, delivery);
+            let held = answer.at("readiness.release_blockers").unwrap();
+            let held: Vec<_> = items(held).iter().map(|row| row.s("reason")).collect();
+            let want: Vec<_> = Some(why)
+                .filter(|why| !why.is_empty())
+                .into_iter()
+                .collect();
+            assert_eq!(held, want, "{delivery}");
+            let refill = answer.list("proposed_refill").len();
+            assert_eq!(refill, usize::from(why.is_empty()), "{why}");
+        }
+        // A client people type into is free with a proven review alone, and never by a report.
+        let unread = ["peer_roster_invalid:x".to_owned()];
+        let row = [launches[0].clone().with(&parse(
+            r#"{"worker_id":"w2","task_id":"T-2","execution":"interactive"}"#,
+        ))];
+        for (proof, view, want) in [
+            (
+                Ok("r2"),
+                View::Full,
+                r#"{"registry":"/r/tasks.jsonl","waiting":[{"launch_id":"3333","worker_id":"w2","from_task_id":"T-2","report_id":"r2","acknowledged":true,"waiting_since":20,"dispatch_mode":"legacy","owned":[]}],"available":2,"proposed_refill":[{"worker_id":"w2","launch_id":"3333","from_task_id":"T-2","report_id":"r2","task_id":"T-5"}],"dispatch_attention":[],"readiness":{"counts":{},"workers":[],"claim_blockers":["peer_roster_invalid:x"],"verified_goals":[],"truncated":false,"summary":{"tracked_launches":1,"running_reported":0,"blocked":0,"reports_to_review":0,"reports_acknowledged":1},"review_request_count":0,"review_requests":[],"interactive_review":[{"worker_id":"w2","task_id":"T-2","status":"review_verified_on_main"}],"release_blockers":[]},"candidates":[{"id":"T-5","number":5,"priority":null,"size":null,"title":null,"workstream":null,"goal":"g","epic":null}]}"#,
+            ),
+            (
+                Ok("r2"),
+                peers(""),
+                r#"{"head":"h","batches":[],"review":[{"worker":"w2","task":"T-2","reason":"review_verified_refill_ready","checkout":"current","goal":"active"}],"claim_blockers":["peer_roster_invalid:x"],"dispatch_attention":[],"review_requests":[]}"#,
+            ),
+            (
+                Err("review_checkout_dirty"),
+                View::Full,
+                r#"{"registry":"/r/tasks.jsonl","waiting":[],"available":2,"proposed_refill":[],"dispatch_attention":[],"readiness":{"counts":{"review_checkout_dirty":1},"workers":[{"worker_id":"w2","task_id":"T-2","reason":"review_checkout_dirty"}],"claim_blockers":["peer_roster_invalid:x"],"verified_goals":[],"truncated":false,"summary":{"tracked_launches":1,"running_reported":0,"blocked":1,"reports_to_review":0,"reports_acknowledged":0},"review_request_count":0,"review_requests":[],"interactive_review":[{"worker_id":"w2","task_id":"T-2","status":"review_checkout_dirty"}],"release_blockers":[]},"candidates":[]}"#,
+            ),
+            (
+                Err("review_checkout_dirty"),
+                peers(""),
+                r#"{"head":"h","batches":[],"review":[{"worker":"w2","task":"T-2","reason":"review_checkout_dirty","checkout":"current","goal":"active"}],"claim_blockers":["peer_roster_invalid:x"],"dispatch_attention":[],"review_requests":[]}"#,
+            ),
+        ] {
+            let witness = |_: &Json, _: &Json| proof.map(|id| obj! { "receipt_id" => id });
+            let desk = Desk {
+                issues: &unread,
+                witness: &witness,
+                ..desk
+            };
+            let answer = board(&desk, &row, view).unwrap();
+            assert_eq!(answer.compact(false, true), want, "{proof:?}");
         }
         // The registry may not know the reported task.
         let unknown = brief(obj! { "task_id" => "old" }, "received");
@@ -1262,13 +1610,14 @@ mod tests {
         let gone = launch(&parse(
             r#"{"launch_id":"4444","worker_id":"w3","task_id":"gone"}"#,
         ));
-        let idle_peer = View::Recovery(["".to_owned()].into());
-        let answer = board("h", &state, (&[], &index), &[gone], &idle_peer, "").unwrap();
+        let answer = board(&desk, &[gone], peers("")).unwrap();
         assert_eq!(answer.list("review")[0].s("reason"), "review_claim");
         assert_eq!(index["task_1"], rows[1]);
         let second = rows[2].clone().with(&obj! { "number" => 1 });
-        let twice = [rows[1].clone(), second];
-        assert_eq!(code(claims(&twice)), "ambiguous_task_alias");
+        // Two tasks with one number: the number names neither.
+        let twice = claims(&[rows[1].clone(), second]);
+        assert!(twice.contains_key("T-1") && twice.contains_key("T-2"));
+        assert!(!twice.contains_key("task_1"));
 
         // A continuation needs an idle worker, a live claim and a fresh id.
         let state = parse(
@@ -1277,37 +1626,57 @@ mod tests {
         let row = launch(&parse(
             r#"{"launch_id":"3333","worker_id":"w3","task_id":"T-3"}"#,
         ));
-        for [change, owner, id, want] in table(
+        for [action, change, want] in table(
             r#"
-            {} | w3 | new | queued
-            {"paused":true} | w3 | new | paused
-            {"headless_status":"running"} | w3 | new | running
-            {"native_goal":"blocked"} | w3 | new | native_goal_blocked
-            {"native_goal":"complete"} | w3 | new | review_completed_goal
-            {"checkout_status":"operation"} | w3 | new | checkout_review
-            {"handoff_message_id":"x"} | w3 | new | verify_handoff_first
-            {"current_task_id":"T-4"} | w3 | new | claim_changed
-            {} | w1 | new | claim_changed
-            {} | w3 | old | existing_receipt"#,
+            continue | {} | /goal T-3 Go
+            continue | {"paused":true} | paused
+            continue | {"headless_status":"running"} | running
+            continue | {"native_goal":"blocked"} | native_goal_blocked
+            continue | {"native_goal":"complete"} | review_completed_goal
+            continue | {"checkout_status":"operation"} | checkout_review
+            continue | {"handoff_message_id":"x"} | verify_handoff_first
+            continue | {"current_task_id":"T-4"} | binding_changed
+            answer | {"native_goal":"blocked"} | For T-3: Go
+            answer | {"native_goal":"blocked","current_task_id":"T-4"} | binding_changed
+            answer | {"native_goal":"blocked","paused":true} | review_inbox_or_hold
+            answer | {"native_goal":"paused"} | review_inbox_or_hold
+            answer | {} | review_inbox_or_hold"#,
         ) {
-            let row = row.clone().with(&parse(change));
-            let claim = obj! { "owner" => owner, "status" => "in_progress" };
-            let item = obj! { "worker" => "w3", "task" => "T-3", "objective" => "Go", "id" => id };
-            let sent = std::cell::RefCell::new(Vec::new());
-            let done = plan_receipts(&[item], |item| {
-                continue_task(&row, &state, &claim, item, |message| {
-                    sent.borrow_mut().push(message);
-                    Ok("queued".to_json())
-                })
+            let claim = obj! { "owner" => "w3", "status" => "in_progress" };
+            let job =
+                obj! { "worker" => "w3", "task" => "T-3", "objective" => "Go", "action" => action };
+            let told = next_message(&row.clone().with(&parse(change)), &state, &claim, &job);
+            let told = told.or_else(|why| match why {
+                Fail::Blocked(code) => Ok::<_, Fail>(code),
+                why => Err(why),
             });
-            let receipts = obj! { "receipts" => arr![arr![id, want]] };
-            assert_eq!(done, receipts, "{change} {owner} {id}");
-            let told: &[&str] = if want == "queued" {
-                &["/goal T-3 Go"]
-            } else {
-                &[]
-            };
-            assert_eq!(sent.into_inner(), told, "{change} {owner} {id}");
+            assert_eq!(told.unwrap(), want, "{action} {change}");
+        }
+        for (owner, status, held) in [
+            ("w", "pending", true),
+            ("w", "in_progress", true),
+            ("w", "completed", false),
+            ("o", "pending", false),
+        ] {
+            let claim = obj! { "owner" => owner, "status" => status };
+            assert_eq!(held_by(&claim, "w"), held, "{owner} {status}");
+        }
+        // A refill waits for its unread report, and never doubles a task that some launch holds.
+        let unread =
+            parse(r#"{"messages":[{"from":"w","to":"h","message_id":"r","status":"queued"}]}"#);
+        let told = ["r", "other"].map(|id| report_unread(&unread, id, "w", "h"));
+        assert_eq!(
+            (told, report_unread(&unread, "r", "x", "h")),
+            ([true, false], false)
+        );
+        for (state, task, want) in [
+            ("cli_started", "T-4", true),
+            ("dispatching", "T-4", true),
+            ("exited", "T-4", false),
+            ("cli_started", "T-3", false),
+        ] {
+            let held = obj! { "state" => state, "task_id" => "T-3", "current_task_id" => "T-4" };
+            assert_eq!(taken(&[held], task), want, "{state} {task}");
         }
 
         // Python's strip() counts the separator controls as blank.
@@ -1315,6 +1684,9 @@ mod tests {
             r#"
             plan | [{}] | Ok(())
             plan | [{},{}] | invalid_plan_item
+            plan | [{"action":"continue"}] | invalid_plan_item
+            plan | [{"objective":"/goal x"}] | invalid_plan_item
+            jobs | [{"action":"refill"}] | Ok(())
             jobs | [{"action":"launch"}] | Ok(())
             jobs | [{}] | invalid_plan_item
             jobs | [{"action":"answer","objective":" /goal x"}] | invalid_plan_item
@@ -1327,13 +1699,10 @@ mod tests {
             let list = parse(changes);
             let list = items(&list).iter().map(|change| item.clone().with(change));
             let list = Json::List(list.collect());
-            let done = match kind {
-                "plan" => check_plan(Some(&list)).map(|_| ()),
-                _ => check_jobs(Some(&list)).map(|_| ()),
-            };
+            let done = check_jobs(Some(&list), kind == "plan").map(|_| ());
             assert_eq!(code(done), want, "{kind} {changes}");
         }
-        assert_eq!(code(check_plan(None)), "invalid_plan");
+        assert_eq!(code(check_jobs(None, true)), "invalid_plan");
 
         let head = |id: &str| -> HeadKey { (id.into(), "g".into(), "s".into(), "%1".into()) };
         let pending = Pending {
@@ -1748,9 +2117,13 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
             arr![arr![task], obj! { "new" => task }]
         };
         let bind = |owner: &str, claim, same| {
-            bind_handoff(&ledger, &ctx, &item, &id, claim, &registry(owner), || {
-                Ok(same)
-            })
+            let around = Around {
+                ledger: &ledger,
+                ctx: &ctx,
+                registry: &registry(owner),
+                unchanged: &|| Ok(same),
+            };
+            bind_handoff(&around, &item, &id, claim, None)
         };
         // The head's number now belongs to another process, or this process is not under it.
         for (head, start) in [(own, 1), (pid, start(pid))] {
@@ -1789,8 +2162,13 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
             item.clone(),
         ];
         let bind_as = |item: &Json, claim| {
-            let registry = registry(owner.get());
-            bind_handoff(&ledger, &ctx, item, &id, claim, &registry, || Ok(true))
+            let around = Around {
+                ledger: &ledger,
+                ctx: &ctx,
+                registry: &registry(owner.get()),
+                unchanged: &|| Ok(true),
+            };
+            bind_handoff(&around, item, &id, claim, None)
         };
         let answer = bind_all(
             &list,
@@ -1840,5 +2218,177 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
         state.put("messages", Json::Null);
         save(&state, own, start(own));
         assert!(matches!(bind("w", false, true), Err(Fail::Other(_))));
+    }
+
+    /// An approved next task, inside the head's pane that worker.rs opens with its fixture DIR.
+    pub fn an_approved_task_is_bound_and_sent_once(dir: &Path) {
+        let git = |line: &str| {
+            let argv = [vec!["git", "-C", "head"], line.split(' ').collect()].concat();
+            let mut git = Command::new(argv[0]);
+            git.args(&argv[1..]).current_dir(dir);
+            assert_eq!(capture(git, None, Duration::from_secs(20)).unwrap().code, 0);
+        };
+        git("update-ref refs/remotes/origin/main HEAD");
+        git("worktree add -q --detach ../worker");
+        let commit = std::fs::read_to_string(dir.join("revision")).unwrap();
+        let ctx = headctx::head_context(true).unwrap();
+        let binding = mail::bound_head().unwrap().unwrap();
+        let ledger = headctx::ledger(None).unwrap();
+        let (id, socket) = (
+            "c".repeat(64),
+            ctx.at("ui.socket").unwrap().as_str().unwrap(),
+        );
+        let split = "split-window -d -P -F #{pane_id}|#{pane_pid} sleep 60";
+        let made = tmux(socket, &split.split(' ').collect::<Vec<_>>()).unwrap();
+        let (pane, pid) = made.split_once('|').unwrap();
+        for (tag, value) in [
+            ("@mios-workspace-worker", ctx.s("head_pane")),
+            ("@mios-worker-launch-id", &id),
+            ("@mios-mcp-owner", &id),
+        ] {
+            tmux(socket, &["set-option", "-pt", pane, tag, value]).unwrap();
+        }
+        let (pid, own) = (pid.parse::<i64>().unwrap(), i64::from(std::process::id()));
+        let start = |pid| ledger::process_identity(pid).unwrap().1;
+        let row = launch(&obj! {
+            "launch_id" => &id, "worker_id" => "w", "task_id" => "old", "execution" => "headless", "pane" => pane,
+            "resume_chat" => "chat", "worktree" => dir.join("worker").to_str(), "native_goal" => "complete",
+            "cli_pid" => pid, "cli_start" => start(pid), "handoff_capable_pid" => pid, "verified_reviewer_pid" => pid,
+            "bootstrap_pid" => pid, "bootstrap_start" => start(pid), "goal_dispatch_pid" => pid,
+            "goal_dispatch_protocol" => super::super::names::GOAL_DISPATCH_PROTOCOL,
+        });
+        // A launch belongs to one head, by all of these.
+        let head = [
+            "generation",
+            "head_id",
+            "head_pane",
+            "socket",
+            "window",
+            "session",
+            "profile",
+        ];
+        let row = row.with(&pick(&ctx, &head));
+        let item = obj! {
+            "launch_id" => &id, "worker_id" => "w", "from_task_id" => "old", "task_id" => "new", "report_id" => "r",
+        };
+        let task = |id: &str, status: &str| {
+            obj! { "id" => id, "number" => 1, "owner" => "w", "status" => status }
+        };
+        let (old, new) = (task("old", "in_progress"), task("new", "pending"));
+        let registry = arr![arr![new.clone()], obj! { "old" => old, "new" => new }];
+        let report = |id: &str| {
+            obj! { "from" => "w", "to" => ctx.s("head_id"), "message_id" => id, "status" => "received", "created" => 9 }
+        };
+        let seat = |fields: Json| obj! { "expires" => 9_000_000_000_i64 }.with(&fields);
+        let (state, sent) = (dir.join("state/state.json"), dir.join("sent"));
+        let roster = dir.join("state/peer-x-members.json");
+        let kept = std::fs::read(&state).ok();
+        let bind = |fields: &str, commit: &str, later: Option<&str>, other: bool| {
+            ledger.write(&row.clone().with(&parse(fields))).unwrap();
+            let agents = Json::Dict(vec![
+                (
+                    "w".into(),
+                    seat(obj! { "parent_agent_id" => ctx.s("head_id") }),
+                ),
+                (
+                    ctx.s("head_id").into(),
+                    seat(obj! { "runtime_pid" => own, "runtime_start" => start(own) }),
+                ),
+            ]);
+            let mail: Vec<_> = ["r"].into_iter().chain(later).map(report).collect();
+            let relay = obj! { "agents" => agents, "messages" => mail };
+            std::fs::write(&state, relay.compact(false, true)).unwrap();
+            let mut binding = binding.clone();
+            if other {
+                binding.1 = "g9".into();
+            }
+            let around = Around {
+                ledger: &ledger,
+                ctx: &ctx,
+                registry: &registry,
+                unchanged: &|| Ok(true),
+            };
+            let next = Rolling {
+                binding: &binding,
+                commit,
+                objective: "Go on",
+            };
+            bind_handoff(&around, &item, &id, false, Some(&next))
+        };
+        let unverified = "rolling_release_unverified";
+        for (fields, at, later, other, why) in [
+            (r#"{"blocker": "x"}"#, &*commit, None, false, unverified),
+            (r#"{"resume_chat": ""}"#, &commit, None, false, unverified),
+            (
+                r#"{"goal_task_id": "else"}"#,
+                &commit,
+                None,
+                false,
+                unverified,
+            ),
+            (
+                r#"{"goal_dispatch_pid": 1}"#,
+                &commit,
+                None,
+                false,
+                unverified,
+            ),
+            ("{}", &commit, None, true, unverified),
+            ("{}", &commit, Some("r2"), false, "rolling_report_changed"),
+            (
+                "{}",
+                &"0".repeat(40),
+                None,
+                false,
+                "review_revision_not_landed",
+            ),
+        ] {
+            assert_eq!(
+                code(bind(fields, at, later, other)),
+                why,
+                "{fields} {at} {later:?}"
+            );
+        }
+        for (held, why) in [("old", "peer_claim"), ("new", "peer_claim"), ("free", "")] {
+            let peer = obj! {
+                "head" => "x", "peer" => "p", "sampled" => now(), "members" => obj! { "p" => "head", "v" => held },
+            };
+            std::fs::write(&roster, peer.compact(false, true)).unwrap();
+            std::fs::set_permissions(&roster, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+                .unwrap();
+            assert!(!sent.exists(), "{held}");
+            match bind("{}", &commit, None, false) {
+                Ok(Some(done)) => {
+                    assert_eq!((why, done.s("dispatch_mode")), ("", "exact"), "{held}")
+                }
+                done => assert_eq!(code(done), why, "{held}"),
+            }
+        }
+        let bound = ledger.get(&id).unwrap().unwrap();
+        for (key, want) in [
+            ("current_task_id", "new"),
+            ("handoff_from_task_id", "old"),
+            ("handoff_report_id", "r"),
+            ("handoff_review_revision", &commit),
+        ] {
+            assert_eq!(bound.s(key), want, "{key}");
+        }
+        let sent = std::fs::read_to_string(sent).unwrap();
+        assert_eq!(sent.lines().count(), 1, "{sent}");
+        let sent = parse(&sent);
+        assert_eq!(sent.s("message"), "/goal new Go on");
+        assert_eq!(
+            (sent.s("to"), sent.get("message_id")),
+            ("w", bound.get("handoff_message_id"))
+        );
+        // Leave the fixture as it was.
+        tmux(socket, &["kill-pane", "-t", pane]).unwrap();
+        for path in [&roster, &ledger.root.join(format!("{id}.json"))] {
+            std::fs::remove_file(path).unwrap();
+        }
+        match kept {
+            Some(kept) => std::fs::write(&state, kept).unwrap(),
+            None => std::fs::remove_file(&state).unwrap(),
+        }
     }
 }
