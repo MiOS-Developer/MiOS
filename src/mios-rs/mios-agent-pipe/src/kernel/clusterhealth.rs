@@ -1094,19 +1094,21 @@ mod tests {
             .await
             .unwrap();
         tokio::spawn(link);
+        let app = App::from_process();
+        let same = crate::kernel::config::files(&app)["ai"]["db_authoritative"] == true;
         // Two settings differ and one is the same; the verb is not counted here, but by the verb catalog.
         sql.batch_execute(
-            "CREATE TABLE config_kv (scope text, key text, value jsonb, layer int);
+            &"CREATE TABLE config_kv (scope text, key text, value jsonb, layer int);
              CREATE TABLE domain_verb (domain text, description text, verb_name text);
              CREATE TABLE verb (name text, sig text, desc_default text, section text, examples jsonb, tier text,
                 permission text, cmd text, model_name text, hidden bool, aliases jsonb, conflict_group text,
                 parallel_limit int, max_result_chars int, params jsonb);
              INSERT INTO config_kv VALUES ('dispatch', 'agent_concurrency', '-1', 0), ('ai', 'only_here', '1', 0),
-                ('ai', 'db_authoritative', 'false', 0), ('verbs', 'only_here', '{\"sig\": \"x\"}', 0);",
+                ('ai', 'db_authoritative', 'SAME', 0), ('verbs', 'only_here', '{\"sig\": \"x\"}', 0);"
+                .replace("SAME", &same.to_string()),
         )
         .await
         .unwrap();
-        let app = App::from_process();
         config_divergences(&app).await;
         drop(app.part::<Compared>().turn.lock().await); // a slow machine may pass the limit
         let differ = if db_authoritative(&app) { 0 } else { 2 };
