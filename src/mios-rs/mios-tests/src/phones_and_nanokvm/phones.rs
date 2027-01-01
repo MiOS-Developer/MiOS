@@ -815,7 +815,7 @@ const CASES: &[Case] = &[
                 .replace(":-/run/", &format!(":-{at}/run/"))
                 .replace(" /var/", &format!(" {at}/var/"))
                 .replace(":-/var/", &format!(":-{at}/var/"));
-            let start = |relay: &Path| {
+            let start = |relay: &std::path::Path| {
                 run("bash")
                     .args(["-c", &script, "mios-arm-services", "start"])
                     .env("MIOS_ARM_AGENT_RELAY", relay)
