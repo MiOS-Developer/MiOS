@@ -556,6 +556,17 @@ steps:
   argv: [/bin/sh, -c, 'printf "$PLAIN$GH_TOKEN$MIOS_PORTAL_PASSWORD"; [ -e /proc/$$/fd/OPEN ] || printf " closed"; echo "Authorization: Bearer conductor-secret" >&2; kill -9 $$']
 - {name: never, action: exec, argv: [/usr/bin/printf, x]}
 "#;
+        let fails = r#"
+steps:
+- {name: step1, action: exec, argv: [/usr/bin/printf, "step 1\n"]}
+- name: parallel_group
+  parallel: true
+  fail_fast: true
+  steps:
+  - {name: step2a, action: exec, argv: [/usr/bin/printf, "step 2a\n"]}
+  - {name: step2b_fail, action: exec, argv: [/bin/sh, -c, "exit 1"]}
+- {name: step3_skipped, action: exec, argv: [/usr/bin/printf, "step 3\n"]}
+"#;
         // A step inherits no file this process has open.
         let outside = tempfile::NamedTempFile::new().unwrap();
         let mixed = &mixed.replace("OPEN", &outside.as_file().as_raw_fd().to_string());
@@ -566,6 +577,7 @@ steps:
             ("test-workflow", SMOKE),
             ("mixed", mixed),
             ("slow", &slow),
+            ("fails", fails),
         ] {
             std::fs::write(dir.path().join(format!("{name}.yaml")), text).unwrap();
         }
@@ -642,6 +654,14 @@ steps:
         let error = rows[4]["result"]["error"].as_str().unwrap();
         assert!(!error.contains("conductor-secret"), "{error}");
         assert!(error.contains("[REDACTED]"), "{error}");
+
+        let failed = json!({"success": false, "output": "", "error": "", "returncode": 1});
+        assert_eq!(
+            run("fails", json!({})).await,
+            json!({"success": false, "workflow": "fails", "results": [
+                done("step1", "step 1\n"), done("step2a", "step 2a\n"), {"step": "step2b_fail", "result": failed}]}),
+            "a group that fails fast ends the workflow"
+        );
 
         // A step over its budget is killed.
         let result = execute_conductor_workflow(&conductor(0.2), "slow", &json!({}), None).await;

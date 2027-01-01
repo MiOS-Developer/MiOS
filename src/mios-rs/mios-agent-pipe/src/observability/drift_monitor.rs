@@ -114,7 +114,11 @@ mod tests {
     #[test]
     fn labels_become_shares() {
         let shares = r#"{"yes":0.6666666666666666,"no":0.3333333333333333}"#;
-        for (labels, shares) in [(&["yes", "no", "yes"][..], shares), (&[], "{}")] {
+        for (labels, shares) in [
+            (&["yes", "no", "yes"][..], shares),
+            (&["yes", "yes", "no", "no"], r#"{"yes":0.5,"no":0.5}"#),
+            (&[], "{}"),
+        ] {
             let owned: Vec<String> = labels.iter().map(|label| (*label).into()).collect();
             assert_eq!(histogram(&owned).to_string(), shares, "{labels:?}");
         }
@@ -147,6 +151,49 @@ mod tests {
                 "threshold {threshold}"
             );
             assert!(is_alerting(&report), "threshold {threshold}");
+        }
+        #[rustfmt::skip]
+        let pairs = [
+            ("one way", json!({"yes": 0.7, "no": 0.3}), json!({"yes": 0.1, "no": 0.9}), 0.2958073480446818),
+            ("the other way", json!({"yes": 0.1, "no": 0.9}), json!({"yes": 0.7, "no": 0.3}), 0.2958073480446818),
+            ("a small shift", json!({"yes": 0.5, "no": 0.5}), json!({"yes": 0.6, "no": 0.4}), 0.007299156760473963),
+            ("a large shift", json!({"yes": 0.5, "no": 0.5}), json!({"yes": 0.95, "no": 0.05}), 0.20534969973663775),
+            ("no weight at all", json!({"a": 0}), json!({"a": 0}), 0.0),
+            ("unusable weights", json!({"a": 1, "b": -5, "c": "junk"}), json!({"a": 1}), 0.0),
+            ("counts against shares", json!({"a": 70, "b": 30}), json!({"a": 0.7, "b": 0.3}), 0.0),
+        ];
+        for (label, before, live, wanted) in pairs {
+            let got = jensen_shannon(&before, &live);
+            assert!((got - wanted).abs() < 1e-12, "{label}: {got}");
+        }
+
+        let usual = json!({"verdict": {"satisfied": 0.9, "unsatisfied": 0.1}});
+        let flipped = json!({"verdict": {"satisfied": 0.1, "unsatisfied": 0.9}});
+        for (label, live, threshold, worst, axis, alerting) in [
+            ("no shift", &usual, 0.2, 0.0, "", false),
+            (
+                "a shift below the threshold",
+                &flipped,
+                0.99,
+                0.5310044064107189,
+                "verdict",
+                false,
+            ),
+            (
+                "the same shift above it",
+                &flipped,
+                0.2,
+                0.5310044064107189,
+                "verdict",
+                true,
+            ),
+        ] {
+            let report = compare(&usual, live, threshold, 0, &Value::Null);
+            let got = report["max_divergence"].as_f64().unwrap();
+            assert!((got - worst).abs() < 1e-12, "{label}: {got}");
+            assert_eq!(report["max_axis"], axis, "{label}");
+            assert_eq!(report["alerting"], alerting, "{label}");
+            assert_eq!(is_alerting(&report), alerting, "{label}");
         }
         for quiet in [Value::Null, json!({}), json!({"alerting": false})] {
             assert!(!is_alerting(&quiet), "{quiet}");

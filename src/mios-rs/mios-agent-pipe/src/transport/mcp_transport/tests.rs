@@ -414,6 +414,24 @@ async fn a_child_process_is_started_asked_and_ended() {
         assert_eq!(json!(launch.ok().unwrap().args), data(read), "{args}");
     }
 
+    for (label, script, said) in [
+        ("ends at once", "exit 1", Some("Connection closed")),
+        (
+            "says what is no JSON",
+            "echo NON JSON STDOUT; sleep 0.5",
+            Some("Connection closed"),
+        ),
+        ("never answers", "sleep 100", None),
+    ] {
+        let client = McpClient::stdio("sh", &json!(["-c", script]), &json!({}), None);
+        let limit = Duration::from_millis(if said.is_some() { 30_000 } else { 500 });
+        let opened = timeout(limit, client.initialize(&app)).await.ok();
+        let wanted = said.map(|said| json!({"error": {"code": -32000, "message": said}}));
+        assert_eq!(opened, wanted, "{label}");
+        client.close().await;
+        assert!(client.session.lock().await.is_none(), "{label}");
+    }
+
     let file = tempfile::NamedTempFile::new().unwrap();
     let file = file.path().to_str().unwrap();
     let not_a_folder = format!("[Errno 20] Not a directory: '{file}'");

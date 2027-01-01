@@ -1192,4 +1192,70 @@ args = ["message"]
         assert!(db.unreachable.load(Ordering::Relaxed));
         assert_eq!(catalog_divergences(&app), 0);
     }
+    /// Apart from the others because it needs a real PostgreSQL.
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_seeded_database_agrees_until_one_of_its_rows_changes() {
+        use mios_runtime::port::seed_db_config::{self, Param};
+        use tokio_postgres::types::ToSql;
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let file = root.join("usr/share/mios/mios.toml");
+        let shipped = seed_db_config::load(file.to_str().unwrap()).unwrap();
+        let mut statements = Vec::new();
+        let mut keep = |sql: &str, values: &[Param]| {
+            let values = values.iter().map(|value| -> Box<dyn ToSql + Sync + Send> {
+                match value {
+                    Param::Text(text) => Box::new(text.clone()),
+                    Param::Json(value) => Box::new(value.clone()),
+                    Param::Flag(on) => Box::new(*on),
+                    Param::Whole(number) => Box::new(*number),
+                }
+            });
+            statements.push((sql.to_owned(), values.collect::<Vec<_>>()));
+            Ok(())
+        };
+        seed_db_config::fill(&mut keep, &shipped, &[], &root, &mut |_, _| {}).unwrap();
+        let database = pg::testing::Database::with_schema("verb_catalog").await;
+        for (sql, values) in statements {
+            let values: Vec<_> = values
+                .iter()
+                .map(|value| &**value as &(dyn ToSql + Sync))
+                .collect();
+            database.client.execute(&sql, &values).await.expect(&sql);
+        }
+
+        let mut verbs = toml::Table::new();
+        verbs.insert("verbs".into(), shipped["verbs"].clone());
+        let verbs = verbs.to_string();
+        let app = |decides: &str| database.app(&verbs, &[("MIOS_DB_AUTHORITATIVE", decides)]);
+        for (limit, differs, decided) in [(None, 0, 0), (Some(99), 1, 99)] {
+            if let Some(limit) = limit {
+                let sql =
+                    format!("UPDATE verb SET parallel_limit = {limit} WHERE name = 'list_windows'");
+                assert_eq!(database.client.execute(&sql, &[]).await.unwrap(), 1);
+            }
+            let files = app("False");
+            let read = load_verb_catalog(&files).unwrap();
+            assert!(read.as_object().unwrap().len() > 100, "{limit:?}");
+            assert_eq!(
+                read["list_windows"]["parallel_limit"], 0,
+                "the files decide: {limit:?}"
+            );
+            let db = files.part::<CatalogDb>();
+            shadow_compare(&db, pg::dsn(&files), read.as_object().unwrap(), "en");
+            assert!(!db.unreachable.load(Ordering::Relaxed), "{limit:?}");
+            assert_eq!(
+                catalog_divergences(&files),
+                differs,
+                "{limit:?}: {:?}",
+                db.divergent
+            );
+            let stored = load_verb_catalog(&app("True")).unwrap();
+            assert_eq!(
+                stored["list_windows"]["parallel_limit"], decided,
+                "the database decides: {limit:?}"
+            );
+        }
+    }
 }

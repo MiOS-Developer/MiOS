@@ -2014,6 +2014,11 @@ mod tests {
                 Err(no_messages),
             ),
             (
+                "an empty object",
+                read_chat_request(&locked, &unsigned, b"{}").await,
+                Err(no_messages),
+            ),
+            (
                 "an empty list of messages",
                 read_chat_request(&locked, &unsigned, br#"{"model":"m","messages":[]}"#).await,
                 Err(no_messages),

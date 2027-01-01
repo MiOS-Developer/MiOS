@@ -157,6 +157,8 @@ mod tests {
             ("null", json, b"null", faults(422, missing)),
             ("a list", json, b"[]", no_object("[]")),
             ("wrong fields", json, br#"{"lora_name":1}"#, faults(422, r#"[{"type":"string_type","loc":["body","lora_name"],"msg":"Input should be a valid string","input":1},{"type":"missing","loc":["body","lora_path"],"msg":"Field required","input":{"lora_name":1}}]"#)),
+            ("both wrong", json, br#"{"lora_name":5,"lora_path":null}"#, faults(422, r#"[{"type":"string_type","loc":["body","lora_name"],"msg":"Input should be a valid string","input":5},{"type":"string_type","loc":["body","lora_path"],"msg":"Input should be a valid string","input":null}]"#)),
+            ("no fields", json, b"{}", faults(422, r#"[{"type":"missing","loc":["body","lora_name"],"msg":"Field required","input":{}},{"type":"missing","loc":["body","lora_path"],"msg":"Field required","input":{}}]"#)),
             ("open", json, b"{", no_json(1, "Expecting property name enclosed in double quotes")),
             ("no colon", json, "{\"\u{e9}\"\n 1}".as_bytes(), no_json(6, "Expecting ':' delimiter")),
             ("no value", json, b"{\"a\":}", no_json(5, "Expecting value")),

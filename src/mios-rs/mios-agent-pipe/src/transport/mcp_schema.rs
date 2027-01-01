@@ -1591,7 +1591,15 @@ mod tests {
         let empty = json!({"type": "object", "properties": {}, "required": [], "additionalProperties": false});
         let named = json!({"type": "object", "properties": {"name": {"type": ["string", "null"]}},
             "required": ["name"], "additionalProperties": false});
+        let (mut deep, mut strict) = (json!({"type": "string"}), json!({"type": "string"}));
+        for level in 0..15 {
+            let (next, flag) = (format!("level_{level}"), format!("optional_flag_{level}"));
+            deep = json!({"type": "object", "properties": {&next: deep, &flag: {"type": "boolean"}}, "required": [&next]});
+            strict = json!({"type": "object", "properties": {&next: strict, &flag: {"type": ["boolean", "null"]}},
+                "required": [&next, &flag], "additionalProperties": false});
+        }
         for (case, schema, expected) in [
+            ("15 levels", deep.clone(), strict.clone()),
             ("empty", json!({}), empty.clone()),
             ("null", json!(null), empty.clone()),
             ("list", json!([]), empty.clone()),
@@ -1679,6 +1687,19 @@ mod tests {
                     "",
                 ),
                 tool("read", "d", &named, None),
+            ),
+            (
+                "15 levels",
+                convert_mcp_to_openai_schema(
+                    &json!({"name": "deep_nested_tool", "description": "d", "inputSchema": deep}),
+                    "test_srv",
+                ),
+                tool(
+                    "mcp.test_srv.deep_nested_tool",
+                    "d",
+                    &strict,
+                    Some("test_srv"),
+                ),
             ),
             (
                 "named after its server",
