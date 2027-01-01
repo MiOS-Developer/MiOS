@@ -83,6 +83,8 @@ monitor value is written into the source.
   remote and virtual outputs follow the same rule. Reduced chroma is a compromise: it is reported and never chosen silently.
 - **3D room:** windows keep the compositor's 16-bit float on every copy, also on a rotated output and for a window larger than
   the output. An 8-bit copy turned linear 3.0 into 1.0 and 0.0012 into 0 on b550.
+- **Glass and room limits:** the compositor's linear HDR buffer counts 1.0 as 80 nits and holds colours outside sRGB as negative
+  values. Glass and the 3D room limit light to the output's peak in that unit. Glass adds no light above its backdrop.
 - **Profile:** one profile for each output holds refresh, depth, primaries, transfer function, reference white and peak
   luminance. It is worked out again on hotplug, on a mode change and when a window moves to another output. User
   preferences win.

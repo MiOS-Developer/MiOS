@@ -1281,7 +1281,7 @@ index 0000000..151368e
 +};
 +} // namespace H3D::CRTContour
 diff --git a/src/Render/GLScene.cpp b/src/Render/GLScene.cpp
-index 3eb7142..91ff906 100644
+index 3eb7142..5b5d0b5 100644
 --- a/src/Render/GLScene.cpp
 +++ b/src/Render/GLScene.cpp
 @@ -1,4 +1,6 @@
@@ -1404,7 +1404,7 @@ index 3eb7142..91ff906 100644
      // float framebuffers (FP16 under wide-gamut cm) store unbounded values and
      // the glass re-samples its own output: unclamped color diverges over frames
 -    color = clamp(color, 0.0, 1.0);
-+    color = clamp(color, 0.0, uMiOSHeadroom);
++    color = clamp(color, uMiOSHeadroom > 1.0 ? -uMiOSHeadroom : 0.0, uMiOSHeadroom); // negative: outside sRGB
      return color;
  }
  
@@ -1592,7 +1592,7 @@ index 3eb7142..91ff906 100644
          vec4 O = (E + (1.0 - E.a) * D) * coverage;
          float a = O.a * uColor.a;
 -        vec3 rgb = clamp(O.rgb / max(O.a, 1e-4), 0.0, 1.0) * uColor.rgb;
-+        vec3 rgb = clamp(O.rgb / max(O.a, 1e-4), 0.0, uMiOSHeadroom) * uColor.rgb;
++        vec3 rgb = clamp(O.rgb / max(O.a, 1e-4), uMiOSHeadroom > 1.0 ? -uMiOSHeadroom : 0.0, uMiOSHeadroom) * uColor.rgb;
          if (uControls.x>.5 && abs(lampP)<=.001) {
              for (int i=0;i<3;++i) {
                  vec4 geom=uControlStyle[3+i*3];
@@ -2689,7 +2689,7 @@ index 0000000..8407429
 +
 +} // namespace H3D::FaceViewer
 diff --git a/src/main.cpp b/src/main.cpp
-index 747f037..06fa92d 100644
+index 747f037..843644a 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -1,6 +1,12 @@
@@ -3404,8 +3404,8 @@ index 747f037..06fa92d 100644
 +            const auto& v = desc->value();
 +            if (!v.icc.present && (v.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_LINEAR ||
 +                v.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_EXT_LINEAR) &&
-+                v.luminances.reference > 0 && v.luminances.max > v.luminances.reference)
-+                headroom = static_cast<float>(v.luminances.max) / v.luminances.reference;
++                v.getTFMaxLuminance() > 0)
++                headroom = std::max(static_cast<float>(v.luminances.max) / v.getTFMaxLuminance(), 1.f); // 1.0 is 80 nits
 +        }
 +        g_scene.setHdrHeadroom(headroom);
 +        CGpuPass::resolve();
