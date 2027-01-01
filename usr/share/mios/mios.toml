@@ -37509,7 +37509,7 @@ comment = "# AI-hint: Keeps the service from starting on a kernel without an nvi
 ExecCondition = "/bin/bash -c 'grep -Eq \"(^|/)nvidia\\\\.ko(\\\\.[xz]z|\\\\.zst)?:\" /lib/modules/$(uname -r)/modules.dep'"
 
 [units."nvidia-persistenced.service.d/10-mios-akmod-guard.conf".Service]
-comment = "# AI-hint: Keeps the daemon from starting without an nvidia module or without a card bound to it."
+comment = "# AI-hint: Keeps the service from starting on a kernel without an nvidia module."
 ExecCondition = ["/bin/bash -c 'grep -Eq \"(^|/)nvidia\\\\.ko(\\\\.[xz]z|\\\\.zst)?:\" /lib/modules/$(uname -r)/modules.dep'", "/bin/bash -c 'compgen -G \"/sys/bus/pci/drivers/nvidia/????:??:??.?\" >/dev/null'"]
 
 [units."nvidia-powerd.service.d/10-mios-akmod-guard.conf".Service]
