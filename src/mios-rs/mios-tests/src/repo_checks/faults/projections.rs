@@ -15,6 +15,7 @@ const LINT_FILES: Base = Files(&[
     LINT,
     "automation/lib/globals.sh",
     "tools/lib/userenv.sh",
+    "usr/share/mios/quickshell/PortalData.qml",
     "usr/share/mios/reference/env-baseline.txt",
 ]);
 

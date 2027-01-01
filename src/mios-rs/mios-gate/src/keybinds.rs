@@ -1829,6 +1829,7 @@ const NAV_CONTEXTS: &[&str] = &[
 const NAV_SETTINGS: &[&str] = &[
     "enabled",
     "start_options",
+    "start_action",
     "flick_on",
     "flick_off",
     "contexts",

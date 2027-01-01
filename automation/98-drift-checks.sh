@@ -548,6 +548,7 @@ _require_rendered_quadlets() {
     nb="$(native_bin mios-gen "${MIOS_GEN_BIN:-}")" || nb=""
     [[ -n "$nb" ]] || { _violation "generated Quadlet inputs unavailable; build mios-gen and render with: mios-gen pod-quadlets --root $ROOT"; return 1; }
     if ! listing="$(env -i PATH="$PATH" HOME="${HOME:-/}" "$nb" pod-quadlets --root "$ROOT" --list 2>&1)"; then
+        printf '%s\n' "$listing" >&2
         _violation "generated Quadlet inventory unavailable; render with: mios-gen pod-quadlets --root $ROOT"
         return 1
     fi
@@ -1700,10 +1701,6 @@ _cargo_manifest_version_drift() {
         printf '    cargo is unavailable, so workspace member versions could not be checked\n'
         return 0
     fi
-    if ! command -v jq >/dev/null 2>&1; then
-        printf '    jq is unavailable, so workspace member versions could not be checked\n'
-        return 0
-    fi
 
     while IFS= read -r workspace_manifest; do
         grep -qs '^\[workspace\][[:space:]]*$' "$workspace_manifest" || continue
@@ -2790,7 +2787,7 @@ check_repo_partition_label_ssot() {
     ssot_label="$(_native_check mios-gate read-ssot-key.py field.repo_partition.label)" \
         || { _violation "[field.repo_partition].label is absent from the SSOT -- the label its consumers track is undefined"; return; }
     local mismatch=""
-    grep -q "blkid -L \"$ssot_label\"" "$install_sh" \
+    { grep -qF 'blkid -L "$REPO_LABEL"' "$install_sh" && grep -qxF "REPO_LABEL=\"\${MIOS_FIELD_REPO_PARTITION_LABEL:-$ssot_label}\"" "$install_sh"; } \
         || mismatch+="    tools/install.sh does not reference [field.repo_partition].label '$ssot_label'"$'\n'
     grep -q "blkid -L \"$ssot_label\"" "$cfg" \
         || mismatch+="    usr/share/mios/ventoy/mios-kickstart.cfg does not reference [field.repo_partition].label '$ssot_label'"$'\n'

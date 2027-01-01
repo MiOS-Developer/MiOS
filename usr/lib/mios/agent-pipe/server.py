@@ -287,7 +287,7 @@ from mios_pipe.access.authn import (
 # MIOS_WEB_RESEARCH_* env vars stay as runtime overrides; the trailing literal is
 _WEB_TOML = _toml_section("web_research")
 _AGENT_PIPE_TOML = _toml_section("agent_pipe") or {}
-_AGENTS_ORCH_TOML = (_toml_section("agents") or {}).get("orchestration") or {}
+_AGENTS_ORCH_TOML = _toml_section("orchestration") or {}
 # MIOS_KNOWLEDGE_* env vars stay as runtime overrides; the trailing literal is
 _KN_TOML = _toml_section("knowledge")
 WEB_CONCURRENCY = int(env_str("MIOS_WEB_CONCURRENCY", "3"))
