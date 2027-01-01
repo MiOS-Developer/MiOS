@@ -11,6 +11,9 @@
 # first rule replays its HID device's hidraw nodes so the input nodes decide. udev substitutes $ itself, so the shell's
 # $ is written $$.
 ACTION=="add", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_JOYSTICK}=="1", RUN+="/usr/bin/sh -c 'for h in /sys%p/../../../hidraw/hidraw*/uevent; do [ -w $$h ] && echo change > $$h; done; exit 0'"
+# 70-uaccess.rules runs after 70-mios-input.rules and re-tags joystick nodes.
+# Honor only the broker's positive physical claim before 73-seat-late grants ACLs.
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*|js*", ENV{MIOS_INPUTD_EVENT}=="owned", TAG-="uaccess"
 ACTION!="add|change", GOTO="mios_input_hidraw_end"
 SUBSYSTEM!="hidraw", GOTO="mios_input_hidraw_end"
 TAG!="uaccess", GOTO="mios_input_hidraw_end"

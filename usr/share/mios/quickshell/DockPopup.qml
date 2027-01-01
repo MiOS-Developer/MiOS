@@ -616,12 +616,22 @@ QS.Scope {
                         }
                         SectionLabel { visible: !popups.phonePreview; text: "Effects" }
                         PreviewAction {
-                            visible: !popups.phonePreview
+                            visible: !popups.phonePreview && (popups.shellState.shaderStatus || ({})).native_enabled === true
+                            label: "ShaderGlass · Toggle window"
+                            onTriggered: popups.shellState.shaderAction("native", popups.previewSettingsAddress)
+                        }
+                        PreviewAction {
+                            visible: !popups.phonePreview && (popups.shellState.shaderStatus || ({})).native_enabled === true
+                            label: "ShaderGlass · Toggle entire canvas"
+                            onTriggered: popups.shellState.shaderAction("canvas", "")
+                        }
+                        PreviewAction {
+                            visible: !popups.phonePreview && !((popups.shellState.shaderStatus || ({})).native_enabled === true)
                             label: popups.selectedShaderPane ? "ShaderGlass  ·  on" : "ShaderGlass  ·  off"
                             onTriggered: popups.shellState.shaderAction(popups.selectedShaderPane ? "detach" : "attach", popups.previewSettingsAddress)
                         }
                         PreviewAction {
-                            visible: !popups.phonePreview
+                            visible: !popups.phonePreview && !((popups.shellState.shaderStatus || ({})).native_enabled === true)
                             label: "Shader and parameters…"
                             onTriggered: {
                                 popups.shellState.shaderAction("browse", popups.previewSettingsAddress)

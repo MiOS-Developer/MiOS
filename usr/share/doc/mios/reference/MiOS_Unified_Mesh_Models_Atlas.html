@@ -569,7 +569,6 @@ window.MIOS_SSOT = {
     "profiles": {
       "default": "full",
       "non_image_sections": [
-        "windows",
         "dev_overlay"
       ],
       "extras_sections": [
@@ -717,12 +716,6 @@ window.MIOS_SSOT = {
           "ssot-lint",
           "drift-checks",
           "postcheck"
-        ]
-      },
-      "dev": {
-        "summary": "alias of core, to be deleted",
-        "extends": [
-          "core"
         ]
       },
       "full": {
@@ -1573,20 +1566,68 @@ window.MIOS_SSOT = {
           "replicas": 2,
           "data": "replicate",
           "memory_mib": 1024,
-          "image_key": "",
-          "not_rendered": "nobody could sign in: its database is not in the cluster, its sessions and their logins are written on each host by `mios-gen render-guacamole` and need a secret, and guacd has to run beside it as a second container",
+          "image_key": "image.sidecars.guacamole",
+          "container": "mios-guacamole",
+          "listen_env": "CATALINA_OPTS",
           "port_key": "guacamole_web",
-          "tailscale_service": "guacamole"
+          "tailscale_service": "guacamole",
+          "env": {
+            "GUACD_HOSTNAME": "localhost",
+            "GUACD_PORT": "${MIOS_PORTS_GUACD}",
+            "GUACAMOLE_HOME": "/etc/guacamole"
+          },
+          "host_path": {
+            "name": "guacamole-home",
+            "container": "guacamole",
+            "path_key": "guacamole.runtime_dir",
+            "host_prefix": "/run",
+            "mount_path_key": "guacamole.template_mount",
+            "read_only": true
+          },
+          "sidecars": {
+            "guacd": {
+              "container": "mios-guacd",
+              "image_key": "image.sidecars.guacd",
+              "port_key": "guacd",
+              "memory_mib": 256,
+              "args": [
+                "-l",
+                "${MIOS_PORTS_GUACD}"
+              ]
+            }
+          }
         },
         "agent-share": {
           "class": "K",
           "replicas": 2,
           "data": "replicate",
           "memory_mib": 128,
-          "image_key": "",
-          "not_rendered": "the share folder ([paths].srv_agent_share_dir) is node-local, so replicas would each serve their own node's copy: it needs shared storage or a single-holder declaration; its server is a host unit with no image and refuses any bind that is not loopback",
+          "image_key": "image.sidecars.sys",
           "port_key": "agent_share",
-          "tailscale_service": "agent-share"
+          "tailscale_service": "agent-share",
+          "command": [
+            "/usr/libexec/mios/mios-tailscale-sync"
+          ],
+          "args": [
+            "--share-serve",
+            "--pod-network",
+            "--bind",
+            "0.0.0.0",
+            "--port",
+            "${MIOS_PORTS_AGENT_SHARE}",
+            "--root",
+            "${MIOS_PATHS_SRV_AGENT_SHARE_DIR}",
+            "--prefix",
+            "/share/"
+          ],
+          "run_as_user": 1000,
+          "host_path": {
+            "name": "agent-share-data",
+            "container": "agent-share",
+            "path_key": "paths.srv_agent_share_dir",
+            "mount_path_key": "paths.srv_agent_share_dir",
+            "read_only": true
+          }
         }
       },
       "stateful": {
@@ -1685,7 +1726,7 @@ window.MIOS_SSOT = {
           "routes": [
             "guacamole"
           ],
-          "data": "per-host"
+          "data": "replicated"
         },
         "cockpit": {
           "enabled": true,
@@ -1724,7 +1765,7 @@ window.MIOS_SSOT = {
           "routes": [
             "agent_share"
           ],
-          "data": "per-host"
+          "data": "replicated"
         },
         "rdp-gnome": {
           "enabled": true,
@@ -2009,12 +2050,6 @@ window.MIOS_SSOT = {
           "arbitration"
         ],
         "removed_reason": "no binder read either key; whole-device vfio-pci per Blade is the only supported shape",
-        "assignments": {
-          "mios-guest": [
-            "discrete"
-          ]
-        },
-        "arbitration": "static",
         "classes": {
           "discrete": {
             "pci_class": "0x03",
@@ -2525,7 +2560,7 @@ window.MIOS_SSOT = {
           "id": 3,
           "slug": "BOUND-IMAGES",
           "applies_to": "bootc",
-          "enforced_by": "99-postcheck.sh:check_bound_images"
+          "enforced_by": "99-postcheck.sh:--law \"$_law_id\""
         },
         {
           "id": 4,
@@ -2609,7 +2644,7 @@ window.MIOS_SSOT = {
           "id": 17,
           "slug": "NO-EVAL-ON-AGENT-ARGS",
           "applies_to": "both",
-          "enforced_by": "98-drift-checks.sh:check_no_eval_on_args; usr/libexec/mios/test_mios_subprocess_safety.py (candidate; mirrored in mios-bootstrap)"
+          "enforced_by": "98-drift-checks.sh:check_cli_eval_safety"
         },
         {
           "id": 18,
@@ -2692,6 +2727,7 @@ window.MIOS_SSOT = {
         "notification_opacity_pct": 92,
         "hover_opacity_pct": 50,
         "selection_opacity_pct": 65,
+        "scrim_color": "#000000",
         "scrim_opacity_pct": 60,
         "title_font_step_px": 4,
         "dock_autohide": false,

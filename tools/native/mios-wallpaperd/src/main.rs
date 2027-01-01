@@ -690,7 +690,14 @@ fn linux_main() -> Result<(), String> {
     let native = config.get("renderer").and_then(toml::Value::as_str) == Some("native");
     let hdr_runner = select_hdr_runner(config, native, |candidate| Path::new(candidate).is_file());
     let mut runner = hdr_runner.unwrap_or(legacy_runner);
-    let url = match rate_query(&data, native, runtime_path)? {
+    let control = rate_query(&data, native, runtime_path)?;
+    // Qt Wayland normally marks the window unexposed after 100 ms. Deliberately paced
+    // callbacks may take a full second (minimum nonzero W is 1 Hz). Give one such
+    // interval plus Qt's usual grace, scoped to the native child. Keep an explicit override.
+    const CALLBACK_TIMEOUT: &str = "QT_WAYLAND_FRAME_CALLBACK_TIMEOUT";
+    let callback_env = (control.is_some() && env::var_os(CALLBACK_TIMEOUT).is_none())
+        .then_some((CALLBACK_TIMEOUT, "1100"));
+    let url = match control {
         Some(q) => format!("{url}&{q}"),
         None => url,
     };
@@ -723,6 +730,7 @@ fn linux_main() -> Result<(), String> {
             .arg(&url)
             .env("QT_QPA_PLATFORM", "wayland")
             .env("QT_WAYLAND_SHELL_INTEGRATION", "layer-shell")
+            .envs(callback_env)
             // The Qt bridge requests the HDR format per window; the legacy
             // shader/host must retain SDR even if a parent environment asks HDR.
             .env_remove("QSG_RHI_HDR")

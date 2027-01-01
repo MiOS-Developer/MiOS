@@ -9863,7 +9863,7 @@ cell_px = [8, 16]                    # evdev source: pointer pixels per characte
 keymap_argv = ["/usr/bin/less", "-R", "{file}"]   # tmux:keymap popup; {file} = the rendered `map --text`
 
 # --- Room additions (desktop-3d, not captured). The rest of the room map is [desktop.hyprland.hypr3d.controller]. ---
-# Step P1 (mios-inputd router room table + hypr3d-mios-room-input.patch). Same value grammar as nav: "ns:action" fires on
+# Step P1 (mios-inputd router room table + hypr3d-mios-glass-snapshot-scope.patch). Same value grammar as nav: "ns:action" fires on
 # press, except on the toggle_chord buttons (L3/R3), which fire on a clean release (any L3+R3 overlap cancels both
 # singles; R3 is ignored while the right stick is deflected; L3 is not, so sprint works while walking); Guide (BTN_MODE)
 # fires on a tap (released before capture_hold_ms, no other button between); ["tap", "hold"] resolves on release or at
@@ -16617,8 +16617,9 @@ patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patc
            "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch",
            "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch",
            "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch",
-           "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch"]
-release_tag = "mios8"
+           "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch",
+           "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch"]
+release_tag = "mios9"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -16638,7 +16639,8 @@ build_jobs = 4
 path = "/usr/lib64/mios/hyprglass.so"
 patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch",   # MiOS: fade_gamma option
            "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch",  # edge pass over every window and shaped glass for the tab
-           "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch"]  # layer, popup and item passes
+           "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch",  # layer, popup and item passes
+           "usr/share/mios/hyprland/patches/hyprglass-adaptive-budget.patch"]  # independent backdrop scale, native masks and ROI
 layers = [] # Empty whitelist applies glass to every layer-shell namespace.
 [desktop.hyprland.hyprglass.config]
 # Glass pane alpha = fade ^ fade_gamma (MiOS patch). 6 keeps the full-size pane transparent while the
@@ -16999,6 +17001,8 @@ vt_labels = {}
 # update_dir. Each tree records tag, commit and digests in its own INSTALLED.json (never here), and the release is
 # never committed (.gitignore).
 [desktop.shaderglass]
+# Enable only after verifying native compositor and preset assets together.
+native_enabled = false
 enabled = true                    # rules, keybinds and the drawer entry; the install step turns it on once Wine and the release are in place
 binary = "/usr/bin/mios-shaderglass"
 source_repository = "https://github.com/mausimus/ShaderGlass"
@@ -17169,7 +17173,7 @@ enabled = true
 source_repository = "https://github.com/samine825/Hypr3D.git"
 build_system = "cmake"
 path = "/usr/lib64/mios/hypr3d.so"
-patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"]
+patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"]
 # The 3D-mode chord is the hypr3d-toggle row of [[keybindings.global.bindings]]. The pre-registry key toggle_key is no
 # longer set here: a tier that still sets it must name a chord that row declares.
 
@@ -17195,7 +17199,7 @@ theatre_width = 4.0                 # target screen width in metres; aspect pres
 theatre_fill = 0.9                  # fraction of the available HUD workarea in the camera frustum
 theatre_seconds = 0.25              # room-pose transition; native maximize/restore owns the OS state
 pip_raster_max_px = 2048            # render surface budget per axis; room magnification stays independent
-# Face the viewer (hypr3d-mios-room-input.patch): a PiP whose centre is within face_distance metres of the camera turns
+# Face the viewer (hypr3d-mios-glass-snapshot-scope.patch): a PiP whose centre is within face_distance metres of the camera turns
 # its plane to face the camera POSITION and follows it as the camera moves; a Theatre PiP uses theatre_face_distance.
 # Outside the distance it eases back to the pose it was placed with (that placed pose is what the room remembers).
 # Every turn is an exponential ease with time constant face_seconds (no snapping); face_hysteresis metres beyond the
@@ -17217,7 +17221,9 @@ live_wrap = "mirror"
 # (0 = off, clamped to the GPU maximum), FXAA post AA (softens text slightly),
 # AMD FidelityFX CAS sharpening 0..1, and filtering of minified window textures.
 [desktop.hyprland.hypr3d.config.render]
-msaa = 4
+backdrop_scale = 1.0 # 0.5..1, filter-only ceiling, never scales client geometry
+# Optional scene multisampling. 0 disables it; select a supported sample count in the account or host layer.
+msaa = 0
 fxaa = false
 sharpen = 0.25
 # texture_supersample (hypr3d-mios-edge-quality.patch): window snapshots carry a mip chain (built once per capture)
@@ -17227,8 +17233,11 @@ texture_supersample = true
 anisotropy = 16
 # Supersampling (hypr3d-mios-ssaa.patch): the 3D scene renders at scale x the output and is box-filtered down,
 # so window textures, rims and glass are sampled scale^2 times per pixel (MSAA covers geometry edges only).
-# 1..4; capped by the GL size limits and a 768 MiB scene budget.
-scale = 2.0
+# 1..4 by default; opt-in M3 permits 0.5..4 with native bilinear resolve below 1.
+# Capped by the GL size limits and a 768 MiB scene budget.
+allow_subnative_scene = false
+# Current compositor framebuffer for local, localhost, nested and remote views.
+scale = 1.0
 # Stills (hypr3d-mios-stills.patch): true hides the crosshair and draws the room over the bars, dock and
 # notifications, for screenshots and photography. Input is unchanged. Normal use: false.
 stills = false
@@ -17362,14 +17371,9 @@ greeter_display = "vt"             # the login greeter on the kernel console (VT
 # (llvmpipe) stays an explicit override only: Hyprland 0.56's Wayland backend needs GBM/EGL on the main device it
 # opens, and Mesa's software paths need dumb buffers a render node lacks (usr/share/doc/mios/desktop-gpu-routing.md).
 nested_render = "igpu"
-# Hypr3D supersampling for this GPU. It replaces [desktop.hyprland.hypr3d.config.render].scale (1..4) while
-# this profile runs the session. `mios-gen hyprland-3d-toggle` (SUPER+F12) finds the running profile in
-# MIOS_DESKTOP_HARDWARE_PROFILE (exported to the compositor by `hyprland-session`), then in the kernel's
-# mios.desktop.gpu=, then in [desktop.hyprland].hardware_profile. An unknown profile or a missing key keeps the
-# global scale. A value that is not a number in 1..4 is rejected by render-hyprland (--check) and by the toggle.
-# Each SUPER+F12 re-applies it. Radeon 610M (2 CU) at 1920x1080 with msaa 4: 1.5 = 10.2 ms/frame and holds
-# 60 fps; 2.0 = 11.2 ms/frame and drops to about 55 fps.
-hypr3d_render_scale = 1.5
+# Use the current view at native pixels. Only explicitly configured user
+# supersampling should override the global scene scale.
+
 
 [desktop.hyprland.hardware_profiles.dgpu]
 name = "MiOS dGPU"
@@ -17405,8 +17409,6 @@ nested_render = "igpu"
 # -- its outputs relit, no reboot -- and the greeter defaults to it; the dGPU session returns once nvidia owns the GPU
 # again. Sequence: usr/share/doc/mios/desktop-gpu-routing.md "GPU hand-off". "" = no hand-off fallback.
 handoff_fallback = "igpu"
-# Hypr3D supersampling on the RTX 4090; see hardware_profiles.igpu.hypr3d_render_scale.
-hypr3d_render_scale = 2.0
 
 # AI-hint: GRUB boot menu, defaults and theme. `sudo mios-gen render-grub --apply` projects them (tools/native/mios-gen/src/grub.rs):
 # the /etc/default/grub managed block, the static recovery entry /etc/grub.d/41_mios_recovery, the theme under

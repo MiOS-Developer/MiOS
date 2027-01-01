@@ -91,7 +91,7 @@ there were sixteen.
 |---|---|---|---|
 | 1 | USR-OVER-ETC | both | `98-drift-checks.sh:check_usr_over_etc` |
 | 2 | NO-MKDIR-IN-VAR | both | `98-drift-checks.sh:check_no_mkdir_in_var` |
-| 3 | BOUND-IMAGES | bootc | `99-postcheck.sh:check_bound_images` |
+| 3 | BOUND-IMAGES | bootc | `99-postcheck.sh:--law "$_law_id"` |
 | 4 | BOOTC-CONTAINER-LINT | bootc | `98-drift-checks.sh:check_lint_is_final` |
 | 5 | UNIFIED-AI-REDIRECTS | both | `99-postcheck.sh:UNIFIED-AI-REDIRECTS` |
 | 6 | UNPRIVILEGED-QUADLETS | bootc | `98-drift-checks.sh:check_quadlet_privilege` |

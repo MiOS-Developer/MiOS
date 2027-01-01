@@ -1209,6 +1209,15 @@ impl Router {
     }
     /// The room table for a press (spec P1, C-14b). Returns true when the table owns the button.
     fn room_press(&mut self, code: u16, o: &mut Output) -> bool {
+        // The enclosing route owns the uncaptured/controller/console decision.
+        // Dock-selected native ShaderGlass is also the room's effect control;
+        // avoid sending its old CRT packet *and* a host action for one press.
+        if self.global.shaderglass_native_enabled {
+            if let Some(action) = self.shaderglass_action(code) {
+                o.actions.push(action.into());
+                return true;
+            }
+        }
         let Some(value) = self.room_entry(code) else {
             return false;
         };
@@ -1257,6 +1266,15 @@ impl Router {
                 .nav_value(Input::Button(code))
                 .is_some_and(|v| v.actions().contains(&crate::nav::CURSOR))
     }
+    fn shaderglass_action(&self, code: u16) -> Option<&'static str> {
+        if button_code(&self.legacy.shaderglass_toggle_button).ok() == Some(code) {
+            Some("mios:shaderglass toggle")
+        } else if button_code(&self.legacy.shaderglass_cycle_button).ok() == Some(code) {
+            Some("mios:shaderglass cycle")
+        } else {
+            None
+        }
+    }
     fn legacy_action(&mut self, code: u16, now: u64, o: &mut Output) -> bool {
         let room = self.room();
         // nav.start_options hands Start to the focused profile: cursor mode outside apps, a verified app's own
@@ -1292,19 +1310,15 @@ impl Router {
             }
             return true;
         }
-        if code == button_code(&self.legacy.shaderglass_toggle_button).unwrap() {
-            if room {
-                self.pad.increment(6);
+        if let Some(action) = self.shaderglass_action(code) {
+            if room && !self.global.shaderglass_native_enabled {
+                self.pad.increment(if action == "mios:shaderglass toggle" {
+                    6
+                } else {
+                    7
+                });
             } else {
-                o.actions.push("mios:shaderglass toggle".into());
-            }
-            return true;
-        }
-        if code == button_code(&self.legacy.shaderglass_cycle_button).unwrap() {
-            if room {
-                self.pad.increment(7);
-            } else {
-                o.actions.push("mios:shaderglass cycle".into());
+                o.actions.push(action.into());
             }
             return true;
         }
@@ -4302,6 +4316,54 @@ mod held_parity {
         let mut r = Router::new(g, l, axes);
         r.set_context("desktop-3d");
         r
+    }
+    #[test]
+    fn native_shaderglass_room_dispatch_respects_selector_and_capture() {
+        let mut v: toml::Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
+        v["desktop"]["shaderglass"]["enabled"] = toml::Value::Boolean(true);
+        v["desktop"]["shaderglass"]
+            .as_table_mut()
+            .unwrap()
+            .insert("native_enabled".into(), toml::Value::Boolean(true));
+        let (g, l) = GlobalConfig::from_value(&v).unwrap();
+        assert!(g.shaderglass_native_enabled);
+        let toggle = button_code(&l.shaderglass_toggle_button).unwrap();
+        let cycle = button_code(&l.shaderglass_cycle_button).unwrap();
+        for ctx in ["desktop-2d", "desktop-3d"] {
+            let mut r = Router::new(g.clone(), l.clone(), BTreeMap::new());
+            r.set_context(ctx);
+            for (code, action) in [
+                (toggle, "mios:shaderglass toggle"),
+                (cycle, "mios:shaderglass cycle"),
+            ] {
+                let o = key(&mut r, code, 1, 10);
+                assert_eq!(o.actions, [action], "{ctx}");
+                assert!(o.app.is_empty());
+                assert!(key(&mut r, code, 2, 11).actions.is_empty());
+                assert!(key(&mut r, code, 0, 12).actions.is_empty());
+            }
+        }
+        let mut owned = Router::new(g.clone(), l.clone(), BTreeMap::new());
+        owned.set_context("app-capture");
+        let o = key(&mut owned, toggle, 1, 10);
+        assert!(o.actions.is_empty());
+        assert!(o.app.contains(&Event::new(EV_KEY, toggle, 1)));
+
+        for flag in ["native_enabled", "enabled"] {
+            let mut disabled = v.clone();
+            disabled["desktop"]["shaderglass"][flag] = toml::Value::Boolean(false);
+            let (cfg, legacy) = GlobalConfig::from_value(&disabled).unwrap();
+            assert!(!cfg.shaderglass_native_enabled);
+            let mut r = Router::new(cfg, legacy, BTreeMap::new());
+            r.set_context("desktop-3d");
+            let o = key(&mut r, toggle, 1, 10);
+            let mut original = vendor_room();
+            let expected = key(&mut original, toggle, 1, 10);
+            assert_eq!(o.actions, expected.actions);
+            assert_eq!(o.app, expected.app);
+        }
     }
     /// Compatibility mode keeps the original room chord and eager hold timing.
     /// The vendor defaults are exercised separately below and in global_controller_gestures.

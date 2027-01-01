@@ -48,6 +48,8 @@ ENV CARGO_TARGET_DIR=/build/tools/native/target
 COPY src/mios-rs /build/src/mios-rs
 COPY tools/native /build/tools/native
 COPY usr/share/mios/mios.toml /build/usr/share/mios/mios.toml
+COPY usr/share/mios/templates/k3s-manifest /build/usr/share/mios/templates/k3s-manifest
+COPY usr/share/mios/pki/mios-local-fleet-rpm.asc /build/usr/share/mios/pki/mios-local-fleet-rpm.asc
 # mios-ssot-walk embeds the legacy alias table at compile time.
 COPY usr/share/mios/reference/alias-derivation.tsv /build/usr/share/mios/reference/alias-derivation.tsv
 COPY automation/55-native-build.sh /build/automation/55-native-build.sh
