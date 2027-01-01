@@ -15,7 +15,7 @@ mios_warn() { echo "$*" >&2; }; mios_err() { echo "$*" >&2; }
 "#;
 
 fn bash(script: &str) -> Run {
-    run("bash").args(["-euo", "pipefail", "-c", script])
+    run("bash").args(["-euo", "pipefail", "-c", script, "automation/x.sh"])
 }
 /// The part of a file from one text up to the next.
 fn part(path: &str, from: &str, to: &str) -> &'static str {
@@ -74,6 +74,7 @@ fn staged(dir: &Path, toml: &Path, env: &[(&str, &str)], script: &str) -> Res<(D
     for (name, value) in env {
         run = run.env(name, value);
     }
+    let run = with_programs(run, &dir.join("programs"));
     Ok((run.done()?, lines(&dir.join("dnf.log"))))
 }
 
@@ -487,6 +488,7 @@ fn signature_gate(repo_file: &str, force: &str) -> Res<Done> {
     write(&dir.path().join("a.repo"), repo_file);
     let gate = function(REPOS, "rpm_gpg_gate");
     bash(&format!("{gate}\nrpm_gpg_gate \"$REPO_DIR\""))
+        .dir(&repo().join("automation"))
         .env("REPO_DIR", dir.path())
         .env("MIOS_SSOT_TOML", repo().join("usr/share/mios/mios.toml"))
         .env("MIOS_RPM_GPG_ENFORCE", force)
@@ -718,7 +720,7 @@ esac
 case "$RESOLVER" in failed) exit 1 ;; empty) ;; *) echo "${RESOLVER:-$2}" ;; esac
 "#;
     stand_in(&bin, "resolver", resolver_program);
-    let mirrors = "#!/bin/sh\necho '{\"digest_mirrors\":{\"docker.io\":\"mirror.example\"}}'\n";
+    let mirrors = "#!/bin/sh\n[ \"$1\" != --lines ] || exec echo docker.io\necho mirror.example\n";
     stand_in(&bin, "toml-get", mirrors);
     let check = function("automation/build.sh", "_post_image_digests")
         .replace("/usr/share/containers/systemd/", &format!("{at}/vendor/"))

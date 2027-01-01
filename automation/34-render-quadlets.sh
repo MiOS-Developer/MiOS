@@ -49,12 +49,13 @@ fi
 # Strangler-fig (task 2000): count rewrites of generator-authored units. [build.quadlet_render].generated_mode
 # is off | report | enforce; the phase is deleted once enforce holds at 0 on every generated unit.
 _gen_mode=off _gen_marker="" _gen_dirs=""
-for _toml in "$ROOT"/{usr/share,etc}/mios/mios.toml; do # the last file that sets the mode sets all three
+for _toml in "$ROOT"/{usr/share,etc}/mios/mios.toml; do # the host file wins, key by key
     _gen_get() { "$_SRC_ROOT/tools/lib/native.sh" mios-toml-get --from "$_toml" "$1" "build.quadlet_render.$2" 2>/dev/null; }
     [[ -f "$_toml" ]] || continue
-    _found="$(_gen_get --value generated_mode)" || { [[ $? -ne 127 ]] || { mios_err "mios-toml-get is not available"; exit 1; }; continue; }
-    _gen_mode="$_found" _gen_marker="$(_gen_get --value 'generated_marker?')"
-    _gen_dirs="$(_gen_get --lines 'generated_dirs?' | paste -sd:)" || _gen_dirs=""
+    if _found="$(_gen_get --value generated_mode)"; then _gen_mode="$_found"
+    elif [[ $? -eq 127 ]]; then mios_err "mios-toml-get is not available"; exit 1; fi
+    _found="$(_gen_get --value generated_marker)" && _gen_marker="$_found"
+    _found="$(_gen_get --lines generated_dirs)" && _gen_dirs="${_found//$'\n'/:}"
 done
 _gen_mode="${MIOS_BUILD_QUADLET_RENDER_GENERATED_MODE:-${_gen_mode:-off}}"
 _gen_snapshot() { # prints "sha256  path" for every generated unit
