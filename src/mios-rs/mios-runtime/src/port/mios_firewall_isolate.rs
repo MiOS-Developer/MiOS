@@ -1,5 +1,5 @@
 // AI-hint: mios-first-password: a person mios.toml declares types their own first password, once, at the owner's unlocked desktop; only its hash reaches the login database.
-// AI-related: usr/libexec/mios/mios-first-password, usr/lib/mios/mios_people.py, usr/libexec/mios/mios-account-sync, usr/share/mios/mios.toml [accounts.people]
+// AI-related: usr/libexec/mios/mios-first-password, usr/libexec/mios/mios-account-sync, usr/share/mios/mios.toml [accounts.people]
 use crate::{
     shared::{mios_credentials, mios_people},
     support::{at, quiet_pipe, run, standard_flags, Json},
@@ -568,9 +568,11 @@ mod tests {
     #[test]
     fn from_test_mios_people() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        // That test runs both statements in a real PostgreSQL.
-        let database = std::fs::read_to_string(root.join("tests/test-people-db.py")).unwrap();
-        assert!(database.contains(SQL_STATE) && database.contains(SQL_SAVE));
+        // The people test of mios-tests runs both statements of this file in a real PostgreSQL.
+        let sent = std::fs::read(root.join("tests/fixtures/first-password.json")).unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&sent).unwrap();
+        assert_eq!(sent["state"], SQL_STATE);
+        assert_eq!(sent["save"], SQL_SAVE);
 
         let good = "fake-a-long-one";
         for (typed, taken, want) in [

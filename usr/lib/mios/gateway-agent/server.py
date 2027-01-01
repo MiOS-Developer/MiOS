@@ -19,6 +19,7 @@ from contextlib import asynccontextmanager
 from mcp_client import MiOSMCPClient
 from tool_registry import MiOSToolRegistry
 from skill_catalog import SkillCatalogLoader
+from mios_pipe.kernel.config import env_str
 
 import session as session_db
 
@@ -57,7 +58,7 @@ app = FastAPI(title="MiOS Gateway Agent Service", lifespan=lifespan)
 
 def _toml_section(section: str) -> dict:
     _layers = [
-        os.environ.get("MIOS_TOML", "/usr/share/mios/mios.toml"),
+        env_str("MIOS_TOML", "/usr/share/mios/mios.toml"),
         "/etc/mios/mios.toml",
         os.path.expanduser("~/.config/mios/mios.toml")
     ]
@@ -160,9 +161,8 @@ async def chat_completions(req: ChatCompletionRequest):
 
     # Law 5: the legacy orchestrator port is RETIRED. [ai].endpoint is
     # "http://localhost:${MIOS_PORTS_AGENT_PIPE}/v1" -- resolve it the same way.
-    _pipe_port = os.environ.get("MIOS_PORTS_AGENT_PIPE", "8700")
-    ai_endpoint = os.environ.get(
-        "MIOS_AI_ENDPOINT", "http://localhost:%s/v1" % _pipe_port)
+    _pipe_port = env_str("MIOS_PORTS_AGENT_PIPE", "8700")
+    ai_endpoint = env_str("MIOS_AI_ENDPOINT", "http://localhost:%s/v1" % _pipe_port)
 
     from smolagents import OpenAIServerModel, ToolCallingAgent
 
@@ -170,7 +170,7 @@ async def chat_completions(req: ChatCompletionRequest):
         model = OpenAIServerModel(
             model_id=model_id,
             api_base=ai_endpoint,
-            api_key=os.environ.get("MIOS_AI_KEY", "fake")
+            api_key=env_str("MIOS_AI_KEY", "fake")
         )
     except Exception as e:
         log.error("Failed to initialize OpenAIServerModel: %s", e)
@@ -364,5 +364,5 @@ async def chat_completions(req: ChatCompletionRequest):
 if __name__ == "__main__":
     import uvicorn
     gateway_cfg = _toml_section("gateway")
-    port = int(os.environ.get("MIOS_PORTS_HERMES", gateway_cfg.get("port") or 8720))
+    port = int(env_str("MIOS_PORTS_HERMES", str(gateway_cfg.get("port") or 8720)))
     uvicorn.run(app, host="0.0.0.0", port=port)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Automated two-sided verification test suite for Milestone M4 (WS-SEC 4-Tier Zero-Trust Sandbox Ladder & Tetragon eBPF Enforcement).
-# AI-related: usr/lib/mios/agent-pipe/mios_isolation.py, usr/share/mios/mios.toml, usr/libexec/mios/ai/audit_chain.py
+# AI-related: usr/lib/mios/agent-pipe/mios_isolation.py, usr/share/mios/mios.toml
 """Automated Two-Sided Verification Test Suite for Milestone M4 (WS-SEC).
 
 Requirements Verified:
@@ -20,23 +20,18 @@ Requirements Verified:
    - Negative control: Unauthorized outbound socket connect (e.g. 1.1.1.1:443) triggers in-kernel
      Sigkill (signal 9, latency <= 2ms) and container isolation in <65ms.
 4. Architectural Law 5 (UNIFIED-AI-REDIRECTS) Enforcement:
-   - Cryptographic Merkle-tree audit logging via usr/libexec/mios/ai/audit_chain.py.
-   - Ed25519 digital signature of violation blocks and tamper detection.
+   - Each violation, and nothing else, reaches the audit recorder the caller supplies.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import json
 import os
-import re
-import shutil
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 
 def find_repo_roots() -> List[str]:
@@ -76,6 +71,17 @@ def find_file(relative_paths: List[str]) -> Optional[str]:
     return None
 
 
+class Recorder:
+    """Keeps every violation the monitor reports."""
+
+    def __init__(self):
+        self.blocks: List[Dict[str, Any]] = []
+
+    def record_event(self, **event: Any) -> Dict[str, Any]:
+        self.blocks.append(event)
+        return {"block": event}
+
+
 class TestMilestoneM4TetragonQuarantine(unittest.TestCase):
     """Two-sided test suite for Milestone M4 (WS-SEC)."""
 
@@ -95,13 +101,7 @@ class TestMilestoneM4TetragonQuarantine(unittest.TestCase):
         assert cls.enforcer_path is not None, "usr/share/containers/systemd/mios-enforcer.container must exist"
 
     def setUp(self):
-        # Create dedicated tempdir for isolated audit logging per test
-        self.test_dir = tempfile.mkdtemp(prefix="mios_m4_test_")
-        self.audit_log_path = os.path.join(self.test_dir, "audit_chain.jsonl")
-        self.audit_key_path = os.path.join(self.test_dir, "node_ed25519.key")
-
-    def tearDown(self):
-        shutil.rmtree(self.test_dir, ignore_errors=True)
+        self.recorder = Recorder()
 
     # =========================================================================
     # Task 1: 4-Tier Zero-Trust Sandbox Ladder & Progressive Tier Selection
@@ -316,8 +316,7 @@ class TestMilestoneM4TetragonQuarantine(unittest.TestCase):
         """Positive Control: Authorized socket connect to 127.0.0.1:8700 is permitted without quarantine."""
         monitor = self.mod.TetragonQuarantineMonitor(
             authorized_ports=[8700, 8500, 8520, 8600, 11450],
-            audit_log_path=self.audit_log_path,
-            audit_key_path=self.audit_key_path,
+            audit_recorder=self.recorder,
         )
 
         # 1. Connect to primary AI endpoint 127.0.0.1:8700
@@ -338,17 +337,14 @@ class TestMilestoneM4TetragonQuarantine(unittest.TestCase):
         self.assertEqual(res3["status"], "allowed")
         self.assertFalse(res3["quarantined"])
 
-        # 4. Verify audit chain remains pristine and empty of violations
-        ver = monitor.verify_audit_chain()
-        self.assertTrue(ver["valid"])
-        self.assertEqual(ver["blocks_verified"], 0)
+        # 4. No violation was recorded
+        self.assertEqual(self.recorder.blocks, [])
 
     def test_negative_unauthorized_external_socket_triggers_sigkill_and_quarantine(self):
         """Negative Control: Unauthorized outbound socket (1.1.1.1:443) triggers Sigkill & <65ms quarantine."""
         monitor = self.mod.TetragonQuarantineMonitor(
             authorized_ports=[8700, 8500, 8520, 8600, 11450],
-            audit_log_path=self.audit_log_path,
-            audit_key_path=self.audit_key_path,
+            audit_recorder=self.recorder,
         )
 
         # Attempt unauthorized connection to Cloudflare DNS 1.1.1.1:443
@@ -374,7 +370,7 @@ class TestMilestoneM4TetragonQuarantine(unittest.TestCase):
         # Verify Architectural Law 5 violation attribution
         self.assertEqual(res["law_violation"], "Law 5 (UNIFIED-AI-REDIRECTS)")
 
-        # Verify Ed25519 Merkle-tree cryptographic audit block was created
+        # Verify the violation reached the recorder
         audit_block = res["audit_block"]
         self.assertIsNotNone(audit_block)
         self.assertEqual(audit_block["event_type"], "law5_egress_violation")
@@ -382,23 +378,13 @@ class TestMilestoneM4TetragonQuarantine(unittest.TestCase):
         self.assertEqual(audit_block["payload"]["dest_port"], 443)
         self.assertTrue(audit_block["payload"]["sla_met"])
 
-        # Verify digital signature presence
-        sig = res.get("signature")
-        self.assertIsNotNone(sig)
-        self.assertTrue(len(sig) > 0)
-
-        # Verify cryptographic audit chain integrity
-        ver = monitor.verify_audit_chain()
-        self.assertTrue(ver["valid"])
-        self.assertEqual(ver["status"], "verified")
-        self.assertGreaterEqual(ver["blocks_verified"], 2)  # Genesis + violation block
+        self.assertEqual(self.recorder.blocks, [audit_block])
 
     def test_negative_multiple_unauthorized_egress_destinations(self):
-        """Negative Control: Intercepts multiple external targets and builds continuous Merkle chain."""
+        """Negative Control: Intercepts multiple external targets and records each one."""
         monitor = self.mod.TetragonQuarantineMonitor(
             authorized_ports=[8700, 8500, 8520, 8600, 11450],
-            audit_log_path=self.audit_log_path,
-            audit_key_path=self.audit_key_path,
+            audit_recorder=self.recorder,
         )
 
         bad_targets = [
@@ -413,54 +399,9 @@ class TestMilestoneM4TetragonQuarantine(unittest.TestCase):
             self.assertTrue(res["sigkill_issued"])
             self.assertLess(res["quarantine_latency_ms"], 65.0)
 
-        # Verify complete multi-block Merkle tree integrity
-        ver = monitor.verify_audit_chain()
-        self.assertTrue(ver["valid"])
-        self.assertEqual(ver["status"], "verified")
-        self.assertEqual(ver["blocks_verified"], len(bad_targets) + 1)  # Genesis + 3 violations
-
-    def test_planted_negative_tampered_audit_chain_fails_red(self):
-        """PLANTED NEGATIVE CONTROL: Tampered audit record breaks Merkle verification (fails RED)."""
-        monitor = self.mod.TetragonQuarantineMonitor(
-            authorized_ports=[8700, 8500, 8520, 8600, 11450],
-            audit_log_path=self.audit_log_path,
-            audit_key_path=self.audit_key_path,
-        )
-
-        # Record a violation
-        monitor.evaluate_connect(dest_ip="1.1.1.1", dest_port=443, pid=9999, comm="rogue_worker")
-
-        # Confirm chain is valid before tampering
-        ver_clean = monitor.verify_audit_chain()
-        self.assertTrue(ver_clean["valid"])
-
-        # Read recorded blocks
-        with open(self.audit_log_path, "r", encoding="utf-8") as f:
-            lines = [json.loads(line) for line in f if line.strip()]
-
-        import copy
-
-        # Planted defect: tamper with payload in block index 1 (modify destination IP)
-        tampered_blocks = copy.deepcopy(lines)
-        tampered_blocks[1]["payload"]["dest_ip"] = "127.0.0.1"  # Attempt to forge authorized IP
-
-        # Verify that tampered chain fails RED with payload_tampered
-        ver_tampered = monitor.recorder.verify_chain(tampered_blocks)
-        self.assertFalse(ver_tampered["valid"], "Tampered audit chain must fail RED")
-        self.assertEqual(ver_tampered["status"], "payload_tampered")
-        self.assertEqual(ver_tampered["failed_block_index"], 1)
-
-        # Planted defect 2: tamper with signature in block index 1
-        tampered_blocks_sig = copy.deepcopy(lines)
-        tampered_blocks_sig[1]["signature"] = "0" * 128
-        ver_bad_sig = monitor.recorder.verify_chain(tampered_blocks_sig)
-        self.assertFalse(ver_bad_sig["valid"], "Forged signature must fail RED")
-
-        # Restored original chain passes GREEN
-        ver_restored = monitor.recorder.verify_chain(lines)
-        self.assertTrue(ver_restored["valid"], "Restored original chain must pass GREEN")
-        self.assertEqual(ver_restored["status"], "verified")
-
+        # One recorded violation per target, in order
+        self.assertEqual([(b["payload"]["dest_ip"], b["payload"]["dest_port"]) for b in self.recorder.blocks],
+                         bad_targets)
 
 
 class TestAuthorizedAiPorts(unittest.TestCase):

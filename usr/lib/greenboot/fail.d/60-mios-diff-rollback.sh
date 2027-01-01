@@ -12,7 +12,7 @@ DIFF_DIR="${MIOS_GB_DIFF_DIR:-/var/lib/mios/diff-bake}"
 EVENTS="$STATE_DIR/rollback-events.jsonl"
 
 [[ -e /run/ostree-booted ]] || [[ "${GREENBOOT_FORCE:-0}" == "1" ]] || exit 0
-mkdir -p "$STATE_DIR/etc-restore" || exit 0
+[[ -d "$STATE_DIR/etc-restore" ]] || { echo "[greenboot] ERROR: /etc restore directory not provisioned: $STATE_DIR/etc-restore" >&2; exit 1; }
 
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 reason="$(tr '\n' ' ' < "$STATE_DIR/diff-bake-failure" 2>/dev/null || true)"
@@ -32,7 +32,8 @@ tar -C "$(dirname "$ETC_DIR")" -czpf "$etc_tar" "$(basename "$ETC_DIR")" 2>/dev/
 # Quarantine the offending diff so it is not re-applied automatically.
 quarantined=""
 if [[ -d "$DIFF_DIR" ]]; then
-    mkdir -p "$DIFF_DIR/quarantine" && for f in "$DIFF_DIR"/pending*; do
+    [[ -d "$DIFF_DIR/quarantine" ]] || { echo "[greenboot] ERROR: diff quarantine directory not provisioned: $DIFF_DIR/quarantine" >&2; exit 1; }
+    for f in "$DIFF_DIR"/pending*; do
         [[ -e "$f" ]] || continue
         mv "$f" "$DIFF_DIR/quarantine/$(basename "$f").$stamp" && quarantined+="$(basename "$f") "
     done

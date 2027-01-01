@@ -137,8 +137,11 @@ public final class PortalPreferences {
         var out: [String] = []
         for line in raw.split(separator: "\n") {
             let ev = PortalUriPolicy.evaluate(String(line), portalOrigin: nil)
-            if ev.isAllowed && !out.contains(ev.normalizedURL) {
-                out.append(ev.normalizedURL)
+            if ev.isAllowed {
+                let safeURL = PortalUriPolicy.redactSensitiveParams(ev.normalizedURL)
+                if !out.contains(safeURL) {
+                    out.append(safeURL)
+                }
             }
         }
         return out
@@ -147,9 +150,10 @@ public final class PortalPreferences {
     public func recordHistory(_ rawURL: String) {
         let ev = PortalUriPolicy.evaluate(rawURL, portalOrigin: nil)
         guard ev.isAllowed else { return }
+        let safeURL = PortalUriPolicy.redactSensitiveParams(ev.normalizedURL)
         var list = history
-        list.removeAll(where: { $0 == ev.normalizedURL })
-        list.insert(ev.normalizedURL, at: 0)
+        list.removeAll(where: { $0 == safeURL })
+        list.insert(safeURL, at: 0)
         while list.count > Self.maxHistory {
             list.removeLast()
         }

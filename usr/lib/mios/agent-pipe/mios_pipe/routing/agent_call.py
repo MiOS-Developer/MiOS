@@ -512,7 +512,7 @@ async def _call_agent_complete_inner(name: str, cfg: dict, body: dict,
             "invoke_agent",
             kind=SpanKind.CLIENT,
             attributes={
-                "gen_ai.system": "mios",
+                env_str("MIOS_OBSERVABILITY_GENAI_SEMCONV", "gen_ai.provider.name"): "mios",
                 "gen_ai.request.model": req_model,
                 "session_id": (_conv_key_var.get() if _conv_key_var else "") or "",
             }
@@ -678,7 +678,7 @@ async def _call_agent_stream_inner(name: str, cfg: dict, body: dict,
             "invoke_agent",
             kind=SpanKind.CLIENT,
             attributes={
-                "gen_ai.system": "mios",
+                env_str("MIOS_OBSERVABILITY_GENAI_SEMCONV", "gen_ai.provider.name"): "mios",
                 "gen_ai.request.model": req_model,
                 "session_id": (_conv_key_var.get() if _conv_key_var else "") or "",
             }

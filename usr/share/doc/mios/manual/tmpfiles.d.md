@@ -145,8 +145,8 @@ first boot. Mirrors /usr/share/icons/default/index.theme.
 
 /var/lib/mios/daemon -- the consolidated micro-LLM daemon's state dir
 (state.json + launch_failures.json). Owned by mios-ai (the daemon's User=
-after the agent-user consolidation); 0755 so the OWUI mios_sidecar Filter --
-a DIFFERENT uid -- can still traverse + read the world-readable state.json.
+after the agent-user consolidation); 0755 so
+a DIFFERENT uid can still traverse + read the world-readable state.json.
 Without this line the dir was created root:root by the pre-consolidation
 root-run daemon, then EPERM-crashed the mios-ai daemon's startup chmod +
 state writes ("Operation not permitted: '/var/lib/mios/daemon'", 2026-05-24).

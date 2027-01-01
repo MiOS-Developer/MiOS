@@ -14,6 +14,13 @@ const DAEMON: &str = "src/mios-rs/mios-runtime/src/port/mios_daemon.rs";
 const INSTALLER: &str = "automation/50-uupd-installer.sh";
 const FONTS: &str = "usr/share/fontconfig/conf.avail/30-mios-geist.conf";
 
+/// The checks that read the rendered Quadlets name the one that is missing, and stop there.
+const NOT_RENDERED: Row = (
+    "a Quadlet that was not rendered",
+    &[Gone(RADOSGW)],
+    &["generated Quadlet inputs absent: mios-radosgw.container -- render with: mios-gen pod-quadlets --root <root>"],
+);
+
 /// Two units that `mios-unit-gen` renders exactly as they are shipped here.
 const PROJECTED: &str = "[unit_projection]
 max_drift = 0
@@ -42,6 +49,11 @@ pub const FAULTS: &[Fault] = &[
                 "a container that runs as root",
                 &[Write(HOST_QUADLET, "[Container]\nImage=docker.io/library/alpine:latest\nUser=root\n")],
                 &["mios-planted.container: implicitly/explicitly root (User=root) but NOT in [security.privileged_quadlets].root"],
+            ),
+            (
+                "a privileged container under another user",
+                &[Write(QUADLET, "[Container]\nImage=quay.io/x:latest\nUser=1000\nGroup=1000\nPodmanArgs=--privileged\n[Service]\nDelegate=yes\n")],
+                &["mios-planted.container: declares privileged directive (--privileged or SecurityLabelDisable=true) but NOT in [security.privileged_quadlets].root"],
             ),
             (
                 "a container that names no user",
@@ -89,9 +101,10 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_preset_roster_complete",
-        base: Files(&["usr/lib/systemd/system/mios-node.service"]),
-        setup: &[Write(TOML, ""), Write(PRESET, "enable mios-node.service\n")],
+        base: Rendered,
+        setup: &[],
         rows: &[
+            NOT_RENDERED,
             (
                 "a unit without an enable or disable line",
                 &[Write(PRESET, "")],
@@ -106,9 +119,10 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_unit_dependency_closure",
-        base: Files(&[TOML]),
+        base: Rendered,
         setup: &[Write(PROBE, "[Unit]\nAfter=network-online.target\n")],
         rows: &[
+            NOT_RENDERED,
             (
                 "a unit that waits for one that does not exist",
                 &[Append(PROBE, "After=mios-does-not-exist.service\n")],
@@ -350,6 +364,14 @@ pub const FAULTS: &[Fault] = &[
                 &[Write(QUADLET, "[Container]\nImage=localhost/planted:latest\nGlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage\n")],
                 &[],
             ),
+            (
+                "two units that wait for each other",
+                &[
+                    Write(PROBE, "[Unit]\nAfter=mios-planted-too.service\n"),
+                    Write("usr/lib/systemd/system/mios-planted-too.service", "[Unit]\nAfter=mios-planted.service\n"),
+                ],
+                &["systemd ordering cycle detected: mios-planted-too.service -> mios-planted.service -> mios-planted-too.service"],
+            ),
         ],
     },
     Fault {
@@ -377,6 +399,7 @@ pub const FAULTS: &[Fault] = &[
         base: Rendered,
         setup: &[],
         rows: &[
+            NOT_RENDERED,
             (
                 "a hand-edited container",
                 &[Append(RADOSGW, "\n# planted\n")],

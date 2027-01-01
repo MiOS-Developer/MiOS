@@ -334,6 +334,11 @@ pub fn need<'a>(table: &'a Json, dotted: &str) -> Res<&'a Json> {
         .at(dotted)
         .ok_or_else(|| Fail::Other(format!("[{dotted}] is missing from mios.toml")))
 }
+/// [mcp.tmux.workspace] with the geometry of [terminal.desktop.layout.workspace] over it: what the relay core reads.
+pub fn workspace_table(data: &Json) -> Res<Json> {
+    let layout = need(data, "terminal.desktop.layout.workspace")?;
+    Ok(need(data, "mcp.tmux.workspace")?.clone().with(layout))
+}
 /// `mios_toml.emit_exports()`: every MIOS_* name rendered from the SSOT.
 pub fn exports() -> Res<BTreeMap<String, String>> {
     let merged = merged()?;

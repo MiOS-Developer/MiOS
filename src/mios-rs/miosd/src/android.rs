@@ -123,6 +123,11 @@ pub struct Config {
 }
 
 impl Config {
+    fn load() -> Result<Self, String> {
+        let doc = mios_resolver::resolve_merged(None, false).map_err(|e| e.to_string())?;
+        Self::from_ssot(&doc)
+    }
+
     pub fn from_ssot(doc: &toml::Value) -> Result<Self, String> {
         let table = doc
             .get("android")
@@ -1266,10 +1271,7 @@ fn answer(adb: &Adb, command: &AndroidCommand) -> Outcome<(String, i32)> {
 
 /// `miosd android …`. Returns the process exit code.
 pub fn run(args: &AndroidArgs) -> i32 {
-    let config = mios_resolver::resolve_merged(None, false)
-        .map_err(|e| e.to_string())
-        .and_then(|doc| Config::from_ssot(&doc));
-    let config = match config {
+    let config = match Config::load() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[miosd] android: {e}");

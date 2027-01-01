@@ -9,7 +9,7 @@ use super::{dag_exec::run_template_enable, planner::node_deps, replay};
 use crate::{
     app::App,
     db,
-    dbwrite::{db_create, db_fire_post, pg_mirror, Create},
+    dbwrite::{db_create, db_fire_post, pg_mirror, session_literal, Create},
     kernel::config::Config,
     py,
 };
@@ -98,8 +98,9 @@ pub fn capture_run_template(app: &Arc<App>, dag: &Value, session_id: Option<&str
     let mut sql = db_create(app, "run_template", &row, options);
     if let Some(session) = session_id.filter(|id| !id.is_empty()) {
         sql = format!(
-            "{}, session = {session};",
-            sql.trim_end().trim_end_matches(';')
+            "{}, session = {};",
+            sql.trim_end().trim_end_matches(';'),
+            session_literal(session)
         );
     }
     db_fire_post(app, sql);

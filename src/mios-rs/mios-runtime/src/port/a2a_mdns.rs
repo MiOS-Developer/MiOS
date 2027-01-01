@@ -1,5 +1,5 @@
 // AI-hint: Announces this node's A2A endpoint through an avahi service file, browses the LAN for peers' endpoints and asks the agent-pipe to reload its peers, as the [a2a] mdns keys allow.
-// AI-related: usr/lib/mios/mios_tools/a2a_mdns.py, usr/libexec/mios/mios-a2a-mdns, usr/libexec/mios/mios-a2a-discover, usr/lib/mios/avahi/mios-a2a.service.in, usr/lib/systemd/system/mios-aios-refresh.service
+// AI-related: usr/libexec/mios/mios-a2a-mdns, usr/libexec/mios/mios-a2a-discover, usr/lib/mios/avahi/mios-a2a.service.in, usr/lib/systemd/system/mios-aios-refresh.service
 use crate::support::{at, run, Json, Outcome};
 use std::{
     fs,

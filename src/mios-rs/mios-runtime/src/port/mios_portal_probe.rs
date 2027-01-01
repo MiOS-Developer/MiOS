@@ -160,8 +160,8 @@ impl Panels {
         Ok(Panels {
             chat_at_end: spec.at("desktop.portal.gecko.layout.chat_at_end")? == true,
             height: spec.number("browser.zen.compact_height_ratio")?,
-            tabs: spec.number("mcp.tmux.workspace.layout.monitor_share")?,
-            chat: spec.number("mcp.tmux.workspace.layout.column_share")?,
+            tabs: spec.number("terminal.desktop.layout.workspace.layout.monitor_share")?,
+            chat: spec.number("terminal.desktop.layout.workspace.layout.column_share")?,
             tabs_least: layout("tabs_min_width_px")?,
             chat_least: layout("chat_min_width_px")?,
             height_least: layout("panel_min_height_px")?,

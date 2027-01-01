@@ -4,7 +4,7 @@ use crate::support::*;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     error::Error,
     fs,
     io::{Read, Write},
@@ -366,98 +366,6 @@ fn page_declaration() -> Check {
     Ok(())
 }
 
-// The settings history: the real program on a stand-in database driver.
-
-const DATABASE: &str = r#"import json, os
-EVENTS, LOG = json.loads(os.environ["EVENTS"]), os.environ["LOG"]
-def note(row):
-    with open(LOG, "a") as f: f.write(json.dumps(row) + "\n")
-class Db:
-    def __enter__(s): return s
-    def __exit__(s, *a): pass
-    def cursor(s): return s
-    def commit(s): note(["COMMIT"])
-    def execute(s, sql, args=()):
-        if sql.startswith("SELECT id, scope"):
-            s.rows = [[i, "config_kv", k, o and json.dumps(o), n and json.dumps(n)] for i, k, o, n in EVENTS if i > args[0]]
-        else: note([sql.split()[0], *args])
-    def fetchall(s): return s.rows
-def connect(url): return Db()
-"#;
-
-/// What `rollback` printed and what it wrote to the database.
-fn rollback(events: &Value, args: &[&str]) -> Outcome<(String, Vec<Value>)> {
-    let dir = tempfile::tempdir()?;
-    let log = dir.path().join("log");
-    write(&dir.path().join("psycopg.py"), DATABASE);
-    let program = "usr/libexec/mios/config-history.py";
-    let python = run("python3").args(["-B", program, "rollback", "--to-event"]);
-    let python = python.args(args).env("PYTHONPATH", dir.path());
-    let done = python.env("EVENTS", events.to_string()).env("LOG", &log);
-    let done = done.done()?;
-    assert_eq!(done.code, 0, "{}", done.err);
-    let wrote = fs::read_to_string(log).unwrap_or_default();
-    let wrote = wrote.lines().map(json_of).collect::<Outcome<_>>()?;
-    Ok((done.out + &done.err, wrote))
-}
-
-fn history_rolls_back() -> Check {
-    let events = json!([
-        [1, "ports.web", null, 80],
-        [2, "ports.web", 80, 8080],
-        [3, "ports.ssh", null, 22],
-        [4, "ports.web", 8080, 9090],
-        [5, "ports.ssh", 22, null]
-    ]);
-    let state_at = |target: u64| {
-        let mut state = BTreeMap::new();
-        let events = events.as_array().unwrap().iter();
-        for event in events.filter(|e| e[0].as_u64() <= Some(target)) {
-            let key = event[1].as_str().unwrap().replace('.', " ");
-            state.insert(key, event[3].clone());
-        }
-        state.retain(|_, value| !value.is_null());
-        state
-    };
-    let last = state_at(5);
-    assert_ne!(state_at(2), last);
-    for target in 0..=5 {
-        let mut state = last.clone();
-        let (_, wrote) = rollback(&events, &[&target.to_string(), "--apply"])?;
-        assert_eq!(wrote.last(), Some(&json!(["COMMIT"])));
-        for row in &wrote[..wrote.len() - 1] {
-            let key = format!("{} {}", row[1].as_str().unwrap(), row[2].as_str().unwrap());
-            if row[0] == "DELETE" {
-                state.remove(&key);
-            } else {
-                state.insert(key, json_of(row[3].as_str().unwrap())?);
-            }
-        }
-        assert_eq!(state, state_at(target), "back to event {target}");
-    }
-    let (said, wrote) = rollback(&events, &["2"])?;
-    has(&said, &["2 key(s) would be restored (dry run)"])?;
-    has(&said, &["set ports.web", "delete ports.ssh"])?;
-    assert!(wrote.is_empty(), "a dry run wrote {wrote:?}");
-    Ok(())
-}
-
-fn history_keeps_secrets_out() -> Check {
-    let (hidden, secret) = ("[REDACTED_SECRET]", "sentinel-7b2e4d9a");
-    let events = json!([
-        [1, "portal.password", hidden, secret],
-        [2, "ports.web", 80, 8080],
-        [3, "auth.token", format!("MIOS_TOKEN={hidden}"), secret],
-        [4, "auth.nested", { "list": [hidden] }, secret]
-    ]);
-    let (said, wrote) = rollback(&events, &["0", "--apply"])?;
-    has(&said, &["1 key(s) restored; 3 redacted", "set ports.web"])?;
-    lacks(&said, &[secret, hidden])?;
-    let set = json!(["INSERT", "ports", "web", "80"]);
-    assert_eq!(wrote, [set, json!(["COMMIT"])]);
-    Ok(())
-}
-
 // The shell profile, with every MiOS and system helper it may call missing.
 
 const PROFILE: &str = "etc/profile.d/50-mios.sh";
@@ -768,8 +676,6 @@ const CASES: &[Case] = &[
     ),
     ("page: folds and saves", page_folds_and_saves),
     ("page: its declaration is sound", page_declaration),
-    ("history: rolls back to any event", history_rolls_back),
-    ("history: keeps secrets out", history_keeps_secrets_out),
     ("profile: gateway model", profile_gateway_model),
     ("profile: recursive names go", profile_drops_recursive_names),
     ("profile: quiet in every shell", profile_is_quiet_everywhere),

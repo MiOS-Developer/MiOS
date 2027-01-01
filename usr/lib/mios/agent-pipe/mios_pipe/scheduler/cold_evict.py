@@ -35,7 +35,7 @@ async def export_to_cold(pg, row_ids: list[int], table: str, dest_dir: str, zstd
         return None
 
     try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
             for r in rows:
                 if isinstance(r, dict) and "row_to_json" in r:
                     f.write(json.dumps(r["row_to_json"]) + "\n")

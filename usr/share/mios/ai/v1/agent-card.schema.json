@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:mios:ai:v1:agent-card.schema.json",
   "title": "MiOS A2A AgentCard",
-  "description": "The A2A v1.0 AgentCard a MiOS node publishes at /.well-known/agent-card.json, including the two MiOS capability extensions: the reasoning profile (identity-aware delegation) and the semantic-frame payload (progressive payload negotiation). $defs.SemanticFrame describes the frame carried in a data Part whose mediaType is application/vnd.mios.semantic-frame+json.",
+  "description": "The A2A v1.0 AgentCard a MiOS node publishes at /.well-known/agent-card.json, including signed reasoning, model-tier, cost, capability and trust metadata for identity-aware delegation, plus semantic-frame payload negotiation. Peer quality is measured locally and is never accepted from an AgentCard.",
   "type": "object",
   "required": ["name", "description", "version", "supportedInterfaces", "capabilities", "defaultInputModes", "defaultOutputModes", "skills"],
   "properties": {
@@ -113,7 +113,11 @@
         "effort": {"enum": ["minimal", "low", "medium", "high"]},
         "style": {"enum": ["concise", "balanced", "detailed"]},
         "maxOutputTokens": {"type": "integer", "minimum": 1},
-        "contextWindow": {"type": "integer", "minimum": 1}
+        "contextWindow": {"type": "integer", "minimum": 1},
+        "modelTier": {"enum": ["light", "standard", "heavy", "adaptive"]},
+        "costHint": {"type": "number", "exclusiveMinimum": 0},
+        "capabilities": {"type": "array", "maxItems": 64,
+          "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64}}
       },
       "additionalProperties": false
     },

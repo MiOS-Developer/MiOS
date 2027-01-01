@@ -39,13 +39,6 @@ def t_requires_approval() -> None:
     _check("req: empty scope -> False",
            not H.requires_approval("anything", True, set()))
 
-def t_gate_outcome() -> None:
-    _check("gate: log always proceeds", H.gate_outcome("log", False) == "proceed")
-    _check("gate: unknown mode proceeds", H.gate_outcome("weird", False) == "proceed")
-    _check("gate: gate+approved proceeds", H.gate_outcome("gate", True) == "proceed")
-    _check("gate: gate+unapproved blocks", H.gate_outcome("gate", False) == "block")
-    _check("gate: case-insensitive", H.gate_outcome("GATE", False) == "block")
-
 def t_block_result() -> None:
     r = H.block_result("powershell_run", {"script": "x"}, "powershell_run\x00{}")
     _check("block: not success", r["success"] is False)
@@ -99,8 +92,7 @@ def t_decide() -> None:
            H.decide(ro2_block=True, quarantine_block=True) == H.BLOCK)
 
 def main() -> int:
-    for t in (t_parse_scope, t_requires_approval, t_gate_outcome, t_block_result,
-              t_decide):
+    for t in (t_parse_scope, t_requires_approval, t_block_result, t_decide):
         t()
     passed = sum(1 for _, ok in _RESULTS if ok)
     total = len(_RESULTS)

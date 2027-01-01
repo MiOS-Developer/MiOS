@@ -179,6 +179,31 @@ def generated(text):
     return any(mark in text for mark in (MARK, SUBAGENTS_MARK, "Generated from " + ROLE_DIR.as_posix() + "/"))
 
 
+def project_plugin(root, check):
+    """The native user configuration owns stdio. Avoid starting a second server from the plugin."""
+    vendor = root / "usr/share/mios/mios.toml"
+    if not vendor.exists() and root != Path(__file__).resolve().parents[1]:
+        # Role-only exports have no system configuration or runtime.
+        return
+    path = root / ".agents/plugins/mios-mcp/mcp_config.json"
+    if path.resolve() != path:
+        raise ValueError(f"refusing symlinked path: {path.relative_to(root)}")
+    expected = json.dumps({"mcpServers": {}}, indent=2) + "\n"
+    prior = path.read_text(encoding="utf-8") if path.exists() else None
+    if prior == expected:
+        return
+    if check:
+        raise ValueError(f"outdated asset: {path.relative_to(root)}")
+    # An operator's deny list, other servers or custom tool policies must survive. The compiled
+    # generator (tools/native/mios-gen/src/port/workspace_agents.rs) also migrates the older generated forms.
+    server = "/usr/libexec/mios/mios-mcp-server"
+    if prior is not None and json.loads(prior) != {
+            "mcpServers": {"mios-control": {"command": server, "args": []}}}:
+        raise ValueError(f"refusing to overwrite an operator asset: {path.relative_to(root)}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(expected, encoding="utf-8", newline="\n")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -209,6 +234,10 @@ def main():
             ap.error(f"outdated asset: {path.relative_to(root)}")
         if existing not in (None, expected) and not generated(existing):
             ap.error(f"refusing to overwrite an operator asset: {path.relative_to(root)}")
+    try:
+        project_plugin(root, args.check)
+    except (KeyError, ValueError) as error:
+        ap.error(str(error))
     if not args.check:
         for path in stale:
             path.unlink()

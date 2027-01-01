@@ -3,8 +3,13 @@ package io.mios.portal;
 import java.net.IDN;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Strict HTTPS URI and exact-origin validation policy for the MiOS Portal browser.
@@ -268,6 +273,139 @@ public final class PortalUriPolicy {
             }
         }
         return false;
+    }
+
+    /** Canonical lowercase authorization/session parameter names redacted from saved history and displays. */
+    static final Set<String> SENSITIVE_PARAMS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "access_token",
+            "api_key",
+            "apikey",
+            "auth",
+            "authorization",
+            "client_secret",
+            "code",
+            "code_verifier",
+            "csrf",
+            "csrf_token",
+            "id_token",
+            "key",
+            "nonce",
+            "otp",
+            "passwd",
+            "password",
+            "refresh_token",
+            "secret",
+            "session",
+            "session_id",
+            "sessionid",
+            "sid",
+            "sig",
+            "signature",
+            "state",
+            "ticket",
+            "token",
+            "x-amz-credential",
+            "x-amz-security-token",
+            "x-amz-signature",
+            "xsrf"
+    )));
+
+    /**
+     * Strip userinfo and drop sensitive authorization/session query or fragment parameters
+     * before storing URLs in history or displaying them.
+     */
+    public static String redactSensitiveParams(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String cleaned = sanitizeUrlForDisplay(raw);
+        int hashIdx = cleaned.indexOf('#');
+        String beforeHash = hashIdx >= 0 ? cleaned.substring(0, hashIdx) : cleaned;
+        String fragment = hashIdx >= 0 ? cleaned.substring(hashIdx + 1) : null;
+
+        int qIdx = beforeHash.indexOf('?');
+        String base = qIdx >= 0 ? beforeHash.substring(0, qIdx) : beforeHash;
+        String query = qIdx >= 0 ? beforeHash.substring(qIdx + 1) : null;
+
+        StringBuilder out = new StringBuilder(base);
+        if (query != null) {
+            String kept = filterSensitivePairs(query);
+            if (!kept.isEmpty()) {
+                out.append('?').append(kept);
+            }
+        }
+        if (fragment != null) {
+            int fqIdx = fragment.indexOf('?');
+            if (fqIdx >= 0) {
+                String fragPath = fragment.substring(0, fqIdx);
+                String keptFrag = filterSensitivePairs(fragment.substring(fqIdx + 1));
+                if (!fragPath.isEmpty() || !keptFrag.isEmpty()) {
+                    out.append('#').append(fragPath);
+                    if (!keptFrag.isEmpty()) {
+                        out.append('?').append(keptFrag);
+                    }
+                }
+            } else if (fragment.indexOf('=') >= 0) {
+                String keptFrag = filterSensitivePairs(fragment);
+                if (!keptFrag.isEmpty()) {
+                    out.append('#').append(keptFrag);
+                }
+            } else if (!fragment.isEmpty()) {
+                out.append('#').append(fragment);
+            }
+        }
+        return out.toString();
+    }
+
+    private static String filterSensitivePairs(String encodedPairs) {
+        if (encodedPairs.isEmpty()) return "";
+        StringBuilder kept = new StringBuilder();
+        int start = 0;
+        while (start <= encodedPairs.length()) {
+            int amp = encodedPairs.indexOf('&', start);
+            String part = amp >= 0 ? encodedPairs.substring(start, amp) : encodedPairs.substring(start);
+            if (!part.isEmpty()) {
+                int eq = part.indexOf('=');
+                String rawKey = eq >= 0 ? part.substring(0, eq) : part;
+                String decodedKey = decodeParamComponent(rawKey).toLowerCase(Locale.ROOT);
+                if (!SENSITIVE_PARAMS.contains(decodedKey)) {
+                    if (kept.length() > 0) kept.append('&');
+                    kept.append(part);
+                }
+            }
+            if (amp < 0) break;
+            start = amp + 1;
+        }
+        return kept.toString();
+    }
+
+    private static String decodeParamComponent(String s) {
+        if (s.indexOf('%') < 0 && s.indexOf('+') < 0) return s;
+        byte[] out = new byte[s.length()];
+        int pos = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '+') {
+                out[pos++] = (byte) ' ';
+            } else if (c == '%' && i + 2 < s.length()) {
+                int hi = Character.digit(s.charAt(i + 1), 16);
+                int lo = Character.digit(s.charAt(i + 2), 16);
+                if (hi >= 0 && lo >= 0) {
+                    out[pos++] = (byte) ((hi << 4) | lo);
+                    i += 2;
+                } else {
+                    out[pos++] = (byte) c;
+                }
+            } else if (c < 0x80) {
+                out[pos++] = (byte) c;
+            } else {
+                byte[] utf = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+                if (pos + utf.length > out.length) {
+                    out = Arrays.copyOf(out, Math.max(out.length * 2, pos + utf.length));
+                }
+                System.arraycopy(utf, 0, out, pos, utf.length);
+                pos += utf.length;
+            }
+        }
+        return new String(out, 0, pos, StandardCharsets.UTF_8);
     }
 
     /** Safe display string stripped of userinfo if a blocked URL contained credentials. */

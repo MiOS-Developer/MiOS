@@ -84,7 +84,7 @@ The concept of "Tmux as the Operating System" synthesizes proven patterns from c
 The socket `/tmp/tmux-<uid>/mios-human` comes from
 `[keybindings].socket_name`. One **MiOS AI** window contains chat above
 metrics on the left, a slim monitor at the upper right, and the **agents tile
-at the bottom right**. `[mcp.tmux.workspace.layout]` owns the geometry and
+at the bottom right**. `[terminal.desktop.layout.workspace.layout]` owns the geometry and
 responsive compact/portrait arrangements. The head is selected through the
 native CLI chooser; any registered participant can take that role.
 
@@ -108,7 +108,7 @@ managed grid and retain copy scrolling outside it.
 A border drag at an unchanged viewport records the left column, chat and
 monitor shares in `@mios-workspace-column_share`,
 `@mios-workspace-chat_share` and `@mios-workspace-monitor_share`. The layout
-engine reapplies those window options over `[mcp.tmux.workspace.layout]`
+engine reapplies those window options over `[terminal.desktop.layout.workspace.layout]`
 defaults. They survive layout refreshes within that tmux window; they do not
 persist across server restarts or rewrite the TOML. Monitor drags also retain
 `@mios-workspace-monitor-rows` and update `@mios-workspace-monitor-full`.
@@ -364,14 +364,14 @@ Conflicts to clear on the way:
 
 - **`[terminal.desktop]`:** the namespace and session.
 - **`[terminal.desktop.layout]`:** absorbs the `[mcp.tmux.workspace]` geometry and
-  `[terminal.monitor]`.
-- **`[terminal.desktop.views.<id>]`:** absorbs the `[mcp.agents.observation]` UI keys, `[dashboard]`, and
-  `[btop]` as an embedded view.
+  `[terminal.desktop.layout.monitor]`.
+- **`[terminal.desktop.views.<id>]`:** absorbs the `[mcp.agents.observation]` UI keys, `[terminal.desktop.views.system.dashboard]`, and
+  `[terminal.desktop.views.system.btop]` as an embedded view.
 - **`[terminal.desktop.env.<sysrescue|vm|wsl|cloud|windows>]`:** per-environment overrides.
 - `[desktop]` is already GNOME/Flatpak's, so the family lives under `[terminal]`.
 - **`[terminal.startup]`** returns to vendor. `etc/profile.d/zz-mios-motd.sh` reads it, but only
   bootstrap's `mios.toml` has it.
-- **Bootstrap's `[terminal.monitor]` schema** is reconciled with mios.git's (Law 15).
+- **Bootstrap's `[terminal.desktop.layout.monitor]` schema** is reconciled with mios.git's (Law 15).
 - **Unchanged:** `[keybindings]`, `[theme.tmux]`, `[colors]` and `[theme.font]`.
 
 ### 7.4 Per environment

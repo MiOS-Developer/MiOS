@@ -13,20 +13,23 @@ from __future__ import annotations
 
 import argparse
 import array
+import atexit
 import contextlib
 import datetime
 import errno
 import http.client
-import http.server
 import json
 import logging
 import os
 import pathlib
 import select
+import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -45,15 +48,54 @@ DEFAULT_TIMEOUT = 10.0
 DEFAULT_DRAIN_TIMEOUT = 15.0
 
 
+def _runtime_dir(path: pathlib.Path, *, create=False, private=True) -> pathlib.Path:
+    """Reject links and replaceable ancestors before using or creating a directory."""
+    uid = os.geteuid()
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"Expected an absolute runtime path: {path}")
+    for part in (*reversed(path.parents), path):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            if not create:
+                raise
+            with contextlib.suppress(FileExistsError):
+                part.mkdir(mode=0o700)
+            info = part.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, uid):
+            raise PermissionError(f"Untrusted runtime directory: {part}")
+        if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            raise PermissionError(f"Writable runtime ancestor: {part}")
+    if private and (info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700):
+        raise PermissionError(f"Expected a private runtime directory: {path}")
+    return path
+
+
 def get_default_state_dir(mock_mode: bool = False) -> pathlib.Path:
-    """Determine runtime state directory based on privileges and mock mode."""
-    if mock_mode or os.geteuid() != 0:
-        tmp_dir = os.environ.get("MIOS_RUNTIME_DIR") or "/tmp/mios-socket-swap"
-        p = pathlib.Path(tmp_dir)
-    else:
-        p = pathlib.Path("/run/mios")
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    if not mock_mode and os.geteuid() == 0:
+        path = pathlib.Path("/run/mios")
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    if configured := os.environ.get("MIOS_RUNTIME_DIR"):
+        return _runtime_dir(pathlib.Path(configured), create=True)
+    # Separate swap and status commands in a login session share the same state.
+    for base in (os.environ.get("XDG_RUNTIME_DIR"), f"/run/user/{os.geteuid()}"):
+        if base:
+            with contextlib.suppress(OSError, ValueError):
+                runtime = _runtime_dir(pathlib.Path(base))
+                return _runtime_dir(runtime / f"mios-socket-swap-{os.getsid(0)}", create=True)
+
+    base_dir = _runtime_dir(pathlib.Path(tempfile.gettempdir()), private=False)
+    path = pathlib.Path(tempfile.mkdtemp(prefix="mios-socket-swap-", dir=base_dir))
+
+    @atexit.register
+    def remove_if_empty():
+        # A worker and its state can outlive the command that launched them.
+        with contextlib.suppress(OSError):
+            path.rmdir()
+
+    logger.info("Reuse this session with --state-dir %s", path)
+    return path
 
 
 def send_fds_unix(sock: socket.socket, msg: bytes, fds: List[int]) -> int:
@@ -74,10 +116,6 @@ def recv_fds_unix(sock: socket.socket, msglen: int = 1024, maxfds: int = 8) -> T
             received_fds.extend(list(fds_arr))
     return msg, received_fds
 
-
-# ==============================================================================
-# State Management
-# ==============================================================================
 
 class SwapState:
     """Manages persistent swap state and transition history."""
@@ -104,20 +142,24 @@ class SwapState:
         self.load()
 
     def load(self) -> None:
-        if self.state_file.exists():
-            try:
-                with open(self.state_file, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                    self.data.update(loaded)
-            except Exception as e:
-                logger.warning("Failed to load existing state file: %s", e)
+        try:
+            fd = os.open(self.state_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, encoding="utf-8") as f:
+                self.data.update(json.load(f))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError) as e:
+            logger.warning("Failed to load existing state file: %s", e)
 
     def save(self) -> None:
-        self.state_dir.mkdir(parents=True, exist_ok=True)
-        tmp_file = self.state_file.with_suffix(".tmp")
-        with open(tmp_file, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(self.data, f, indent=2)
-        tmp_file.replace(self.state_file)
+        tmp = tempfile.NamedTemporaryFile("w", dir=self.state_dir, encoding="utf-8", delete=False)
+        try:
+            with tmp:
+                json.dump(self.data, tmp, indent=2)
+            os.replace(tmp.name, self.state_file)
+        except BaseException:
+            pathlib.Path(tmp.name).unlink(missing_ok=True)
+            raise
 
     def record_transition(self, old_pid: Optional[int], new_pid: int, status: str, duration_ms: float) -> None:
         entry = {
@@ -510,7 +552,7 @@ class SocketSwapper:
         # Check systemd status if not in mock mode
         systemd_active = False
         systemd_main_pid = None
-        if not self.mock_mode and shutil_which("systemctl"):
+        if not self.mock_mode and shutil.which("systemctl"):
             try:
                 p = subprocess.run(
                     ["systemctl", "is-active", f"mios-{self.service}.service"],
@@ -736,13 +778,12 @@ class SocketSwapper:
         # Prepare candidate command
         if not candidate_cmd:
             if self.mock_mode or not pathlib.Path("/usr/lib/mios/agent-pipe/server.py").exists():
-                candidate_cmd = (
-                    f"{sys.executable} {os.path.abspath(__file__)} --mock-worker "
-                    f"--service {self.service} --port {self.port} "
-                    f"--sock-path {self.sock_path} --state-dir {self.state_dir}"
-                )
+                candidate_cmd = [
+                    sys.executable, os.path.abspath(__file__), "--mock-worker", "--service", self.service,
+                    "--port", str(self.port), "--sock-path", self.sock_path, "--state-dir", str(self.state_dir),
+                ]
             else:
-                candidate_cmd = f"/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/server.py"
+                candidate_cmd = "/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/server.py"
 
         logger.info("Candidate command: %s", candidate_cmd)
 
@@ -858,20 +899,6 @@ class SocketSwapper:
         return True
 
 
-def shutil_which(cmd: str) -> Optional[str]:
-    """Check if command exists in PATH."""
-    path = os.environ.get("PATH", "")
-    for p in path.split(os.pathsep):
-        candidate = os.path.join(p, cmd)
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
-    return None
-
-
-# ==============================================================================
-# CLI Entry Point
-# ==============================================================================
-
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Zero-downtime systemd socket handoff daemon swapper for agent-pipe (task_486, task_2719).",
@@ -880,11 +907,7 @@ def main() -> int:
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
     parser.add_argument("--mock", action="store_true", help="Run with mock fixtures / harness")
     parser.add_argument("--dry-run", action="store_true", help="Simulate swap without spawning or signaling")
-    parser.add_argument(
-        "--mock-worker",
-        action="store_true",
-        help="Internal flag to run mock worker daemon",
-    )
+    parser.add_argument("--mock-worker", action="store_true", help="Internal mock worker daemon")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"TCP port (default: {DEFAULT_PORT})")
     parser.add_argument("--sock-path", type=str, help="Unix domain socket path")
     parser.add_argument("--state-dir", type=str, help="Runtime state directory")
@@ -910,54 +933,31 @@ def main() -> int:
     log_level = logging.DEBUG if args.verbose else logging.INFO
     logging.basicConfig(level=log_level, format="[mios-socket-swap] %(levelname)s: %(message)s")
 
-    state_dir = pathlib.Path(args.state_dir) if args.state_dir else get_default_state_dir(args.mock)
-
-    # Check internal mock-worker mode first
-    if args.mock_worker:
-        service = getattr(args, "service", DEFAULT_SERVICE)
-        port = args.port
-        sock_path = args.sock_path or str(state_dir / f"{service}.sock")
-        ctrl_path = str(state_dir / f"{service}-control.sock")
-        worker = MockDaemonWorker(service, port, sock_path, ctrl_path, state_dir)
-        return worker.run()
-
-    if not args.command:
+    if not (args.command or args.mock_worker):
         parser.print_help()
         return 0
+    try:
+        state_dir = (_runtime_dir(pathlib.Path(args.state_dir).absolute(), create=True) if args.state_dir
+                     else get_default_state_dir(args.mock or args.mock_worker))
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    if args.mock_worker:
+        sock_path = args.sock_path or str(state_dir / f"{args.service}.sock")
+        ctrl_path = str(state_dir / f"{args.service}-control.sock")
+        return MockDaemonWorker(args.service, args.port, sock_path, ctrl_path, state_dir).run()
 
-    if args.command == "swap":
-        swapper = SocketSwapper(
-            service=args.service,
-            port=args.port,
-            sock_path=args.sock_path,
-            state_dir=state_dir,
-            mock_mode=args.mock,
-            dry_run=args.dry_run,
-            verbose=args.verbose,
-        )
-        success = swapper.execute_swap(
-            candidate_cmd=args.candidate,
-            timeout=args.timeout,
-            drain_timeout=args.drain_timeout,
-            signal_name=args.signal,
-        )
-        return 0 if success else 1
-
+    swapper = SocketSwapper(
+        service=args.service, port=args.port, sock_path=args.sock_path, state_dir=state_dir,
+        mock_mode=args.mock, dry_run=args.dry_run, verbose=args.verbose,
+    )
     if args.command == "status":
-        swapper = SocketSwapper(
-            service=args.service,
-            port=args.port,
-            sock_path=args.sock_path,
-            state_dir=state_dir,
-            mock_mode=args.mock,
-            dry_run=args.dry_run,
-            verbose=args.verbose,
-        )
         swapper.print_status(as_json=args.json)
         return 0
-
-    parser.print_help()
-    return 1
+    success = swapper.execute_swap(
+        candidate_cmd=args.candidate, timeout=args.timeout,
+        drain_timeout=args.drain_timeout, signal_name=args.signal,
+    )
+    return 0 if success else 1
 
 
 if __name__ == "__main__":

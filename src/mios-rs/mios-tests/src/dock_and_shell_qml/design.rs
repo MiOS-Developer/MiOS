@@ -641,7 +641,7 @@ pub const CASES: &[Case] = &[
         let page = text(PAGE);
         let shown = re(r"(?s)const T=(\{.*?\});\nconst PHI").captures(page).ok_or("no settings on the page")?;
         let shown: serde_json::Map<String, Json> = serde_json::from_str(&shown[1])?;
-        for path in ["colors", "theme.shell", "desktop.hyprland.config.decoration", "mcp.tmux.workspace.layout"] {
+        for path in ["colors", "theme.shell", "desktop.hyprland.config.decoration", "terminal.desktop.layout.workspace.layout"] {
             assert!(shown.contains_key(path), "{path} is not on the page");
         }
         for (path, table) in &shown {

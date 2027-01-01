@@ -73,6 +73,7 @@ pub mod mios_generate_icons;
 pub mod mios_handoff;
 pub mod mios_hardware_fallback;
 pub mod mios_hardware_profile;
+pub mod mios_hdr_probe;
 pub mod mios_hermes_discord_reactions_patch;
 pub mod mios_ide_native_preflight;
 pub mod mios_ide_ssh;
@@ -152,6 +153,7 @@ pub mod mios_translate;
 pub mod mios_unit_presets;
 pub mod mios_usbguard;
 pub mod mios_user_cephfs;
+pub mod mios_venv_images;
 pub mod mios_version_lint;
 pub mod mios_vscode_custom_css;
 pub mod mios_web_extract;
@@ -260,6 +262,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_handoff::TOOLS,
     mios_hardware_fallback::TOOLS,
     mios_hardware_profile::TOOLS,
+    mios_hdr_probe::TOOLS,
     mios_hermes_discord_reactions_patch::TOOLS,
     mios_ide_native_preflight::TOOLS,
     mios_ide_ssh::TOOLS,
@@ -339,6 +342,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_unit_presets::TOOLS,
     mios_usbguard::TOOLS,
     mios_user_cephfs::TOOLS,
+    mios_venv_images::TOOLS,
     mios_version_lint::TOOLS,
     mios_vscode_custom_css::TOOLS,
     mios_web_extract::TOOLS,

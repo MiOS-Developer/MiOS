@@ -192,6 +192,47 @@ const cases = {
       { searchOpen: true, searchScreen: "B" }].map(on), [false, true, false, true, true, false], "the glow is on the screen that has the keys");
   },
 
+  // The swipe from the bottom edge of a touchscreen: when the strip listens, what counts as the swipe, and what it then runs.
+  edge() {
+    const side = qml("Sidebar"), strip = qml("DockHotZone"), wrong = [];
+    const swipe = /property string touchEdgeGesture: "([^"]+)"/.exec(side)[1], bound = /property bool touchEdgeBound: ([\s\S]*?\n    \}\))/.exec(side)[1];
+    for (const [why, keymap, want] of [["its row", [{ touch: "none" }, { touch: swipe }], true], ["one of two gestures", [{ touch: "touch:swipe:3:down / " + swipe }], true],
+      ["a nested column", [{ devices: { touch: swipe } }], true], ["only none", [{ touch: "none" }, { touch: "none" }], false], ["an empty key map", [], false], ["no key map", undefined, false],
+      ["another gesture", [{ touch: "touch:edge:top:down" }, { touch: "touch:swipe:3:down" }, { label: "no column" }], false], ["a held key", [{ touch: "SUPER + " + swipe }], false]])
+      if (vm.runInNewContext(bound, { theme: { keymap }, touchEdgeGesture: swipe }) !== want) wrong.push(why);
+    assert(!wrong.length, "the strip listens wrongly with: " + wrong.join(", "));
+
+    const value = (text, start, names) => vm.runInNewContext(binding(text, start), names);
+    const zone = (active, touchEdge, overlay) => { const names = { active, touchEdge, overlay, theme: { edgeMargin: 8 }, zone: { touchEdge }, touchHeight: 8.4, revealHeight: 2, Math };
+      return ["\n    visible:", "\n            enabled:", "\n    exclusiveZone:", "\n    implicitHeight:"].map(start => value(strip, start, names)); };
+    assert.deepStrictEqual([zone(false, false, false), zone(false, true, false), zone(true, false, false), zone(true, true, false), zone(true, true, true)],
+      [[false, false, -1, 2], [true, true, -1, 8], [true, false, 8, 2], [true, true, 8, 8], [true, true, 0, 2]], "the strip is there only while used and reserves nothing for touch");
+    assert.equal(value(strip, "mouseEnabled:"), false, "a mouse is not a finger");
+    const listens = (touchEdgeBound, fullscreen, fullscreenReveal) => value(side, "\n        touchEdge:", { root: { touchEdgeBound, fullscreen, fullscreenReveal } });
+    assert.deepStrictEqual([listens(false, false, true), listens(true, false, false), listens(true, true, false), listens(true, true, true)], [false, true, false, true]);
+    const ran = [];
+    value(side, "onEdgeSwipe:", { root: { touchEdgeGesture: swipe }, QS: { Quickshell: { execDetached: argv => ran.push(plain(argv)) } } });
+    assert.deepStrictEqual(ran, [["/usr/bin/hyprctl", "eval", `local p = rawget(_G, 'MIOS_INPUT_POLICY') if p and p.gesture then p.gesture('${swipe}') end`]], "the swipe is only reported to the compositor");
+
+    // A finger is [x at the start, y at the start, x, y]; the strip is 8 pixels high and the dock 56.
+    const handler = name => { const at = strip.indexOf("(points) =>", strip.indexOf(name)), line = strip.slice(at, strip.indexOf("\n", at)); return line.endsWith("{") ? block(strip, at) : line; };
+    const count = events => {
+      const area = vm.createContext({ down: 0, single: false, zone: { swipeDistance: 56, count: 0, edgeSwipe() { this.count++; } } });
+      area.reset = vm.runInContext(method(strip, "reset"), area);
+      const on = { press: "onPressed:", release: "onReleased:", cancel: "onCanceled:" };
+      for (const kind in on) on[kind] = vm.runInContext(handler(on[kind]), area);
+      for (const [kind, ...fingers] of events) on[kind](fingers.map(([startX, startY, x, y]) => ({ startX, startY, x, y })));
+      return area.zone.count;
+    };
+    const press = ["press", [100, 4, 100, 4]], up = ["release", [100, 4, 100, -60]], second = [["press", [300, 4, 300, 4]], ["release", [300, 4, 300, -60]]];
+    for (const [why, want, ...events] of [["a swipe", 1, press, ["release", [100, 4, 104, -60]]], ["a short one", 0, press, ["release", [100, 4, 100, -40]]], ["a sideways one", 0, press, ["release", [100, 4, 260, -60]]],
+      ["a downward one", 0, press, ["release", [100, 4, 100, 70]]], ["a cancelled one", 0, press, ["cancel", [100, 4, 100, -60]]], ["two fingers", 0, press, ...second, up],
+      ["two fingers at once", 0, ["press", [100, 4, 100, 4], [300, 4, 300, 4]], ["release", [100, 4, 100, -60], [300, 4, 300, -60]]],
+      ["one after a cancelled one", 1, press, ["cancel", [100, 4, 100, -20]], press, up], ["one after two fingers", 1, press, ...second, up, press, up]])
+      if (count(events) !== want) wrong.push(why);
+    assert(!wrong.length, "counted wrongly: " + wrong.join(", "));
+  },
+
   // Prints the Lua sent to the compositor, for the Lua side of the check.
   feedback() {
     let now = 100, callbacks = [], killed = 0, expiryRestarts = 0;

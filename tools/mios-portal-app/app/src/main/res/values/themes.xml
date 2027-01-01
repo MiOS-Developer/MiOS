@@ -10,4 +10,13 @@
         <item name="android:textColorSecondary">@color/mios_text_secondary</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
+    <!-- Keep the Terminal activity started behind the full-window browser.
+         The page itself is opaque. No window overlay or input pass-through. -->
+    <style name="Theme.MiOS.TerminalPortal" parent="Theme.MiOS">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowShowWallpaper">false</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowBackground">@color/mios_page_bg</item>
+    </style>
 </resources>

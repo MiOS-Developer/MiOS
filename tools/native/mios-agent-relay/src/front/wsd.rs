@@ -160,7 +160,8 @@ trait Host {
     /// `-u`: without a UTF-8 locale tmux would print the glyphs these checks look for as "_".
     fn tmux(&self, socket: &str, args: &[&str]) -> Res<String> {
         let limit = Duration::from_secs(3);
-        output(&[&["tmux", "-u", "-L", socket], args].concat(), limit)
+        let at = if socket.starts_with('/') { "-S" } else { "-L" };
+        output(&[&["tmux", "-u", at, socket], args].concat(), limit)
     }
     /// The workspace binding of a pane.
     fn binding(&self, socket: &str, pane: &str) -> Res<Json> {
@@ -192,7 +193,7 @@ trait Host {
 struct Machine;
 impl Host for Machine {}
 
-struct Service {
+pub(super) struct Service {
     host: Box<dyn Host>,
     state: PathBuf,
     /// Where the clients keep their queue databases.
@@ -908,6 +909,16 @@ fn installed_client(pid: i64, kind: &str) -> Res<Option<PathBuf>> {
 }
 
 impl Service {
+    /// The checks and the journal, for one pane of the tmux server at the path SOCKET.
+    pub(super) fn at(data: &Json, socket: &str) -> Res<Service> {
+        let mut service = Service::open(data)?;
+        service.socket = socket.into();
+        Ok(service)
+    }
+    fn open(data: &Json) -> Res<Service> {
+        let state = env("XDG_STATE_HOME").map_or_else(|| home().join(".local/state"), PathBuf::from);
+        Service::new(data, &state)
+    }
     fn new(data: &Json, state_home: &Path) -> Res<Service> {
         let workspace = need(data, "mcp.tmux.workspace")?;
         let policy = need(workspace, "dispatch")?;
@@ -1015,7 +1026,7 @@ impl Service {
     fn journal(&self) -> PathBuf {
         self.state.join("workspace-delivery.jsonl")
     }
-    fn record(&self, event: Json) -> Res<()> {
+    pub(super) fn record(&self, event: Json) -> Res<()> {
         let mut file = OpenOptions::new()
             .append(true)
             .create(true)
@@ -2112,6 +2123,13 @@ impl Service {
             _ => "input-not-empty",
         }
     }
+    /// Why nothing may be put into PANE now; "" for this head's own live pane with one empty input.
+    pub(super) fn input_blocker(&self, pane: &str, head: &str, is_head: bool) -> Res<&'static str> {
+        match self.wake_owner(pane, head, is_head)?.0 {
+            "" => Ok(self.wake_blocker(&self.wake_capture(pane)?)),
+            reason => Ok(reason),
+        }
+    }
     /// The one input line holds the prompt plus exactly our text.
     fn wake_typed(&self, typed: &str, text: &str) -> bool {
         let lines = filled(typed);
@@ -2953,9 +2971,7 @@ pub fn main(args: &[String]) -> i32 {
         );
         return 2;
     }
-    let state_home =
-        env("XDG_STATE_HOME").map_or_else(|| home().join(".local/state"), PathBuf::from);
-    let done = config().and_then(|data| Service::new(&data, &state_home));
+    let done = config().and_then(|data| Service::open(&data));
     match done.and_then(|service| service.run(check, self_exit)) {
         Ok(()) => 0,
         Err(error) => {
@@ -2978,7 +2994,7 @@ mod tests {
         "/../../../usr/share/mios/mios.toml"
     );
 
-    const DATA: &str = r##"{"keybindings": {"socket_name": "s"}, "mcp": {"agents": {"state_directory": "relay"}, "tmux": {"workspace": {
+    const DATA: &str = r##"{"terminal": {"desktop": {"namespace": "s"}}, "mcp": {"agents": {"state_directory": "relay"}, "tmux": {"workspace": {
         "feed": {"idle_prompt": ["^\\s*[│|]\\s*[>❯›]\\s*[│|]?\\s*$", "^\\s*[>❯›]\\s*$"]},
         "dispatch": {"poll_s": 5, "head_interval_s": 30, "worker_interval_s": 10, "busy_interval_s": 120,
             "health_interval_s": 300, "evidence_s": 300, "deliverable_s": 900, "wake_retry_s": 120, "wake_attempts": 2,
@@ -3053,12 +3069,17 @@ mod tests {
         let (dir, service) = service();
         let interval = "invalid workspace dispatch intervals";
         let place = "invalid workspace socket or relay directory";
+        let socket = "invalid or conflicting workspace socket";
         let wake = "invalid [mcp.tmux.workspace.dispatch] wake policy";
         let feed = "invalid [mcp.tmux.workspace.feed].idle_prompt or dispatch.busy_markers";
         #[rustfmt::skip]
         let policies = [
             (r#""poll_s": 5"#, r#""poll_s": 0"#, interval),
             (r#""deliverable_s": 900"#, r#""deliverable_s": 300"#, interval),
+            (r#""namespace": "s""#, r#""namespace": """#, socket),
+            (r#""namespace": "s""#, r#""namespace": "a/b""#, socket),
+            (r#""namespace": "s""#, r#""schema": 1"#, socket),
+            (r#"{"terminal""#, r#"{"keybindings": {"socket_name": "t"}, "terminal""#, socket),
             (r#""relay""#, r#""../relay""#, place),
             (r#""relay""#, r#"".""#, place),
             ("Read your", "Read\u{202e} your", wake),
@@ -3072,6 +3093,14 @@ mod tests {
             let refused = Service::new(&strict_json(&data).unwrap(), Path::new("/x"));
             assert_eq!(refused.err().unwrap().to_string(), error, "{from} -> {to}");
         }
+        // Settings written before [terminal.desktop] still name the socket.
+        let old = r#"{"keybindings": {"socket_name": "s"}, "mcp""#;
+        let old = DATA.replace(
+            r#"{"terminal": {"desktop": {"namespace": "s"}}, "mcp""#,
+            old,
+        );
+        assert_ne!(old, DATA);
+        assert_eq!(service_of(&strict_json(&old).unwrap()).1.socket, "s");
 
         let named = |name: &str| {
             json(&format!(
@@ -3311,7 +3340,7 @@ mod tests {
         static DATA: std::sync::OnceLock<Json> = std::sync::OnceLock::new();
         DATA.get_or_init(|| {
             let data: toml::Table = fs::read_to_string(VENDOR).unwrap().parse().unwrap();
-            let kept = ["keybindings", "terminal", "mcp", "agent_cli"];
+            let kept = ["terminal", "mcp", "agent_cli"];
             Json::Dict(kept.map(|key| (key.into(), from_toml(&data[key]))).to_vec())
         })
     }
@@ -5333,7 +5362,7 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         assert!(!desk.service.head_alive());
 
         let toml = dir.join("mios.toml");
-        let own = "keybindings.socket_name = \"s\"\nterminal.desktop.namespace = \"s\"\n[mcp.agents]\nstate_directory = \"a/relay\"\n[mcp.tmux.workspace.dispatch]\nidle_exit_s = 1\npoll_s = 1\n";
+        let own = "terminal.desktop.namespace = \"s\"\n[mcp.agents]\nstate_directory = \"a/relay\"\n[mcp.tmux.workspace.dispatch]\nidle_exit_s = 1\npoll_s = 1\n";
         fs::write(&toml, own).unwrap();
         // Where `tmux -L s` looks for this server.
         let place = dir.join(format!("tmux-{}", uid()));

@@ -9,7 +9,7 @@
 # fallback still works when most of the system is broken. The greetd config that calls this is
 # projected by `mios-gen render-greetd` from mios.toml [desktop.greeter].
 # AI-related: usr/share/mios/greeter/shell.qml, tools/native/mios-gen/src/greeter.rs,
-#   usr/share/mios/mios.toml [desktop.greeter], tests/greeter/test-greeter.py
+#   usr/share/mios/mios.toml [desktop.greeter], src/mios-rs/mios-tests/src/dock_and_shell_qml/greeter_and_install.rs
 #
 # Usage: mios-greeter-session [--greeter-dir DIR] [--sessions D1:D2] [--default-session ID]
 #          [--start-timeout SEC] [--heartbeat-timeout SEC] [--outputs extend|last]

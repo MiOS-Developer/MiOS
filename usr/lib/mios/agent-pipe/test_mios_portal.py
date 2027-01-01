@@ -2111,6 +2111,145 @@ def test_portal_status_write_spec():
           bad_rc == 1 and strays == [], f"{bad_rc} {strays}")
     check("write-spec: unknown arguments -> usage exit 2", usage_rc == 2)
 
+def test_portal_status_bootc_cache():
+    from unittest import mock as _mock
+    """bootc status is cached outside snapshot_dir for 300s, invalidated by boot_id or /ostree/deploy mtime,
+    never caches unavailable, and fails open on symlink/corrupt/unwritable cache."""
+    with _tempfile.TemporaryDirectory() as tmp:
+        _os.chmod(tmp, 0o755)
+        tmp_p = _Path(tmp)
+        repo, snap, stubs = tmp_p / "repo", tmp_p / "status", tmp_p / "bin"
+        boot_id_file, ostree_dir, calls_file = tmp_p / "boot_id", tmp_p / "ostree_deploy", tmp_p / "bootc.calls"
+        for d in (repo, snap, stubs, ostree_dir):
+            d.mkdir()
+        boot_id_file.write_text("boot-uuid-1\n")
+        ostree_ns_1 = 1_700_000_000_000_000_000
+        ostree_ns_2 = 1_700_000_001_000_000_000
+        _os.utime(ostree_dir, ns=(ostree_ns_1, ostree_ns_1))
+        booted_json = json.dumps({
+            "apiVersion": "org.containers.bootc/v1",
+            "kind": "BootcHost",
+            "status": {
+                "booted": {"image": {"image": {"image": "ghcr.io/example/mios:latest"}, "imageDigest": "sha256:" + "a" * 64}},
+                "staged": None,
+                "rollback": None,
+            },
+        })
+        good_stub = f"#!/bin/sh\necho 1 >> {calls_file}\nprintf '%s\\n' '{booted_json}'\n"
+        bad_stub = f"#!/bin/sh\necho 1 >> {calls_file}\nexit 1\n"
+        (stubs / "bootc").write_text(good_stub)
+        _os.chmod(stubs / "bootc", 0o755)
+
+        doc = _copy.deepcopy(_VENDOR)
+        doc["portal"]["status"].update(snapshot_dir=str(snap), repo_root=str(repo))
+        cache_path = tmp_p / "bootc-cache.json"
+
+        def calls():
+            return len(calls_file.read_text().splitlines()) if calls_file.exists() else 0
+
+        saved_paths = (portal_spec._BOOT_ID_PATH, portal_spec._OSTREE_DEPLOY_PATH)
+        portal_spec._BOOT_ID_PATH = str(boot_id_file)
+        portal_spec._OSTREE_DEPLOY_PATH = str(ostree_dir)
+        try:
+            with _StatusEnv(doc, path_dirs=[str(stubs)]):
+                cfg = portal_spec._cfg(doc)
+                spec_path = _Path(portal_spec.write_spec(cfg, now=1000))
+                snap_names_1 = [p.name for p in snap.iterdir()]
+                c1 = calls()
+                cache_mode = cache_path.stat().st_mode & 0o777 if cache_path.exists() else None
+                cache_doc = json.loads(cache_path.read_text()) if cache_path.exists() else {}
+
+                portal_spec.write_spec(cfg, now=1299)
+                snap_names_2 = [p.name for p in snap.iterdir()]
+                c2 = calls()
+
+                portal_spec.write_spec(cfg, now=1300)
+                c3 = calls()
+
+                portal_spec.write_spec(cfg, now=1299)
+                c4 = calls()
+
+                boot_id_file.write_text("boot-uuid-2\n")
+                portal_spec.write_spec(cfg, now=1310)
+                c5 = calls()
+
+                _os.utime(ostree_dir, ns=(ostree_ns_2, ostree_ns_2))
+                portal_spec.write_spec(cfg, now=1320)
+                c6 = calls()
+
+                cache_path.unlink()
+                (stubs / "bootc").write_text(bad_stub)
+                portal_spec.write_spec(cfg, now=2000)
+                unavail_spec = json.loads(spec_path.read_text())
+                unavail_cached = cache_path.exists()
+                c7 = calls()
+
+                crafted = {
+                    "ts": 2000,
+                    "boot_id": "boot-uuid-2",
+                    "ostree_mtime_ns": ostree_ns_2,
+                    "bootc": unavail_spec["bootc"],
+                }
+                cache_path.write_text(json.dumps(crafted))
+                (stubs / "bootc").write_text(good_stub)
+                portal_spec.write_spec(cfg, now=2010)
+                after_crafted = json.loads(spec_path.read_text())
+                c8 = calls()
+
+                cache_path.write_text("{corrupt-json")
+                portal_spec.write_spec(cfg, now=2020)
+                c9 = calls()
+                repaired = json.loads(cache_path.read_text()).get("bootc", {}).get("state")
+
+                target = tmp_p / "target.txt"
+                target.write_text("keep")
+                cache_path.unlink()
+                cache_path.symlink_to(target)
+                portal_spec.write_spec(cfg, now=2030)
+                c10 = calls()
+                target_intact = target.read_text() == "keep"
+                replaced_regular = (not cache_path.is_symlink()) and cache_path.is_file()
+
+                ro_parent = tmp_p / "ro_parent"
+                ro_snap = ro_parent / "snap"
+                ro_parent.mkdir()
+                ro_snap.mkdir()
+                ro_cfg = dict(cfg, snapshot_dir=str(ro_snap))
+                with _mock.patch.object(_os, "geteuid", return_value=65534):
+                    portal_spec.write_spec(ro_cfg, now=2040)
+                unowned_skipped = (ro_snap / "spec.json").is_file() and not (ro_parent / "bootc-cache.json").exists()
+                if _os.geteuid() != 0:
+                    _os.chmod(ro_parent, 0o555)
+                    try:
+                        ro_spec = _Path(portal_spec.write_spec(ro_cfg, now=2050))
+                        ro_ok = ro_spec.is_file() and not (ro_parent / "bootc-cache.json").exists()
+                    finally:
+                        _os.chmod(ro_parent, 0o755)
+                else:
+                    ro_ok = True
+        finally:
+            portal_spec._BOOT_ID_PATH, portal_spec._OSTREE_DEPLOY_PATH = saved_paths
+
+    check("bootc cache: first write probes once, writes 0600 cache outside snapshot_dir",
+          c1 == 1 and cache_mode == 0o600 and snap_names_1 == ["spec.json"]
+          and cache_doc.get("boot_id") == "boot-uuid-1" and cache_doc.get("ostree_mtime_ns") == ostree_ns_1,
+          f"c1={c1} mode={cache_mode} snap={snap_names_1} doc={cache_doc}")
+    check("bootc cache: second write within 300s TTL hits cache and keeps snapshot_dir clean",
+          c2 == 1 and snap_names_2 == ["spec.json"], f"c2={c2} snap={snap_names_2}")
+    check("bootc cache: TTL expiry (>=300s) and backward clock skew miss cache",
+          c3 == 2 and c4 == 3, f"c3={c3} c4={c4}")
+    check("bootc cache: boot_id change invalidates cache", c5 == 4, f"c5={c5}")
+    check("bootc cache: /ostree/deploy mtime change invalidates cache", c6 == 5, f"c6={c6}")
+    check("bootc cache: unavailable is never cached and crafted unavailable cache is ignored",
+          unavail_spec["bootc"]["state"] == "unavailable" and not unavail_cached
+          and c7 == 6 and after_crafted["bootc"]["state"] == "booted" and c8 == 7,
+          f"c7={c7} c8={c8} cached={unavail_cached}")
+    check("bootc cache: corrupt JSON and symlink cache fail open and replace safely",
+          c9 == 8 and repaired == "booted" and c10 == 9 and target_intact and replaced_regular,
+          f"c9={c9} c10={c10} intact={target_intact} reg={replaced_regular}")
+    check("bootc cache: unowned or read-only cache parent fails open without writing cache",
+          unowned_skipped and ro_ok, f"unowned={unowned_skipped} ro={ro_ok}")
+
 def _status_js_run(js, answers):
     out = _subprocess.run(["node", "-e", _JS_NODE], input=json.dumps({"js": js, "answers": answers}),
                           capture_output=True, text=True, timeout=30)
@@ -2441,12 +2580,12 @@ def _unit(path):
 def _stop_writer(service):
     """The spec writer lines of a [Service] table: an ExecStopPost=- (it runs whatever ExecStart returned)
     and never an ExecStartPost (which is skipped when podman ps fails)."""
-    stop = [v for v in service.get("ExecStopPost", []) if "mios_pipe.portal_spec --write-spec" in v]
-    start = [v for v in service.get("ExecStartPost", []) if "mios_pipe.portal_spec --write-spec" in v]
+    stop = [v for v in service.get("ExecStopPost", []) if "miosd portal-spec" in v]
+    start = [v for v in service.get("ExecStartPost", []) if "miosd portal-spec" in v]
     return stop if len(stop) == 1 and stop[0].startswith("-") and not start else []
 
 def test_portal_status_producer_units():
-    """The spec writer rides mios-podman-ps (15s) as ExecStopPost=-, fits its stop budget, runs -P, the unit is
+    """The spec writer rides mios-podman-ps (15s) as ExecStopPost=-, fits its stop budget, is the static miosd verb, the unit is
     declared in [units.*] (so its budget sits in the SSOT), and snapshot_dir binds everywhere."""
     st, system = _VENDOR["portal"]["status"], _ROOT / "usr/lib/systemd/system"
     path = system / "mios-podman-ps.service"
@@ -2460,8 +2599,8 @@ def test_portal_status_producer_units():
         planted.write_text(path.read_text().replace("ExecStopPost=-", "ExecStartPost=-"))
         check("producer units (negative): a writer planted back as ExecStartPost is caught",
               _stop_writer(_unit(planted).get("Service", {})) == [])
-    check("producer units: the root writer runs python3 -P (the / work tree stays off sys.path)",
-          bool(writer) and " -P -m mios_pipe.portal_spec" in writer[0], str(writer))
+    check("producer units: the root writer is the static miosd (no interpreter reads the / work tree)",
+          writer == ["-/usr/bin/miosd portal-spec"], str(writer))
     declared = _VENDOR["units"]["mios-podman-ps.service"]["Service"]
     check("producer units: [units.\"mios-podman-ps.service\"] declares the writer and its TimeoutStopSec",
           bool(writer) and declared.get("ExecStopPost") == writer[0]

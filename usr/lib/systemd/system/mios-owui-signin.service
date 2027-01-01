@@ -1,5 +1,5 @@
 # AI-hint: Open WebUI's address for people and programs ([ports].open_webui): passes every request on to Open WebUI on loopback and signs a person in through its trusted header, the person the Portal's session or the kernel names.
-# AI-related: /usr/libexec/mios/mios-owui-signin, /usr/lib/mios/mios_owui_accounts.py, mios-open-webui.service, mios-owui-accounts.service, mios-agent-pipe.service
+# AI-related: /usr/libexec/mios/mios-owui-signin, mios-open-webui.service, mios-owui-accounts.service, mios-agent-pipe.service
 [Unit]
 Description='MiOS' sign-in to Open WebUI
 Documentation=file:///usr/libexec/mios/mios-owui-signin

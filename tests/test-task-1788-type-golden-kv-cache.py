@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: task 1788 -- typed KV-cache/context cluster: strict mypy, pydantic models, goldens, kvgc/ctxpack invariants
+# AI-hint: task 1788 -- typed KV-cache/context cluster: strict mypy, goldens, kvgc/ctxpack invariants
 """Run as `python3 tests/test-task-1788-type-golden-kv-cache.py`."""
 import json
 import pathlib
@@ -13,7 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PIPE = ROOT / "usr/lib/mios/agent-pipe"
 sys.path.insert(0, str(PIPE))
 
-MODS = ("compact", "ctxpack", "kvgc", "models", "promptfmt", "promptver", "tokenize")
+MODS = ("compact", "ctxpack", "kvgc", "promptfmt", "promptver", "tokenize")
 GOLDEN_PACK = '[{"budget": 28, "dropped": 2, "kept": 4, "used_tokens": 27}, [20, 28, 12, 48]]'
 GOLDEN_COMPACT = ('[{"kept_tokens": 60, "needed": true, "to_keep": 5, "to_summarize": 4}, '
                   '[40, 32, 48, 56, 64]]')
@@ -39,53 +39,33 @@ class TypedContext(unittest.TestCase):
             self.assertIn(f"mios_pipe/context/{m}.py", text)
 
 
-class Models(unittest.TestCase):
-    def test_fork_spec(self):
-        from mios_pipe.context.models import KvForkSpec
-        from pydantic import ValidationError
-        self.assertEqual(KvForkSpec(src="a", dst="b").branches, 2)
-        for bad in ({"src": "a", "dst": "a"}, {"src": "", "dst": "b"},
-                    {"src": "a", "dst": "b", "branches": 99}):
-            with self.assertRaises(ValidationError):
-                KvForkSpec(**bad)
-
-    def test_policy_and_pack_reject_negatives(self):
-        from mios_pipe.context.models import CtxPack, KvGcPolicy
-        from pydantic import ValidationError
-        with self.assertRaises(ValidationError):
-            KvGcPolicy(ttl_s=-1)
-        with self.assertRaises(ValidationError):
-            CtxPack(budget=-5)
-
-
 class Invariants(unittest.TestCase):
     def test_kvgc_never_evicts_pinned(self):
-        from mios_pipe.context.models import KvGcPolicy
+        from mios_pipe.context.kvgc import plan_gc
         rng = random.Random(1788)
         for _ in range(300):
             files = [{"path": f"f{i}", "mtime": rng.uniform(0, 1000), "size": rng.randint(0, 500)}
                      for i in range(rng.randint(0, 12))]
             pinned = [f["path"] for f in files if rng.random() < 0.4]
-            pol = KvGcPolicy(ttl_s=rng.choice([0, 100, 500]),
-                             max_bytes=rng.choice([0, 100, 1000]), pinned=pinned)
-            plan = pol.plan(files, now=1000.0)
+            plan = plan_gc(files, ttl_s=rng.choice([0, 100, 500]),
+                           max_bytes=rng.choice([0, 100, 1000]), protect=pinned, now=1000.0)
             self.assertFalse(set(plan.evict) & set(pinned))
             self.assertTrue(set(pinned) <= set(plan.kept))
 
     def test_kvgc_negative_unpinned_is_evicted(self):
-        from mios_pipe.context.models import KvGcPolicy
-        plan = KvGcPolicy(ttl_s=10).plan([{"path": "old", "mtime": 0, "size": 1}], now=100.0)
+        from mios_pipe.context.kvgc import plan_gc
+        plan = plan_gc([{"path": "old", "mtime": 0, "size": 1}], ttl_s=10, max_bytes=0, now=100.0)
         self.assertEqual(plan.evict, ["old"])
 
     def test_ctxpack_never_exceeds_budget(self):
-        from mios_pipe.context.models import CtxPack
+        from mios_pipe.context.ctxpack import pack
         rng = random.Random(1788)
         for _ in range(300):
             items = [{"text": "x" * rng.randint(0, 200), "priority": rng.randint(0, 4)}
                      for _ in range(rng.randint(0, 15))]
-            cp = CtxPack(budget=rng.randint(0, 120), reserve=rng.randint(0, 20))
-            res = cp.pack(items)
-            self.assertLessEqual(res.used_tokens, max(0, cp.budget - cp.reserve))
+            budget, reserve = rng.randint(0, 120), rng.randint(0, 20)
+            res = pack(items, budget, reserve=reserve)
+            self.assertLessEqual(res.used_tokens, max(0, budget - reserve))
             self.assertEqual(len(res.kept) + len(res.dropped), len(items))
 
 

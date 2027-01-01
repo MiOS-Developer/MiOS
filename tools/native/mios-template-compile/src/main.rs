@@ -102,10 +102,10 @@ pub fn get_mock_vals(root_path: &Path) -> HashMap<String, String> {
 /// bytecode caches and editor/build leftovers (`x~`, `.swp`, `.swo`, `.bak`,
 /// `.orig`, `.pyc`, `#x#`). Real templates never carry these shapes.
 fn is_walk_leftover(name: &str) -> bool {
-    const LEFTOVER_SUFFIXES: [&str; 6] = ["~", ".swp", ".swo", ".bak", ".orig", ".pyc"];
+    const LEFTOVER_SUFFIXES: [&str; 7] = ["~", ".swp", ".swo", ".bak", ".orig", ".pyc", ".pyo"];
     name.starts_with('.')
+        || name.starts_with("__")
         || name == "conformance-grandfathered.list"
-        || name == "__pycache__"
         || (name.len() > 1 && name.starts_with('#') && name.ends_with('#'))
         || LEFTOVER_SUFFIXES.iter().any(|s| name.ends_with(s))
 }
@@ -293,7 +293,7 @@ pub fn execute(cli: &Cli) -> (i32, Option<String>, Option<String>) {
     let mut names: Vec<String> = Vec::new();
     for entry in entries.flatten() {
         let fn_str = entry.file_name().to_string_lossy().to_string();
-        if entry.path().is_dir() || is_walk_leftover(&fn_str) {
+        if !entry.path().is_file() || is_walk_leftover(&fn_str) {
             continue;
         }
         names.push(fn_str);

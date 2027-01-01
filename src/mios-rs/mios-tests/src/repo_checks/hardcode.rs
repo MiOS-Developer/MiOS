@@ -56,7 +56,9 @@ pub const CASES: &[Case] = &[
             )?;
             let pairs =
                 "[ports]\na = 1\na_internal = 2\n[ports.internal_pairs]\na_internal = \"a\"\n";
-            gate(&format!("{pairs}absent_internal = \"a\"\n")).ok()?;
+            gate(pairs).ok()?;
+            gate(&format!("{pairs}absent_internal = \"a\"\n"))
+                .refused("[ports].absent_internal (internal sibling of a) is not defined")?;
             for (from, to, why) in [
                 ("= 2", "= 1", "a_internal = 1 equals"),
                 ("\"a\"", "\"nope\"", "[ports].nope"),

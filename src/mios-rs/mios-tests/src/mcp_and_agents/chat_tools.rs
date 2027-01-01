@@ -126,6 +126,38 @@ fn python(
     Ok(serde_json::from_str(&run.input(&data.to_string()).ok()?)?)
 }
 
+/// Asks the crawl service for a page whose browser took each list of steps: address, server, whether in the main frame.
+const CRAWL: &str = r#"
+import asyncio, importlib.util, json, sys
+from types import SimpleNamespace as Of
+from unittest import mock
+web = mock.MagicMock()
+web.BaseModel, web.FastAPI.return_value.post = object, lambda _path: lambda f: f
+sys.modules.update(crawl4ai=web, fastapi=web, pydantic=web)
+sys.modules["crawl4ai.markdown_generation_strategy"] = sys.modules["camoufox"] = sys.modules["camoufox.async_api"] = web
+web.DefaultMarkdownGenerator.return_value.generate_markdown.return_value.raw_markdown = "text " * 200
+spec = importlib.util.spec_from_file_location("service", sys.argv[1])
+service = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(service)
+class Page:
+    main_frame = object()
+    def __init__(self, steps): self.steps = steps
+    def on(self, _event, seen): self.seen = seen
+    async def goto(self, *_a, **_k):
+        for url, address, main in self.steps:
+            async def server(address=address): return address and {"ipAddress": address, "port": 80}
+            self.seen(Of(url=url, server_addr=server, frame=self.main_frame if main else object(),
+                         request=Of(is_navigation_request=lambda: True)))
+    async def content(self): return "<p>page</p>"
+    async def title(self): return "t"
+async def opens(steps, hosts):
+    browser = web.AsyncCamoufox.return_value.__aenter__.return_value
+    browser.new_page = mock.AsyncMock(return_value=Page(steps))
+    page = await service.crawl(Of(url="https://a.example/", force_camoufox=True, private_hosts=hosts))
+    return page["success"]
+print(json.dumps([asyncio.run(opens(*case)) for case in json.load(sys.stdin)]))
+"#;
+
 /// Runs each [method, arguments] of a tool file and gives back their answers.
 const CALL: &str = r#"
 tools, answers = tool.Tools(), []
@@ -683,6 +715,81 @@ const CASES: &[Case] = &[
             &["_is_port_open(3002)", "_is_port_open(11235)"],
         )
     }),
+    (
+        "the crawl verb opens an inside host only when the settings name it, and tells the service",
+        || {
+            let service =
+                Server::new(|_| Some((200, r#"{"success": true, "markdown": "m"}"#.into())));
+            let dir = tempfile::tempdir()?;
+            let config = dir.path().join("mios.toml");
+            for (hosts, code) in [("[]", 64), ("['NAS.lan', 'Localhost.']", 0)] {
+                write(
+                    &config,
+                    &format!("[security]\nweb_fetch_private_hosts = {hosts}\n"),
+                );
+                let done = miosd("mios-crawl")
+                    .args(["http://localhost:1/"])
+                    .env("MIOS_VENDOR_TOML", &config)
+                    .env("MIOS_HOST_TOML", dir.path().join("absent"))
+                    .env("MIOS_USER_TOML", dir.path().join("absent"))
+                    .env("MIOS_CRAWL_SERVICE_URL", &service.url)
+                    .done()?;
+                assert_eq!(done.code, code, "{hosts}: {}{}", done.out, done.err);
+            }
+            let asked = service.asked();
+            let bodies: Vec<&Value> = asked.iter().map(|r| &r.body).collect();
+            let wanted =
+                json!({"url": "http://localhost:1/", "private_hosts": ["localhost", "nas.lan"]});
+            assert_eq!(bodies, [&wanted]);
+            Ok(())
+        },
+    ),
+    (
+        "the crawl service gives no page that led the browser inside",
+        || {
+            let public = json!(["https://a.example/", "1.1.1.1", true]);
+            let inside = json!(["http://b.example/", "127.0.0.1", true]);
+            let cases = [
+                (json!([public]), json!([]), true),
+                (json!([public, inside]), json!([]), false),
+                (json!([public, inside]), json!(["b.example"]), true),
+                (
+                    json!([public, ["http://[::1]/", "::ffff:10.0.0.1", true]]),
+                    json!([]),
+                    false,
+                ),
+                // From the browser's cache, so without an address.
+                (
+                    json!([public, ["http://127.0.0.1/", "", true]]),
+                    json!([]),
+                    false,
+                ),
+                // Only a frame of the page.
+                (
+                    json!([public, ["http://ad.example/", "10.0.0.1", false]]),
+                    json!([]),
+                    true,
+                ),
+            ];
+            let steps: Vec<_> = cases
+                .iter()
+                .map(|(steps, hosts, _)| (steps, hosts))
+                .collect();
+            let opened = run("python3")
+                .args([
+                    "-c",
+                    CRAWL,
+                    "usr/lib/mios/crawl4ai/mios-crawl4ai-service.py",
+                ])
+                .input(&json!(steps).to_string())
+                .ok()?;
+            let opened: Vec<bool> = serde_json::from_str(&opened)?;
+            for ((steps, hosts, wanted), opened) in cases.iter().zip(opened) {
+                assert_eq!(opened, *wanted, "{steps} {hosts}");
+            }
+            Ok(())
+        },
+    ),
     ("the chat pipe's addresses follow the settings", || {
         let valves = |env: &[(&str, &str)]| {
             python(PIPE, "v = tool.Pipe.Valves(); print(json.dumps([v.BACKEND_URL, v.REFINE_ENDPOINT, tool._DB_URL]))", &Value::Null, env)

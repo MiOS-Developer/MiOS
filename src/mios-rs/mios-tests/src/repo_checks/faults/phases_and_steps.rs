@@ -396,21 +396,6 @@ pub const FAULTS: &[Fault] = &[
                 )],
                 &["[converge.memory].cold_storage_dir cannot sit inside a CephFS tenants mount"],
             ),
-            (
-                "a machine without python when every tool is required",
-                &[
-                    Link("bin/bash", "/usr/bin/bash"),
-                    Link("bin/cat", "/usr/bin/cat"),
-                    Link("bin/dirname", "/usr/bin/dirname"),
-                    Link("bin/git", "/usr/bin/git"),
-                    Link("bin/grep", "/usr/bin/grep"),
-                    Link("bin/mktemp", "/usr/bin/mktemp"),
-                    Link("bin/rm", "/usr/bin/rm"),
-                    Env("PATH", "<root>/bin"),
-                    Env("MIOS_DRIFT_REQUIRE_TOOLS", "1"),
-                ],
-                &["check_converge_ssot: python3 is required under MIOS_DRIFT_REQUIRE_TOOLS=1 and is not installed"],
-            ),
         ],
     },
     Fault {

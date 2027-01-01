@@ -15,6 +15,19 @@ final class LauncherPanelNavigation {
         return normalized;
     }
 
+    // A transport change can restore the configured landing page. Never replay a
+    // form, a signed URL, a deep link, or a different site's request.
+    static boolean canReconnectHome(String method, String failed, String home,
+                                    PortalUriPolicy.Origin origin, int errorCode) {
+        if (!"GET".equals(method) || failed == null || !failed.equals(home)
+                || failed.indexOf('?') >= 0 || failed.indexOf('#') >= 0
+                || !PortalSwipeContract.isHomeUrl(failed, origin)) return false;
+        return errorCode == android.webkit.WebViewClient.ERROR_HOST_LOOKUP
+                || errorCode == android.webkit.WebViewClient.ERROR_CONNECT
+                || errorCode == android.webkit.WebViewClient.ERROR_TIMEOUT
+                || errorCode == android.webkit.WebViewClient.ERROR_IO;
+    }
+
     private String pending;
     private String committed;
     private String finished;

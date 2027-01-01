@@ -32,12 +32,14 @@ log = logging.getLogger(__name__)
 CHANNEL = "mios_agent_events"
 CHANNEL_TASKS = "mios_tasks_changed"
 CHANNEL_PENDING_ACTION = "mios_pending_action_changed"
+CHANNEL_DOCUMENT_MUTATIONS = "mios_document_mutations"
 ALLOWED_CHANNELS = frozenset({
     CHANNEL,
     CHANNEL_TASKS,
     CHANNEL_PENDING_ACTION,
+    CHANNEL_DOCUMENT_MUTATIONS,
 })
-DEFAULT_CHANNELS = (CHANNEL, CHANNEL_TASKS, CHANNEL_PENDING_ACTION)
+DEFAULT_CHANNELS = (CHANNEL, CHANNEL_TASKS, CHANNEL_PENDING_ACTION, CHANNEL_DOCUMENT_MUTATIONS)
 
 _LATENCY_SLA_MS = 50.0
 _MAX_PAYLOAD_BYTES = 8000
@@ -115,6 +117,8 @@ class EventBus:
         dsn: str = "",
         dry_run: bool = False,
         *,
+        enabled: bool = True,
+        direct_fallback: Optional[Callable[[], Awaitable[None]]] = None,
         channels: Sequence[str] = DEFAULT_CHANNELS,
         poll_fallback: Optional[Callable[[], Awaitable[None]]] = None,
         poll_interval_s: float = 5.0,
@@ -130,6 +134,8 @@ class EventBus:
         )
         self.dsn = dsn
         self.dry_run = dry_run
+        self.enabled = bool(enabled)
+        self.direct_fallback = direct_fallback
         self.poll_fallback = poll_fallback
         self.poll_interval_s = max(0.01, float(poll_interval_s))
         self.backoff_base_s = max(0.01, float(backoff_base_s))
@@ -210,10 +216,24 @@ class EventBus:
             except Exception as exc:  # noqa: BLE001 -- fail-open fallback never crashes loop
                 log.warning("EventBus: poll fallback error: %s", exc)
 
+    async def _run_direct_fallback(self) -> None:
+        """Dispatch pending DB-backed work directly when LISTEN is disabled or down."""
+        if self.direct_fallback is not None:
+            try:
+                await self.direct_fallback()
+            except Exception as exc:  # noqa: BLE001 -- fallback cannot crash agent-pipe
+                log.warning("EventBus: direct fallback error: %s", exc)
+            return
+        await self._run_poll_fallback()
+
     async def listen(self) -> None:
-        """Listen reactively on PG channels, or drain injected events in dry-run mode."""
+        """Listen reactively on PG channels; direct-dispatch when the bus is unavailable."""
         self._stop_event = asyncio.Event()
         self._running = True
+        if not self.enabled:
+            log.info("EventBus: disabled; using direct dispatch fallback")
+            await self._run_direct_fallback()
+            return
         if self.dry_run:
             log.info("EventBus: dry-run mode, waiting reactively for injected events")
             while self._running:
@@ -248,6 +268,10 @@ class EventBus:
                         safe_ch = validate_channel(ch)
                         await conn.execute(f"LISTEN {safe_ch}")
                     log.info("EventBus: listening on channels %s", ",".join(self.channels))
+                    # LISTEN is active before replay, so mutations during replay
+                    # remain queued as NOTIFY events instead of being lost.
+                    if self.direct_fallback is not None:
+                        await self._run_direct_fallback()
                     attempt = 0
                     async for notify in conn.notifies():
                         if not self._running:
@@ -267,8 +291,8 @@ class EventBus:
                 # Clean EOF from server counts as a disconnect; fall back + reconnect.
                 raise ConnectionError("PG LISTEN stream closed")
             except ImportError:
-                log.warning("EventBus: psycopg unavailable; running fail-open poll fallback")
-                await self._run_poll_fallback()
+                log.warning("EventBus: psycopg unavailable; using fail-open dispatch fallback")
+                await self._run_direct_fallback()
                 self.reconnect_attempts += 1
                 if self.max_reconnects is not None and self.reconnect_attempts >= self.max_reconnects:
                     break
@@ -283,11 +307,11 @@ class EventBus:
                     max_s=self.backoff_max_s,
                 )
                 log.warning(
-                    "EventBus: PG LISTEN unavailable (%s); poll fallback + backoff %.2fs",
+                    "EventBus: PG LISTEN unavailable (%s); direct fallback + backoff %.2fs",
                     type(exc).__name__,
                     delay,
                 )
-                await self._run_poll_fallback()
+                await self._run_direct_fallback()
                 attempt += 1
                 if self.max_reconnects is not None and self.reconnect_attempts >= self.max_reconnects:
                     break

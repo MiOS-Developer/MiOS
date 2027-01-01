@@ -139,6 +139,8 @@ pub struct NavApp {
     /// but owned by the bridge's own uid. Absent = none. Never a basename or pattern.
     pub user_exe: Vec<String>,
     pub camera: bool,
+    /// App-owned Start pause/options key, delivered only through PID/start-scoped private IPC.
+    pub start_action: Option<String>,
     /// Base context ("terminal" or "console") -> profile name (or its `_tmux` / `_plain` pair).
     pub contexts: BTreeMap<String, String>,
     /// input -> (delay_ms, rate_ms); camera apps only. The only place a right-stick flick may repeat.
@@ -183,8 +185,8 @@ pub struct FocusGesture {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct NavConfig {
     pub enabled: bool,
-    /// Start uses the focused profile's own value rather than the legacy global cursor toggle: pointer:cursor
-    /// (cursor mode) or none outside a verified app, the app's pause/options key (app-owned IPC) inside one.
+    /// Start uses pointer:cursor/none outside verified apps; a verified app may separately declare its private-IPC
+    /// pause/options key as [nav.apps.<name>].start_action, outside the shared capture/cursor profile contract.
     pub start_options: bool,
     pub flick_on: f64,
     pub flick_off: f64,
@@ -346,10 +348,13 @@ fn parse_app(name: &str, body: &toml::Value) -> Result<NavApp, String> {
         .ok_or_else(|| format!("{what} must be a table"))?;
     if let Some(k) = t
         .keys()
-        .find(|k| !["exe", "user_exe", "camera", "contexts", "repeat"].contains(&k.as_str()))
+        .find(|k| {
+            !["exe", "user_exe", "camera", "contexts", "repeat", "start_action"]
+                .contains(&k.as_str())
+        })
     {
         return Err(format!(
-            "{what}.{k}: unknown key (exe, user_exe, camera, contexts, repeat)"
+            "{what}.{k}: unknown key (exe, user_exe, camera, contexts, repeat, start_action)"
         ));
     }
     let paths = |key: &str, min: usize| -> Result<Vec<String>, String> {
@@ -379,6 +384,16 @@ fn parse_app(name: &str, body: &toml::Value) -> Result<NavApp, String> {
         .get("camera")
         .and_then(toml::Value::as_bool)
         .ok_or_else(|| format!("{what}.camera must be a boolean"))?;
+    let start_action = match t.get("start_action") {
+        None => None,
+        Some(value) => {
+            let action = value
+                .as_str()
+                .filter(|action| ["key:o", "key:F1", "key:p"].contains(action))
+                .ok_or_else(|| format!("{what}.start_action must be key:o, key:F1 or key:p"))?;
+            Some(action.to_owned())
+        }
+    };
     let mut contexts = BTreeMap::new();
     for (context, profile) in t
         .get("contexts")
@@ -420,6 +435,7 @@ fn parse_app(name: &str, body: &toml::Value) -> Result<NavApp, String> {
         exe,
         user_exe,
         camera,
+        start_action,
         contexts,
         repeat,
     })
@@ -850,6 +866,9 @@ impl NavConfig {
         }
         if apps.is_empty() {
             return Ok(());
+        }
+        if !self.start_options && apps.values().any(|app| app.start_action.is_some()) {
+            return Err("nav.apps.*.start_action requires nav.start_options".into());
         }
         let (Some(poll), Some(query)) = (poll, query) else {
             return Err("nav.apps needs nav.app_poll_ms and nav.app_query_timeout_ms".into());

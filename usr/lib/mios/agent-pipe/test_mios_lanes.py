@@ -1,4 +1,4 @@
-# AI-hint: Standalone unit test for mios_lanes (WS-1 unified lane resolver) -- verifies build_chain ordering, health-cached pick, per-lane cooldown failover, t...
+# AI-hint: Standalone unit test for mios_lanes (WS-1 unified lane resolver) -- verifies health-cached pick, per-lane cooldown failover, t...
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Standalone unit test for mios_lanes (WS-1).
 
@@ -13,7 +13,7 @@ Run:  python test_mios_lanes.py
 import asyncio
 import sys
 
-from mios_lanes import Lane, LaneResolver, build_chain
+from mios_lanes import Lane, LaneResolver
 
 _RESULTS: list = []
 
@@ -51,37 +51,17 @@ def _resolver(up, clock, **kw):
         return False
 
     lanes = _lanes()
-    chain = build_chain(kw.pop("heavy_engine", "vllm"), lanes.keys())
+    chain = kw.pop("chain", ["heavy", "light"])
     r = LaneResolver(lanes, {"heavy": chain, "tool": chain}, probe,
                      ttl=kw.pop("ttl", 30.0), cooldown=kw.pop("cooldown", 60.0),
                      clock=clock)
     return r, calls
-
-async def t_build_chain():
-    ids = ["light", "heavy"]
-    for engine in ("vllm", "sglang", "llamacpp", ""):
-        _check("chain %r -> heavy first" % engine, build_chain(engine, ids) == ["heavy", "light"],
-               str(build_chain(engine, ids)))
-    _check("chain explicit comma", build_chain("heavy,light", ids) == ["heavy", "light"],
-           str(build_chain("heavy,light", ids)))
-    _check("chain engine name in a comma list = heavy", build_chain("vllm,light", ids) == ["heavy", "light"],
-           str(build_chain("vllm,light", ids)))
-    _check("chain light-only", build_chain("light", ids) == ["light"],
-           str(build_chain("light", ids)))
-    _check("chain drops unavailable heavy", build_chain("sglang", ["light"]) == ["light"],
-           str(build_chain("sglang", ["light"])))
-    _check("chain light always terminal", build_chain("light,heavy", ids) == ["heavy", "light"],
-           str(build_chain("light,heavy", ids)))
-    _check("chain has ONE heavy lane", build_chain("sglang,vllm,light", ids) == ["heavy", "light"],
-           str(build_chain("sglang,vllm,light", ids)))
 
 async def t_pick_prefers_heavy():
     clk = _Clock()
     r, _ = _resolver({"8520": True, "8500": True}, clk)
     lane = await r.pick("tool")
     _check("prefers heavy when up", lane.id == "heavy", lane.id)
-    r2, _ = _resolver({"8520": True, "8500": True}, clk, heavy_engine="sglang")
-    _check("engine choice does not change the lane", (await r2.pick("tool")).id == "heavy")
 
 async def t_heavy_model_identity():
     from mios_lanes import serves_model
@@ -94,8 +74,8 @@ async def t_heavy_model_identity():
         _check("wrong/missing heavy model is not readiness: %r" % payload,
                not serves_model(Reply(payload), "mios-heavy"))
     clock = _Clock()
-    resolver, _ = _resolver({"8520":True,"8500":True}, clock, heavy_engine="llamacpp")
-    _check("llamacpp uses the canonical heavy endpoint", (await resolver.pick("tool")).url.endswith("8520/v1"))
+    resolver, _ = _resolver({"8520":True,"8500":True}, clock)
+    _check("the heavy lane uses the canonical heavy endpoint", (await resolver.pick("tool")).url.endswith("8520/v1"))
 
 async def t_failover_to_light():
     clk = _Clock()
@@ -157,7 +137,7 @@ async def t_ready_alternative_after_post_failure():
     _check("failed POST marks floor down", resolver.snapshot()["health"]["light"][1] is False)
     _check("all destinations attempted returns no floor", await resolver.pick_alternative(
         "tool", [lane.as_tuple() for lane in _lanes().values()]) is None)
-    light_only, _ = _resolver(up, clock, heavy_engine="light")
+    light_only, _ = _resolver(up, clock, chain=["light"])
     _check("alternate cannot escape configured light-only chain", await light_only.pick_alternative(
         "tool", [_lanes()["light"].as_tuple()]) is None)
     down, _ = _resolver({"8520": False, "8500": False}, clock)
@@ -175,7 +155,7 @@ async def t_ready_alternative_after_post_failure():
 
 async def main():
     print("test_mios_lanes (WS-1 lane resolver)")
-    for fn in (t_build_chain, t_pick_prefers_heavy, t_heavy_model_identity, t_failover_to_light,
+    for fn in (t_pick_prefers_heavy, t_heavy_model_identity, t_failover_to_light,
                t_cooldown_skips_reprobe, t_ttl_caches, t_recovery_after_cooldown,
                t_terminal_floor, t_mark_down, t_ready_alternative_after_post_failure):
         await fn()

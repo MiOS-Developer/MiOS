@@ -3,8 +3,19 @@
 //! A program with its own role connects through a socket and the kernel tells PostgreSQL its Linux
 //! account, so there is no password. mios-db-signin writes the list of those programs.
 use crate::support::{at, run as run_command, Outcome};
+use postgres::{config::SslMode, Client, Config, NoTls, SimpleQueryMessage};
 use std::{
-    collections::HashMap, fmt, os::unix::process::CommandExt, process::Command, sync::OnceLock,
+    collections::HashMap,
+    fmt, fs,
+    io::{Read, Seek},
+    net::SocketAddr,
+    ops::{Deref, DerefMut},
+    os::{
+        fd::OwnedFd,
+        unix::{fs::MetadataExt, net::UnixListener, process::CommandExt},
+    },
+    process::{Child, Command, Stdio},
+    sync::{mpsc, OnceLock},
     time::Duration,
 };
 
@@ -203,6 +214,139 @@ pub fn shared(view: &toml::Value, folder: &str) -> Outcome<Vec<(String, String)>
         .collect()
 }
 
+const PATIENCE: Duration = Duration::from_secs(3);
+
+/// An openssl ends by itself once its connection is closed, and says goodbye to the server first.
+struct Tunnel(Child);
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        let _ = self.0.wait();
+    }
+}
+
+/// A connection to the shared login database. The fields end in this order.
+pub struct Shared {
+    client: Client,
+    _tunnel: Tunnel,
+}
+impl Deref for Shared {
+    type Target = Client;
+    fn deref(&self) -> &Client {
+        &self.client
+    }
+}
+impl DerefMut for Shared {
+    fn deref_mut(&mut self) -> &mut Client {
+        &mut self.client
+    }
+}
+
+/// Opens `link`, a libpq text of `shared`. The static binary has no TLS of its own, so
+/// openssl carries the connection from a socket only this account reaches. It checks the server as libpq's
+/// sslmode=verify-full does: the certificate is one of the file's, and it has the machine's name.
+pub fn dial(link: &str, key: &str) -> Outcome<Shared> {
+    let link: HashMap<_, _> = link
+        .split_whitespace()
+        .map(|word| word.split_once('='))
+        .collect::<Option<_>>()
+        .ok_or("a name or folder has a space in it")?;
+    let of = |name: &str| link.get(name).copied().unwrap_or_default();
+    // Never a name that would have to be looked up.
+    let address = SocketAddr::new(of("hostaddr").parse()?, of("port").parse()?);
+    // As libpq: nobody else may read the key, except that root's may be readable for a group.
+    let file = fs::metadata(key).map_err(|error| format!("{key}: {error}"))?;
+    let others = if file.uid() == 0 { 0o037 } else { 0o077 };
+    if !file.is_file() || file.mode() & others != 0 {
+        return Err(format!("{key}: not a file that only its owner can read").into());
+    }
+    let mine = of("sslcert");
+    fs::metadata(mine).map_err(|error| format!("{mine}: {error}"))?;
+    let near = tempfile::tempdir()?;
+    let listener = UnixListener::bind(near.path().join(".s.PGSQL.1"))?;
+    let mut config = Config::new();
+    config.host_path(near.path()).port(1);
+    config.user(of("user")).dbname(of("dbname"));
+    config.ssl_mode(SslMode::Disable);
+    let (done, connected) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(config.connect(NoTls));
+    });
+    let stream = listener.accept()?.0;
+    let mut said = tempfile::tempfile()?;
+    let mut openssl = Command::new("openssl");
+    // SAFETY: prctl is async-signal-safe. A kill of this program ends openssl too, also before it has a
+    // connection, when it does not look at its input.
+    unsafe {
+        openssl.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+    let mut tunnel = openssl
+        // Without -verify the checks are only reported; without -nocommands a "Q" in the data ends it.
+        .args(["s_client", "-quiet", "-no_ign_eof", "-nocommands"])
+        .args(["-starttls", "postgres", "-min_protocol", "TLSv1.2"])
+        .args(["-verify", "9", "-verify_return_error", "-verify_quiet"])
+        .args(["-no-CApath", "-no-CAstore", "-CAfile", of("sslrootcert")])
+        .args(["-verify_hostname", of("host"), "-servername", of("host")])
+        .args(["-cert", mine, "-key", key])
+        .args(["-connect", &address.to_string()])
+        .stdin(Stdio::from(OwnedFd::from(stream.try_clone()?)))
+        .stdout(Stdio::from(OwnedFd::from(stream)))
+        .stderr(said.try_clone()?)
+        .spawn()
+        .map_err(|error| format!("openssl: {error}"))?;
+    // It holds the socket too, and then the end of openssl would not end the connection.
+    drop(openssl);
+    let failed = match connected.recv_timeout(PATIENCE) {
+        Ok(Ok(client)) => {
+            return Ok(Shared {
+                client,
+                _tunnel: Tunnel(tunnel),
+            })
+        }
+        Ok(Err(error)) => Some(error),
+        Err(_) => None,
+    };
+    let _ = tunnel.kill();
+    let _ = tunnel.wait();
+    let Some(error) = failed else {
+        return Err("no answer in time".into());
+    };
+    if let Some(answer) = error.as_db_error() {
+        return Err(answer.to_string().into());
+    }
+    let mut why = String::new();
+    said.rewind()?;
+    said.read_to_string(&mut why)?;
+    Err(reason(&why).into())
+}
+
+/// The first error openssl names: a failed check, or an entry of its error queue
+/// (thread:error:code:library:function:reason:file:line:data).
+fn reason(said: &str) -> String {
+    let Some(line) = said.lines().find(|line| line.contains("error:")) else {
+        return match said.trim() {
+            "" => "the server closed the connection or has no TLS".into(),
+            said => format!("the connection ended: {said}"),
+        };
+    };
+    match line.splitn(9, ':').collect::<Vec<_>>()[..] {
+        [_, "error", _, _, _, reason, _, _, data] => format!("{reason} {data}").trim().to_owned(),
+        _ => line.to_owned(),
+    }
+}
+
+/// The first value of the first row that `sql` gives at `link`, as text.
+pub fn ask_shared(link: &str, key: &str, sql: &str) -> Outcome<String> {
+    let rows = dial(link, key)?.simple_query(sql)?;
+    let row = rows.iter().find_map(|message| match message {
+        SimpleQueryMessage::Row(row) => row.get(0),
+        _ => None,
+    });
+    Ok(row.ok_or("no answer")?.to_owned())
+}
+
 /// `mios_db_login.py COMMAND...`: become a program of PostgreSQL that finds this login in its environment.
 pub fn run(args: &[String]) -> i32 {
     let failed = |error: &dyn fmt::Display| {
@@ -230,6 +374,10 @@ pub fn run(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::Write,
+        net::{TcpListener, TcpStream},
+    };
 
     #[test]
     fn a_login_comes_from_the_role_list_and_the_settings() {
@@ -374,5 +522,128 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn links_are_read_and_failures_have_a_short_reason() {
+        // An address is never a name, and nothing is left out.
+        for (link, expected) in [
+            ("hostaddr=localhost port=1", "invalid IP address syntax"),
+            (
+                "hostaddr=::1 port=1",
+                "/no/key: No such file or directory (os error 2)",
+            ),
+            (
+                "hostaddr=::1 port=1 user=a b",
+                "a name or folder has a space in it",
+            ),
+        ] {
+            let error = dial(link, "/no/key").err().unwrap().to_string();
+            assert_eq!(error, expected, "{link}");
+        }
+        for (said, expected) in [
+            (
+                "40C7:error:8000006F:system library:BIO_connect:Connection refused:../b.c:114:calling connect()\nconnect:errno=111\n",
+                "Connection refused calling connect()",
+            ),
+            (
+                "depth=0 CN = a\nverify error:num=62:hostname mismatch\n40C7:error:0A000086:x\n",
+                "verify error:num=62:hostname mismatch",
+            ),
+            ("write:errno=104\n", "the connection ended: write:errno=104"),
+            ("", "the server closed the connection or has no TLS"),
+        ] {
+            assert_eq!(reason(said), expected, "{said}");
+        }
+    }
+
+    fn certificate(folder: &std::path::Path, name: &str) {
+        let made = Command::new("openssl")
+            .args(["req", "-x509", "-newkey", "ec", "-pkeyopt"])
+            .args(["ec_paramgen_curve:P-256", "-nodes", "-days", "2"])
+            .args(["-subj", &format!("/CN={name}"), "-addext"])
+            .arg(format!("subjectAltName=DNS:{name}"))
+            .args(["-addext", "basicConstraints=critical,CA:FALSE"])
+            .args(["-keyout", &format!("{name}.key"), "-out", name])
+            .current_dir(folder)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    /// Dials a server that has the certificate of `a` and lets in anyone who shows that of `me`.
+    fn dialled(folder: &std::path::Path, host: &str, known: &str) -> Outcome<String> {
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let inner = free.local_addr().unwrap();
+        drop(free);
+        let mut tls = Command::new("openssl")
+            .args(["s_server", "-quiet", "-naccept", "1", "-cert", "a"])
+            .args(["-key", "a.key", "-CAfile", "me", "-Verify", "1"])
+            .args(["-verify_return_error", "-accept", &inner.to_string()])
+            .current_dir(folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (mut answers, mut asked) = (tls.stdin.take().unwrap(), tls.stdout.take().unwrap());
+        let front = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = front.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut client = front.accept().unwrap().0;
+            client.read_exact(&mut [0; 8]).unwrap();
+            let mut server = loop {
+                match TcpStream::connect(inner) {
+                    Ok(server) => break server,
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            };
+            client.write_all(b"S").unwrap();
+            let (mut from, mut to) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+            std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+            let _ = std::io::copy(&mut server, &mut client);
+        });
+        std::thread::spawn(move || {
+            if asked.read(&mut [0; 512]).unwrap() > 0 {
+                // AuthenticationOk, ReadyForQuery
+                let ready = b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I";
+                answers.write_all(ready).unwrap();
+                if asked.read(&mut [0; 512]).unwrap() > 0 {
+                    // One row with one text, "[]".
+                    let row =
+                        b"T\0\0\0\x1a\0\x01r\0\0\0\0\0\0\0\0\0\0\x19\xff\xff\xff\xff\xff\xff\0\0\
+                                D\0\0\0\x0c\0\x01\0\0\0\x02[]C\0\0\0\x0dSELECT 1\0Z\0\0\0\x05I";
+                    answers.write_all(row).unwrap();
+                }
+                let _ = asked.read_to_end(&mut Vec::new());
+            }
+        });
+        let at = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+        let link = format!(
+            "host={host} hostaddr=127.0.0.1 port={port} dbname=login user=me sslmode=verify-full \
+             sslcert={} sslrootcert={}",
+            at("me"),
+            at(known)
+        );
+        let said = ask_shared(&link, &at("me.key"), "SELECT");
+        let _ = tls.kill();
+        let _ = tls.wait();
+        said
+    }
+
+    #[test]
+    fn only_a_known_server_with_the_right_name_is_talked_to() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        certificate(folder, "a");
+        certificate(folder, "me");
+        let refused = |host, known| dialled(folder, host, known).err().unwrap().to_string();
+        assert_eq!(dialled(folder, "a", "a").unwrap(), "[]");
+        assert_eq!(refused("b", "a"), "verify error:num=62:hostname mismatch");
+        assert!(refused("a", "me").starts_with("verify error:num=18:"));
+        let key = folder.join("me.key");
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(refused("a", "a").ends_with("not a file that only its owner can read"));
     }
 }

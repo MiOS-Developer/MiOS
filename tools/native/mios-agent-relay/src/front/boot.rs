@@ -76,7 +76,7 @@ pub fn replace_process(argv: &[String]) -> Res<i32> {
 }
 
 /// The child's exit status, or -N for signal N.
-fn wait(child: &mut Child) -> Res<i32> {
+pub(super) fn wait(child: &mut Child) -> Res<i32> {
     let status = child.wait()?;
     let signalled = || -status.signal().unwrap_or(0);
     Ok(status.code().unwrap_or_else(signalled))
@@ -88,7 +88,7 @@ fn catch_interrupt() -> Res<Arc<AtomicBool>> {
     Ok(seen)
 }
 /// Ctrl-C and Ctrl-\ are the child's to answer: this process must outlive it to settle the receipt.
-fn leave_interrupts_to_child() -> Res<()> {
+pub(super) fn leave_interrupts_to_child() -> Res<()> {
     catch_interrupt()?;
     signal_hook::flag::register(libc::SIGQUIT, Arc::new(AtomicBool::new(false)))?;
     Ok(())
@@ -467,7 +467,7 @@ fn worker_remote_control(
 
 /// Whether CMD exits 0 within LIMIT. Its output can name an account, so nothing reads it, and a
 /// helper it leaves behind cannot hold this start up.
-fn succeeds(mut cmd: Command, limit: Duration) -> Res<bool> {
+pub(super) fn succeeds(mut cmd: Command, limit: Duration) -> Res<bool> {
     let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     let end = Instant::now() + limit;
     loop {

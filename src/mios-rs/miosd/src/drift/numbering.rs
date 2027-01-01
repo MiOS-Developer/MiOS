@@ -2,6 +2,7 @@
 // AI-related: automation/98-drift-checks.sh, ROADMAP.md
 
 use super::{Check, DriftCtx, Verdict};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct PipelineNumberingCheck;
 impl Check for PipelineNumberingCheck {
@@ -132,12 +133,14 @@ impl Check for DAGIntegrityCheck {
         "check_dag_integrity"
     }
     fn describe(&self) -> &'static str {
-        "Assert units consuming local images are ordered after their firstboot builder"
+        "Assert units consuming local images are ordered after their firstboot builder, and no order runs in a circle"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
         super::audit::verdict((|| {
             let mut errors = Vec::new();
             let mut count = 0;
+            // An edge from a to b: a starts before b.
+            let mut edges = Order::new();
             for directory in ["usr/lib/systemd/system", "usr/share/containers/systemd"] {
                 if !super::security::present(ctx, directory)? {
                     continue;
@@ -146,42 +149,106 @@ impl Check for DAGIntegrityCheck {
                 // (containers/systemd/users/) cannot order after a system unit,
                 // and its images are baked rather than built at firstboot.
                 let prefix = format!("{directory}/");
-                for path in super::security::walk(ctx, directory, false)?
-                    .iter()
-                    .filter(|p| {
-                        p.strip_prefix(&prefix)
-                            .is_some_and(|rest| !rest.contains('/'))
-                    })
-                    .filter(|p| {
-                        [".service", ".container", ".pod"]
-                            .iter()
-                            .any(|ext| p.ends_with(ext))
-                    })
-                {
-                    count += 1;
+                for path in super::security::walk(ctx, directory, false)? {
+                    let Some(name) = path.strip_prefix(&prefix).filter(|n| !n.contains('/')) else {
+                        continue;
+                    };
+                    let extension = name.rsplit_once('.').map_or("", |(_, e)| e);
+                    let consumer = ["service", "container", "pod"].contains(&extension);
+                    if !consumer && !["target", "socket"].contains(&extension) {
+                        continue;
+                    }
                     let bytes =
-                        std::fs::read(ctx.root.join(path)).map_err(|e| format!("{path}: {e}"))?;
+                        std::fs::read(ctx.root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
                     let body = String::from_utf8_lossy(&bytes);
-                    if (local_image(&body) && !ships_with_os(&body))
-                        || path.ends_with("/mios-webtools.pod")
-                    {
-                        let required = "mios-webtools-firstboot.service";
-                        let ordered = body
-                            .lines()
-                            .filter_map(|s| s.trim().split_once('='))
-                            .filter(|(key, _)| matches!(key.trim(), "After" | "Requires"))
-                            .any(|(_, values)| values.split_whitespace().any(|v| v == required));
-                        if !ordered {
-                            errors.push(format!(
-                                "{path}: local image consumer lacks {required} ordering"
-                            ));
+                    let unit = service_name(name);
+                    let settings = body
+                        .lines()
+                        .filter_map(|s| s.trim().split_once('='))
+                        .map(|(key, values)| (key.trim(), values));
+                    let mut ordered = false;
+                    for (key, values) in settings {
+                        for other in values.split_whitespace() {
+                            match key {
+                                "After" => edges
+                                    .entry(other.to_owned())
+                                    .or_default()
+                                    .insert(unit.clone()),
+                                "Before" => edges
+                                    .entry(unit.clone())
+                                    .or_default()
+                                    .insert(other.to_owned()),
+                                _ => false,
+                            };
+                            ordered |=
+                                matches!(key, "After" | "Requires") && other == FIRSTBOOT_BUILDER;
                         }
+                    }
+                    if !consumer {
+                        continue;
+                    }
+                    count += 1;
+                    let local = local_image(&body) && !ships_with_os(&body);
+                    if (local || name == "mios-webtools.pod") && !ordered {
+                        errors.push(format!(
+                            "{path}: local image consumer lacks {FIRSTBOOT_BUILDER} ordering"
+                        ));
                     }
                 }
             }
+            errors.extend(
+                cycles(&edges).iter().map(|cycle| {
+                    format!("systemd ordering cycle detected: {}", cycle.join(" -> "))
+                }),
+            );
             super::audit::finish(count, errors, "local image firstboot dependency coverage")
         })())
     }
+}
+
+/// The unit that builds the local images on the first boot.
+const FIRSTBOOT_BUILDER: &str = "mios-webtools-firstboot.service";
+
+/// Each unit and the units that start after it.
+type Order = BTreeMap<String, BTreeSet<String>>;
+
+/// The unit that systemd runs for a unit file: a Quadlet becomes a service.
+fn service_name(file: &str) -> String {
+    match file.rsplit_once('.') {
+        Some((stem, "container")) => format!("{stem}.service"),
+        Some((stem, "pod")) => format!("{stem}-pod.service"),
+        _ => file.to_owned(),
+    }
+}
+
+/// Every cycle that a walk of the order meets, its first unit repeated at its end.
+fn cycles(edges: &Order) -> Vec<Vec<&str>> {
+    let after = |unit: &str| edges.get(unit).into_iter().flatten().map(String::as_str);
+    let mut done = BTreeSet::new();
+    let mut found = Vec::new();
+    for start in edges.keys() {
+        if done.contains(start.as_str()) {
+            continue;
+        }
+        // The units from `start` to the one in hand, each with those still to visit.
+        let mut path = vec![(start.as_str(), after(start).collect::<Vec<_>>())];
+        while let Some((unit, left)) = path.last_mut() {
+            if left.is_empty() {
+                done.insert(*unit);
+                path.pop();
+                continue;
+            }
+            let next = left.remove(0);
+            if let Some(at) = path.iter().position(|(unit, _)| *unit == next) {
+                let mut cycle: Vec<_> = path[at..].iter().map(|(unit, _)| *unit).collect();
+                cycle.push(next);
+                found.push(cycle);
+            } else if !done.contains(next) {
+                path.push((next, after(next).collect()));
+            }
+        }
+    }
+    found
 }
 
 pub struct RoadmapIndexCheck;
@@ -296,6 +363,38 @@ mod tests {
             row("the webtools pod, which names no image", vec![unit("mios-webtools.pod", "[Pod]\nPodName=z\n")], unordered("mios-webtools.pod")),
             row("a system unit", vec![file(format!("{UNITS}/z.service"), "[Service]\nRootImage=localhost/z\n")], format!("[FAIL] {UNITS}/z.service: local image consumer lacks mios-webtools-firstboot.service ordering")),
             row("a unit that is a link", vec![file("usr/share/z", image), link(format!("{QUADLETS}/z.container"), "../../z")], unordered("z.container")),
+            row(
+                "two units that wait for each other",
+                vec![
+                    unit("a.container", "[Unit]\nAfter=b.service\n"),
+                    file(format!("{UNITS}/b.service"), "[Unit]\nAfter=a.service\n"),
+                ],
+                "[FAIL] systemd ordering cycle detected: a.service -> b.service -> a.service",
+            ),
+            row(
+                "a circle through a pod, a socket and a target",
+                vec![
+                    unit("a.pod", "[Unit]\nBefore = c.target\n"),
+                    file(format!("{UNITS}/b.socket"), "[Unit]\nBefore=a-pod.service\n"),
+                    file(format!("{UNITS}/c.target"), "[Unit]\nBefore=b.socket\n"),
+                ],
+                "[FAIL] systemd ordering cycle detected: a-pod.service -> c.target -> b.socket -> a-pod.service",
+            ),
+            row(
+                "a unit that waits for itself",
+                vec![unit("a.container", "[Unit]\nAfter=a.service\n")],
+                "[FAIL] systemd ordering cycle detected: a.service -> a.service",
+            ),
+            row(
+                "a chain, two ways to one unit, and a circle that is commented out",
+                vec![
+                    unit("a.container", "[Unit]\nBefore=b.service c.service\n# After=d.service\n"),
+                    unit("b.container", "[Unit]\nBefore=d.service\n"),
+                    unit("c.container", "[Unit]\nBefore=d.service\n"),
+                    unit("d.container", "[Unit]\nRequires=a.service\n"),
+                ],
+                clean(4),
+            ),
             row("a tracked tree in full", tracked(vec![]), clean(2)),
             row("a tracked unit directory is gone", tracked(vec![gone(UNITS)]), format!("[FAIL] {UNITS}: tracked directory is missing from the tree; restore it")),
             row("git cannot say whether it is tracked", tracked(vec![gone(UNITS), file(".git/index", "garbage")]), format!("[FAIL] cannot tell whether {UNITS} is tracked: git ls-files *")),

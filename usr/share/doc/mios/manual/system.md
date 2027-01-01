@@ -271,7 +271,7 @@ ONE process that subscribes to journald once, holds a single
 qwen3:0.6b-cpu client (keep_alive=-1 forever, num_gpu=0 CPU-only
 per Law 7 OFFLINE-FIRST + "always-on agentic OS"), and dispatches
 the three handlers off a single event stream. Writes a unified
-/var/lib/mios/daemon/state.json the OWUI mios_sidecar Filter polls.
+/var/lib/mios/daemon/state.json.
 
 Operator directive 2026-05-17: "ALL to be consolidated to one
 mios daemon/agent" + "keep_alive should be TRUE for a TRULY
@@ -532,16 +532,12 @@ install-robustness 2026-06-21.
 
 Background tail of hermes-agent.service journal -- extracts in-flight
 delegate_task + tool-call + retry + invalid-tool-call events, writes
-/var/lib/mios/hermes-tail/latest.json which the OWUI mios_sidecar
-Filter polls. This is the bridge that surfaces "what Hermes is
-doing right now" into the OWUI chat stream via __event_emitter__,
-per operator directive 2026-05-16 ("MiOS-Agent prints using OWUIs
-emitters functions the current global statuses from
-Hermes-Agent(s)/Sub-Agents").
+/var/lib/mios/hermes-tail/latest.json. The agent-pipe reads that file for
+the status lines it streams into a chat (`mios_pipe/routing/sse.py`).
 
 Runs as root so it has unrestricted journal read access; writes a
-world-readable state file so mios-open-webui (uid 817, no
-systemd-journal group) can poll without permission gymnastics.
+world-readable state file so a service without the systemd-journal
+group can read it.
 
 <!-- mios-src:3878d1a8bfc3 from usr/lib/systemd/system/mios-hermes-tail.service:4-17 -->
 

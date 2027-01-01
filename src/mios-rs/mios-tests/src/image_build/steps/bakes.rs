@@ -17,23 +17,6 @@ fn cut(path: &str, from: &str, to: &str) -> &'static str {
     &whole[start..start + end + to.len()]
 }
 
-/// The script gets this checkout's programs, made in `dir`, where an image phase calls the installed ones.
-pub fn with_programs(mut run: Run, dir: &Path) -> Run {
-    let of = |name: &str| std::env::var(name).unwrap_or_default();
-    let keep = ["PATH", "MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR"];
-    let keep = keep.map(|name| format!("export {name}='{}'\n", of(name)));
-    let lib = repo().join("tools/lib");
-    let miosd = "shift; exec bash \"$lib/miosd.sh\"";
-    let getter = "exec bash \"$lib/native.sh\" mios-toml-get";
-    for (name, call) in [("MIOS_MIOSD_BIN", miosd), ("MIOS_TOML_GET", getter)] {
-        let (path, lib) = (dir.join(name), lib.display());
-        let script = format!("#!/bin/bash\n{}lib='{lib}'\n{call} \"$@\"\n", keep.concat());
-        program(&path, &script);
-        run = run.env(name, path);
-    }
-    run
-}
-
 /// Part of a script, run in `dir` with the programs above and those in `dir`/bin.
 fn script(dir: &Path, body: &str) -> Run {
     let log = "mios_log(){ echo \"$*\"; }; mios_err(){ echo \"$*\" >&2; }; mios_warn(){ mios_err \"$@\"; }";

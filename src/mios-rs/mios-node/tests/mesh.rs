@@ -176,7 +176,6 @@ mod node_mesh_test {
 
 mod parity_stubs_test {
     use anyhow::Result;
-    use mios_node::ble::{BleMeshBootstrap, MockBleAdapter};
     use mios_node::capabilities::{
         probe_node_capabilities, CapabilityRegistry, NodeAnnouncePayload,
     };
@@ -305,7 +304,6 @@ mod parity_stubs_test {
 
     #[test]
     fn test_parity_executor_hardware_stubs() {
-        // Parity twin: usr/libexec/mios/node/hardware.py (with_hardware, hardware_controller)
         let state_store = Arc::new(Mutex::new(StateStore::new(1)));
         let (hw, _) = SandboxedHardwareController::new_mock(HardwareAllowlist::default());
         let hw = Arc::new(hw);
@@ -316,7 +314,6 @@ mod parity_stubs_test {
 
     #[test]
     fn test_parity_hardware_driver_stubs() {
-        // Parity twin: usr/libexec/mios/node/hardware.py (with_custom_roots, get_mock_i2c_register)
         let mock_hw = MockHardwareDriver::new();
         mock_hw.set_mock_i2c_register(1, 0x48, 0x05, 42);
         assert_eq!(mock_hw.get_mock_i2c_register(1, 0x48, 0x05), Some(42));
@@ -329,12 +326,7 @@ mod parity_stubs_test {
     }
 
     #[test]
-    fn test_parity_ble_and_scheduler_stubs() {
-        // Parity twin: usr/libexec/mios/node/ble.py (get_credentials)
-        let adapter = Arc::new(MockBleAdapter::new());
-        let ble_session = BleMeshBootstrap::new(101, adapter).unwrap();
-        assert!(ble_session.get_credentials().is_none());
-
+    fn test_parity_scheduler_stubs() {
         // Parity twin: usr/libexec/mios/node/scheduler.py (TaskPriority.as_u8)
         assert_eq!(TaskPriority::Critical.as_u8(), 0);
         assert_eq!(TaskPriority::High.as_u8(), 1);

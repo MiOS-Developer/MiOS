@@ -68,7 +68,7 @@ def _install_stubs():
     fastapi.WebSocket = object
     fastapi.BackgroundTasks = object
     responses = types.ModuleType("fastapi.responses")
-    for _c in ("HTMLResponse", "JSONResponse", "RedirectResponse",
+    for _c in ("HTMLResponse", "JSONResponse", "PlainTextResponse", "RedirectResponse",
                "Response", "StreamingResponse"):
         setattr(responses, _c, type(_c, (), {"__init__": lambda self, *a, **k: None}))
     fastapi.responses = responses
@@ -97,7 +97,7 @@ _EXTRACTED = {
                        "_rls_owner", "_recall_agent_memory", "kg_lookup"],
     "mios_pipe.routing.refine": ["refine_intent", "_salvage_refine_dispatch", "_REFINE_SYSTEM",
                     "_critic_refine_agent"],
-    "mios_pipe.routing.planner": ["decompose_intent", "_topological_order", "_dag_levels", "_PLANNER_SYSTEM"],
+    "mios_pipe.routing.planner": ["decompose_intent", "_dag_levels", "_PLANNER_SYSTEM"],
     "mios_pipe.routing.toolexec": ["_exec_tool_calls", "_rescue_tool_calls", "_cap_verb_result",
                       "_format_tool_error", "_record_mcp_tool_call"],
     "mios_pipe.routing.agent_call": ["_call_agent_complete", "_call_agent_complete_inner",
@@ -165,7 +165,7 @@ _EXTRACTED = {
                            "_passport_load_public", "_passport_sign",
                            "_passport_verify", "_passport_pub_cache",
                            "_passport_load_attempted"],
-    "mios_pipe.federation.mcp": ["_mcp_call_tool", "_mcp_render_headers", "_McpStdioClient",
+    "mios_pipe.transport.mcp_gateway": ["_mcp_call_tool", "_mcp_render_headers", "_McpStdioClient",
                  "mcp_clients", "mcp_tools_list", "mcp_dispatch"],
     "mios_pipe.federation.http_caps": ["_skill_to_mcp_resource", "_recipe_to_mcp_resource",
                        "_verb_to_mcp_resource",
@@ -193,7 +193,7 @@ _EXTRACTED = {
     "mios_pipe.context.promptfmt": ["_council_role_lens", "_format_satisfaction_block", "_format_tool_history",
                        "_build_agent_hint", "_multi_task_preamble"],
     "mios_pipe.context.tokenize": ["_usage_estimate"],
-    "mios_pipe.routing.classify": ["classify_intent", "_route_domain"],
+    "mios_pipe.routing.classify": ["_route_domain"],
     "mios_pipe.routing.reflect": ["_inline_satisfaction_check", "reflect_on_step_failure",
                      "_recent_satisfaction_verdicts", "_recent_tool_history",
                      "_judge_answer_satisfied"],
@@ -487,7 +487,7 @@ def _check_ast_boundary_controls():
     )
 
     # 3. Positive check on core agent-pipe modules
-    for mod_name in ["context_compactor.py", "council.py", "macaroon_auth.py", "pss_regulator.py"]:
+    for mod_name in ["macaroon_auth.py"]:
         mod_path = os.path.join(here, mod_name)
         if os.path.isfile(mod_path):
             v_mod = check_ast_use_before_def(file_path=mod_path)

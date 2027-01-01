@@ -84,7 +84,8 @@ pub const WEB: Web = Web {
     proxy: &support::proxy,
 };
 
-fn plain(host: &str) -> String {
+/// A host as `Web::exceptions` names it.
+pub fn plain(host: &str) -> String {
     host.to_lowercase().trim_end_matches('.').to_owned()
 }
 
@@ -160,6 +161,19 @@ pub fn check(web: &Web, url: &str) -> Outcome<()> {
         Ok(found) => admitted(web, &host, found).map(drop),
         Err(_) => Ok(()),
     }
+}
+
+/// Whether the address leads to this machine's own loopback or link, whose services ask nobody to sign in.
+pub fn on_this_machine(web: &Web, url: &str) -> Outcome<bool> {
+    let (host, port) = target(url)?;
+    if (web.exceptions)().contains(&plain(&host)) {
+        return Ok(false);
+    }
+    let found = lookup(&host, port).map_err(|error| format!("{host}: {error}"))?;
+    Ok(found.iter().any(|at| match at.ip().to_canonical() {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_link_local() || ip.is_unspecified(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unicast_link_local() || ip.is_unspecified(),
+    }))
 }
 
 /// curl's name for the checked addresses. Nobody can register it, so curl alone finds nothing under it.
@@ -313,6 +327,33 @@ mod tests {
                 error.contains(expected) && error.is_empty() == expected.is_empty(),
                 "{url}: {error}"
             );
+        }
+
+        for (url, expected) in [
+            ("http://127.0.0.1:8700/v1", Some(true)),
+            ("http://localhost./", Some(true)),
+            ("http://x.localhost/", Some(true)),
+            ("http://2130706433/", Some(true)),
+            ("http://169.254.169.254/", Some(true)),
+            ("http://0.0.0.0/", Some(true)),
+            ("http://[::1]/", Some(true)),
+            ("http://[::]/", Some(true)),
+            ("http://[fe80::1]/", Some(true)),
+            ("http://[::ffff:127.0.0.1]/", Some(true)),
+            ("http://127.0.0.9/", Some(false)), // excepted
+            ("http://100.64.0.9/", Some(false)),
+            ("http://192.168.1.5:8123/", Some(false)),
+            ("http://[fd7a:115c:a1e0::1]/", Some(false)),
+            ("https://1.1.1.1/", Some(false)),
+            ("http://nowhere.invalid/", None),
+            ("http://1.1.1.1\\@127.0.0.1/", None),
+            ("http://", None),
+        ] {
+            let web = Web {
+                exceptions: &|| vec!["127.0.0.9".into()],
+                ..WEB
+            };
+            assert_eq!(on_this_machine(&web, url).ok(), expected, "{url}");
         }
 
         for proxy in [None, Some("http://127.0.0.1:1")] {

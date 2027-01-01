@@ -5,7 +5,6 @@ mod android_themes;
 mod dev_refresh;
 mod glyphs;
 mod ios_themes;
-mod sbom;
 pub mod support;
 mod workspace_agents;
 
@@ -18,7 +17,6 @@ const TOOLS: &[&[Tool]] = &[
     dev_refresh::TOOLS,
     glyphs::TOOLS,
     ios_themes::TOOLS,
-    sbom::TOOLS,
     workspace_agents::TOOLS,
 ];
 

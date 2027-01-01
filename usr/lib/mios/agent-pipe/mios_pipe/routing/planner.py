@@ -410,23 +410,6 @@ async def decompose_intent(user_text: str) -> Optional[dict]:
     parsed["intent"] = _ut[:2000]
     return parsed
 
-def _topological_order(nodes: list[dict]) -> list[dict]:
-    """Return nodes in dependency order. Unknown / cyclic deps fall
-    back to declaration order so we never hang."""
-    by_id = {n.get("id"): n for n in nodes if isinstance(n, dict)}
-    visited: set = set()
-    out: list = []
-    def visit(nid):
-        if nid in visited or nid not in by_id:
-            return
-        visited.add(nid)
-        for d in (by_id[nid].get("deps") or []):
-            visit(d)
-        out.append(by_id[nid])
-    for n in nodes:
-        visit(n.get("id"))
-    return out
-
 def _dag_levels(nodes: list[dict]) -> list[list[dict]]:
     by_id = {n.get("id"): n for n in nodes
              if isinstance(n, dict) and "id" in n}

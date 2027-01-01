@@ -394,9 +394,10 @@ desc = "legacy deprecated unused obsolete"
         }
 
         let index = index(&app);
-        for (case, env, terms, verb, expected) in [
+        for (case, file, env, terms, verb, expected) in [
             (
                 "a term counts once",
+                "",
                 None,
                 "search the web online search",
                 "web_search",
@@ -404,31 +405,41 @@ desc = "legacy deprecated unused obsolete"
             ),
             (
                 "a shared term counts less",
+                "",
                 None,
                 "open a file",
                 "read_file",
                 1.8971199848858813,
             ),
-            ("no term in common", None, "search", "delete_thing", 0.0),
-            ("a rare verb", None, "legacy", "old_thing", 0.0),
-            ("an unknown verb", None, "search", "no_such", 0.0),
+            ("no term in common", "", None, "search", "delete_thing", 0.0),
+            ("a rare verb", "", None, "legacy", "old_thing", 0.0),
+            ("an unknown verb", "", None, "search", "no_such", 0.0),
             (
                 "saturation",
+                "",
                 Some(("MIOS_BM25_K1", "2")),
                 "search the web online",
                 "web_search",
                 4.127906757688924,
             ),
-            // The variable wins over the file.
             (
                 "no length norm",
+                "bm25_b = 0",
+                None,
+                "search the web online",
+                "web_search",
+                4.8158912173037445,
+            ),
+            (
+                "the variable wins over the file",
+                "bm25_b = 0.5",
                 Some(("MIOS_BM25_B", "0")),
                 "search the web online",
                 "web_search",
                 4.8158912173037445,
             ),
         ] {
-            let app = App::for_test("[worker_tools]\nbm25_b = 0.75\n", env.as_slice());
+            let app = App::for_test(&format!("[worker_tools]\n{file}\n"), env.as_slice());
             let found = index.bm25(&app.part::<Settings>(), &tok(terms), verb);
             assert!((found - expected).abs() < 1e-12, "{case}: {found}");
         }

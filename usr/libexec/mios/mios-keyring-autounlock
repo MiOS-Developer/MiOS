@@ -8,6 +8,8 @@ _MIOS_TOML_GET="$(cd "$(dirname "$0")" && pwd)/mios-toml-get"
 _mios_toml_value() { "$_MIOS_TOML_GET" "$1" "$2" "${3:-}"; }
 
 PW="$(_mios_toml_value 'identity' 'default_password' 'mios')"
+# The shipped password is empty, and the daemon makes no keyring at all with an empty one.
+PW="${PW:-mios}"
 
 if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
     XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -40,14 +42,20 @@ else
             --unlock \
             --components=secrets,pkcs11,ssh \
             --daemonize
+        # It takes the name on the bus a little later. A question before that would start a second daemon.
+        for _ in {1..50}; do
+            [ -z "$(_login Locked)" ] || return 0
+            sleep 0.1
+        done
     }
     _login() {
-        timeout 5 busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login \
-            org.freedesktop.Secret.Collection "$1" 2>/dev/null || true
+        # get-property would ignore --auto-start.
+        timeout 5 busctl --user --auto-start=no call org.freedesktop.secrets /org/freedesktop/secrets/collection/login \
+            org.freedesktop.DBus.Properties Get ss org.freedesktop.Secret.Collection "$1" 2>/dev/null || true
     }
     _start
     # An empty keyring made with another password holds nothing to lose: set it aside and make one that opens.
-    if [ "$(_login Locked)" = "b true" ] && [ "$(_login Items)" = "ao 0" ]; then
+    if [ "$(_login Locked)" = "v b true" ] && [ "$(_login Items)" = "v ao 0" ]; then
         _dir="${XDG_DATA_HOME:-$HOME/.local/share}/keyrings"
         mv "$_dir/login.keyring" "$_dir/login.keyring.old-$(date +%Y%m%d%H%M%S)"
         _start

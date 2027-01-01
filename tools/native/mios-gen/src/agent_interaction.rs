@@ -233,6 +233,14 @@ fn merge_toml(dst: &mut toml_edit::Table, src: &toml::value::Table) -> Result<()
                 }
             }
         } else {
+            // Task 3485: empty string never overrides a non-empty value below it.
+            if matches!(v, toml::Value::String(s) if s.is_empty()) {
+                if let Some(existing) = dst.get(k) {
+                    if existing.as_str() != Some("") {
+                        continue;
+                    }
+                }
+            }
             let value: toml_edit::Value = v.to_string().parse().map_err(|e| format!("{k}: {e}"))?;
             let same = dst
                 .get(k)

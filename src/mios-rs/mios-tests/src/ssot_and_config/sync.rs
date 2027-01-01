@@ -94,32 +94,6 @@ fn installer_drift() -> Check {
     Ok(())
 }
 
-fn installer_wrapper() -> Check {
-    let dir = tempdir()?;
-    let gen = dir.path().join("mios-gen");
-    let named = [("MIOS_GEN_BIN", &*gen), ("MIOS_NATIVE_BIN_DIR", dir.path())];
-    let sync = |(key, value): (&str, &Path), args: &[&str]| {
-        let sync = run("python3").args(["tools/sync-bootstrap.py"]).args(args);
-        sync.env("MIOS_NATIVE_BIN_DIR", "").env(key, value)
-    };
-    for named in named {
-        sync(named, &["--apply"]).refused("required native")?;
-    }
-    stand_in(dir.path(), "mios-gen", "#!/bin/sh\necho \"$@\"\nexit 4\n");
-    let root = repo().canonicalize()?.display().to_string();
-    for named in named {
-        for (args, root) in [
-            (&["--check"][..], &*root),
-            (&["--root", "/x", "--check"], "/x"),
-        ] {
-            let done = sync(named, args).done()?;
-            let want = format!("bootstrap-sync --root {root} --check\n");
-            assert_eq!((done.code, done.out), (4, want));
-        }
-    }
-    Ok(())
-}
-
 fn installer_settings() -> Check {
     let names = |key| -> Vec<&str> {
         let list = setting(&["bootstrap", "sync", key]).as_array().unwrap();
@@ -718,33 +692,6 @@ fn templates_checkout() -> Check {
 
 // ---- generators ----
 
-fn ssot_regen() -> Check {
-    const STUB: &str = "#!/bin/sh\necho \"$@\"\nexit \"${STUB_EXIT:-0}\"\n";
-    let dir = tempdir()?;
-    let (root, bin) = (dir.path().join("root"), dir.path().join("bin"));
-    fs::create_dir(&bin)?;
-    std::os::unix::fs::symlink("/bin/bash", bin.join("bash"))?;
-    // PATH is only `bin`, so that an installed miosd is not found.
-    let regen = |named: &str, exit: &str| {
-        run("/bin/bash")
-            .args(["usr/libexec/mios/mios-ssot-regen", "extra"])
-            .env("MIOS_ROOT", &root)
-            .env("MIOS_MIOSD", named)
-            .env("STUB_EXIT", exit)
-            .env("PATH", &bin)
-    };
-    let says = format!("ssot-regen --root {} extra\n", root.display());
-    regen("", "0").refused("tools/lib/native.sh")?;
-    stand_in(&root.join("tools/lib"), "native.sh", STUB);
-    assert_eq!(regen("", "0").ok()?, format!("miosd {says}"));
-    let named = stand_in(&bin, "other", STUB).display().to_string();
-    stand_in(&bin, "miosd", STUB);
-    assert_eq!(regen(&named, "0").ok()?, says);
-    let failed = regen("", "5").done()?;
-    assert_eq!((failed.code, failed.out), (5, says));
-    Ok(())
-}
-
 /// A tree with the shipped settings, and miosd working in it through this checkout's mios-gen.
 fn generator_tree() -> TempDir {
     let mut paths = files(r"^usr/share/containers/systemd/|^usr/lib/sysusers\.d/");
@@ -1071,7 +1018,6 @@ fn line_ends_census() -> Check {
 
 const CASES: &[Case] = &[
     ("installer: drift is named", installer_drift),
-    ("installer: its sync wrapper", installer_wrapper),
     ("installer: what is mirrored", installer_settings),
     ("installer: its mios.toml is equal", installer_copy),
     ("settings: GitHub organisation", organisation),
@@ -1085,7 +1031,6 @@ const CASES: &[Case] = &[
     ("templates: shipped file names", templates_names),
     ("templates: both scaffolders agree", templates_both),
     ("templates: the right checkout", templates_checkout),
-    ("mios-ssot-regen starts miosd", ssot_regen),
     ("Quadlets: rendered and checked", quadlets),
     ("signature policy: vendor only", signature_policy),
     ("manual: every machine variant", variants_page),

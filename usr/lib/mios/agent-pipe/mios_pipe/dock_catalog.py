@@ -19,6 +19,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from mios_pipe import dock_pins, shared_login
+from mios_pipe.kernel.httpclient import _get_client
 from mios_pipe.routing import portal_home
 
 PATH = "/portal/dock-catalog"
@@ -125,9 +126,11 @@ async def discover():
         rc, raw = await portal_home._run(["tailscale", "status", "--json"], home["probe_timeout_s"])
         tailnet = portal_home.parse_tailnet(raw.decode("utf-8", "replace")) if rc == 0 else None
         rows = named_rows(merged, ssot, tailnet)
-        timeout = home["probe_timeout_s"]
-        async with httpx.AsyncClient(verify=True, timeout=timeout, follow_redirects=False, trust_env=False) as client:
+        client = await _get_client(probe_timeout=home["probe_timeout_s"])
+        try:
             states = await asyncio.gather(*(_probe(client, row["href"]) for row in rows))
+        finally:
+            client.cookies.clear()
         rows = [{**row, "state": state} for row, state in zip(rows, states)]
         for app in apps:
             rows.append({**app, "state": "unknown"})

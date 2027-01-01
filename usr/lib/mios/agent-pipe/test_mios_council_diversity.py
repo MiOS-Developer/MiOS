@@ -154,15 +154,13 @@ def t_degrade_open_missing_embed():
     check("degrade-open: <2 nodes -> no-op", sel is nodes and byp is None)
 
 def t_stats_counter():
-    M.reset_stats()
+    M._STATS.update(aggregator_total=0, aggregator_bypassed=0)
     check("stats: pct 0.0 when no opportunities", M.bypassed_pct() == 0.0)
     M.note_aggregator(bypassed=True)
     M.note_aggregator(bypassed=False)
     M.note_aggregator(bypassed=False)
     M.note_aggregator(bypassed=True)
     check("stats: 2/4 bypassed -> 50.0 pct", M.bypassed_pct() == 50.0)
-    M.reset_stats()
-    check("stats: reset -> 0.0", M.bypassed_pct() == 0.0)
 
 def main():
     asyncio.set_event_loop(asyncio.new_event_loop())

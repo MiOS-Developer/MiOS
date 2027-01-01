@@ -302,18 +302,6 @@ missing (cold first-run before M:\ overlay is staged).
 
 <!-- mios-src:b7ac6bb2026b from powershell/profile.ps1:586-591 -->
 
-### LIVE, copy-pasteable "SSH from this Windows host into the...
-
-LIVE, copy-pasteable "SSH from this Windows host into the code-server
-dev container at the MiOS root tree". Sourced from the SAME SSOT
-helper the Linux dashboard uses (mios-ssh-dev-cmd), run inside the dev
-distro via a LOGIN shell so it sees the rootful podman -- so the two
-dashboards never drift. Printed UNFRAMED below the box so the long
-command is never truncated and stays copyable in full. The distro is
-probed from the same candidate list the rest of this profile uses.
-
-<!-- mios-src:8a5aefeb3a43 from powershell/profile.ps1:638-644 -->
-
 ### NO inline-render here. The profile body is a thin function-...
 
 NO inline-render here. The profile body is a thin function-

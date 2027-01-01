@@ -8,7 +8,8 @@
 //      Remove Star/Favourite, Move Left/Right, Re-organize/Manage Pins & Favourites (long-click/touch+hold mode),
 //      launch, pin, favourite, minimize, restore into the current workspace, and close. OS and shader controls live in the topbar.
 // AI-related: usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/quickshell/DockLamp.qml,
-// usr/share/mios/quickshell/Glass.qml, usr/share/mios/quickshell/Theme.qml, usr/share/mios/quickshell/NotifModel.qml
+// usr/share/mios/quickshell/Glass.qml, usr/share/mios/quickshell/Emerge.qml, usr/share/mios/quickshell/NotifModel.qml
+pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell as QS
 import Quickshell.Hyprland
@@ -18,7 +19,7 @@ import Quickshell.Wayland
 QS.Scope {
     id: popups
     required property var screen
-    required property QtObject theme
+    required property Theme theme
     required property var dockRoot
     readonly property var shellState: dockRoot.shellState || ({})
     readonly property var remoteStats: shellState.rdpStats || ({})
@@ -38,7 +39,7 @@ QS.Scope {
     }
     onPreviewSettingsAddressChanged: refreshPip()
     function togglePip() {
-        if (pipControl.running || !pipTarget) return
+        if (!previewOpen || !previewSettingsAddress || pipControl.running || !pipTarget) return
         const address = String(pipTarget.address || "")
         const pid = Number(pipTarget.pid || 0)
         const stable = String(pipTarget.stableId || "")
@@ -72,7 +73,7 @@ QS.Scope {
     onRemoteAttachedChanged: if (phonePreview) previewWindows = phoneWindows()
     function showPhone(rect, pinned) {
         showPreview({title: "Phone", icon: "phone-symbolic", windows: phoneWindows(), rect: rect,
-                     centerX: rect[0] - dockRoot.monX + rect[2] / 2, sourceKind: "phone", pinned: pinned})
+                     sourceKind: "phone", pinned: pinned})
     }
 
     // A touch-sized square button on the dock glass: a glyph, a hover fill (error tint when destructive).
@@ -129,55 +130,145 @@ QS.Scope {
     }
 
     readonly property real ui: screen ? Mobile.uiScale(screen.name) : 1
-    readonly property real screenW: screen ? screen.width : 0
-    readonly property real screenH: screen ? screen.height : 0
-    readonly property real dockTotalH: Math.round((theme.dockHeight + 2 * Glass.gap) * ui)
+    // A nested phone or web output can change enclosure before Qt refreshes the screen.
+    readonly property real screenW: dockRoot.viewportWidth > 0 ? dockRoot.viewportWidth : (screen ? screen.width : 0)
+    readonly property real screenH: dockRoot.viewportHeight > 0 ? dockRoot.viewportHeight : (screen ? screen.height : 0)
+    readonly property int edge: Math.round(Math.max(Glass.gap, theme.edgeMargin) * ui)
+    readonly property int topLimit: Math.round((theme.topHeight + 2 * theme.edgeMargin) * ui)
+    readonly property int dockTotalH: Math.round(((dockRoot.dockWindow ? dockRoot.dockWindow.compactHeight : theme.dockHeight) + 2 * Glass.gap) * ui)
+    readonly property int bottomLimit: Math.max(topLimit + 1, screenH - dockTotalH)
+    readonly property int availableWidth: Math.max(1, Math.floor((screenW - 2 * edge) / ui))
+    // Start and finish at rest on both paths. One curve owns the return, even on reversal.
+    readonly property var tileSpline: DockConfig.spline(DockConfig.table, "popup_curve", [0.37, 0, 0.63, 1, 1, 1])
+    readonly property real popupStepMs: Math.max(0, DockConfig.num(DockConfig.table, "popup_max_step_ms", 18))
+    readonly property int popupMs: DockConfig.motionDuration(theme.topbar.popup_ms !== undefined ? theme.topbar.popup_ms : 200)
 
+    function originFor(rect) {
+        if (Array.isArray(rect) && rect.length === 4 && rect.every(v => typeof v === "number" && isFinite(v))
+                && !(rect[0] === 0 && rect[1] === 0 && rect[2] <= 48 && rect[3] <= 48)) {
+            const x = rect[0] - dockRoot.monX, y = rect[1] - dockRoot.monY
+            const left = Math.max(0, Math.floor(x)), top = Math.max(0, Math.floor(y))
+            const right = Math.min(screenW, Math.ceil(x + rect[2])), bottom = Math.min(screenH, Math.ceil(y + rect[3]))
+            if (right > left && bottom > top) return Qt.rect(left, top, right - left, bottom - top)
+        }
+        // A stale slot after a monitor handoff must never send the glass to the remote origin.
+        const size = Math.max(1, Math.min(screenW, screenH - edge, Math.round(theme.dockHeight * ui)))
+        return Qt.rect(Math.round((screenW - size) / 2), Math.max(0, screenH - edge - size), size, size)
+    }
+
+    function place(origin, mw, mh, drawer) {
+        // Prefer above the trigger. A drawer tile close to the HUD opens downwards.
+        // Constrain the viewport instead of shrinking a touch target or obscuring its source.
+        const above = Math.min(bottomLimit, origin.y - edge)
+        const below = origin.y + origin.height + edge
+        const down = drawer && above - topLimit < mh && bottomLimit - below > above - topLimit
+        const height = Math.max(1, Math.min(mh, down ? bottomLimit - below : above - topLimit))
+        const menuX = Math.max(Math.round(theme.edgeMargin * ui), Math.min(screenW - mw - edge, Math.round(origin.x + (origin.width - mw) / 2)))
+        const menuY = Math.max(Math.round((theme.topHeight + 2 * theme.edgeMargin) * ui), down ? below : above - height)
+        return Qt.rect(Math.max(edge, menuX), menuY, mw, height)
+    }
+
+    // HUD and dock use the same bounded glass envelope, input mask and timing.
     // ---- Live Window Preview state (long-highlight on dock icon with open/minimized windows) -----------------------
     property bool previewOpen: false
     property bool previewHovered: false
     property var previewEntry: null
     property string previewTitle: ""
     property string previewIcon: ""
-    property real previewCenterX: screenW / 2
     property var previewWindows: []
     property var previewTargetRect: [0, 0, 48, 48]
     property string previewSourceKind: "icon"
 
-    readonly property int cardWidth: DockConfig.previewCardWidth
-    // One finger-sized row ([desktop.hyprland.hyprbars.mobile].touch_target) for every button in these popups.
+    // Preview settings grow upward from the same bottom edge after the main reveal.
+    // Reserve the full height once, then move only the clip while the rows stay laid out.
+    readonly property int cardWidth: Math.max(3 * touch + 4 * Glass.inset, Math.min(DockConfig.previewCardWidth, availableWidth - 2 * Glass.panelPad))
     readonly property real touch: Glass.touchTarget
-    // a 16:10 live view under a touch-tall title bar (design-exempt: aspect ratio, not a design token)
     readonly property int cardHeight: Math.round(cardWidth * 10 / 16) + touch
-    readonly property int previewW: Math.max(cardWidth + 2 * Glass.gap,
-        Math.min(Math.round(screenW / ui) - 2 * Glass.gap,
-                 Math.max(1, previewWindows.length) * (cardWidth + Glass.gap) + Glass.gap))
-    readonly property int previewH: cardHeight + Glass.bar + Glass.inset + 2 * Glass.panelPad + ((phonePreview || previewSettingsAddress !== "") ? previewSettingsColumn.implicitHeight + Glass.inset : 0)
+    readonly property int previewW: Math.min(availableWidth, Math.max(1, previewWindows.length) * (cardWidth + Glass.gap) - Glass.gap + 2 * Glass.panelPad)
+    readonly property int previewBaseH: cardHeight + Glass.bar + Glass.inset + 2 * Glass.panelPad
+    readonly property int detailsH: previewSettingsColumn.implicitHeight + Glass.inset
+    readonly property bool detailsWanted: phonePreview || previewSettingsAddress !== ""
+    property real detailsProgress: 0
+    readonly property real previewH: previewBaseH + detailsH * detailsProgress
+    readonly property real envelopeH: previewBaseH + ((detailsWanted || detailsProgress > 0) ? detailsH : 0)
+    property var nextPreview: null
+
+    function syncDetails() {
+        const goal = detailsWanted ? 1 : 0
+        detailsMotion.stop()
+        if (!previewWin || !previewWin.open || previewWin.progress < 1 || popupMs === 0) {
+            detailsProgress = goal
+            return
+        }
+        if (detailsProgress === goal) return
+        detailsMotion.to = goal
+        detailsMotion.duration = Math.max(1, Math.round(popupMs * Math.abs(goal - detailsProgress)))
+        detailsMotion.start()
+    }
+    onDetailsWantedChanged: syncDetails()
+    onPopupMsChanged: if (popupMs === 0 && detailsMotion) syncDetails()
+    NumberAnimation {
+        id: detailsMotion
+        target: popups
+        property: "detailsProgress"
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: popups.tileSpline
+    }
 
     function showPreview(opts) {
-        if (!opts || !Array.isArray(opts.windows) || opts.windows.length === 0) {
+        if (!opts || !Array.isArray(opts.windows) || !opts.windows.length || opts.windows.some(w => !w)) {
             hidePreviewImmediate()
             return
         }
-        // Same app while its preview is up: keep the open preview (and its pin/options), only refresh the windows.
-        // Re-opening it restarted the grow animation each time the pointer crossed the icon.
-        if (previewOpen && opts.entry && previewEntry === opts.entry) {
-            previewDismissTimer.stop()
-            previewWindows = opts.windows
+        // A hover timer must not take focus back from a context menu.
+        if (menuOpen && !opts.pinned) return
+        menuOpen = false
+        previewDismissTimer.stop()
+        nextPreview = null
+        const kind = opts.sourceKind || "icon"
+        const same = kind === previewSourceKind && ((opts.entry && previewEntry === opts.entry)
+            || kind === "phone" || (!opts.entry && !previewEntry && opts.windows[0].address
+                && previewWindows.length && opts.windows[0].address === previewWindows[0].address))
+        if ((previewOpen || previewWin.shown) && same) {
+            // Re-entering the same tile should not rebuild healthy capture views.
+            if (previewWindows.length !== opts.windows.length || opts.windows.some((w, i) => {
+                    const old = previewWindows[i]
+                    return old.address !== w.address || old.title !== w.title || old.minimized !== w.minimized
+                        || old.activated !== w.activated || old.toplevel !== w.toplevel
+                })) previewWindows = opts.windows
+            if (opts.pinned) previewPinned = true
+            if (opts.settingsAddress) previewSettingsAddress = opts.settingsAddress
+            previewOpen = true
             return
         }
-        menuOpen = false
-        previewSettingsAddress = ""
+        if (previewWin.shown) {
+            // Do not teleport a visible preview to the next tile. Keep only the latest intent.
+            nextPreview = opts
+            previewOpen = false
+            previewHovered = false
+            previewPinned = false
+            return
+        }
+        previewSourceKind = kind
+        previewSettingsAddress = opts.settingsAddress || ""
         previewPinned = opts.pinned === true
         previewEntry = opts.entry || null
         previewTitle = String(opts.title || (opts.entry ? opts.entry.name : "") || "Window")
         previewIcon = String(opts.icon || (opts.entry ? opts.entry.icon : "") || "")
-        previewCenterX = (typeof opts.centerX === "number" && isFinite(opts.centerX)) ? opts.centerX : (screenW / 2)
         previewWindows = opts.windows
         previewTargetRect = opts.rect || [0, 0, 48, 48]
-        previewSourceKind = opts.sourceKind || "icon"
-        previewDismissTimer.stop()
+        previewSettingsColumn.forceLayout()
+        previewGlass.contentY = 0
+        cardsViewport.contentX = 0
         previewOpen = true
+    }
+
+    function finishPreview() {
+        if (previewOpen || previewWin.shown) return
+        previewSettingsAddress = ""
+        const next = nextPreview
+        nextPreview = null
+        if (next && (next.pinned || dockRoot.tilePreviewHold)) showPreview(next)
     }
 
     function scheduleHidePreview() {
@@ -186,10 +277,11 @@ QS.Scope {
 
     function hidePreviewImmediate() {
         previewDismissTimer.stop()
+        nextPreview = null
         previewOpen = false
         previewHovered = false
         previewPinned = false
-        previewSettingsAddress = ""
+        if (!previewWin.shown) finishPreview()
     }
 
     Timer {
@@ -198,7 +290,7 @@ QS.Scope {
         repeat: false
         onTriggered: {
             if (!popups.previewPinned && !popups.previewHovered && !popups.dockRoot.tilePreviewHold) {
-                popups.previewOpen = false
+                popups.hidePreviewImmediate()
             }
         }
     }
@@ -209,8 +301,7 @@ QS.Scope {
     property string menuAppId: ""
     property string menuTitle: ""
     property string menuIcon: ""
-    property real menuX: screenW / 2
-    property real menuY: screenH - dockTotalH - 280
+    property bool menuFromDrawer: false
     property var menuWindows: []
     property var menuRect: [0, 0, 48, 48]
     property string menuSourceKind: "icon"
@@ -245,14 +336,10 @@ QS.Scope {
         menuIcon = String(opts.icon || (opts.entry ? opts.entry.icon : "") || menuAppId)
         menuWindows = Array.isArray(opts.windows) ? opts.windows : []
         menuRect = Array.isArray(opts.rect) && opts.rect.length === 4 ? opts.rect : [0, 0, 48, 48]
-        menuSourceKind = String(opts.sourceKind || "icon")
-        const mw = Math.round(268 * ui)
-        const mh = Math.round(menuContentCol.implicitHeight * ui) + Math.round(2 * Glass.gap * ui)
-        const reqX = (typeof opts.screenX === "number" && isFinite(opts.screenX)) ? opts.screenX : (screenW / 2)
-        const reqY = (typeof opts.screenY === "number" && isFinite(opts.screenY)) ? opts.screenY : (screenH - dockTotalH - mh - 8)
-        menuX = Math.max(Math.round(theme.edgeMargin * ui), Math.min(screenW - mw - Math.round(Glass.gap * ui), Math.round(reqX - mw / 2)))
-        menuY = Math.max(Math.round((theme.topHeight + 2 * theme.edgeMargin) * ui),
-                         Math.min(screenH - dockTotalH - Math.max(220, mh) - Math.round(Glass.gap * ui), Math.round(reqY)))
+        menuFromDrawer = opts.sourceKind === "drawer"
+        menuSourceKind = opts.sourceKind === "minimized" ? "minimized" : "icon"
+        menuContentCol.forceLayout()
+        menuViewport.contentY = 0
         menuOpen = true
     }
 
@@ -261,70 +348,48 @@ QS.Scope {
     }
 
     // ---- 1. Live Window Preview PanelWindow ------------------------------------------------------------------------
-    QS.PanelWindow {
+    MeltPopup {
         id: previewWin
         screen: popups.screen
-        WlrLayershell.namespace: Mobile.layerNamespace(NotifModel.layerNamespace, popups.screen ? popups.screen.name : "")
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: popups.previewPinned ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-        anchors { top: true; left: true }
-        exclusiveZone: 0
-        exclusionMode: QS.ExclusionMode.Ignore
-        visible: (popups.previewOpen && popups.previewWindows.length > 0) || previewMorph.shown
-        color: "transparent"
-
+        theme: popups.theme
+        trigger: null
+        duration: popups.popupMs
+        motionSpline: popups.tileSpline
+        maxStepMs: popups.popupStepMs
+        panelWidth: toScreenRect.width
+        panelHeight: bodyHeight
+        triggerRadius: Glass.corner(Math.min(sourceRect.width, sourceRect.height))
+        open: popups.previewOpen && popups.previewWindows.length > 0 && !menuWin.shown
+        WlrLayershell.keyboardFocus: open && popups.previewPinned ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         readonly property int winW: Math.round(popups.previewW * popups.ui)
-        readonly property int winH: Math.round(popups.previewH * popups.ui)
-        readonly property real targetX: Math.max(Math.round(Glass.gap * popups.ui),
-                               Math.min(Math.round(popups.screenW - winW - Glass.gap * popups.ui),
-                                        Math.round(popups.previewCenterX - winW / 2)))
-        readonly property real targetY: Math.max(Math.round((Glass.bar + 2 * Glass.gap) * popups.ui),
-                              Math.round(popups.screenH - popups.dockTotalH - winH - (Glass.gap / 2) * popups.ui))
-        readonly property rect fromRect: Qt.rect(popups.previewTargetRect[0] - popups.dockRoot.monX,
-            popups.previewTargetRect[1] - popups.dockRoot.monY, popups.previewTargetRect[2], popups.previewTargetRect[3])
-        readonly property rect unionRect: Qt.rect(Math.min(fromRect.x, targetX), Math.min(fromRect.y, targetY),
-            Math.max(fromRect.x + fromRect.width, targetX + winW) - Math.min(fromRect.x, targetX),
-            Math.max(fromRect.y + fromRect.height, targetY + winH) - Math.min(fromRect.y, targetY))
-        readonly property rect activeRect: popups.previewOpen && previewMorph.progress >= 1 ? Qt.rect(targetX, targetY, winW, winH) : unionRect
-        margins.left: activeRect.x
-        margins.top: activeRect.y
-        implicitWidth: activeRect.width
-        implicitHeight: activeRect.height
-        // Input everywhere on the glass but over the dock icon it grows out of (MeltPopup.qml: covering the trigger
-        // took its hover, which closed the preview, which gave the hover back -- open/close over and over).
-        mask: QS.Region {
-            item: previewMorph.glass
-            QS.Region {
-                intersection: QS.Intersection.Subtract
-                x: previewWin.fromRect.x - previewWin.activeRect.x; y: previewWin.fromRect.y - previewWin.activeRect.y
-                width: previewWin.fromRect.width; height: previewWin.fromRect.height
-            }
-        }
+        readonly property int winH: Math.round(bodyHeight)
+        sourceRect: popups.originFor(popups.previewTargetRect)
+        toScreenRect: popups.place(sourceRect, winW, Math.round(popups.envelopeH * popups.ui), false)
+        bodyHeight: Math.min(toScreenRect.height, Math.round(popups.previewH * popups.ui))
+        onOpenChanged: if (!open) detailsMotion.stop()
+        onProgressChanged: if (progress >= 1 && open && !detailsMotion.running) popups.syncDetails()
+        onShownChanged: if (!shown) Qt.callLater(popups.finishPreview)
         HyprlandFocusGrab {
             windows: [previewWin, popups.dockRoot.dockWindow]
-            active: popups.previewOpen && popups.previewPinned
-            onCleared: popups.hidePreviewImmediate()
+            active: previewWin.open && popups.previewPinned
+            onCleared: if (previewWin.open) popups.hidePreviewImmediate()
         }
-        Emerge {
-            id: previewMorph
-            open: popups.previewOpen
-            duration: popups.theme.topbar.popup_ms !== undefined ? popups.theme.topbar.popup_ms : 200
-            fromRect: Qt.rect(previewWin.fromRect.x - previewWin.activeRect.x, previewWin.fromRect.y - previewWin.activeRect.y,
-                              previewWin.fromRect.width, previewWin.fromRect.height)
-            toRect: Qt.rect(previewWin.targetX - previewWin.activeRect.x, previewWin.targetY - previewWin.activeRect.y, previewWin.winW, previewWin.winH)
-            fromRadius: Glass.corner(Math.min(previewWin.fromRect.width, previewWin.fromRect.height))
-            toRadius: Glass.panelRadius(toRect.width, toRect.height)
-            fill: Glass.fill
-            fromFill: Glass.fill
         Item {
             width: popups.previewW
-            height: popups.previewH
+            height: previewWin.bodyHeight / popups.ui
             scale: popups.ui
             transformOrigin: Item.TopLeft
+            enabled: previewWin.open
+            focus: previewWin.open && popups.previewPinned
+            Keys.onEscapePressed: popups.hidePreviewImmediate()
 
-            Item {
+            Flickable {
                 id: previewGlass
                 anchors.fill: parent
+                contentWidth: width
+                contentHeight: popups.previewH
+                interactive: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
                 clip: true
 
                 HoverHandler {
@@ -336,8 +401,10 @@ QS.Scope {
                 }
 
                 Column {
-                    anchors.fill: parent
-                    anchors.margins: Glass.panelPad
+                    x: Glass.panelPad
+                    y: Glass.panelPad
+                    width: Math.max(1, previewGlass.width - 2 * Glass.panelPad)
+                    enabled: previewWin.progress >= 1
                     spacing: Glass.inset
 
                     // Header row: App icon + App title + window count badge
@@ -355,6 +422,8 @@ QS.Scope {
                             fillMode: Image.PreserveAspectFit
                         }
                         Text {
+                            width: Math.max(1, parent.width - (popups.previewIcon !== "" ? Glass.control + Glass.gap : 0))
+                            textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
                             text: popups.phonePreview ? "Phone" : popups.previewTitle + " (" + popups.previewWindows.length + ")"
                             color: popups.theme.fg
@@ -366,142 +435,155 @@ QS.Scope {
                     }
 
                     // Row of live window preview cards
-                    Row {
-                        id: previewCardsRow
+                    Flickable {
+                        id: cardsViewport
+                        width: parent.width
                         height: popups.cardHeight
-                        spacing: Glass.gap
+                        contentWidth: previewCardsRow.implicitWidth
+                        contentHeight: height
+                        interactive: contentWidth > width
+                        boundsBehavior: Flickable.StopAtBounds
+                        clip: true
+                        Row {
+                            id: previewCardsRow
+                            height: popups.cardHeight
+                            spacing: Glass.gap
 
-                        Repeater {
-                            model: popups.previewWindows
-                            delegate: GlassSurface {
-                                id: winCard
-                                required property var modelData
-                                required property int index
-                                width: popups.cardWidth
-                                height: popups.cardHeight
-                                // Flat (dock-hud): no frame, border or inset -- the window fills its card; hover is a fill.
-                                radius: Glass.inner(Glass.panelRadius(popups.previewW, popups.previewH), Glass.panelPad)
-                                color: cardMouse.containsMouse
-                                    ? popups.theme.withAlpha(popups.theme.accent, popups.theme.hoverOpacity)
-                                    : "transparent"
-                                clip: true
+                            Repeater {
+                                model: popups.previewWindows
+                                delegate: GlassSurface {
+                                    id: winCard
+                                    required property var modelData
+                                    required property int index
+                                    readonly property bool inView: x < cardsViewport.contentX + cardsViewport.width
+                                        && x + width > cardsViewport.contentX
+                                    width: popups.cardWidth
+                                    height: popups.cardHeight
+                                    // Flat (dock-hud): no frame, border or inset -- the window fills its card; hover is a fill.
+                                    radius: Glass.inner(Glass.panelRadius(popups.previewW, popups.previewH), Glass.panelPad)
+                                    color: cardMouse.containsMouse
+                                        ? popups.theme.withAlpha(popups.theme.accent, popups.theme.hoverOpacity)
+                                        : "transparent"
+                                    clip: true
 
-                                Column {
-                                    anchors.fill: parent
-                                    spacing: 0
+                                    Column {
+                                        anchors.fill: parent
+                                        spacing: 0
 
-                                    // Card title bar: state dot, title, then three touch-sized buttons (options, minimize or
-                                    // restore, close). Minimal: no text badge -- the dot's colour is the state.
-                                    Item {
-                                        width: parent.width
-                                        height: popups.touch
+                                        // Card title bar: state dot, title, then three touch-sized buttons (options, minimize or
+                                        // restore, close). Minimal: no text badge -- the dot's colour is the state.
+                                        Item {
+                                            width: parent.width
+                                            height: popups.touch
 
-                                        Rectangle {
-                                            id: stateDot
-                                            anchors.left: parent.left
-                                            anchors.leftMargin: Glass.inset
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            width: Glass.inset; height: width; radius: width / 2
-                                            color: popups.phonePreview ? (popups.remoteAttached ? popups.theme.success : popups.theme.muted)
-                                                 : winCard.modelData.minimized ? popups.theme.warning
-                                                 : winCard.modelData.activated ? popups.theme.cursor : popups.theme.success
-                                        }
-
-                                        Text {
-                                            anchors.left: stateDot.right
-                                            anchors.leftMargin: Glass.inset
-                                            anchors.right: cardActions.left
-                                            anchors.rightMargin: Glass.inset
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: winCard.modelData.title || popups.previewTitle
-                                            color: popups.theme.fg
-                                            font.family: popups.theme.fontFamily
-                                            font.pixelSize: popups.theme.smallFontSize
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Row {
-                                            id: cardActions
-                                            anchors.right: parent.right
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            z: 3
-                                            CardButton {
-                                                visible: !popups.phonePreview
-                                                glyph: "⋯"
-                                                selected: popups.previewSettingsAddress === winCard.modelData.address
-                                                onTriggered: {
-                                                    popups.previewSettingsAddress = popups.previewSettingsAddress === winCard.modelData.address ? "" : winCard.modelData.address
-                                                    popups.previewPinned = true
-                                                }
+                                            Rectangle {
+                                                id: stateDot
+                                                anchors.left: parent.left
+                                                anchors.leftMargin: Glass.inset
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: Glass.inset; height: width; radius: width / 2
+                                                color: popups.phonePreview ? (popups.remoteAttached ? popups.theme.success : popups.theme.muted)
+                                                     : winCard.modelData.minimized ? popups.theme.warning
+                                                     : winCard.modelData.activated ? popups.theme.cursor : popups.theme.success
                                             }
-                                            CardButton {
-                                                visible: !popups.phonePreview
-                                                glyph: winCard.modelData.minimized ? "▴" : "▾"
-                                                onTriggered: {
-                                                    if (winCard.modelData.minimized && winCard.modelData.address) {
-                                                        DockLamp.restore(winCard.modelData.address, popups.previewSourceKind, popups.previewTargetRect)
-                                                    } else if (winCard.modelData.address) {
-                                                        DockLamp.minimize(winCard.modelData.address)
+
+                                            Text {
+                                                anchors.left: stateDot.right
+                                                anchors.leftMargin: Glass.inset
+                                                anchors.right: cardActions.left
+                                                anchors.rightMargin: Glass.inset
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                textFormat: Text.PlainText
+                                                text: winCard.modelData.title || popups.previewTitle
+                                                color: popups.theme.fg
+                                                font.family: popups.theme.fontFamily
+                                                font.pixelSize: popups.theme.smallFontSize
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Row {
+                                                id: cardActions
+                                                anchors.right: parent.right
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                z: 3
+                                                CardButton {
+                                                    visible: !popups.phonePreview
+                                                    glyph: "⋯"
+                                                    selected: popups.previewSettingsAddress === winCard.modelData.address
+                                                    onTriggered: {
+                                                        popups.previewSettingsAddress = popups.previewSettingsAddress === winCard.modelData.address ? "" : winCard.modelData.address
+                                                        popups.previewPinned = true
                                                     }
-                                                    popups.hidePreviewImmediate()
                                                 }
-                                            }
-                                            CardButton {
-                                                visible: !popups.phonePreview
-                                                glyph: "×"
-                                                destructive: true
-                                                onTriggered: {
-                                                    if (winCard.modelData.address) {
-                                                        DockLamp.closeWindow(winCard.modelData.address)
-                                                    } else if (winCard.modelData.toplevel && typeof winCard.modelData.toplevel.close === "function") {
-                                                        winCard.modelData.toplevel.close()
+                                                CardButton {
+                                                    visible: !popups.phonePreview
+                                                    glyph: winCard.modelData.minimized ? "▴" : "▾"
+                                                    onTriggered: {
+                                                        if (winCard.modelData.minimized && winCard.modelData.address) {
+                                                            DockLamp.restore(winCard.modelData.address, popups.previewSourceKind, popups.previewTargetRect)
+                                                        } else if (winCard.modelData.address) {
+                                                            DockLamp.minimize(winCard.modelData.address)
+                                                        }
+                                                        popups.hidePreviewImmediate()
                                                     }
-                                                    popups.hidePreviewImmediate()
+                                                }
+                                                CardButton {
+                                                    visible: !popups.phonePreview
+                                                    glyph: "×"
+                                                    destructive: true
+                                                    onTriggered: {
+                                                        if (winCard.modelData.address) {
+                                                            DockLamp.closeWindow(winCard.modelData.address)
+                                                        } else if (winCard.modelData.toplevel && typeof winCard.modelData.toplevel.close === "function") {
+                                                            winCard.modelData.toplevel.close()
+                                                        }
+                                                        popups.hidePreviewImmediate()
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
 
-                                    // The window's rendered output, capture-safe and edge to edge (DockPreview.qml).
-                                    // The phone card shows the remote display output (an output capture, not a window).
-                                    ScreencopyView {
-                                        visible: popups.phonePreview
-                                        width: parent.width
-                                        height: visible ? parent.height - popups.touch : 0
-                                        captureSource: popups.phonePreview && popups.previewOpen && winCard.modelData.toplevel ? winCard.modelData.toplevel : null
-                                        live: captureSource !== null
-                                        paintCursor: false
-                                        constraintSize: Qt.size(width, height)
-                                    }
-                                    DockPreview {
-                                        visible: !popups.phonePreview
-                                        width: parent.width
-                                        height: visible ? parent.height - popups.touch : 0
-                                        win: winCard.modelData
-                                        theme: popups.theme
-                                        icon: popups.previewIcon
-                                        active: popups.previewOpen && !popups.phonePreview
-                                        focused: winCard.modelData.activated === true
-                                        showTitle: false
-                                    }
-                                }
-
-                                MouseArea {
-                                    id: cardMouse
-                                    anchors.fill: parent
-                                    anchors.topMargin: popups.touch
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (popups.phonePreview) return
-                                        if (winCard.modelData.minimized && winCard.modelData.address) {
-                                            DockLamp.restore(winCard.modelData.address, popups.previewSourceKind, popups.previewTargetRect)
-                                        } else if (winCard.modelData.toplevel && typeof winCard.modelData.toplevel.activate === "function") {
-                                            winCard.modelData.toplevel.activate()
-                                        } else if (winCard.modelData.address) {
-                                            DockLamp.restore(winCard.modelData.address, popups.previewSourceKind, popups.previewTargetRect)
+                                        // The window's rendered output, capture-safe and edge to edge (DockPreview.qml).
+                                        // The phone card shows the remote display output (an output capture, not a window).
+                                        ScreencopyView {
+                                            visible: popups.phonePreview
+                                            width: parent.width
+                                            height: visible ? parent.height - popups.touch : 0
+                                            captureSource: popups.phonePreview && previewWin.open && winCard.inView && winCard.modelData.toplevel ? winCard.modelData.toplevel : null
+                                            live: captureSource !== null
+                                            paintCursor: false
+                                            constraintSize: Qt.size(width, height)
                                         }
-                                        popups.hidePreviewImmediate()
+                                        DockPreview {
+                                            visible: !popups.phonePreview
+                                            width: parent.width
+                                            height: visible ? parent.height - popups.touch : 0
+                                            win: winCard.modelData
+                                            theme: popups.theme
+                                            icon: popups.previewIcon
+                                            active: previewWin.open && !popups.phonePreview && winCard.inView
+                                            focused: winCard.modelData.activated === true
+                                            showTitle: false
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: cardMouse
+                                        anchors.fill: parent
+                                        anchors.topMargin: popups.touch
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (popups.phonePreview) return
+                                            if (winCard.modelData.minimized && winCard.modelData.address) {
+                                                DockLamp.restore(winCard.modelData.address, popups.previewSourceKind, popups.previewTargetRect)
+                                            } else if (winCard.modelData.toplevel && typeof winCard.modelData.toplevel.activate === "function") {
+                                                winCard.modelData.toplevel.activate()
+                                            } else if (winCard.modelData.address) {
+                                                DockLamp.restore(winCard.modelData.address, popups.previewSourceKind, popups.previewTargetRect)
+                                            }
+                                            popups.hidePreviewImmediate()
+                                        }
                                     }
                                 }
                             }
@@ -512,7 +594,8 @@ QS.Scope {
                         id: previewSettingsColumn
                         width: parent.width
                         spacing: Glass.gap / 2
-                        visible: popups.phonePreview || popups.previewSettingsAddress !== ""
+                        opacity: popups.detailsProgress
+                        enabled: popups.detailsWanted && popups.detailsProgress >= 1
                         Text {
                             visible: popups.phonePreview
                             width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
@@ -533,12 +616,22 @@ QS.Scope {
                         }
                         SectionLabel { visible: !popups.phonePreview; text: "Effects" }
                         PreviewAction {
-                            visible: !popups.phonePreview
+                            visible: !popups.phonePreview && (popups.shellState.shaderStatus || ({})).native_enabled === true
+                            label: "ShaderGlass · Toggle window"
+                            onTriggered: popups.shellState.shaderAction("native", popups.previewSettingsAddress)
+                        }
+                        PreviewAction {
+                            visible: !popups.phonePreview && (popups.shellState.shaderStatus || ({})).native_enabled === true
+                            label: "ShaderGlass · Toggle entire canvas"
+                            onTriggered: popups.shellState.shaderAction("canvas", "")
+                        }
+                        PreviewAction {
+                            visible: !popups.phonePreview && !((popups.shellState.shaderStatus || ({})).native_enabled === true)
                             label: popups.selectedShaderPane ? "ShaderGlass  ·  on" : "ShaderGlass  ·  off"
                             onTriggered: popups.shellState.shaderAction(popups.selectedShaderPane ? "detach" : "attach", popups.previewSettingsAddress)
                         }
                         PreviewAction {
-                            visible: !popups.phonePreview
+                            visible: !popups.phonePreview && !((popups.shellState.shaderStatus || ({})).native_enabled === true)
                             label: "Shader and parameters…"
                             onTriggered: {
                                 popups.shellState.shaderAction("browse", popups.previewSettingsAddress)
@@ -567,86 +660,56 @@ QS.Scope {
                 }
             }
         }
-        }
     }
 
     // ---- 2. Right-Click Context Menu PanelWindow -------------------------------------------------------------------
-    QS.PanelWindow {
+    MeltPopup {
         id: menuWin
         screen: popups.screen
-        WlrLayershell.namespace: Mobile.layerNamespace(NotifModel.layerNamespace, popups.screen ? popups.screen.name : "")
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.keyboardFocus: popups.menuOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-        anchors { top: true; left: true }
-        exclusiveZone: 0
-        exclusionMode: QS.ExclusionMode.Ignore
-        visible: popups.menuOpen || menuMorph.shown
-        color: "transparent"
-
-        readonly property int boxW: Math.round(268 * popups.ui)
-        readonly property int boxH: Math.round((menuContentCol.implicitHeight + 2 * Glass.gap) * popups.ui)
-        readonly property real targetX: Math.max(Math.round(Glass.gap * popups.ui),
-                               Math.min(Math.round(popups.screenW - boxW - Glass.gap * popups.ui),
-                                        Math.round(popups.menuX)))
-        readonly property real targetY: Math.max(Math.round((Glass.bar + 2 * Glass.gap) * popups.ui),
-                              Math.min(Math.round(popups.screenH - popups.dockTotalH - boxH - (Glass.gap / 2) * popups.ui),
-                                       Math.round(popups.menuY)))
-        readonly property rect fromRect: Qt.rect(popups.menuRect[0] - popups.dockRoot.monX,
-                                                  popups.menuRect[1] - popups.dockRoot.monY,
-                                                  Math.max(1, popups.menuRect[2]), Math.max(1, popups.menuRect[3]))
-        readonly property rect unionRect: Qt.rect(Math.min(fromRect.x, targetX), Math.min(fromRect.y, targetY),
-            Math.max(fromRect.x + fromRect.width, targetX + boxW) - Math.min(fromRect.x, targetX),
-            Math.max(fromRect.y + fromRect.height, targetY + boxH) - Math.min(fromRect.y, targetY))
-        readonly property bool atRest: popups.menuOpen && menuMorph.progress >= 1
-        readonly property rect activeRect: atRest ? Qt.rect(targetX, targetY, boxW, boxH) : unionRect
-        margins.left: activeRect.x
-        margins.top: activeRect.y
-        implicitWidth: activeRect.width
-        implicitHeight: activeRect.height
-        mask: QS.Region {           // the icon it grows out of keeps its pointer (see the preview's mask)
-            item: menuMorph.glass
-            QS.Region {
-                intersection: QS.Intersection.Subtract
-                x: menuWin.fromRect.x - menuWin.activeRect.x; y: menuWin.fromRect.y - menuWin.activeRect.y
-                width: menuWin.fromRect.width; height: menuWin.fromRect.height
-            }
-        }
-
+        theme: popups.theme
+        trigger: null
+        duration: popups.popupMs
+        motionSpline: popups.tileSpline
+        maxStepMs: popups.popupStepMs
+        panelWidth: toScreenRect.width
+        panelHeight: bodyHeight
+        triggerRadius: Glass.corner(Math.min(sourceRect.width, sourceRect.height))
+        open: popups.menuOpen && !previewWin.shown
+        WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+        readonly property int boxW: Math.min(popups.availableWidth, 268)
+        readonly property real naturalH: menuContentCol.implicitHeight + 2 * Glass.panelPad
+        sourceRect: popups.originFor(popups.menuRect)
+        toScreenRect: popups.place(sourceRect, Math.round(boxW * popups.ui), Math.ceil(naturalH * popups.ui), popups.menuFromDrawer)
         HyprlandFocusGrab {
             windows: [menuWin]
-            active: popups.menuOpen
-            onCleared: popups.closeContextMenu()
+            active: menuWin.open
+            onCleared: if (menuWin.open) popups.closeContextMenu()
         }
 
-        Emerge {
-            id: menuMorph
-            open: popups.menuOpen
-            duration: popups.theme.topbar.popup_ms !== undefined ? popups.theme.topbar.popup_ms : 200
-            fromRect: Qt.rect(menuWin.fromRect.x - menuWin.activeRect.x, menuWin.fromRect.y - menuWin.activeRect.y,
-                              menuWin.fromRect.width, menuWin.fromRect.height)
-            toRect: Qt.rect(menuWin.targetX - menuWin.activeRect.x, menuWin.targetY - menuWin.activeRect.y, menuWin.boxW, menuWin.boxH)
-            fromRadius: Glass.corner(Math.min(menuWin.fromRect.width, menuWin.fromRect.height))
-            toRadius: Glass.panelRadius(toRect.width, toRect.height)
-            fill: Glass.fill
-            fromFill: Glass.fill
         Item {
-            width: 268
-            height: menuContentCol.implicitHeight + 2 * Glass.panelPad
+            width: menuWin.boxW
+            height: menuWin.bodyHeight / popups.ui
             scale: popups.ui
             transformOrigin: Item.TopLeft
-            focus: popups.menuOpen
+            enabled: menuWin.open
+            focus: menuWin.open
             Keys.onEscapePressed: popups.closeContextMenu()
 
-            Item {
+            Flickable {
+                id: menuViewport
                 anchors.fill: parent
+                contentWidth: width
+                contentHeight: menuWin.naturalH
+                interactive: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
                 clip: true
 
                 Column {
                     id: menuContentCol
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.margins: Glass.panelPad
+                    x: Glass.panelPad
+                    y: Glass.panelPad
+                    width: Math.max(1, menuViewport.width - 2 * Glass.panelPad)
+                    enabled: menuWin.progress >= 1
                     spacing: 0
 
                     // Header row: App icon + App name + Star/Pin badges
@@ -666,6 +729,7 @@ QS.Scope {
                         Text {
                             width: parent.width - Glass.control - 2 * Glass.bar
                             anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
                             text: popups.menuTitle
                             color: popups.theme.fg
                             font.family: popups.theme.fontFamily
@@ -721,6 +785,7 @@ QS.Scope {
                             }
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
+                                width: Math.max(1, parent.width - Glass.control - Glass.gap)
                                 text: mrow.label
                                 color: mrow.destructive ? popups.theme.error : popups.theme.fg
                                 font.family: popups.theme.fontFamily
@@ -811,7 +876,6 @@ QS.Scope {
                 }
             }
         }
-        }
     }
 
     IpcHandler {
@@ -824,10 +888,9 @@ QS.Scope {
             if (!t || !t.wayland) return
             const o = t.lastIpcObject || ({})
             const rect = DockLamp.rectForAddress(address, popups.screen.name)
-            popups.showPreview({title: o.class || "Application", icon: o.class || "", windows: [{address: address, title: o.title || o.class || "", toplevel: t.wayland, minimized: false}], rect: rect, centerX: rect[0] - popups.dockRoot.monX + rect[2]/2, pinned: true})
-            popups.previewSettingsAddress = address
+            popups.showPreview({title: o.class || "Application", icon: o.class || "", windows: [{address: address, title: o.title || o.class || "", toplevel: t.wayland, minimized: false}], rect: rect, settingsAddress: address, pinned: true})
         }
         function pip(): void { popups.togglePip() }
-        function state(): string { return JSON.stringify({open: popups.previewOpen, phone: popups.phonePreview, settings: popups.previewSettingsAddress, pip: popups.pipEnabled, pipAvailable: popups.pipTarget !== null, pipError: popups.pipError, pinned: popups.previewPinned, width: previewWin.winW, height: previewWin.winH, icon: popups.previewTargetRect}) }
+        function state(): string { return JSON.stringify({open: popups.previewOpen, menu: popups.menuOpen, visible: previewWin.shown || menuWin.shown, phone: popups.phonePreview, settings: popups.previewSettingsAddress, pip: popups.pipEnabled, pipAvailable: popups.pipTarget !== null, pipError: popups.pipError, pinned: popups.previewPinned, width: previewWin.winW, height: previewWin.winH, icon: popups.previewTargetRect}) }
     }
 }

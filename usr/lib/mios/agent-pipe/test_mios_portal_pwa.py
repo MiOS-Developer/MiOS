@@ -198,6 +198,27 @@ class TestPages(unittest.TestCase):
         found = re.findall(r"-?(?<![\w.#-])\d*\.?\d+(?:px|%|rem|em|vh|vw|dvh|lvh|svh|ch|pt|s|ms)(?![\w-])", css)
         return [m for m in found if m not in allowed] + re.findall(r"#[0-9a-fA-F]{3,8}\b|\brgba?\(", css)
 
+    def test_standalone_root_precedes_home_login_and_stream_content(self):
+        from mios_pipe.routing import portal_home, portal_app
+        css = portal_assets.INSTALLED_WINDOW_HEAD
+        self.assertIn("@media(display-mode:standalone),(display-mode:fullscreen)", css)
+        self.assertIn("html:root:not([data-embed])>body{margin:0;box-sizing:border-box;height:100vh", css)
+        self.assertNotIn("screen.height", css)
+        self.assertNotIn("100dvh", css)
+        self.assertIn("#mh-living-wallpaper{height:100vh}", css)
+        self.assertIn("var(--mh-backdrop", css)
+        self.assertEqual(self._literals(css), [])
+        pages = [portal_home.shell_html("", "", {"title":"MiOS"}),
+                 portal_assets._PORTAL_LOGIN_HTML.replace("</head>",portal_assets.pwa_head(_vendor())+"</head>"),
+                 portal_assets.offline_html(_vendor()),
+                 portal_app.desktop_html("/guac",portal_app.app_config({}),{},"Desktop",True)]
+        for page in pages:
+            self.assertEqual(page.count(css),1)
+            self.assertLess(page.index(css),page.index("</head>"))
+            self.assertIn("viewport-fit=cover",page)
+            self.assertIn("black-translucent",page)
+        self.assertLess(pages[0].index(css),pages[0].index("/portal/home.js"))
+
     def test_positive_offline_and_refusal_pages_are_glass_cards_from_tokens(self):
         from mios_pipe.routing import portal_app, portal_glass
         v = _vendor()
