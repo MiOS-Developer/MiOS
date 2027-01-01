@@ -113,6 +113,10 @@ async fn stored(database: &Database) -> Value {
 #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
 async fn a_conversation_is_stored_and_recalled_as_by_python() {
     let database = Database::with_schema("conversation").await;
+    // The schema's own rows about changed documents are not the program's; memory::pg_events tests them.
+    let quiet =
+        "ALTER TABLE knowledge DISABLE TRIGGER USER; ALTER TABLE agent_memory DISABLE TRIGGER USER";
+    database.client.batch_execute(quiet).await.unwrap();
     let (lane, ranked) = embedder().await;
     let toml = concat!(
         env!("CARGO_MANIFEST_DIR"),
