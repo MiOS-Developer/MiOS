@@ -1831,7 +1831,7 @@ net user Administrator /active:no
     }
 
     /// The retired settings and names in `files`, as (finding, file). With `retired`, a script that starts by refusing
-    /// (tests/test-mios-xbox-legacy-retired.py runs those) may keep dead driver and wallpaper lines.
+    /// (src/mios-rs/mios-tests/src/xbox.rs runs those) may keep dead driver and wallpaper lines.
     fn retired_in(files: &[PathBuf], retired: bool) -> Vec<(String, PathBuf)> {
         let gone = Regex::new(
             r"(?i)\bSet-MiOSCustomDefaults\b([\t ]+(\(|was removed|call removed))?|UserOnce\.ps1",

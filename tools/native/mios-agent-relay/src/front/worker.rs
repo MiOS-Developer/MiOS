@@ -565,7 +565,7 @@ mod tests {
                 .collect::<String>(),
             "3cf5f03ba8ecc2a9bbbb8b4c2ca6099857a6d388dabf1d7661f8982464657f59"
         );
-        // A session that is no head never lists the adopt row, so tests/test-ai-tool-catalogue.py misses it.
+        // A session that is no head never lists the adopt row, so src/mios-rs/mios-tests/src/mcp_and_agents/catalogue/tools.rs misses it.
         let vendor = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../usr/share/mios/mios.toml"

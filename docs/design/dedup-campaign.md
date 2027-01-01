@@ -21,7 +21,7 @@ The **Full De-duplication Campaign** ("one value, one name, everywhere") enforce
 8. **WS-DEDUP-SIGNOFF (task_1598..task_1598)**: Permanent enforcement, negative tests, ADR-0015, and campaign signoff.
 
 ## Documents (task_276)
-The campaign rule applies to prose as well as values: one canonical document per subject. A `docs/design/*.md` file that shares 60% or more of its lines with a shipped `usr/share/doc/mios/**/*.md` file fails `check_doc_near_duplicates` (`automation/98-drift-checks.sh`, measured by `tests/test-task-276-doc-near-duplicates.py`), naming the pair. The fix is to keep the shipped copy and reduce the design copy to a short pointer, as `docs/design/doc-mios-metal.md` now points at `usr/share/doc/mios/concepts/mios-metal-architecture.md`.
+The campaign rule applies to prose as well as values: one canonical document per subject. A `docs/design/*.md` file that shares 60% or more of its lines with a shipped `usr/share/doc/mios/**/*.md` file fails `check_doc_near_duplicates` (`automation/98-drift-checks.sh`, measured by `src/mios-rs/mios-gate/src/port/docs_checks.rs`), naming the pair. The fix is to keep the shipped copy and reduce the design copy to a short pointer, as `docs/design/doc-mios-metal.md` now points at `usr/share/doc/mios/concepts/mios-metal-architecture.md`.
 
 ## Lossless Invariant
 For every change across the campaign:

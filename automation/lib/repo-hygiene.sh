@@ -3,7 +3,7 @@
 # AI-doc: usr/share/doc/mios/manual/automation.md
 #
 # Sourced, never executed. Every function takes a root prefix ("" is /) so the
-# gate and tests/test-repo-hygiene.sh run it against fixture roots.
+# gate and src/mios-rs/mios-tests/src/image_build/supply_chain.rs run it against fixture roots.
 
 # Print the base distribution's release number for root $1, or nothing.
 #

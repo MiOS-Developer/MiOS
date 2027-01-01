@@ -401,20 +401,20 @@ unresolved = [
 doc = "A top-level table nothing reads is dead SSOT: it looks operator-tunable and is not, and every edit to it is silently ignored. The gate demands ACCESS-SHAPED evidence of consumption -- a direct index of the parsed SSOT, a toml-get lookup, a quoted dotted path naming a real key, the [dotfiles.registry] manifest, or a resolver-projected MIOS_<TABLE>_* variable derived from the table's own keys appearing in a hand-written consumer -- because name-appearance was measured and rejected: any doc sentence or word collision kept a dead table alive (task_940, and the task_941 measurement that closed the text-search direction). Projection surfaces are NOT consumption: the generated globals twins render every table and seed-db-config mirrors nearly every table into config_kv wholesale, so crediting either would make the gate vacuous again. Each entry here is a table whose consumption is currently broken, accepted deliberately while its wiring lands: browser (family/flags reach no browser launcher; MIOS_BROWSER_AI_* belongs to [browser_ai]), hwcaps (ld_so_hwcaps_autoselect and native_rebuild reach no consumer; the rebuild script they describe is absent), preflight (the Windows preflight reads none of its thresholds). Draining an entry: wire a real consumer or delete the table, then lower max_unconsumed. Gate: check_no_inert_ssot_tables."
 max_unconsumed = 14
 unconsumed = [
-  "boot_trust",                        # read only by tests/test-task-3412-prove-boot-trust-persistent.py
-  "cli_contract",                      # read only by tests/test-task-1738-standardize-cli-argument-parsing.py
+  "boot_trust",                        # read only by src/mios-rs/mios-tests/src/units_and_boot/boot_trust.rs
+  "cli_contract",                      # read only by src/mios-rs/mios-tests/src/repo_checks/lints.rs
   "determinism",                       # read only by src/mios-rs/mios-runtime/src/port/mios_dotfiles_render.rs
-  "devcontainer",                      # read only by tests/test-task-3579-opt-booted-devcontainer-profile.py; was credited by reads of [packages].devcontainer
-  "env_alias_guard",                   # read only by tests/test-task-2080-map-guardrail-direct-os.py
+  "devcontainer",                      # read only by src/mios-rs/mios-tests/src/ide_devcontainer/ide.rs; was credited by reads of [packages].devcontainer
+  "env_alias_guard",                   # read only by src/mios-rs/mios-tests/src/ssot_and_config/rules.rs
   "hwcaps",                            # rebuild script it describes is absent
-  "mons_install",                      # read only by tests/test-task-3703-integrate-verify-mios-mons.py
-  "mons_persistence",                  # read only by tests/test-task-3706-implement-mios-mons-gameplay.py
+  "mons_install",                      # read only by src/mios-rs/mios-tests/src/theme_and_apps/mons.rs
+  "mons_persistence",                  # read only by src/mios-rs/mios-tests/src/theme_and_apps/mons.rs
   "offline",                           # automation/04-local-rpm-mirror.sh reads MIOS_OFFLINE_BUILD, which no key here projects
-  "scripts",                           # read only by tests/test-task-3529-script-product-path-registered.py; was credited by a read of [greenboot.required].scripts
+  "scripts",                           # read only by src/mios-rs/mios-tests/src/repo_checks/ceilings.rs; was credited by a read of [greenboot.required].scripts
   "security_enroll",                   # akmods_certs and audit_log reach no reader
-  "supply_chain",                      # read only by tests/test-task-2145-initialize-cargo-vet-trusted.py; the Justfile reads [rust.supply_chain]
+  "supply_chain",                      # read only by src/mios-rs/mios-tests/src/ci_and_release/workflows.rs; the Justfile reads [rust.supply_chain]
   "typing",                            # read only by src/mios-rs/mios-tests/src/repo_checks/lints.rs
-  "unit_templates",                    # read only by tests/test-task-1998-model-templated-instance-units.py
+  "unit_templates",                    # read only by src/mios-rs/mios-tests/src/units_and_boot/unit_rendering.rs
 ]
 
 # [unit_bases.<name>] -- directives shared by oneshot families; a unit opts in with
@@ -5869,7 +5869,7 @@ cosign_release_url = "https://github.com/sigstore/cosign/releases/download"
 # CI signing pin (task_2120): the cosign CLI the publish workflows install via
 # sigstore/cosign-installer `cosign-release:`. Must be a v<cosign_major>.x.y tag so pushed digests
 # carry the legacy `.sig` sigstore attachment containers-image/rpm-ostree policy discovers (cosign v3
-# emits a referrers bundle it cannot read). tests/test-task-2120-pin-ci-cosign-v2.py enforces the major.
+# emits a referrers bundle it cannot read). src/mios-rs/mios-tests/src/ci_and_release/workflows.rs enforces the major.
 ci_cosign_release = "v2.6.4"
 # containers-policy.json(5), projected by `mios-gen cosign-policy` into
 # usr/lib/containers/policy.json. 49-cosign-policy.sh validates it with
@@ -7696,7 +7696,7 @@ wheelhouse = "usr/share/mios/vendored/wheels"
 python_packages = ["mcp", "uvicorn", "openai"]
 
 # tools/list budget and annotation inputs for mios-mcp-server. The two limits are
-# shrink-only ratchets measured by tests/test-ai-tool-catalogue.py (TestMcpCatalogBudget) on the offline
+# shrink-only ratchets measured by src/mios-rs/mios-tests/src/mcp_and_agents/catalogue/tools.rs on the offline
 # SSOT floor (verbs + recipes + relay/terminal/worker rows): lower them when the
 # catalogue shrinks, never raise them to admit growth. open_world_* mark the verbs
 # that reach outside this machine (MCP annotations.openWorldHint).
@@ -14009,7 +14009,7 @@ provided_by = "ide"
 # Windows portproxy/firewall/local accounts and Sunshine on Windows -- are
 # provisioned elsewhere; this table only names them.
 # Consumer: src/mios-rs/miosd/src/remote_sessions.rs (`miosd remote-session`,
-# the selector rows); tests: tests/test-remote-session-catalogue.py.
+# the selector rows); tests: src/mios-rs/mios-tests/src/remote_desktop_streaming/remote_sessions.rs.
 # ----------------------------------------------------------------------------
 [[remote.sessions.roles]]
 id             = "blade"
@@ -16211,7 +16211,7 @@ command = ["systemd-run", "--user", "--scope", "--slice=app.slice", "--collect",
 # Hyprland + Quickshell is a second login session beside GNOME in the one image (not an image variant). The
 # greeter lists every file in [desktop.greeter].session_dirs, so both appear; neither session ever runs with the
 # other, so a shared chord is a per-session choice, not a live conflict. Every Hyprland chord that is also a GNOME
-# default is listed here with its resolution; tests/test-task-1019-hyprland-quickshell-second-session.py fails
+# default is listed here with its resolution; src/mios-rs/mios-tests/src/hyprland_and_3d/bindings.rs fails
 # on a Hyprland chord in hyprland.lua that GNOME also binds and this table omits. A chord "SUPER+1..9" covers the digits.
 [desktop.second_session]
 gnome_session      = "gnome"                                  # wayland-sessions id (gnome-session-wayland-session)
@@ -18502,7 +18502,7 @@ uid  = 825
 gid  = 825
 
 # Speech engines (Law 6 uids 831/832). Both load a model baked into their bound
-# image -- no host model store. test_mios_speech_storage.py (task_3433).
+# image -- no host model store: src/mios-rs/mios-tests/src/ai_models/ai_models_baking.rs (task_3433).
 [services.piper]
 user = "mios-piper"
 uid  = 831
@@ -19947,7 +19947,7 @@ ansi_15_bright_white    = "#EDE8DF"   # pure white
 
 # Law 15: the literals mios-bootstrap's bootstrap.sh / bootstrap.ps1 carry (bootstrap-owned, listed in
 # [bootstrap.sync].not_mirrored, so they cannot be byte-mirrored). They are declared here so the two
-# repos cannot drift: tests/test-task-2078-law-mirror-derivation-table.py asserts each entrypoint
+# repos cannot drift: src/mios-rs/mios-tests/src/windows_and_installer/wsl.rs asserts each entrypoint
 # holds exactly these, and that every MIOS_* key it reads keeps a degrade-open fallback.
 # raw_install_url / raw_getmios_url are the curl|bash and irm|iex fallbacks used when no checkout exists.
 [bootstrap.entrypoints]
@@ -20859,7 +20859,7 @@ launch_mode         = "focus"            # frame-less / border-less / no-titleba
 #   bar centre = edge_margin_px + bar / 2           one vertical centre line for the whole bar row; a window under the
 #                                                   row starts at edge_margin_px + bar, so its raised controls tab IS the row
 #   tab offset = R + min(R, bar) / 2 + inset_px     where the controls tab's first button starts inside its window
-# tests/test-design-language.py fails when a QML surface or compositor rule hard-codes a radius, height, shadow or glass
+# src/mios-rs/mios-tests/src/dock_and_shell_qml/design.rs fails when a QML surface or compositor rule hard-codes a radius, height, shadow or glass
 # parameter instead of these tokens; src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/design.rs measures the bar row in a nested session.
 [theme.wsl_bridge]
 # usr/libexec/mios/wsl-theme-bridge.sh: the Windows AppsUseLightTheme poll -> GNOME mapping. Read directly by the bridge.
@@ -25905,7 +25905,7 @@ wired_by = "usr/share/containers/systemd/mios-llm-light.container"
 # restating it. The Blade is bare metal and owns NICs, radios, TPM, boot and
 # dGPUs; the MiOS OCI image is a NIC-less guest on it. A hosted Node is that
 # guest; an Edge node is a separately-owned machine that keeps its own storage.
-# Gate: tests/test-task-932-mini-hypervisor-plane-blade.py.
+# Gate: src/mios-rs/mios-tests/src/k3s_and_ha/blades_and_roles.rs.
 [blade.node_kinds]
 blade = "bare metal: owns the hardware, hosts the guest image"
 edge  = "stand-alone machine that owns its own disks and settings"
@@ -28057,7 +28057,7 @@ factories = ["usr/lib/mios/agent-pipe/mios_pipe/kernel/httpclient.py", "usr/lib/
 "usr/lib/mios/agent-pipe/mios_pipe/routing/audio.py" = 2
 
 # Differential property oracle for the shell and Python resolvers
-# (tests/test-task-1726-prove-shell-python-mios.py): random layered documents, both
+# (src/mios-rs/mios-tests/src/ssot_and_config/resolver.rs): random layered documents, both
 # twins, byte-identical MIOS_* projections, failing documents shrunk to a minimum.
 [drift.resolver_parity]
 cases = 120
@@ -28072,7 +28072,7 @@ import_roots = ["usr/lib/mios/agent-pipe", "usr/libexec/mios", "tools"]
 roots = ["usr/lib/mios/agent-pipe"]
 exclude_dirs = ["tests", "__pycache__"]
 # The gate's own runner: every function matching check_name_pattern defined in script must be
-# invoked from the body of entry_function (task_2399). tests/test-task-2399-gate-own-runner-has.py
+# invoked from the body of entry_function (task_2399). src/mios-rs/mios-tests/src/repo_checks/gate_shell.rs
 # reads this table, so the contract lives here and not in the test.
 [drift.runner]
 script = "automation/98-drift-checks.sh"
@@ -28782,7 +28782,7 @@ retired_code_exemptions = [
 # task_2495: retired local-inference backend NAMES (the port twin is retired_ports). A file under
 # usr/lib/mios or usr/libexec/mios naming one is a live-path reference unless classified below
 # (enforcement | cleanup | upstream-compat | history). A listed file that stops naming the token
-# fails too, so the register only shrinks. Gate: tests/test-task-2495-ai-plane-v1-only.py.
+# fails too, so the register only shrinks. Gate: src/mios-rs/mios-tests/src/ai_models/ai_models_baking.rs.
 retired_backend_tokens = ["ollama"]
 retired_backend_sites = { "usr/libexec/mios/mios-hermes-firstboot" = "upstream-compat" }
 
@@ -28876,7 +28876,7 @@ link_base = "repo"
 # Reading-material gate (task_2270): a doc that names a component this SSOT no longer declares teaches a
 # reader something false. A line naming one of these tokens must either carry a retirement marker (it says
 # the thing is retired / compat-only / history) or sit in a path listed under allow with its reason.
-# Enforced by tests/test-task-2270-purge-stale-references-docs.py; nothing is mass-deleted.
+# Enforced by src/mios-rs/mios-tests/src/docs_and_manual/manual.rs; nothing is mass-deleted.
 scan = ["README.md", "CONTRIBUTING.md", "llms.txt", "usr/share/doc/mios/README.md",
         "usr/share/doc/mios/guides", "usr/share/doc/mios/reference", "usr/share/doc/mios/upstream",
         "usr/share/doc/mios/finetune.md", "usr/share/doc/mios/manual"]
@@ -29130,7 +29130,7 @@ ai_related = "/usr/bin/mios-winapp"
 # named launcher must exist, declare a mime_type and take %u/%U/%f/%F, or the render fails.
 
 # Web content only (http, https, text/html, application/xhtml+xml): the default browser never takes
-# mailto, PDF or another user handler. tests/test-flatpak-bake.sh holds both lists to that.
+# mailto, PDF or another user handler. src/mios-rs/mios-tests/src/theme_and_apps/flatpak.rs holds both lists to that.
 
 # /etc/xdg, a Law 1 exception: $XDG_CONFIG_DIRS outranks the RPM-owned /usr/share/applications
 # lists and Flatpak exports; ~/.config/mimeapps.list still overrides per user.
@@ -31677,7 +31677,7 @@ emit_keep = [
 # Why each mostly-dead section stays suppressed (task_3584): a key added there is
 # NOT exported unless its MIOS_* name is in emit_keep, so a consumer reading an
 # unlisted name silently gets its fallback (heavy_load_format did). The test
-# tests/test-task-3584-ai-walk-mostly-dead.py names any such unreachable key.
+# src/mios-rs/mios-tests/src/ssot_and_config/endpoints.rs names any such unreachable key.
 [generation.walk.mostly_dead_reasons]
 ai = "most [ai] keys are read through mios_toml / the agent services directly; only the env names a shell or Quadlet consumer reads are listed in emit_keep"
 image = "image identity is read from [image] by the build; only the name/ref/tag env triple is exported"
@@ -32003,7 +32003,7 @@ palette_bevel = "fg"
 bevel_alpha = 1.0
 
 # Wants= starts the desktop's services. Nothing enables them one by one, so a unit with WantedBy = "mios-desktop.target"
-# runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
+# runs only when it is listed here too (src/mios-rs/mios-tests/src/theme_and_apps/session.rs). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
 Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-gamemode-watch.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path mios-gnome-rfkill.service"
@@ -33180,7 +33180,7 @@ hysteresis_percent = 15  # retain detailed mode through minor size fluctuations
 
 # Its own table: mios-mons refuses a key it does not know under [mons].
 [mons_verify]
-# Terminal-rendering verification matrix (tests/test-task-3705-verify-mios-mons-terminal.py).
+# Terminal-rendering verification matrix (src/mios-rs/mios-tests/src/theme_and_apps/mons.rs).
 quit_key = "q"
 enter_sequence = "\u001b[?1049h"                        # alternate screen entered before the first frame
 restore_tail = "\u001b[?2004l\u001b[?1006l\u001b[?1015l\u001b[?1003l\u001b[?1002l\u001b[?1000l\u001b[?1004l\u001b[?1049l\u001b[?25h"   # paste/mouse/focus off, screen left, cursor shown
@@ -36553,7 +36553,7 @@ PrivateTmp = 'true'
 WantedBy = 'multi-user.target'
 
 [units."mios-power-sampler.service".Unit]
-comment = "# AI-hint: Root CPU-package power sampler. It reads RAPL energy_uj, which stays root-only (the PLATYPUS mitigation), and\n# publishes a coarse average of >= 1 s, quantised to 0.1 W, to /run/mios/power/cpu_package_uw for the status island and\n# mios-sysmon-line. It runs as root with no capabilities: the root uid only needs owner read on the 0400 sysfs files.\n# AI-related: usr/libexec/mios/mios-power-sampler, usr/share/mios/quickshell/Sysmon.qml, usr/libexec/mios/mios-sysmon-line,\n# usr/lib/systemd/system-preset/90-mios.preset, tests/test-power-sampler.py"
+comment = "# AI-hint: Root CPU-package power sampler. It reads RAPL energy_uj, which stays root-only (the PLATYPUS mitigation), and\n# publishes a coarse average of >= 1 s, quantised to 0.1 W, to /run/mios/power/cpu_package_uw for the status island and\n# mios-sysmon-line. It runs as root with no capabilities: the root uid only needs owner read on the 0400 sysfs files.\n# AI-related: usr/libexec/mios/mios-power-sampler, usr/share/mios/quickshell/Sysmon.qml, usr/libexec/mios/mios-sysmon-line,\n# usr/lib/systemd/system-preset/90-mios.preset, src/mios-rs/mios-tests/src/units_and_boot/performance.rs"
 Description = 'MiOS coarse CPU package power sampler (RAPL stays root-only)'
 ConditionPathExistsGlob = '/sys/class/powercap/intel-rapl:*'
 ConditionVirtualization = '!container'
@@ -38254,7 +38254,7 @@ tools = [
 # AI-hint: SSOT registry of the DB -> build-context projectors (task 1743). One
 #   typed row per materialize-*.py: the DB tables it reads, the file it emits,
 #   the drift-gate check that asserts its seed-db-config.py round-trip, and the
-#   Rust category that owns its port. tests/test-task-1743-port-consolidate-materialize-py.py
+#   Rust category that owns its port. src/mios-rs/mios-tests/src/ssot_and_config/sync.rs
 #   holds each row against the script on disk. materialize-build-catalog.py no
 #   longer exists (its tables are emitted by materialize-build-ctx.py); do not re-add it.
 # AI-related: usr/libexec/mios/seed-db-config.py, automation/98-drift-checks.sh, tools/drift-checks.py
@@ -38287,7 +38287,7 @@ rust_category = "resolver"
 # os.getenv hardwires that spelling, so retiring it silently yields an empty value. Every alias
 # listed here is BLOCKED from retirement until its readers resolve through mios_toml.resolved_export
 # (canonical name in the TSV); a new raw read of a derive alias not listed here fails
-# tests/test-task-2080-map-guardrail-direct-os.py. Shrink this list as readers migrate; never grow it.
+# src/mios-rs/mios-tests/src/ssot_and_config/rules.rs. Shrink this list as readers migrate; never grow it.
 scan_roots = ["usr/lib/mios", "usr/libexec/mios"]
 blocked_aliases = [
   "MIOS_AI_MEMORY_DIR",

@@ -7,7 +7,7 @@
 // Opened by `quickshell ipc call diffreview open|toggle|close`; Escape closes it without staging.
 // Lives outside the shell's config directory and is linked into it (usr/share/mios/quickshell/DiffReview.qml), where
 // Theme, Glass and GlassSurface resolve: Quickshell resolves a component's neighbours from the path it is loaded by.
-// AI-related: usr/libexec/mios/mios-diff-audit, usr/libexec/mios/ux/diff_auditor.py, usr/share/mios/quickshell/Config.qml, usr/share/mios/quickshell/GlassSurface.qml, usr/share/mios/quickshell/Theme.qml, tests/test-diff-audit.py
+// AI-related: usr/libexec/mios/mios-diff-audit, usr/libexec/mios/ux/diff_auditor.py, usr/share/mios/quickshell/Config.qml, usr/share/mios/quickshell/GlassSurface.qml, usr/share/mios/quickshell/Theme.qml, src/mios-rs/mios-tests/src/units_and_boot/changes_and_git.rs
 import QtQuick
 import Quickshell as QS
 import Quickshell.Io

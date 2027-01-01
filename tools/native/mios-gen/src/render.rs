@@ -3695,7 +3695,7 @@ pub mod render_hyprland {
     /// The design language ([theme.shell] comment block): the derived geometry every surface shares, from
     /// [theme.shell] top_height_px / inset_px / edge_margin_px / corner_power and decoration rounding (R).
     /// The Python twin is usr/libexec/mios/mios-sync-theme (the theme bridge's "design" table, read by Glass.qml);
-    /// tests/test-design-language.py checks both agree.
+    /// src/mios-rs/mios-tests/src/dock_and_shell_qml/design.rs checks both agree.
     pub fn design_tokens(data: &Value) -> Result<toml::map::Map<String, Value>, String> {
         let num = |path: &str| -> Result<f64, String> {
             let v = at(data, path)?;
