@@ -565,8 +565,8 @@ for (const key of process.argv.slice(1)) if (!pages.includes(`data-field="${key}
             for (from, to, why) in [
                 ("#123456", "#12345", "must resolve to #RRGGBB"),
                 (
-                    "colors.accent\"\n",
-                    "colors.nope\"\n",
+                    "source_color_ref = \"colors.accent",
+                    "source_color_ref = \"colors.nope",
                     "does not resolve: colors.nope",
                 ),
                 ("base16 = ", "base17 = ", "no path for base16"),
