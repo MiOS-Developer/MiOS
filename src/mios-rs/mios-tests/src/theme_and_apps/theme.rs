@@ -241,6 +241,22 @@ pub const CASES: &[Case] = &[
         }
         Ok(())
     }),
+    ("mios-gen sync renders the surfaces of its own tree", || {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let step = "[generation.sync]\nunit_projections = []\n[[generation.sync.steps]]\nid = \"s\"\n\
+                    calls = [{ tool = \"miosd\", args = [\"run\", \"mios-dotfiles-render\", \"render\"] }]\n";
+        write(&root.join(SETTINGS), &(ONE.to_owned() + step));
+        write(&root.join("t"), "@MIOS:accent@");
+        write(&root.join("out/s"), "#old");
+        run("git").dir(root).args(["init", "-q"]).ok()?;
+        let miosd = miosd_program()?;
+        let path = format!("{}:/usr/bin:/bin", miosd.parent().unwrap().display());
+        let sync = native("mios-gen").args(["sync", "--root"]).args([root]);
+        sync.env("PATH", path).ok()?;
+        assert_eq!(read(root.join("out/s")), "#101010");
+        Ok(())
+    }),
     ("terminal padding has one grammar", || {
         let dir = tempfile::tempdir()?;
         let root = dir.path();

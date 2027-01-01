@@ -21,26 +21,26 @@
     "schemes": [
         {
             "name": "MiOS",
-            "background": "#282262",
+            "background": "#363450",
             "foreground": "#E7DFD3",
-            "cursorColor": "#F35C15",
-            "selectionBackground": "#948E8E",
-            "black": "#282262",
-            "brightBlack": "#948E8E",
-            "red": "#DC271B",
-            "brightRed": "#FF6B5C",
-            "green": "#3E7765",
-            "brightGreen": "#5FAA8E",
-            "yellow": "#F35C15",
-            "brightYellow": "#FF8540",
-            "blue": "#1A407F",
-            "brightBlue": "#3D6BA8",
-            "purple": "#734F39",
-            "brightPurple": "#9D7660",
+            "cursorColor": "#D4A98F",
+            "selectionBackground": "#A6A1A5",
+            "black": "#363450",
+            "brightBlack": "#A6A1A5",
+            "red": "#BA8589",
+            "brightRed": "#D39A99",
+            "green": "#708F85",
+            "brightGreen": "#82B2A3",
+            "yellow": "#D4A98F",
+            "brightYellow": "#E2BD9F",
+            "blue": "#425780",
+            "brightBlue": "#92ACC4",
+            "purple": "#806D67",
+            "brightPurple": "#B79A89",
             "cyan": "#B7C9D7",
-            "brightCyan": "#E0E0E0",
+            "brightCyan": "#D8D5D0",
             "white": "#E7DFD3",
-            "brightWhite": "#FFFFFF"
+            "brightWhite": "#EDE8DF"
         }
     ]
 }

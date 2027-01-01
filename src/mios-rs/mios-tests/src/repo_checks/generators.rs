@@ -199,6 +199,22 @@ pub const CASES: &[Case] = &[
             Ok(())
         },
     ),
+    ("the sync plan renders what check_edge_generators compares", || {
+        let missing = |steps: &str| -> Vec<String> {
+            let rows = setting(&["laws", "projection_registry", "surfaces"]);
+            let rows = rows.as_array().unwrap().iter();
+            let edge = rows.filter(|row| row["check"].as_str() == Some("check_edge_generators"));
+            let names = edge.map(|row| row["generator"].as_str().unwrap());
+            let scripts = names.filter(|name| name.ends_with(".py"));
+            let names = scripts.map(|name| name.rsplit('/').next().unwrap().to_owned());
+            names.filter(|name| !steps.contains(name)).collect()
+        };
+        let steps = setting(&["generation", "sync", "steps"]).to_string();
+        assert_eq!(missing(&steps), [""; 0]);
+        let less = steps.replace("gpu_terminal.py", "x");
+        assert_eq!(missing(&less), ["gpu_terminal.py"]);
+        Ok(())
+    }),
     (
         "the settings name both template checks and the unit generator",
         || {

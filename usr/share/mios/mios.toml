@@ -31734,15 +31734,26 @@ calls = [{ tool = "mios-gen", args = ["render-manpages", "--root", "{root}", "--
 id = "dotfiles.projection"
 calls = [
   { tool = "mios-gen", args = ["sync-dotfiles", "--root", "{root}"] },
+  # Every [dotfiles.registry] surface, so a changed colour reaches them all.
+  { tool = "miosd", args = ["run", "mios-dotfiles-render", "render"] },
   { tool = "mios-gen", args = ["render-tmux-theme", "--write-fixture", "{root}"] },
   { tool = "mios-gen", args = ["render-btop-theme", "--root", "{root}"] },
   { tool = "mios-gen", args = ["render-fastfetch", "--root", "{root}", "--mock", "--out", "{root}/tests/golden/fastfetch/mock.jsonc"] },
 ]
-# MiOS-Portal product tree (src/mios-portal) from [desktop.portal.gecko] through [dotfiles.registry.portal-*].
+# The desktop files that check_edge_generators compares.
+[[generation.sync.steps]]
+id = "edge.projection"
+calls = [
+  { tool = "miosd", args = ["run", "wm_config_gen.py", "--write-fixture", "{root}"] },
+  { tool = "miosd", args = ["run", "gpu_terminal.py", "--write-fixture", "{root}"] },
+  { tool = "mios-install", args = ["run", "wt_profile_inject.py", "--write-fixture", "{root}"] },
+  { tool = "mios-install", args = ["run", "render_spec.py", "--write-oem-logo"] },
+  { script = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py", args = ["--write-fixture", "{root}"] },
+]
+# The product tree src/mios-portal is part of dotfiles.projection ([dotfiles.registry.portal-*]).
 [[generation.sync.steps]]
 id = "portal.projection"
 calls = [
-  { tool = "miosd", args = ["run", "mios-dotfiles-render", "render", "portal-*"] },
   { tool = "mios-gen", args = ["render-ios-portal-themes.py", "--out", "tools/mios-portal-ios"] },
 ]
 [[generation.sync.steps]]

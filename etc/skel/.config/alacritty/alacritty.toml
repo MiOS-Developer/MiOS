@@ -15,29 +15,29 @@ size = 12.0
 transparent_background_colors = true
 
 [colors.primary]
-background = "#282262"
+background = "#363450"
 foreground = "#E7DFD3"
 
 [colors.cursor]
-text = "#282262"
-cursor = "#F35C15"
+text = "#363450"
+cursor = "#D4A98F"
 
 [colors.normal]
-black = "#282262"
-red = "#DC271B"
-green = "#3E7765"
-yellow = "#F35C15"
-blue = "#1A407F"
-magenta = "#734F39"
+black = "#363450"
+red = "#BA8589"
+green = "#708F85"
+yellow = "#D4A98F"
+blue = "#425780"
+magenta = "#806D67"
 cyan = "#B7C9D7"
 white = "#E7DFD3"
 
 [colors.bright]
-black = "#948E8E"
-red = "#FF6B5C"
-green = "#5FAA8E"
-yellow = "#FF8540"
-blue = "#3D6BA8"
-magenta = "#9D7660"
-cyan = "#E0E0E0"
-white = "#FFFFFF"
+black = "#A6A1A5"
+red = "#D39A99"
+green = "#82B2A3"
+yellow = "#E2BD9F"
+blue = "#92ACC4"
+magenta = "#B79A89"
+cyan = "#D8D5D0"
+white = "#EDE8DF"
