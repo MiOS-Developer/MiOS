@@ -206,7 +206,10 @@ fn diff_bake(
     let at = |name: &str| dir.join(name).display().to_string();
     write(&dir.join("mios.toml"), "[greenboot]\ncritical_services = [\"alpha\"]\n[greenboot.probe]\nalpha = { unit = \"alpha.service\" }\n");
     write(&dir.join("etc/edit.conf"), "x");
-    fs::create_dir(dir.join("diff"))?;
+    // The image ships both folders, so the scripts must accept that they exist.
+    for folder in ["state/etc-restore", "diff/quarantine"] {
+        fs::create_dir_all(dir.join(folder))?;
+    }
     if pending {
         write(&dir.join("diff/pending-1"), "d");
     }

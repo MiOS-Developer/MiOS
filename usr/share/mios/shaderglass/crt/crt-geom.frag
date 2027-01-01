@@ -90,7 +90,19 @@ vec4 miosCRTNearest(vec2 uv) {
     vec2 inset = 0.5 / miosRoomSourceSize();
     uv = lo + span * clamp(uv, inset, vec2(1.0) - inset);
 #endif
+#ifdef MIOS_NATIVE_FLAT
+    // Map local drawn UV into the exact cropped client source, never its
+    // neighbouring content. Keep sample centres inside the crop.
+    vec2 cropLo = min(miosFlatCrop.xy, miosFlatCrop.xy + miosFlatCrop.zw);
+    vec2 cropHi = max(miosFlatCrop.xy, miosFlatCrop.xy + miosFlatCrop.zw);
+    vec2 inset = min(vec2(0.5) / max(abs(miosFlatCrop.zw) * vec2(size), vec2(1.0)), vec2(0.5));
+    uv = miosFlatCrop.xy + miosFlatCrop.zw * clamp(uv, inset, vec2(1.0) - inset);
+    ivec2 lower = clamp(ivec2(floor(cropLo * vec2(size))), ivec2(0), size - ivec2(1));
+    ivec2 upper = clamp(ivec2(ceil(cropHi * vec2(size))) - ivec2(1), lower, size - ivec2(1));
+    ivec2 pixel = clamp(ivec2(floor(uv * vec2(size))), lower, upper);
+#else
     ivec2 pixel = clamp(ivec2(floor(uv * vec2(size))), ivec2(0), size - ivec2(1));
+#endif
     vec4 c = texelFetch(tex, pixel, 0);
 #ifdef MIOS_NATIVE_GLASS
     c.rgb = clamp(c.rgb / max(c.a, 0.0001), 0.0, miosCRTLimit());

@@ -1057,12 +1057,14 @@ MIOS_INPUTD_BIN=/path/to/mios-inputd \
 MIOS_INPUTD_BIN=/path/to/mios-inputd MIOS_INPUTD_OLD_BIN=/path/to/pre-I1/mios-inputd \
   MIOS_INPUTD_OLD_SSOT=/path/to/pre-I1/mios.toml MIOS_INPUTD_UNIT_TEST=1 python3 /tests/test-inputd-ownership.py
 # live, in an owned nested session driven by a private uinput pad (xpad and DualSense layouts)
-MIOS_LIVE_NESTED=1 MIOS_INPUTD_BIN=/path/to/mios-inputd python3 /tests/test-inputd-ownership-live.py
+# (MIOS_NATIVE_BIN_DIR names the folder of the built mios-inputd; also run MIOS_CASE="a stick moves" for the room,
+# and MIOS_CASE="an earlier" with the OLD pair above for the control)
+(cd /src/mios-rs && MIOS_LIVE_NESTED=1 MIOS_CASE=captured cargo test -p mios-tests hyprland_and_3d_live)
 # Guide layer, quirk table, agent pad and nested passthrough (fixture pads and a fake compositor)
 MIOS_INPUTD_BIN=/path/to/mios-inputd MIOS_INPUTD_OLD_BIN=/path/to/pre-I4/mios-inputd \
   MIOS_INPUTD_OLD_SSOT=/path/to/pre-I4/mios.toml MIOS_INPUTD_UINPUT_TEST=1 python3 /tests/test-inputd-platform.py
 # live: the agent pad walks and turns the Hypr3D camera of an owned nested PiP session
-MIOS_LIVE_NESTED=1 MIOS_INPUTD_BIN=/path/to/mios-inputd python3 /tests/test-inputd-vpad-live.py
+(cd /src/mios-rs && MIOS_LIVE_NESTED=1 MIOS_CASE="an agent" cargo test -p mios-tests hyprland_and_3d_live)
 ```
 
 If the gate binary is missing, the collision tests fail instead of skipping.

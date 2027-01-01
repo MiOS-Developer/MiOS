@@ -64,7 +64,7 @@ fn fits(output: &Value) -> bool {
     let whole = |size: f64| (size / scale - (size / scale).round()).abs() < 1e-3;
     (scale - fit(w, h)).abs() < 1e-3 && whole(w) && whole(h)
 }
-fn shell_layers(layers: &Value) -> Vec<&Value> {
+pub(super) fn shell_layers(layers: &Value) -> Vec<&Value> {
     match layers {
         Value::Object(one) if one.contains_key("namespace") => vec![layers],
         Value::Object(all) => all.values().flat_map(shell_layers).collect(),
@@ -126,7 +126,7 @@ fn shooting(runtime: &Path) -> bool {
 }
 
 /// A chord as a keyboard makes it: each modifier held as its own key.
-fn chord(session: &Session, mods: &str, key: &str) {
+pub(super) fn chord(session: &Session, mods: &str, key: &str) {
     let (mut held, mut before) = (String::new(), Vec::new());
     for (name, modifier, _) in MODS.iter().filter(|(name, ..)| mods.contains(name)) {
         session.key(&held, modifier, "down");
@@ -193,7 +193,7 @@ fn link(session: &Session) -> PathBuf {
     around.join(format!("mios-nested-desktop-{}", session.launcher.id()))
 }
 /// Ends a session; its link and seat entry must go with it.
-fn finish(session: Session) -> Check {
+pub(super) fn finish(session: Session) -> Check {
     let mut all = vec![link(&session)];
     all.extend(session.about["registry"].as_str().map(PathBuf::from));
     session.close()?;
@@ -251,9 +251,9 @@ struct Pad {
     node: String,
 }
 extern "C" {
-    fn ioctl(fd: i32, request: c_ulong, ...) -> i32;
+    pub(super) fn ioctl(fd: i32, request: c_ulong, ...) -> i32;
 }
-fn uinput() -> Fallible<fs::File> {
+pub(super) fn uinput() -> Fallible<fs::File> {
     let device = fs::OpenOptions::new().write(true).open("/dev/uinput");
     device.map_err(|e| skip(format!("needs /dev/uinput: {e}")).unwrap_err())
 }

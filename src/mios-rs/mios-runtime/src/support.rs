@@ -81,6 +81,10 @@ impl Json {
     pub fn parse_exact(text: &str) -> Outcome<Json> {
         Ok(crate::json_parse::parse_exact(text)?)
     }
+    /// `parse_exact`, refusing an object with one key twice.
+    pub fn parse_unique(text: &str) -> Outcome<Json> {
+        Ok(crate::json_parse::parse_unique(text)?)
+    }
     pub fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Dict(rows) => rows.iter().rev().find(|row| row.0 == key).map(|row| &row.1),

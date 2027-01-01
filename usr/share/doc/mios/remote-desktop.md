@@ -328,3 +328,5 @@ upstream compositor and the whole MiOS session exactly as a Blade runs them.
 | `[remote.sessions.<type>].wsl_hint` | how a WSL guest serves a session type it cannot run |
 | `[wsl2].kms`, `[wsl2.kernel]` | the vkms KMS device of the MiOS session on a WSL guest (`usr/share/doc/mios/wsl-kms.md`) |
 | `[firewall.windows].requires_wsl2` | expose keys a Windows host forwards only while a `[wsl2]` switch is on (`vnc:kms`) |
+
+See the [adaptive compositor engineering guide](framerate.md#adaptive-rendering) for the proposed cross-session behavior, measured limits and linked implementation tasks.

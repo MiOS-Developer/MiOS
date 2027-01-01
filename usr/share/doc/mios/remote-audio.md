@@ -1,5 +1,5 @@
 <!-- AI-hint: Native RDP speaker (MS-RDPEA/RDPSND) and microphone (MS-RDPEAI) forwarding through session-owned PipeWire-Pulse nodes: format negotiation, latency gate, silence idle, cleanup, audio-server restart recovery and reproducible private-lab verification. -->
-<!-- AI-related: src/mios-rdp-server/crates/mios-rdp-server/src/remote_audio.rs, src/mios-rdp-server/crates/mios-rdp-server/src/redirect.rs, usr/share/mios/mios.toml, usr/share/mios/configurator/mios.html, tests/fixtures/mios-rdp/speaker.py, tests/fixtures/mios-rdp/microphone.py -->
+<!-- AI-related: src/mios-rdp-server/crates/mios-rdp-server/src/remote_audio.rs, src/mios-rdp-server/crates/mios-rdp-server/src/redirect.rs, usr/share/mios/mios.toml, usr/share/mios/configurator/mios.html, src/mios-rs/mios-tests/src/remote_desktop_streaming/real_sound.rs -->
 
 # Remote audio
 
@@ -94,27 +94,27 @@ a restart.
 
 ## Verification
 
-`tests/fixtures/mios-rdp/speaker.py` is opt-in and runs as the desktop operator
-with `MIOS_RDP_NATIVE_LIVE=1`. Set `MIOS_RDP_BIN` to a private test-auth build
-and pass `--nested-descriptor <owned session.json>` and `--report <path>`. The
-fixture starts two private PipeWire stacks. Lab A is the server's audio server
-and lab B is FreeRDP's. Each stack has its own runtime directory, home and
-state, no session bus, and no hardware monitors. The operator's PipeWire-Pulse
-is only read, to confirm its defaults are unchanged.
+The check is the ignored test `real_sound` of `mios-tests`. Run it as the desktop
+operator, in the environment of a nested MiOS session, with FreeRDP installed and
+`MIOS_RDP_BIN` set to a private test-auth build:
+
+```sh
+MIOS_RDP_BIN=SERVER cargo test -p mios-tests -- --ignored --nocapture real_sound
+```
+
+It starts two private PipeWire stacks: one is the server's audio server and the
+other is FreeRDP's. Each stack has its own runtime directory, home and state, no
+session bus, and no hardware monitors. The operator's PipeWire-Pulse is only
+read, to confirm its defaults are unchanged.
 
 | Case | Expectation |
 | --- | --- |
-| `speaker` | A 440 Hz tone played into the session sink reaches FreeRDP's playback sink (RMS > 1000). Silence before the tone, sink cleanup and attached-server SIGTERM are checked. |
-| `speaker-disabled` | Negative control: with `audio_output = false`, no sink is created and the client receives silence. |
-| `restart` | Microphone and speaker work, lab A's `pipewire-pulse` is restarted, both nodes come back under the same names, and the tone and microphone signal pass again. |
-| `restart-norecovery` | Negative control: with `audio_recovery_attempts = 0`, neither node returns. The code before recovery behaved the same way. |
-| `mic-restart` | Microphone only (speaker permission off): the source is recreated under the same name and the synthetic signal reaches it again. |
-| `default-priority` | With the configured defaults cleared, WirePlumber still never picks a session node as the default sink or source. |
-
-Run the same fixture against a build without this code (the pre-speaker
-`main`, `--pulse-namespace` for binaries that ignore `audio_server`) as the
-negative control: `speaker` never gets a sink, and `mic-restart` never gets its
-source back.
+| Speaker | A 440 Hz tone played into the session sink reaches FreeRDP's playback sink (RMS > 1000). Silence before the tone, sink cleanup and attached-server SIGTERM are checked. |
+| Neither allowed | Negative control: no sink is created and the client receives silence. |
+| Restart | Microphone and speaker work, the server's `pipewire-pulse` is restarted, both nodes come back under the same names, and the tone and microphone signal pass again. |
+| Restart without recovery | Negative control: with `audio_recovery_attempts = 0`, neither node returns. |
+| Microphone restart | Microphone only (speaker permission off): the source is recreated under the same name and the synthetic signal reaches it again. |
+| No configured defaults | With the configured defaults cleared, WirePlumber still never picks a session node as the default sink or source. |
 
 `remote_audio.rs` also has an ignored unit test,
 `speaker_sink_tone_reaches_rdpsnd_waves_in_private_lab`. It takes

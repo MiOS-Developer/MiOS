@@ -348,8 +348,8 @@ class _FakeRep:
     def rank(self, ids):
         return list(ids)
 
-async def _fake_send_to_peer(peer_id, text, context_id=None):
-    return {"kind": "task", "id": "t-1", "peer_id": peer_id,
+async def _fake_send_to_peer(peer_id, text, context_id=None, reasoning_effort=None):
+    return {"kind": "task", "id": "t-1", "peer_id": peer_id, "effort": reasoning_effort,
             "contextId": context_id, "echo": text}
 
 def _configure_peer_routes():
