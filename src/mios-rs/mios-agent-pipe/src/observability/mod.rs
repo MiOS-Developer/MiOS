@@ -4,5 +4,6 @@ pub mod audit;
 pub mod cost;
 pub mod drift_monitor;
 pub mod events;
+pub mod run_history;
 pub mod session_events;
 pub mod trace;

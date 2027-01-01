@@ -28,7 +28,7 @@ use crate::{
     ctx::{self, Yield},
     http,
     kernel::config::dispatch_num,
-    py,
+    py, reputation,
     scheduler::sched::lane_sem_key,
     server::{enrich, registries, settings::Settings},
     streaming::{call_agent_stream, StreamEvent, StreamSink, StreamTag},
@@ -580,6 +580,18 @@ async fn council(app: &Arc<App>, messages: &Value, mut turn: CouncilTurn, window
             ..Default::default()
         };
         deliver(app, emit, member, kind, parts, false).await;
+    }
+    let completed: Vec<(&str, String)> = members
+        .iter()
+        .filter_map(|member| match &member.result {
+            Some(Ok((_, text))) if !text.trim().is_empty() => {
+                Some((member.name.as_str(), tc_sanitize_identity(text.trim())))
+            }
+            _ => None,
+        })
+        .collect();
+    if !completed.is_empty() {
+        reputation::record(app, &turn.turn_id, &completed).await;
     }
     if let Emit::Text(emit) = emit {
         let silent: Vec<&str> = members

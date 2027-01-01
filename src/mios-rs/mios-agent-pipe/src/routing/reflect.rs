@@ -1101,7 +1101,8 @@ mod tests {
         let statements = outside.statements(&app).await;
         for (at, output) in ["first", "second"].into_iter().enumerate() {
             assert_eq!(result["node_results"][at]["output"], output, "{result}");
-            let key = format!("graph:superstep_{}", at + 1);
+            let run = result["run_id"].as_str().unwrap();
+            let key = format!("graph:{run}:superstep_{}", at + 1);
             let row =
                 format!("CREATE session & \"{key}\" & \"checkpoint\" & \"level_res\" & {output}");
             assert!(wrote(&statements, &row), "{row} in {statements:?}");

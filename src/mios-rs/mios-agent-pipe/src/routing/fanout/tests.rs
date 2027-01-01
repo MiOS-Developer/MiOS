@@ -513,6 +513,12 @@ async fn every_member_is_closed_with_its_reason() {
         assert_eq!(of(&seen, agent), expected, "{agent}");
     }
     assert!((1.9..4.0).contains(&took), "{took}");
+    let scored = app.part::<reputation::CouncilReputation>().scored();
+    assert_eq!(
+        scored,
+        ["node:good"],
+        "only a whole answer counts for its member"
+    );
 }
 
 /// Asking which lanes are live counts, and every member is still closed by the council itself.

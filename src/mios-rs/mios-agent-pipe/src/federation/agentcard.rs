@@ -25,6 +25,8 @@ pub struct AgentCardInput<'a> {
     pub require_auth: bool,
     pub reasoning_profile: Option<&'a Value>,
     pub semantic_frame: bool,
+    /// `passport::build_agent_identity_profile`, which only a signed card makes credible.
+    pub identity_profile: &'a Value,
 }
 
 /// The card in its served key order, which its signature covers. For the signed card use `a2a::build_agent_card`.
@@ -72,6 +74,7 @@ pub fn build_agent_card(app: &Arc<App>, input: &AgentCardInput) -> Value {
             "verb_catalog_size": input.verb_catalog_size,
             "stateTransitionHistory": true,
             "contextSharing": true,
+            "identity": input.identity_profile,
             "discovery": {
                 "tools": format!("{base}/v1/verbs"),
                 "tool_search": format!("{base}/v1/tool-search"),
@@ -139,6 +142,7 @@ mod tests {
             require_auth,
             reasoning_profile: profile,
             semantic_frame: frames,
+            identity_profile: &json!({}),
         };
         build_agent_card(&App::for_test("", &[]), &input)
     }
@@ -148,7 +152,7 @@ mod tests {
         let plain = card(json!({}), false, None, false);
         assert_eq!(
             plain.to_string(),
-            r#"{"name":"MiOS AI","description":"d","version":"0.2.0","supportedInterfaces":[{"url":"http://localhost:8700/a2a","protocolBinding":"JSONRPC","protocolVersion":"1.0"},{"url":"http://localhost:8700/v1","protocolBinding":"OpenAI","protocolVersion":"1.0"}],"provider":{"organization":"MiOS","url":"u"},"capabilities":{"streaming":true,"pushNotifications":true},"defaultInputModes":["text/plain","application/json","image/png"],"defaultOutputModes":["text/plain"],"skills":[],"x-mios":{"openai_chat_completions":"http://localhost:8700/v1/chat/completions","mcp_server":"mios-mcp-server (stdio JSON-RPC 2.0, spec 2025-06-18; tool catalog via this server's /v1/verbs)","verb_catalog_size":2,"stateTransitionHistory":true,"contextSharing":true,"discovery":{"tools":"http://localhost:8700/v1/verbs","tool_search":"http://localhost:8700/v1/tool-search","a2a_skill_directory":"http://localhost:8700/a2a/skills","capabilities":"http://localhost:8700/v1/capabilities","capability_dag":"http://localhost:8700/v1/capabilities/dag","context":"http://localhost:8700/a2a/contexts/{contextId}","health":"http://localhost:8700/health"}},"securitySchemes":{"bearer":{"a":1}}}"#,
+            r#"{"name":"MiOS AI","description":"d","version":"0.2.0","supportedInterfaces":[{"url":"http://localhost:8700/a2a","protocolBinding":"JSONRPC","protocolVersion":"1.0"},{"url":"http://localhost:8700/v1","protocolBinding":"OpenAI","protocolVersion":"1.0"}],"provider":{"organization":"MiOS","url":"u"},"capabilities":{"streaming":true,"pushNotifications":true},"defaultInputModes":["text/plain","application/json","image/png"],"defaultOutputModes":["text/plain"],"skills":[],"x-mios":{"openai_chat_completions":"http://localhost:8700/v1/chat/completions","mcp_server":"mios-mcp-server (stdio JSON-RPC 2.0, spec 2025-06-18; tool catalog via this server's /v1/verbs)","verb_catalog_size":2,"stateTransitionHistory":true,"contextSharing":true,"identity":{},"discovery":{"tools":"http://localhost:8700/v1/verbs","tool_search":"http://localhost:8700/v1/tool-search","a2a_skill_directory":"http://localhost:8700/a2a/skills","capabilities":"http://localhost:8700/v1/capabilities","capability_dag":"http://localhost:8700/v1/capabilities/dag","context":"http://localhost:8700/a2a/contexts/{contextId}","health":"http://localhost:8700/health"}},"securitySchemes":{"bearer":{"a":1}}}"#,
             "the bytes of a plain card"
         );
         let registry = json!({"hermes": {"role": "general", "default": true, "lane": "gpu",
@@ -157,7 +161,7 @@ mod tests {
         let full = card(json!({}), true, Some(&json!({"effort": "high"})), true);
         assert_eq!(
             full["capabilities"].to_string(),
-            r#"{"streaming":true,"pushNotifications":true,"extensions":[{"uri":"urn:mios:a2a:ext:reasoning-profile:v1","description":"How this agent reasons (effort, answer style, token budgets), for identity-aware delegation.","required":false,"params":{"effort":"high","style":"balanced"}},{"uri":"urn:mios:a2a:ext:semantic-frame:v1","description":"Compact semantic-frame JSON delegation payload; text/plain remains accepted.","required":false,"params":{"mediaType":"application/vnd.mios.semantic-frame+json","version":1}}]}"#,
+            r#"{"streaming":true,"pushNotifications":true,"extensions":[{"uri":"urn:mios:a2a:ext:reasoning-profile:v1","description":"Attested reasoning, model-tier, cost and capability metadata for identity-aware delegation.","required":false,"params":{"effort":"high","style":"balanced"}},{"uri":"urn:mios:a2a:ext:semantic-frame:v1","description":"Compact semantic-frame JSON delegation payload; text/plain remains accepted.","required":false,"params":{"mediaType":"application/vnd.mios.semantic-frame+json","version":1}}]}"#,
             "the bytes of the capabilities"
         );
         let rows = json!([
@@ -176,7 +180,23 @@ mod tests {
 
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let schema = root.join("usr/share/mios/ai/v1/agent-card.schema.json");
-        let schema: Value = serde_json::from_slice(&std::fs::read(schema).unwrap()).unwrap();
+        let mut schema: Value = serde_json::from_slice(&std::fs::read(schema).unwrap()).unwrap();
+        // The schema of an older tree has none of these.
+        let profile = &mut schema["$defs"]["ReasoningProfile"]["properties"];
+        for (name, rule) in [
+            (
+                "modelTier",
+                json!({"enum": ["light", "standard", "heavy", "adaptive"]}),
+            ),
+            ("costHint", json!({"type": "number", "exclusiveMinimum": 0})),
+            (
+                "capabilities",
+                json!({"type": "array", "items": {"type": "string"}}),
+            ),
+        ] {
+            let known = profile.as_object_mut().unwrap();
+            known.entry(name).or_insert(rule);
+        }
         jsonschema::meta::validate(&schema).unwrap();
         let of_card = jsonschema::validator_for(&schema).unwrap();
         let on_frame = json!({"$ref": "#/$defs/SemanticFrame", "$defs": schema["$defs"]});
@@ -186,12 +206,15 @@ mod tests {
         let rows = json!([
             [{"MIOS_A2A_REASONING_EFFORT": "high", "MIOS_A2A_REASONING_STYLE": "concise",
                 "MIOS_A2A_REASONING_MAX_OUTPUT_TOKENS": "2048"},
-                [{"effort": "high", "style": "concise", "maxOutputTokens": 2048}, {"mediaType": frames, "version": 1}],
+                [{"effort": "high", "style": "concise", "maxOutputTokens": 2048, "modelTier": "adaptive", "costHint": 1.0,
+                    "capabilities": ["chat"]}, {"mediaType": frames, "version": 1}],
                 ["text/plain", "application/json", "image/png", frames], ["text/plain", frames], "semantic-frame"],
             [{"MIOS_A2A_REASONING_EFFORT": "low", "MIOS_A2A_REASONING_STYLE": "detailed",
                 "MIOS_A2A_REASONING_MAX_OUTPUT_TOKENS": "900", "MIOS_A2A_REASONING_CONTEXT_WINDOW": "bogus",
-                "MIOS_A2A_PAYLOAD_SEMANTIC_FRAME": "false"},
-                [{"effort": "low", "style": "detailed", "maxOutputTokens": 900}],
+                "MIOS_A2A_PAYLOAD_SEMANTIC_FRAME": "false",
+                "MIOS_A2A_REASONING_MODEL_TIER": "Heavy", "MIOS_A2A_REASONING_COST_HINT": "0.5",
+                "MIOS_A2A_REASONING_CAPABILITIES": "text is no list"},
+                [{"effort": "low", "style": "detailed", "maxOutputTokens": 900, "modelTier": "heavy", "costHint": 0.5}],
                 ["text/plain", "application/json", "image/png"], ["text/plain"], "text"],
         ]);
         for row in rows.as_array().unwrap() {
@@ -200,7 +223,8 @@ mod tests {
                 .map(|(key, value)| (key.as_str(), value.as_str().unwrap()))
                 .collect();
             env.push(("MIOS_PASSPORT_ENABLE", "false"));
-            let toml = "[agents.hermes]\ndefault = true\nstrengths = ['reasoning', 'tools']\n";
+            let toml = "[agents.hermes]\ndefault = true\nstrengths = ['reasoning', 'tools']\n\
+                [a2a]\nreasoning_capabilities = ['chat']\n[agent_passport]\ntrust_domain = 'home'\n";
             let served = a2a::build_agent_card(&App::for_test(toml, &env));
             let extensions = served["capabilities"]["extensions"].as_array().unwrap();
             let params: Vec<_> = extensions
@@ -218,6 +242,12 @@ mod tests {
             let optional = extensions.iter().all(|e| e["required"] == false);
             assert!(optional, "{}", row[0]);
             assert_eq!(served["skills"][0]["id"], "hermes", "{}", row[0]);
+            // The environment does not reach the profile of the identity.
+            let identity = served["x-mios"]["identity"].to_string();
+            assert_eq!(
+                identity,
+                r#"{"trust_domain":"home","max_permission":"interactive","capability_scopes":["assist.local","tools.invoke","web.search"],"reasoning_profile":{"effort":"medium","style":"balanced","capabilities":["chat"]},"data_handling":{"classification":"local-only","regions":["US"],"subprocessors":[],"human_review_log":true}}"#
+            );
             let broken: Vec<_> = of_card
                 .iter_errors(&served)
                 .map(|e| e.to_string())
@@ -238,7 +268,7 @@ mod tests {
             assert!(!of_card.is_valid(&bad), "{row}");
         }
         let rows = json!([
-            [true, pn::request_frame("g", None)],
+            [true, pn::request_frame("g", None, None)],
             [true, pn::result_frame("r", true)],
             [true, {"v": 1, "k": "req", "g": "g", "i": "i", "c": ["c"], "x": {"k": 1}, "o": {"max_tokens": 5, "effort": "low"}}],
             [false, {"v": 1, "k": "req"}],

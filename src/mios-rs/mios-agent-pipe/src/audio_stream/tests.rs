@@ -417,6 +417,7 @@ fn the_microphone_stays_open_only_for_the_session_in_front() {
         ),
         (format!("unix:path={place}/none"), false),
         (format!("{place}/a_bus"), false),
+        (String::new(), false),
     ] {
         assert_eq!(system_bus(&address).is_some(), there, "{address}");
     }

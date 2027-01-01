@@ -610,12 +610,8 @@ fn own_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-/// The system bus at the first of `named` that answers, or where the standard places it.
-fn system_bus(named: &str) -> Option<UnixStream> {
-    let places = match named {
-        "" => "unix:path=/run/dbus/system_bus_socket",
-        named => named,
-    };
+/// The system bus at the first of `places` that answers.
+fn system_bus(places: &str) -> Option<UnixStream> {
     places.split(';').find_map(|place| {
         let mut parts = place.strip_prefix("unix:")?.split(',');
         let path = parts.find_map(|part| part.strip_prefix("path="))?;
@@ -1160,8 +1156,9 @@ fn from_bridge(out: &mut dyn Write) -> Option<()> {
     let set = |name| std::env::var(name).ok();
     let compositor = py::strip(&set("MIOS_OSK_COMPOSITOR_PID")?).parse().ok()?;
     let seat = set("XDG_SEAT").unwrap_or_else(|| "seat0".into());
-    let named = set("DBUS_SYSTEM_BUS_ADDRESS").unwrap_or_default();
-    let mut seat = Seat::open(system_bus(&named)?, compositor, seat)?;
+    let standard = "unix:path=/run/dbus/system_bus_socket";
+    let places = set("DBUS_SYSTEM_BUS_ADDRESS").unwrap_or_else(|| standard.into());
+    let mut seat = Seat::open(system_bus(&places)?, compositor, seat)?;
     let (serial, label) = microphone(&set("MIOS_OSK_SOURCE")?)?;
     seat.check(true)?;
     let mut recorder = Command::new("/usr/bin/pw-record");
