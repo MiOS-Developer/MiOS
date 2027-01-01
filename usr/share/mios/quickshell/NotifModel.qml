@@ -93,12 +93,38 @@ Singleton {
     onLoadedChanged: applyRule()
     property Connections hyprEvents: Connections {
         target: Hyprland
-        function onRawEvent(event) { if (event.name === "configreloaded") model.applyRule() }
+        function onRawEvent(event) {
+            if (event.name === "configreloaded") model.applyRule()
+            if (event.name !== "openwindow") return
+            const fields = String(event.data).split(",")
+            if (fields[2] !== "hyprland-dialog") return
+            const title = fields.slice(3).join(",")
+            if (title === "Application Not Responding") model.cue("warning")
+            else if (title === "MiOS Question") model.cue("question")
+        }
     }
 
     // ---- views -------------------------------------------------------------------------------------------------------
     // The Notifications surfaces (one per output) report themselves here for the IPC state.
     property var views: []
+    // Route only known theme IDs. Never pass application text or file hints to the player.
+    function cue(kind, n) {
+        if (!loaded || cfg.event_sounds !== true || dnd || !cfg.event_cues) return false
+        if (n) {
+            const hints = n.hints || {}
+            if (n.lastGeneration || hints["suppress-sound"] || hints["sound-file"]) return false
+            const muted = cfg.event_muted_apps || []
+            if (muted.indexOf(n.desktopEntry || "") >= 0 || muted.indexOf(n.appName || "") >= 0) return false
+        }
+        const name = cfg.event_cues[kind]
+        const valid = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
+        if (typeof name !== "string" || !valid.test(name) || typeof cfg.event_theme !== "string" || !valid.test(cfg.event_theme)) return false
+        const db = num("event_volume_db", -100)
+        if (db < -90 || db > 0) return false
+        Quickshell.execDetached(["/usr/bin/canberra-gtk-play", "--id", name, "--volume", String(db),
+                                 "--property=canberra.xdg-theme.name=" + cfg.event_theme])
+        return true
+    }
     function register(v) { if (views.indexOf(v) < 0) views = views.concat([v]) }
     function unregister(v) { views = views.filter(x => x !== v) }
 

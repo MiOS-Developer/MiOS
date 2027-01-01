@@ -89,7 +89,14 @@ def notifications_errors(d: dict) -> list[str]:
     if t.get("no_anim") is not True:
         e.append("no_anim must be true (the blob's layer box moves; an animated box stretches the blob)")
     extra = set(t) - {"position", "timeout_ms", "max_visible", "width_px", "morph_ms", "history_max_height_px",
-                      "image_max_height_px", "body_max_lines", "actions_max", "do_not_disturb", "no_anim"}
+                      "image_max_height_px", "body_max_lines", "actions_max", "do_not_disturb", "no_anim",
+                      "event_sounds", "event_volume_db", "event_theme", "event_cues", "event_muted_apps"}
+    if not isinstance(t.get("event_sounds"), bool) or not -90 <= t.get("event_volume_db", -100) <= 0:
+        e.append("invalid event sound policy")
+    cues = t.get("event_cues", {})
+    if not isinstance(cues, dict) or set(cues) != {"notification","question","warning","error","failure","logout","success"} or any(
+        not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name) for name in [t.get("event_theme", ""), *cues.values()]):
+        e.append("invalid event theme or cues")
     if extra:
         e.append(f"unknown keys {sorted(extra)}")
     return e

@@ -21412,6 +21412,12 @@ actions_max         = 6          # action buttons per card (the "default" action
 do_not_disturb      = false      # true = only critical notifications show (runtime: quickshell ipc ... call notifications dnd true|false)
 no_anim             = true       # the blob's layer box moves with it: mios-shell asks Hyprland for a no_anim layer rule on
                                  # "mios-notifications" (else the compositor animates each box change and stretches the blob)
+# One event per ingress, not per output. Personal theme overrides stay on the device.
+event_sounds = true
+event_volume_db = -10
+event_theme = "mios-prompt-local"
+event_muted_apps = []
+event_cues = { notification = "message-new-instant", question = "dialog-question", warning = "dialog-warning", error = "dialog-error", failure = "suspend-error", logout = "service-logout", success = "complete" }
 
 # Global display scale policy -- ONE policy for every output, local and remote, on any GPU (Intel,
 # AMD, NVIDIA, virtual). Displays are discovered at runtime; nothing here names an output.
