@@ -888,6 +888,121 @@ case "$*" in *inspect*) echo "id|sha256:1|today|$REVISION" ;; *) echo localhost/
         }
         lacks(unit, &["RequiresMountsFor", "ExecStart=", "modprobe"])
     }),
+    (
+        "the PS5 image keeps only the kernel arguments it names",
+        || {
+            let own = between(text(PS5), "kernel_arguments() {", "\n}\n");
+            let script = format!("set -euo pipefail\ndie() {{ echo \"$*\" >&2; exit 1; }}\nkernel_arguments() {{{own}\n}}\nkernel_arguments \"$@\"");
+            let run_in = |dir: &Path, keep: &str, kargs: &str| {
+                run("bash")
+                    .args(["-c", &script, "mios-ps5"])
+                    .args([dir])
+                    .args([keep, kargs])
+            };
+            let dir = tempdir()?;
+            let names = || {
+                let mut names: Vec<_> = fs::read_dir(dir.path())
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name())
+                    .collect();
+                names.sort();
+                names
+            };
+            for name in ["05-blade.toml", "20-pc.toml", "10-mios-ps5.toml", "README"] {
+                write(&dir.path().join(name), "old");
+            }
+            // Settings that are no list change nothing.
+            for (keep, kargs) in [("x", "[]"), ("{}", "[]"), ("[]", "x")] {
+                run_in(dir.path(), keep, kargs).refused("is no list")?;
+                assert_eq!(names().len(), 4, "{keep} {kargs}");
+            }
+            for kargs in [&["console=tty0", "x=\"a b\"", "y=\\\u{e9}"][..], &[]] {
+                let asked = serde_json::to_string(kargs)?;
+                run_in(dir.path(), r#"["05-blade.toml"]"#, &asked).ok()?;
+                assert_eq!(names(), ["05-blade.toml", "10-mios-ps5.toml", "README"]);
+                let file: toml::Table =
+                    fs::read_to_string(dir.path().join("10-mios-ps5.toml"))?.parse()?;
+                assert_eq!(serde_json::to_string(&file["kargs"])?, asked);
+                assert_eq!(
+                    serde_json::to_string(&file["match-architectures"])?,
+                    r#"["x86_64"]"#
+                );
+            }
+            Ok(())
+        },
+    ),
+    (
+        "mios-ps5 reads the image it follows and the tailnet's state",
+        || {
+            let dir = tempdir()?;
+            for program in ["bootc", "tailscale"] {
+                stand_in(dir.path(), program, "#!/bin/sh\nprintf %s \"$SAID\"\n");
+            }
+            for [said, image, state] in rows(
+                r#"
+            {"spec":{"image":{"image":"r/x:1","transport":"oci"}}}|oci:r/x:1|
+            {"spec":{"image":{"image":"r/x:1"}}}|registry:r/x:1|
+            {"spec":{"image":null},"BackendState":"Running"}||Running
+            no JSON||"#,
+            ) {
+                for (from, value) in [
+                    ("    ref=\"$(bootc", image),
+                    ("    state=\"$(tailscale status", state),
+                ] {
+                    let own = between(text(PS5), from, "|| true)\"\n");
+                    let script = format!(
+                        "set -euo pipefail\n{from}{own}|| true)\"\necho \"${{ref-$state}}\""
+                    );
+                    let seen = run("bash")
+                        .args(["-c", &script])
+                        .env("SAID", said)
+                        .path_first(dir.path());
+                    assert_eq!(seen.ok()?, format!("{value}\n"), "{said}");
+                }
+            }
+            Ok(())
+        },
+    ),
+    ("a PS5 root image is served whole to the installer", || {
+        if !installed("curl") {
+            return skip("needs curl");
+        }
+        let dir = tempdir()?;
+        let image = vec![b'x'; 3_000_000];
+        write(&dir.path().join("shared/more/a"), "a");
+        write(&dir.path().join("secret"), "secret");
+        fs::write(dir.path().join("shared/root image.zst"), &image)?;
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let script = r#"
+            bash tools/lib/miosd.sh mios-build-step serve-folder 127.0.0.1 "$1" "$2/shared" 2>"$2/log" & server=$!
+            ask() { curl -s --path-as-is -m 20 -w '%{http_code}|%{size_download}|%header{content-length}\n' "$@"; }
+            at="http://127.0.0.1:$1"
+            for _ in $(seq 100); do curl -s -o /dev/null "$at/" && break; sleep 0.1; done
+            ask -o "$2/got" "$at/root%20image.zst?x"
+            ask -I -o /dev/null "$at/root%20image.zst"
+            ask "$at/"
+            for path in none ../secret %2e%2e/secret more/../../secret; do ask "$at/$path"; done
+            ask -X DELETE "$at/more/a"
+            kill "$server"; cat "$2/log""#;
+        let seen = run("bash")
+            .args(["-c", script, "serve", &port.to_string()])
+            .args([dir.path()])
+            .ok()?;
+        has(
+            &seen,
+            &[
+                "200|3000000|3000000\n200|0|3000000\n",
+                "more\nroot image.zst\n200|",
+                "127.0.0.1 GET /root%20image.zst?x 200\n",
+                "\n501|0|",
+            ],
+        )?;
+        assert_eq!(seen.matches("\n404|0|").count(), 4, "{seen}");
+        assert!(fs::read(dir.path().join("got"))? == image);
+        Ok(())
+    }),
     ("the PS5 image check finds each missing part", || {
         let reads_stage1 = installed("cpio");
         // what | file to remove | file to empty | disk in stage 1 | disk in the settings | --revision | failed checks
