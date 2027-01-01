@@ -1,5 +1,5 @@
 <!-- AI-hint: Desktop frame-rate policy: tiers, VRR cap, extended-vblank display modes (DP-3 90 Hz) and the confirm-or-revert guard; plus how Hypr3D windows open at Retina size. -->
-<!-- AI-related: usr/share/mios/mios.toml [desktop.framerate], src/mios-rs/miosd/src/framerate.rs, src/mios-rs/miosd/src/framerate/plan.rs, tools/native/mios-resolver/src/framerate.rs, tools/native/mios-resolver/src/edid_timing.rs, tools/native/mios-gen/src/hypr3d_spawn.rs, tests/test-framerate.py, tests/test-hypr3d-retina-spawn.py, tests/test-framerate-retina-nested-live.py -->
+<!-- AI-related: usr/share/mios/mios.toml [desktop.framerate], src/mios-rs/miosd/src/framerate.rs, src/mios-rs/miosd/src/framerate/plan.rs, tools/native/mios-resolver/src/framerate.rs, tools/native/mios-resolver/src/render_view.rs, tools/native/mios-resolver/src/edid_timing.rs, tools/native/mios-gen/src/hypr3d_spawn.rs, tests/test-framerate.py, tests/test-hypr3d-retina-spawn.py, tests/test-framerate-retina-nested-live.py -->
 # Desktop frame rate and Retina window opening
 
 ## Frame-rate tiers
@@ -19,6 +19,110 @@ compositor, Hypr3D, the glass and the wallpaper. The first match wins:
 - **W** bounds the native wallpaper and the Hypr3D live dome.
 - The numbers are in `[desktop.framerate.tiers]`. The configurator lists them under Displays.
 - `miosd framerate status` shows the running tier.
+
+## Render settings per view
+
+`miosd framerate status` ends with one line per view. `--json` lists the same records under `views`. Each record belongs
+to one account, compositor instance, view, output and generation. Two seats on one GPU therefore hold separate records.
+A new size, rotation, format or transport starts a new generation, and an update meant for the old one is refused.
+
+- **Viewport:** the output's mode after rotation, in physical pixels. The desktop scale does not change it, so a 1440p
+  output is 2560x1440 at any desktop scale.
+- **Scene scale:** `hypr3d_render_scale` of the running hardware profile, else
+  `desktop.hyprland.hypr3d.config.render.scale`, else 1. No GPU tier supersamples on its own. The daemon and the room
+  toggle resolve it the same way, so leaving a reduced scene returns to the operator's own value.
+- **Multisampling:** `render.msaa`, one of 0, 2, 4, 8 or 16. Unset is off. Any other value is off, with the reason in the
+  toggle's output and in the status. The toggle always sends a value, because the plugin's own default is 4 samples.
+- **Applied:** what the renderer confirmed. Without the 3D room this is native output. With the room loaded it stays at
+  the last confirmed value, or `unconfirmed`, because the plugin's status file is shared by the whole host.
+- **Capabilities:** an unmeasured field is left out. Reconstruction needs the format, GPU timer, memory limit and shader
+  probes, so a view without them renders at native resolution.
+- **Requests:** `miosd framerate negotiate '{"version":2,"scale":1.0,"scope":{"scope":"canvas"}}' --output DP-1` prints
+  what that view would get, with a reason for each field that differs. It changes nothing. A request without `version` is
+  protocol 1 (`scale`, `msaa`). A window scope whose window is closed, or now belongs to another process, answers `off`.
+
+While `[desktop.framerate.adaptive]` runs, a separate thread also reads GPU engine time and the CPU, memory and disk stall
+counters every `sample_ms` (500 by default, 0 = never). Each value is a share of that interval. The latest reading is in
+the state file under `adaptive.load` with its age at the last apply. `null` means unknown, never idle. GPU time covers the
+clients of this account only. These readings do not steer the policy yet.
+
+### Governor in shadow
+
+While `[desktop.framerate.adaptive]` runs, the daemon also works out what a governor for each output would do. It only
+reports: `adaptive.governor` in the state file stands beside `adaptive.band`, which is the band in force, and each step
+it would take is logged with `shadow:`.
+
+`mode = "auto"` also applies the bands. `mode = "shadow"` measures and reports and changes nothing: `adaptive.steers` is
+false and `adaptive.band` stays 0. `mode = "native"` does neither.
+
+- **Budget:** the time for one frame at the requested rate. A view paced at 90 on a 144 Hz display gets 11.11 ms, and the
+  display keeps 144 Hz.
+- **Evidence:** the GPU times and timeline of `hyprctl mios-pacing status`. A sample older than `observation_ms`, a
+  repeated frame or a missing one decides nothing and restarts the wait for recovery.
+- **Down:** after `fast_degrade_windows` observations in a row whose p95 GPU time exceeds the budget, or whose share of
+  GPU-late frames reaches `miss_fraction`. Each observation covers the last two seconds. Late means behind the display's
+  next refresh, so for a view paced below the refresh only the GPU time counts.
+- **Up:** after `recover_hold_ms` with p95 below `gpu_budget_fraction` (0.8 by default) of the budget. A recovery that does
+  not last doubles the next wait, up to eight times.
+- **Order:** wallpaper rate, then glass rate and resolution in two steps, then the 3D scene. The scene is a step only with
+  `scene_min_scale` and a permitted reduced scene. The shell and the display mode are never reduced.
+- **Stalled host:** late frames with cheap GPU work are reported as `host` with the most stalled resource, or `other`.
+  They never cost quality.
+- **`gpu_shares`:** live outputs keep their rate. Remote outputs and capture copies share what is left of
+  `gpu_budget_fraction`, the cheapest first. With no local output on, the remote outputs are the live ones.
+
+The record does not yet name the effect scope (off, one window or the whole canvas). ShaderGlass still owns that choice.
+
+## HDR, depth and refresh on each output
+
+Every output gets the best mode that is verified as a whole: resolution, refresh, bit depth, chroma, primaries and transfer
+function on the same link at the same time. Two separate maxima never add up to a mode. There is no fixed MiOS ceiling, and no
+monitor value is written into the source.
+
+- **Target:** the deepest full-chroma picture, RGB or YCbCr 4:4:4, in BT.2020 with PQ or another negotiated color mode. Local,
+  remote and virtual outputs follow the same rule. Reduced chroma is a compromise: it is reported and never chosen silently.
+- **3D room:** windows keep the compositor's 16-bit float on every copy, also on a rotated output and for a window larger than
+  the output. An 8-bit copy turned linear 3.0 into 1.0 and 0.0012 into 0 on b550.
+- **Glass and room limits:** the compositor's linear HDR buffer counts 1.0 as 80 nits and holds colours outside sRGB as negative
+  values. Glass and the 3D room limit light to the output's peak in that unit. Glass adds no light above its backdrop.
+- **Output depth:** a monitor rule's `bitdepth` can be 8, 10, 12 or 16. Above 10 the compositor scans out from 16 bits per
+  channel and lets the link go that deep. If the output refuses, it falls back to 10 bits, then 8. The Displays app and
+  `mios-displays apply OUTPUT --bitdepth N` can ask for it, and the app offers only depths the link carries. Both go back
+  on their own when the compositor does not reach it. Hyprland reports the buffer, so a 16-bit buffer reads back as 12-bit.
+- **Profile:** one profile for each output holds refresh, depth, primaries, transfer function, reference white and peak
+  luminance. It is worked out again on hotplug, on a mode change and when a window moves to another output. User
+  preferences win.
+- **Fallback:** when the wanted mode does not fit, the best stable mode that fits is used and each compromise is reported. An
+  unsupported mode is never forced.
+- **Handoffs:** native HDR passes through the Ship and 2Ship renderers, the 2D desktop, the 3D room, glass, ShaderGlass,
+  extensions, HUD, wallpaper, neural scaling and frame generation. Processing is linear and high precision, with one
+  conversion for each path. A gamma table, stretched SDR or a nested game compositor does not count as native HDR.
+- **Evidence:** a 10-bit framebuffer, an FP16 buffer or an HDR badge on the monitor does not prove the depth on the cable.
+  Report it as measured only when the driver or the display states the depth of the running signal.
+- **Kept apart:** real and generated frame rate, GPU time, pacing and latency. Also mastering peak, panel peak, sustained
+  brightness and reference white.
+
+`mios-displays link [OUTPUT]` is the first check. For each output it reads the EDID, the connector and the link, and lists in
+`options` the resolution, refresh and depth combinations that hold together at full chroma. `best` marks the real trade-offs:
+no other option is at least as good in all three. The Displays app offers those as Best combinations. A lower resolution can free
+bandwidth for more refresh or depth, so nothing is ranked by one maximum alone.
+
+- **Between the listed rates:** `[desktop.displays].between_refresh_hz` names rates to offer at each listed size, when the
+  display's refresh range allows them. MiOS runs the fastest listed timing at a slower clock. An extended-vblank mode keeps
+  the fast clock and so leaves no room for depth. On the reference machine 2560x1440 at 90 Hz takes 372 MHz this way and
+  carries 12 bits over HDMI 2.0; the extended-vblank one takes 593 MHz and carries 8. Such a mode is calculated, and the
+  display may still refuse it, so it goes back on its own unless it is kept.
+- **HDMI:** the source counts as HDMI 2.1 only when the kernel lists a mode that HDMI 2.0 cannot carry. A 4K mode at 120 Hz is no
+  proof, because the kernel also lists it for 4:2:0 color on HDMI 2.0. Cables do not report their rating, so `cable.detected` is false.
+- **DisplayPort and USB-C:** the link in use is read from the display's registers. It has trained through the source, the cable
+  and the display, so it limits all three. Reading it needs root; without it the output reports an error and no options.
+
+The result is calculated, so `measured_wire_depth` is null. Compression is not assumed. The driver picks the depth it sends, and
+the compositor's own buffer can be shallower than the link allows.
+
+On the reference machine this explains the missing 240 Hz mode: the display's 2560x1440 timing at 239.97 Hz needs
+1056.75 MHz, and the HDMI 2.0 output stops at 600 MHz. At 143.99 Hz (593.75 MHz) only 8 bits fit in full chroma. The display's own
+HDMI 2.1 input would carry 12 bits at 239.97 Hz.
 
 ## Living wallpaper
 
@@ -61,6 +165,39 @@ same output settings. Deduplicate descriptors by device and DRM client ID. Repor
 GPU separately. `hyprctl mios-pacing status` shows frame callbacks and the compositor's render meter.
 Neither measures physical scanout. `MIOS_WALLPAPER_SOFTWARE_TEST=1 python3 tests/test-wallpaper-per-output.py`
 checks stills, motion and the identity of surviving wallpaper windows using Qt, Xvfb and software rendering.
+
+## GPU time per pass
+
+`hyprctl mios-pacing status` also reports where the compositor's GPU time goes. For each output, `gpu.render` covers
+its own frame and `gpu.export` the capture copies made after it for screen sharing and remote viewers.
+
+| Pass | Work |
+|---|---|
+| `compose` | the compositor's own elements, without the 3D room |
+| `convert` | color conversion, screen shader and the write to the output buffer |
+| `mirror_copy` | the extra copy of the output that a mirror or a screen share needs |
+| `export` | drawing one capture into a client's buffer |
+| `room_capture`, `dome_capture` | the 3D room's window and wallpaper snapshots |
+| `room_scene`, `room_resolve`, `room_composite` | the 3D scene, its MSAA resolve, and its reduction onto the output |
+| `glass_copy`, `glass_blur`, `glass_refract` | backdrop copies, blur, and drawing the refracting panes |
+
+- Each moment belongs to one pass, so the passes add up without double counting. A pass that was reused reports
+  `runs` 0 and no time. `frame` identifies the sampled frame; `cpu_mean_ms` is the time spent submitting the work.
+- The cost of a remote viewer is `export` plus the `mirror_copy` of the output it watches. Cursor-only captures
+  are not timed.
+- Results are read on later frames. When six frames of an output are still waiting, the next one goes untimed.
+  GPU resets, clock changes and impossible intervals are discarded and counted in `gpu.timer`.
+- Each pass and the whole frame (`total`) report p50, p95 and p99 over the last two seconds, with `age_ms` of the newest
+  sample. `gpu.timer` counts the lost samples and the CPU time spent reading them. `poll_over_budget` is true when that
+  reading averages more than 0.05 ms per frame.
+- `timeline` joins each timed frame to its own presentation by commit ID and counts the last two seconds.
+  `gpu_late` is a late frame whose GPU work alone is longer than the refresh interval. `other_late` had GPU time to
+  spare. `not_demanded` was started a full interval after the last presentation (idle, or a frame cap), and
+  `adaptive_sync`, `no_clock` and `unsampled` frames are not judged. Two commits that cannot be told apart are
+  counted in `ambiguous` and not joined.
+- A driver without `GL_EXT_disjoint_timer_query` reports `supported` false with the reason. The room's passes need
+  both plugins. Nothing steers on these times yet. `gpu_timers = false` in `[desktop.hyprland.mios-pacing.config]`
+  writes no queries.
 
 ## Power profiles
 

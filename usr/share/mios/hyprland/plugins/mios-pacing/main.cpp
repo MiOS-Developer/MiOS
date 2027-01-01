@@ -25,6 +25,13 @@
 // watch per surface; the watch of a destroyed surface is dropped (pacing.hpp pruneGone), so subsurface churn never
 // accumulates listeners. `hyprctl mios-pacing status` reports it as "window" ({address, class, output, fps, frames,
 // surfaces, watched, follows}; null with no focused window) and `hyprctl mios-pacing window` prints that object alone.
+// GPU pass times (gpu_timer.hpp; plugin:mios_pacing:gpu_timers): timestamps around the compositor's pass, its end of
+// frame (colour conversion), the extra copy a mirror or screen share needs and each capture copy, per output. Hypr3D
+// times its own passes in the same frame through mios_gpu_pass_enter / mios_gpu_pass_leave (hypr3d-mios-glass-snapshot-scope.patch).
+// `hyprctl mios-pacing status` reports them as "gpu" and, per output, "gpu": {"render", "export"}. Nothing steers on
+// them yet. "timeline" joins each timed frame to its own presentation and says why a late one was late (timeline.hpp).
+// A function that cannot be hooked leaves only its own pass untimed ("hooks" in the status).
+// AI-related: usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer.hpp, usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer_gl.hpp,
 // AI-related: usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp, usr/share/mios/hyprland/plugins/mios-pacing/Makefile,
 // AI-related: usr/share/mios/mios.toml [desktop.framerate] [desktop.hyprland.mios-pacing], src/mios-rs/miosd/src/framerate.rs
 // AI-related: usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/quickshell/Config.qml, usr/share/mios/quickshell/Nested.qml, tests/test-window-fps.py
@@ -55,6 +62,10 @@
 #include <hyprland/src/protocols/core/Subcompositor.hpp>
 #include <hyprland/src/helpers/time/Time.hpp>
 #include <hyprland/src/notification/NotificationOverlay.hpp>
+#include <hyprland/src/render/OpenGL.hpp>
+#include <hyprland/src/render/Renderer.hpp>
+#include <hyprland/src/render/pass/Pass.hpp>
+#include <hyprland/src/managers/screenshare/ScreenshareManager.hpp>
 #include <hyprland/protocols/hyprland-toplevel-export-v1.hpp>
 // CToplevelExportClient keeps the manager resource private; the capture guard needs its client and version to answer a
 // refused capture with a frame object (capture_guard.hpp). Only this header is opened up.
@@ -64,6 +75,10 @@
 
 #include "pacing.hpp"
 #include "capture_guard.hpp"
+#include "gpu_timer_gl.hpp"
+#include "timeline.hpp"
+
+#include <dlfcn.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -184,7 +199,120 @@ namespace {
         SP<Config::Values::CIntValue>    wallpaperFps;
         SP<Config::Values::CStringValue> wallpaperNamespaces;
         SP<Config::Values::CBoolValue>   captureGuard;
+        SP<Config::Values::CBoolValue>   gpuTimers;
     } g_cfg;
+
+    // ---- GPU pass times (gpu_timer.hpp) -----------------------------------------------------------------------------
+    MiosGpu::CGLBackend g_gpuGl;
+    MiosGpu::CTimer     g_gpu{g_gpuGl};
+
+    using origPassRender  = CRegion (*)(Render::CRenderPass*, Render::CRenderContext&, const CRegion&);
+    using origGlEnd       = void (*)(Render::GL::CHyprOpenGLImpl*, Render::CRenderContext&);
+    using origMirrorCopy  = bool (*)(Render::GL::CHyprOpenGLImpl*, Render::CRenderContext&, const CBox&);
+    using origCopy        = bool (*)(Screenshare::CScreenshareFrame*);
+    using origOutputDone  = void (*)(Screenshare::CScreenshareManager*, PHLMONITOR, bool);
+
+    bool gpuEnabled() {
+        return !g_exiting && g_cfg.gpuTimers && g_cfg.gpuTimers->value() && g_pHyprRenderer && g_pHyprRenderer->type() == Render::IHyprRenderer::RT_GL &&
+            Render::GL::g_pHyprOpenGL;
+    }
+
+    // Collect finished frames and start timing one of `mon`.
+    void gpuBegin(const PHLMONITOR& mon, MiosGpu::EKind kind) {
+        if (!mon || !gpuEnabled()) {
+            g_gpu.finish(); // switched off with a frame open: nothing may be timed into it
+            return;
+        }
+        Render::GL::g_pHyprOpenGL->makeEGLCurrent();
+        g_gpu.poll();
+        g_gpu.begin(mon->m_name, kind);
+    }
+
+    CFunctionHook *g_passHook = nullptr, *g_glEndHook = nullptr, *g_mirrorHook = nullptr, *g_dmabufHook = nullptr, *g_shmHook = nullptr, *g_outputDoneHook = nullptr;
+
+    CRegion hkPassRender(Render::CRenderPass* self, Render::CRenderContext& ctx, const CRegion& damage) {
+        const MiosGpu::CScope PASS{g_gpu, MiosGpu::EPass::Compose};
+        return reinterpret_cast<origPassRender>(g_passHook->m_original)(self, ctx, damage);
+    }
+
+    void hkGlEnd(Render::GL::CHyprOpenGLImpl* self, Render::CRenderContext& ctx) {
+        const MiosGpu::CScope PASS{g_gpu, MiosGpu::EPass::Convert};
+        reinterpret_cast<origGlEnd>(g_glEndHook->m_original)(self, ctx);
+    }
+
+    bool hkMirrorCopy(Render::GL::CHyprOpenGLImpl* self, Render::CRenderContext& ctx, const CBox& box) {
+        const MiosGpu::CScope PASS{g_gpu, MiosGpu::EPass::MirrorCopy};
+        return reinterpret_cast<origMirrorCopy>(g_mirrorHook->m_original)(self, ctx, box);
+    }
+
+    bool hkCopyDmabuf(Screenshare::CScreenshareFrame* self) {
+        const MiosGpu::CScope PASS{g_gpu, MiosGpu::EPass::Export};
+        return reinterpret_cast<origCopy>(g_dmabufHook->m_original)(self);
+    }
+
+    bool hkCopyShm(Screenshare::CScreenshareFrame* self) {
+        const MiosGpu::CScope PASS{g_gpu, MiosGpu::EPass::Export};
+        return reinterpret_cast<origCopy>(g_shmHook->m_original)(self);
+    }
+
+    // The pending captures of an output are copied after its commit: a frame of their own, so the cost a remote
+    // viewer adds stays apart from the output's render.
+    void hkOutputDone(Screenshare::CScreenshareManager* self, PHLMONITOR mon, bool copyFBPrepared) {
+        gpuBegin(mon, MiosGpu::EKind::Export);
+        reinterpret_cast<origOutputDone>(g_outputDoneHook->m_original)(self, mon, copyFBPrepared);
+        g_gpu.finish();
+    }
+
+    // Hooked by exact mangled name (dlsym: no nm of the compositor binary per function). A name that is gone, or
+    // another plugin's hook on it, leaves that pass untimed.
+    struct SGpuHook {
+        const char*     name;
+        const char*     symbol;
+        void*           target;
+        CFunctionHook** hook;
+    };
+    const SGpuHook GPU_HOOKS[] = {
+        {"compose", "_ZN6Render11CRenderPass6renderERNS_14CRenderContextERKN9Hyprutils4Math7CRegionE", reinterpret_cast<void*>(&hkPassRender), &g_passHook},
+        {"convert", "_ZN6Render2GL15CHyprOpenGLImpl3endERNS_14CRenderContextE", reinterpret_cast<void*>(&hkGlEnd), &g_glEndHook},
+        {"mirror_copy", "_ZN6Render2GL15CHyprOpenGLImpl19saveBufferForMirrorERNS_14CRenderContextERKN9Hyprutils4Math4CBoxE", reinterpret_cast<void*>(&hkMirrorCopy), &g_mirrorHook},
+        {"export_dmabuf", "_ZN11Screenshare17CScreenshareFrame10copyDmabufEv", reinterpret_cast<void*>(&hkCopyDmabuf), &g_dmabufHook},
+        {"export_shm", "_ZN11Screenshare17CScreenshareFrame7copyShmEv", reinterpret_cast<void*>(&hkCopyShm), &g_shmHook},
+        {"export_output", "_ZN11Screenshare19CScreenshareManager14onOutputCommitEN9Hyprutils6Memory14CSharedPointerIN7Monitor8CMonitorEEEb", reinterpret_cast<void*>(&hkOutputDone),
+         &g_outputDoneHook},
+    };
+
+    void installGpuHooks() {
+        for (const auto& h : GPU_HOOKS) {
+            void* const ADDRESS = dlsym(RTLD_DEFAULT, h.symbol);
+            if (!ADDRESS)
+                continue;
+            *h.hook = HyprlandAPI::createFunctionHook(PHANDLE, ADDRESS, h.target);
+            if (*h.hook && !(*h.hook)->hook()) {
+                HyprlandAPI::removeFunctionHook(PHANDLE, *h.hook);
+                *h.hook = nullptr;
+            }
+        }
+    }
+
+    std::string gpuJson() {
+        const bool ON = gpuEnabled();
+        // An idle output renders no later frame to read its last ones from. Never inside a render.
+        if (ON && !g_pHyprRenderer->context().active()) {
+            Render::GL::g_pHyprOpenGL->makeEGLCurrent();
+            g_gpu.poll();
+        }
+        std::string out = "{\"timer\":" + g_gpu.summaryJson(ON) + ",\"hooks\":{";
+        bool        first = true;
+        for (const auto& h : GPU_HOOKS) {
+            out += std::format("{}\"{}\":{}", first ? "" : ",", h.name, *h.hook != nullptr);
+            first = false;
+        }
+        return out + "}}";
+    }
+
+    std::string gpuOutputJson(const std::string& output) {
+        return "{\"render\":" + g_gpu.outputJson(output, MiosGpu::EKind::Render) + ",\"export\":" + g_gpu.outputJson(output, MiosGpu::EKind::Export) + "}";
+    }
 
     // ---- toplevel-capture guard (capture_guard.hpp) -------------------------------------------------------------------
     // Refused captures by reason, for `hyprctl mios-pacing status` ("capture_guard") and the live tests.
@@ -241,6 +369,7 @@ namespace {
         MiosPacing::SGate    gate;
         MiosPacing::SMeter   rendered;
         MiosPacing::SPresentationMeter presentation;
+        MiosTimeline::CJoin            timeline;
         const Aquamarine::IOutput* feedbackOutput = nullptr;
         std::vector<CHyprSignalListener> presentationListeners;
         SP<CEventLoopTimer>  timer;
@@ -295,6 +424,7 @@ namespace {
         if (o.feedbackOutput != OUTPUT) {
             o.presentationListeners.clear();
             o.presentation.reset();
+            o.timeline       = {};
             o.feedbackOutput = OUTPUT;
             if (OUTPUT) {
                 o.presentationListeners.push_back(m->m_output->events.present.listen(
@@ -307,8 +437,10 @@ namespace {
                         const auto it = g_outputs.find(mon->m_name);
                         if (it == g_outputs.end() || it->second.feedbackOutput != OUTPUT)
                             return;
-                        auto& meter = it->second.presentation;
+                        auto& meter    = it->second.presentation;
+                        auto& timeline = it->second.timeline;
                         if (!ev.presented) {
+                            timeline.presented(ev.commitID, false, 0, g_gpuGl.nowNs(), 0, false);
                             meter.clearBurst();
                             meter.reason = "discarded-presentation";
                             return;
@@ -322,10 +454,41 @@ namespace {
                         meter.event(MiosPacing::Clock::now(), stamp, ev.flags & AQ::AQ_OUTPUT_PRESENT_HW_CLOCK,
                                     ev.flags & AQ::AQ_OUTPUT_PRESENT_HW_COMPLETION, ev.flags & AQ::AQ_OUTPUT_PRESENT_VSYNC,
                                     vrr, mon->m_refreshRate);
+                        const bool HARDWARE = (ev.flags & AQ::AQ_OUTPUT_PRESENT_HW_CLOCK) && (ev.flags & AQ::AQ_OUTPUT_PRESENT_HW_COMPLETION) &&
+                            (ev.flags & AQ::AQ_OUTPUT_PRESENT_VSYNC);
+                        timeline.presented(ev.commitID, true, HARDWARE ? stamp.value_or(0) : 0, g_gpuGl.nowNs(), mon->m_refreshRate, vrr);
                     }));
+                // The frame a commit carries (timeline.hpp).
+                const auto TIMELINE = [ref = PHLMONITORREF{m}, OUTPUT]() -> MiosTimeline::CJoin* {
+                    const auto MON = g_exiting ? nullptr : ref.lock();
+                    const auto IT  = MON && MON->m_output.get() == OUTPUT ? g_outputs.find(MON->m_name) : g_outputs.end();
+                    return IT != g_outputs.end() && IT->second.feedbackOutput == OUTPUT ? &IT->second.timeline : nullptr;
+                };
+                o.presentationListeners.push_back(m->m_output->events.commit.listen([TIMELINE] {
+                    if (auto* const T = TIMELINE())
+                        T->committed();
+                }));
+                o.presentationListeners.push_back(m->m_output->events.commitResult.listen([TIMELINE](const Aquamarine::IOutput::SCommitResult& r) {
+                    if (auto* const T = TIMELINE())
+                        T->result(r.id, r.status == Aquamarine::IOutput::AQ_OUTPUT_COMMIT_SUBMITTED);
+                }));
             }
         }
         return o;
+    }
+
+    // The render ended: its commit follows.
+    void gpuRendered() {
+        if (const auto* const OPEN = g_gpu.open(); OPEN && OPEN->kind == MiosGpu::EKind::Render)
+            if (const auto IT = g_outputs.find(OPEN->output); IT != g_outputs.end())
+                IT->second.timeline.rendered(OPEN->frame, OPEN->beganNs);
+        g_gpu.finish();
+    }
+
+    std::string timelineJson(const SOutput& o, const std::string& output) {
+        const auto* const H      = g_gpu.history(output, MiosGpu::EKind::Render);
+        const auto        NEWEST = H && !H->empty() ? H->back().frame : 0;
+        return o.timeline.json(g_gpuGl.nowNs(), NEWEST, [&](uint64_t frame) { return g_gpu.gpuNs(output, MiosGpu::EKind::Render, frame); });
     }
 
     bool vrrActive(const PHLMONITOR& m) {
@@ -717,6 +880,7 @@ namespace {
 
     std::string statusJson() {
         const auto  NOW = MiosPacing::Clock::now();
+        const auto  GPU = gpuJson(); // first: it reads the frames the outputs report below
         std::string out = std::format("{{\"version\":1,\"enabled\":{},\"max_fps\":{},\"exclude_prefixes\":\"{}\",\"slack_us\":{},\"require_vrr\":{},\"new_render_scheduling\":{},\"hooked\":{},\"outputs\":[",
                                       g_cfg.enabled->value() ? "true" : "false", g_cfg.maxFps->value(), jsonEscape(str(g_cfg.exclude)), g_cfg.slackUs->value(),
                                       g_cfg.requireVrr->value() ? "true" : "false", newScheduling() ? "true" : "false", g_hook ? "true" : "false");
@@ -727,9 +891,9 @@ namespace {
             auto&       o = outputOf(m);
             std::string reason;
             const int   CAP = capFor(m, reason);
-            out += std::format("{}{{\"name\":\"{}\",\"cap\":{},\"uncapped\":\"{}\",\"vrr_active\":{},\"refresh\":{:.3f},\"rendered_fps\":{:.2f},\"admitted\":{},\"deferred\":{},\"rescheduled\":{},\"presentation\":{}}}",
+            out += std::format("{}{{\"name\":\"{}\",\"cap\":{},\"uncapped\":\"{}\",\"vrr_active\":{},\"refresh\":{:.3f},\"rendered_fps\":{:.2f},\"admitted\":{},\"deferred\":{},\"rescheduled\":{},\"presentation\":{},\"gpu\":{},\"timeline\":{}}}",
                                first ? "" : ",", jsonEscape(m->m_name), CAP, jsonEscape(reason), vrrActive(m) ? "true" : "false", m->m_refreshRate, o.rendered.fps(NOW),
-                               o.admitted, o.deferred, o.rescheduled, presentationJson(o, m, NOW));
+                               o.admitted, o.deferred, o.rescheduled, presentationJson(o, m, NOW), gpuOutputJson(m->m_name), timelineJson(o, m->m_name));
             first = false;
         }
         out += std::format("],\"wallpaper_fps\":{},\"wallpaper_namespaces\":\"{}\",\"wallpaper_hooked\":{},\"wallpapers\":[", g_cfg.wallpaperFps->value(),
@@ -746,7 +910,7 @@ namespace {
                            g_guard.noOutput, g_refused.size());
         return out + std::format(",\"controller_cursor\":{{\"available\":{},\"armed\":{},\"overridden\":{}}}",
             g_cursorMotionHook && g_cursorWarpHook && g_cursorTimer ? "true" : "false",
-            g_cursor.armed ? "true" : "false", g_cursor.overridden ? "true" : "false") + ",\"window\":" + windowJson() + "}";
+            g_cursor.armed ? "true" : "false", g_cursor.overridden ? "true" : "false") + ",\"gpu\":" + GPU + ",\"window\":" + windowJson() + "}";
     }
 
     IPC::Socket1::SResponse hyprctl(const IPC::Socket1::SRequest& request) {
@@ -766,16 +930,28 @@ namespace {
                 o.admitted = o.deferred = o.rescheduled = 0;
                 o.rendered.t.clear();
                 o.presentation.reset();
+                o.timeline.resetStats();
             }
             for (auto& [ptr, w] : g_wallpapers) {
                 w.sent = w.held = w.released = 0;
                 w.sentMeter.t.clear();
             }
             g_focused.rate.clear();
+            g_gpu.resetStats();
             return "ok";
         }
         return "usage: hyprctl mios-pacing status | window | reset";
     }
+}
+
+// For the other MiOS compositor plugins (Hypr3D resolves these at the start of each frame, so this plugin can be
+// unloaded and reloaded under it): time a named pass (gpu_timer.hpp NAMES) of the frame being rendered. enter returns
+// the token leave takes; 0 = not timed (timers off or unsupported, no frame open, unknown name).
+extern "C" EXPORT uint32_t mios_gpu_pass_enter(const char* name) {
+    return name && gpuEnabled() ? g_gpu.enter(MiosGpu::passOf(name)) : 0;
+}
+extern "C" EXPORT void mios_gpu_pass_leave(uint32_t token) {
+    g_gpu.leave(token);
 }
 
 APICALL EXPORT std::string PLUGIN_API_VERSION() {
@@ -801,8 +977,10 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         makeShared<CStringValue>("plugin:mios_pacing:wallpaper_namespaces", "Comma-separated layer namespaces wallpaper_fps applies to (exact names)", "mios-wallpaper");
     g_cfg.captureGuard =
         makeShared<CBoolValue>("plugin:mios_pacing:capture_guard", "Refuse toplevel captures of closed, unmapped or output-less windows (no compositor SEGV)", true);
+    g_cfg.gpuTimers =
+        makeShared<CBoolValue>("plugin:mios_pacing:gpu_timers", "Time the compositor's GPU passes (hyprctl mios-pacing status, \"gpu\")", true);
     for (const SP<IValue>& v : std::initializer_list<SP<IValue>>{g_cfg.enabled, g_cfg.maxFps, g_cfg.exclude, g_cfg.slackUs, g_cfg.requireVrr, g_cfg.wallpaperFps,
-                                                                  g_cfg.wallpaperNamespaces, g_cfg.captureGuard})
+                                                                  g_cfg.wallpaperNamespaces, g_cfg.captureGuard, g_cfg.gpuTimers})
         HyprlandAPI::addConfigValueV2(PHANDLE, v);
 
     // The one function the cap lives in. Loud failure when Hyprland renamed it: miosd then falls back to modes.
@@ -906,6 +1084,14 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         g_cursorTimer.reset();
     }
 
+    installGpuHooks();
+    // preChecks is the last event before the 3D room's captures (render.pre); a frame the compositor then gives up on
+    // (no damage, direct scanout) wrote no stamp and is dropped by the next begin.
+    g_listeners.push_back(Event::bus()->m_events.render.preChecks.listen([](PHLMONITOR mon) { gpuBegin(mon, MiosGpu::EKind::Render); }));
+    g_listeners.push_back(Event::bus()->m_events.render.stage.listen([](Event::SRenderStageEvent ev) {
+        if (ev.stage == RENDER_POST)
+            gpuRendered();
+    }));
     g_listeners.push_back(Event::bus()->m_events.render.pre.listen([](PHLMONITOR mon) {
         if (g_exiting || !mon)
             return;
@@ -936,6 +1122,9 @@ APICALL EXPORT void PLUGIN_EXIT() {
     g_cursorTimer.reset();
     releaseWallpapers(); // the hooks are still installed here; with g_exiting they pass straight through
     g_listeners.clear();
+    if (Render::GL::g_pHyprOpenGL)
+        Render::GL::g_pHyprOpenGL->makeEGLCurrent();
+    g_gpu.release();
     g_focused.watches.clear();
     g_refused.clear(); // refused frame objects: their handlers live in this plugin, so they go before it unloads
     if (g_cmd)

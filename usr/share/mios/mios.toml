@@ -16705,14 +16705,20 @@ remote = "same"                             # every output, local or remote/mobi
 #   and no-follow-mouse surface rules. Must be installed together with the generated input option.
 #   hyprland-sdr-white-level.patch: use the same per-output SDR reference for client color
 #   descriptions and legacy SDR rendering. Preserve authored HDR transfer functions.
+#   hyprland-deep-color.patch: a monitor rule may set bitdepth 12 or 16. The output then scans out from 16 bits per
+#   channel and asks the link for that depth, falling back to 10 and then 8. Plugins keep their binary layout.
+#   hyprland-auto-hdr-disconnect.patch: an unplugged monitor keeps its windows for a moment but has no output; asking it
+#   for HDR support answers no instead of crashing the desktop (Hyprland 0.57.2, b550, 1 January 2027).
 [desktop.hyprland.compositor]
 patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch",
            "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch",
            "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch",
            "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch",
            "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch",
-           "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch"]
-release_tag = "mios13"
+           "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch",
+           "usr/share/mios/hyprland/patches/hyprland-deep-color.patch",
+           "usr/share/mios/hyprland/patches/hyprland-auto-hdr-disconnect.patch"]
+release_tag = "mios16"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -16874,6 +16880,7 @@ slack_us = 500                     # a frame due within this long counts as due 
 require_vrr = true                 # cap only outputs whose VRR is active (false: also fixed-refresh outputs, judders)
 wallpaper_namespaces = "mios-wallpaper"   # layer namespaces (exact) whose frame callbacks follow the wallpaper rate W
 capture_guard = true               # live stopgap until the patched compositor ([desktop.hyprland.compositor]) runs: refuse toplevel captures of closed, unmapped or monitor-less windows with `failed` (capture_guard.hpp); loading the plugin needs no compositor restart
+gpu_timers = true                  # time the GPU work of each compositor and 3D room pass (hyprctl mios-pacing status, "gpu"); false = no queries
 
 # Global application menus, compositor side (MiOS-original plugin in the tree): serves the KDE appmenu protocol
 # (org_kde_kwin_appmenu_manager v2). Wayland-native Qt 6, Gecko (Zen/Firefox global menu) and Chromium/Electron
@@ -16921,6 +16928,7 @@ fragment = "50-displays.toml"      # drop-in file name inside the save tier's mi
 save_tier = "host"                 # host = /etc/mios/mios.d (admin override, via sudo -n); user = ~/.config/mios/mios.d
 fallback_user_tier = true          # host write refused -> save to the user tier instead of failing
 confirm_seconds = 15               # "Keep these settings?" countdown before the automatic revert
+between_refresh_hz = [48, 72, 90, 100]   # rates offered between the display's own, inside its range, at a slower clock that leaves room for depth
 scales = [1, 1.25, 1.5, 1.75, 2]   # scale presets the UI offers; the CLI accepts any valid scale
 transforms = ["Normal", "90", "180", "270", "Flipped", "Flipped 90", "Flipped 180", "Flipped 270"]
 window_width_px = 760              # app window size (logical px)
@@ -30531,6 +30539,8 @@ unit = [
     "tests/test-hyprglass-surface-decorations.py",
     "tests/test-hyprland-touch-routing.py",
     "tests/test-hyprland-sdr-white-level.py",
+    "tests/test-hyprland-deep-color.py",
+    "tests/test-hyprland-auto-hdr-disconnect.py",
     "tests/test-hyprland-focus-dwell.py",
     "tests/test-mios-wsl-sshd-ports.py",
     "tests/test-ps5-verify-image.py",

@@ -7,7 +7,7 @@ import QtQuick.Controls as Controls
 import Quickshell as QS
 import Quickshell.Io
 import "." as MiOS
-import "../quickshell/Brightness.js" as Brightness
+import "Brightness.js" as Brightness
 
 QS.ShellRoot {
     id: root
@@ -18,6 +18,8 @@ QS.ShellRoot {
     property var monitors: []
     property var saved: ({})
     property var settings: ({})
+    // Per output: the resolution, refresh and depth combinations its link carries at full chroma (mios-displays link).
+    property var linkOptions: ({})
     // Unapplied edits keyed by output: {mode, scale, transform, position, disabled}.
     property var edits: ({})
     property string selected: ""
@@ -70,6 +72,25 @@ QS.ShellRoot {
         if (action !== "list") console.info("mios-displays " + args.join(" "))
         backend.exec(["mios-displays"].concat(args))
     }
+    // The best trade-offs the link carries, each tied to the mode that selects it. Other modes are still below.
+    function tradeOffs(m) {
+        return (linkOptions[m.name] || []).filter(o => o.best).map(o => ({
+            value: (m.modes || []).find(md => sizeOf(md) === o.width + "x" + o.height && Math.abs(Number(rateOf(md)) - o.refresh_hz) < 0.05),
+            label: o.width + " × " + o.height + "  ·  " + Math.round(o.refresh_hz) + " Hz  ·  up to " + o.bpc + "-bit"
+        })).filter(o => o.value)
+    }
+    // The deepest full-chroma output the link carries in `mode`; 0 when it is not known.
+    function linkDepth(m, mode) {
+        const o = (linkOptions[m.name] || []).find(o => sizeOf(mode) === o.width + "x" + o.height && Math.abs(Number(rateOf(mode)) - o.refresh_hz) < 0.05)
+        return o ? o.bpc : 0
+    }
+    // Depths to offer: what the link carries, never below what HDR needs, and always the one in use.
+    function depths(m, mode) {
+        const hdr = value(m.name, "color_mode") === "HDR"
+        const most = linkDepth(m, mode) || m.bitdepth
+        return [8, 10, 12, 16].filter(d => d === m.bitdepth || (d <= most && (!hdr || d >= 10)))
+            .map(d => ({ value: d, label: d + "-bit" }))
+    }
     function refresh() { run(["list"], "list") }
 
     function applyEdits() {
@@ -88,6 +109,7 @@ QS.ShellRoot {
             if (e.transform !== undefined) args.push("--transform", String(e.transform))
             if (e.position !== undefined) args.push("--position", e.position)
             if (e.color_mode !== undefined) args.push("--color-mode", String(e.color_mode).toLowerCase())
+            if (e.bitdepth !== undefined) args.push("--bitdepth", String(e.bitdepth))
             if (e.sdr_brightness !== undefined) args.push("--sdr-brightness", String(e.sdr_brightness))
             cmds.push(args)
         }
@@ -135,6 +157,7 @@ QS.ShellRoot {
                     root.monitors = r.monitors || []
                     root.saved = r.saved || {}
                     root.settings = r.settings || {}
+                    root.linkOptions = r.link_options || {}
                     if (!root.selectedMonitor && root.monitors.length)
                         root.selected = (root.monitors.find(m => m.focused) || root.monitors[0]).name
                     const p = Object.keys(root.saved).find(k => root.saved[k].primary === true)
@@ -439,6 +462,28 @@ QS.ShellRoot {
                         options: [{ value: false, label: "On" }, { value: true, label: "Off" }]
                         current: !!root.value(parent.m.name, "disabled")
                         onChosen: v => root.edit(parent.m.name, "disabled", v)
+                    }
+
+                    Label { text: "Best combinations"; color: theme.subtle; visible: bestCombinations.visible }
+                    Chooser {
+                        id: bestCombinations
+                        visible: options.length > 0
+                        options: root.tradeOffs(parent.m)
+                        current: parent.mode
+                        onChosen: v => {
+                            root.edit(parent.m.name, "mode", v)
+                            const deepest = root.depths(parent.m, v).filter(d => d.value <= root.linkDepth(parent.m, v)).pop()
+                            if (deepest) root.edit(parent.m.name, "bitdepth", deepest.value)
+                        }
+                    }
+
+                    Label { text: "Color depth"; color: theme.subtle; visible: colorDepth.visible }
+                    Chooser {
+                        id: colorDepth
+                        visible: options.length > 1
+                        options: root.depths(parent.m, parent.mode)
+                        current: root.value(parent.m.name, "bitdepth")
+                        onChosen: v => root.edit(parent.m.name, "bitdepth", v)
                     }
 
                     Label { text: "Resolution"; color: theme.subtle }

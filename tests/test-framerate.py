@@ -356,13 +356,32 @@ class SsotAndSource(unittest.TestCase):
         main = read(os.path.join(PACING, "main.cpp"))
         self.assertIn("CMonitorFrameScheduler::onFrame", main)
         self.assertIn('"CWLSurfaceResource::frame("', main, "the wallpaper's frame callbacks are held in the compositor")
-        for opt in ("max_fps", "exclude_prefixes", "slack_us", "require_vrr", "enabled", "wallpaper_fps", "wallpaper_namespaces"):
+        for opt in ("max_fps", "exclude_prefixes", "slack_us", "require_vrr", "enabled", "wallpaper_fps", "wallpaper_namespaces", "gpu_timers"):
             self.assertIn(f'"plugin:mios_pacing:{opt}"', main)
         if shutil.which("g++") and shutil.which("make"):
             with tempfile.TemporaryDirectory() as t:
-                r = run(["make", "-C", PACING, "test", f"TEST={t}/gate"])
+                r = run(["make", "-C", PACING, "test", f"TEST={t}/gate", f"GUARD_TEST={t}/guard", f"TIMER_TEST={t}/timer", f"TIMELINE_TEST={t}/timeline"])
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn("all tests passed", r.stdout)
+                self.assertIn("PASS gpu_timer_test", r.stdout)
+                self.assertIn("PASS timeline_test", r.stdout)
+
+    def test_gpu_pass_names_match_the_one_timer(self) -> None:
+        # The room names its passes across a plugin boundary: a name the timer does not know is silently untimed.
+        timer, main = read(os.path.join(PACING, "gpu_timer.hpp")), read(os.path.join(PACING, "main.cpp"))
+        names = set(re.findall(r'"(\w+)"', timer.split("NAMES{", 1)[1].split("};", 1)[0]))
+        self.assertIs(self.d["desktop"]["hyprland"][self.fr["pacing_plugin"]]["config"]["gpu_timers"], True)
+        room = self.d["desktop"]["hyprland"]["hypr3d"]["patches"][-1]
+        added = "\n".join(l[1:] for l in read(os.path.join(ROOT, room)).splitlines() if l.startswith("+") and not l.startswith("+++"))
+        used = set(re.findall(r'CGpuPass\s+PASS\{(?:glass \? )?"(\w+)"', added)) | set(re.findall(r'(?:in_place, |emplace\()"(\w+)"', added))
+        self.assertEqual(used, {n for n in names if n.startswith(("room_", "glass_", "dome_"))})
+        for fn in ("mios_gpu_pass_enter", "mios_gpu_pass_leave"):
+            self.assertIn(f'"{fn}"', added)
+            self.assertIn(f"{fn}(", main)
+        self.assertIn("-soname,mios-pacing.so", read(os.path.join(PACING, "Makefile")), "the room finds the plugin by this name")
+        self.assertIn('dlopen("mios-pacing.so", RTLD_NOLOAD', added)
+        # One reader of the driver's self-clearing disjoint flag, or events hide from each other.
+        self.assertNotIn("GL_GPU_DISJOINT", added)
 
     def test_daemon_unit_and_target(self) -> None:
         u = self.d["user_units"]["mios-framerate.service"]

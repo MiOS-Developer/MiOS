@@ -133,10 +133,34 @@ index a8b40e0..49a4dd0 100644
      // POPUP: the popup, nullptr once it is gone. CPopup is shared-owned, so locking it is safe.
      [[nodiscard]] SP<Desktop::View::CPopup> popup() const;
 diff --git a/src/GlassRenderer.cpp b/src/GlassRenderer.cpp
-index cabdf20..178d31d 100644
+index cabdf20..18d7125 100644
 --- a/src/GlassRenderer.cpp
 +++ b/src/GlassRenderer.cpp
-@@ -117,7 +117,7 @@ CBox SSampleMap::toSample(const CBox& framebufferBox) const {
+@@ -23,6 +23,23 @@ static GLuint fbId(const SP<Render::IFramebuffer>& framebuffer) {
+     return dynamic_cast<Render::GL::CGLFramebuffer*>(framebuffer.get())->getFBID();
+ }
+ 
++// The output's peak in units of its linear half-float HDR buffer (scRGB: 1.0 is 80 nits), else 1.
++static float hdrCeilingOf(const Render::CRenderContext& ctx) {
++    const auto monitor = ctx.m_data.pMonitor.lock();
++    if (!monitor || !monitor->inHDR() || !monitor->useFP16())
++        return 1.0f;
++    const auto description = monitor->workBufferImageDescription();
++    if (!description)
++        return 1.0f;
++    const auto& value = description->value();
++    const bool linear = value.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_LINEAR ||
++                        value.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_EXT_LINEAR;
++    const float unit  = value.getTFMaxLuminance(); // nits at 1.0
++    if (value.icc.present || !linear || unit <= 0.0f)
++        return 1.0f;
++    return std::max(static_cast<float>(value.luminances.max) / unit, 1.0f);
++}
++
+ static SurfaceContrast::SRgb rgbOf(int64_t packed) {
+     return {static_cast<float>((packed >> 24) & 0xFF) / 255.0f, static_cast<float>((packed >> 16) & 0xFF) / 255.0f,
+             static_cast<float>((packed >> 8) & 0xFF) / 255.0f};
+@@ -117,7 +134,7 @@ CBox SSampleMap::toSample(const CBox& framebufferBox) const {
                  framebufferBox.width * scaleX, framebufferBox.height * scaleY};
  }
  
@@ -145,7 +169,7 @@ index cabdf20..178d31d 100644
      // Only the part of the box on the framebuffer has pixels to sample. The box's size is
      // the client's choice and can exceed any texture size the GPU accepts. A non-finite
      // coordinate lands on a bound, never in an int conversion.
-@@ -145,8 +145,9 @@ SSampleMap sampleMapFor(const CBox& box, const Vector2D& framebufferSize, int do
+@@ -145,8 +162,9 @@ SSampleMap sampleMapFor(const CBox& box, const Vector2D& framebufferSize, int do
  
      // Reduced resolution when blur is strong enough to hide it.
      // Weak blur at half-res shows pixelation.
@@ -157,7 +181,7 @@ index cabdf20..178d31d 100644
      map.scaleX = static_cast<float>(map.width) / map.fullWidth;
      map.scaleY = static_cast<float>(map.height) / map.fullHeight;
  
-@@ -183,6 +184,32 @@ bool sampleRegionCovered(const CBox& box, const SP<Render::IFramebuffer>& source
+@@ -183,6 +201,32 @@ bool sampleRegionCovered(const CBox& box, const SP<Render::IFramebuffer>& source
                             source, damage);
  }
  
@@ -190,7 +214,7 @@ index cabdf20..178d31d 100644
  SFoldedBlur foldBlurPasses(float radius, int iterations) noexcept {
      const float totalRadius      = radius * std::sqrt(static_cast<float>(iterations));
      const float cappedRatio      = totalRadius / BLUR_SHADER_TAP_CAP;
-@@ -195,7 +222,7 @@ SFoldedBlur foldBlurPasses(float radius, int iterations) noexcept {
+@@ -195,7 +239,7 @@ SFoldedBlur foldBlurPasses(float radius, int iterations) noexcept {
  }
  
  void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sampleFramebuffer,
@@ -199,7 +223,15 @@ index cabdf20..178d31d 100644
      if (!sourceFramebuffer)
          return;
  
-@@ -672,7 +699,9 @@ void applyGlassEffect(Render::CRenderContext& ctx,
+@@ -458,6 +502,7 @@ void blurBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer> sample
+     shader->setUniformMatrix3fv(SHADER_PROJ, 1, GL_FALSE, FULLSCREEN_PROJECTION);
+     shader->setUniformInt(SHADER_TEX, 0);
+     glUniform1f(blurUniforms.radius, radius);
++    glUniform1f(blurUniforms.hdrCeiling, hdrCeilingOf(ctx));
+     glBindVertexArray(shader->getUniformLocation(SHADER_SHADER_VAO));
+     g_pHyprOpenGL->setViewport(0, 0, width, height);
+     g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
+@@ -672,8 +717,11 @@ void applyGlassEffect(Render::CRenderContext& ctx,
      glUniform1f(uniforms.noiseStrength,       resolvePresetFloat(resolveContext, &SPresetValues::noiseStrength, &SOverridableConfig::noiseStrength));
      glUniform1f(uniforms.chromaticAberration, resolvePresetFloat(resolveContext, &SPresetValues::chromaticAberration, &SOverridableConfig::chromaticAberration));
      glUniform1f(uniforms.fresnelStrength,     resolvePresetFloat(resolveContext, &SPresetValues::fresnelStrength, &SOverridableConfig::fresnelStrength));
@@ -208,8 +240,10 @@ index cabdf20..178d31d 100644
 +    const float specularGain = mios && std::isfinite(mios->specularGain) ? std::clamp(mios->specularGain, 1.0f, 1.25f) : 1.0f;
 +    glUniform1f(uniforms.specularStrength, specularGain == 1.0f ? baseSpecular : std::clamp(baseSpecular * specularGain, 0.0f, 1.0f));
      glUniform1f(uniforms.specularAngle,       resolvePresetFloat(resolveContext, &SPresetValues::specularAngle, &SOverridableConfig::specularAngle));
++    glUniform1f(uniforms.hdrCeiling, hdrCeilingOf(ctx));
      glUniform1f(uniforms.glassOpacity,        resolvePresetFloat(resolveContext, &SPresetValues::glassOpacity, &SOverridableConfig::glassOpacity, GlobalDefaults::GLASS_OPACITY) * alpha);
      glUniform1f(uniforms.edgeThickness,       edgeThicknessValue);
+     glUniform1f(uniforms.lensDistortion,      lensDistortionValue);
 diff --git a/src/GlassRenderer.hpp b/src/GlassRenderer.hpp
 index a27dd1a..0f14045 100644
 --- a/src/GlassRenderer.hpp
@@ -447,3 +481,108 @@ index 47b3482..e048f73 100644
      // Derives a smaller blur pass count from the requested radius (GlassRenderer::
      // foldBlurPasses) instead of always running blur_iterations passes at full radius.
      Config::BOOL* const*    blurFold          = nullptr;
+diff --git a/src/ShaderManager.cpp b/src/ShaderManager.cpp
+index a7672a3..4e6570f 100644
+--- a/src/ShaderManager.cpp
++++ b/src/ShaderManager.cpp
+@@ -35,6 +35,7 @@ bool CShaderManager::compileGlassProgram(SGlassProgram& glass, GlassFeatureMask
+     glassUniforms.fresnelStrength     = glGetUniformLocation(program, "fresnelStrength");
+     glassUniforms.specularStrength    = glGetUniformLocation(program, "specularStrength");
+     glassUniforms.glassOpacity        = glGetUniformLocation(program, "glassOpacity");
++    glassUniforms.hdrCeiling          = glGetUniformLocation(program, "hdrCeiling");
+     glassUniforms.edgeThickness       = glGetUniformLocation(program, "edgeThickness");
+     glassUniforms.invBezelWidthPx     = glGetUniformLocation(program, "invBezelWidthPx");
+     glassUniforms.texUVOffset         = glGetUniformLocation(program, "texUVOffset");
+@@ -128,6 +129,7 @@ bool CShaderManager::compileBlurShader() {
+ 
+     blurUniforms.direction = glGetUniformLocation(program, "direction");
+     blurUniforms.radius    = glGetUniformLocation(program, "blurRadius");
++    blurUniforms.hdrCeiling = glGetUniformLocation(program, "hdrCeiling");
+ 
+     return true;
+ }
+diff --git a/src/ShaderManager.hpp b/src/ShaderManager.hpp
+index 3a19bf9..9b49514 100644
+--- a/src/ShaderManager.hpp
++++ b/src/ShaderManager.hpp
+@@ -14,6 +14,7 @@ struct SGlassUniforms {
+     GLint fresnelStrength = -1;
+     GLint specularStrength = -1;
+     GLint glassOpacity = -1;
++    GLint hdrCeiling = -1;
+     GLint edgeThickness = -1;
+     GLint invBezelWidthPx = -1;
+     GLint texUVOffset = -1;
+@@ -105,6 +106,7 @@ struct SGlassUniforms {
+ struct SBlurUniforms {
+     GLint direction = -1;
+     GLint radius    = -1;
++    GLint hdrCeiling = -1;
+ };
+ 
+ // The programs that trace a layer's outline into a distance field (see Contour.hpp), and
+diff --git a/src/Shaders.hpp b/src/Shaders.hpp
+index a357e04..cf9fdee 100644
+--- a/src/Shaders.hpp
++++ b/src/Shaders.hpp
+@@ -43,6 +43,7 @@ uniform float chromaticAberration;
+ uniform float fresnelStrength;
+ uniform float specularStrength;
+ uniform float glassOpacity;
++uniform float hdrCeiling; // the output's peak in the linear HDR buffer, where 1.0 is 80 nits; 1.0 outside HDR
+ uniform float edgeThickness;
+ uniform float invBezelWidthPx; // = 1.0 / (edgeThickness * minDim), hoisted per-draw (minDim: the glass box's smaller side)
+ uniform vec3 tintColor;
+@@ -680,6 +681,9 @@ void main() {
+     } else {
+         color = sampleBlurred(uvG).rgb;
+     }
++    // HDR: the glass passes on the light behind it and adds none above it, so feedback cannot grow
++    float backdropPeak  = clamp(max(color.r, max(color.g, color.b)), 1.0, max(hdrCeiling, 1.0));
++    float backdropFloor = hdrCeiling > 1.0 ? clamp(min(color.r, min(color.g, color.b)), -hdrCeiling, 0.0) : 0.0;
+ 
+ #ifdef HYPRGLASS_FEATURE_FROST
+     // Frosted glass (frost): the backdrop was blurred further above; it also gets
+@@ -874,7 +878,7 @@ void main() {
+ 
+     // float framebuffers (FP16 under wide-gamut cm) store unbounded values and
+     // the glass re-samples its own output: unclamped color diverges over frames
+-    color = clamp(color, 0.0, 1.0);
++    color = clamp(color, backdropFloor, backdropPeak);
+     float glassA = clamp(glassOpacity * cornerAlpha * maskRamp, 0.0, 1.0);
+ 
+     if (hasMask) {
+@@ -907,6 +911,13 @@ precision highp float;
+ uniform sampler2D tex;
+ uniform vec2 direction; // (1.0/width, 0.0) for horizontal, (0.0, 1.0/height) for vertical
+ uniform float blurRadius; // kernel radius in pixels
++uniform float hdrCeiling; // as in the glass program
++
++// An out-of-range texel from a float framebuffer would dominate the kernel; HDR light is in range,
++// and so are the negative values that hold colours outside sRGB there.
++vec4 bounded(vec4 texel) {
++    return clamp(texel, vec4(vec3(hdrCeiling > 1.0 ? -hdrCeiling : 0.0), 0.0), vec4(vec3(hdrCeiling), 1.0));
++}
+ 
+ in vec2 v_texcoord;
+ layout(location = 0) out vec4 fragColor;
+@@ -920,7 +931,7 @@ void main() {
+ 
+     // Center tap, clamped: an out-of-range texel from a float framebuffer would otherwise dominate the kernel
+     float w0 = 1.0;
+-    vec4 result = clamp(texture(tex, v_texcoord), 0.0, 1.0) * w0;
++    vec4 result = bounded(texture(tex, v_texcoord)) * w0;
+     float totalWeight = w0;
+ 
+     // Linear sampling: pair adjacent taps (i, i+1) into a single bilinear fetch.
+@@ -937,8 +948,8 @@ void main() {
+         // Offset biased toward the heavier weight
+         float offset = (x1 * w1 + x2 * w2) / wSum;
+ 
+-        result += clamp(texture(tex, v_texcoord + direction * offset), 0.0, 1.0) * wSum;
+-        result += clamp(texture(tex, v_texcoord - direction * offset), 0.0, 1.0) * wSum;
++        result += bounded(texture(tex, v_texcoord + direction * offset)) * wSum;
++        result += bounded(texture(tex, v_texcoord - direction * offset)) * wSum;
+         totalWeight += 2.0 * wSum;
+     }
+ 

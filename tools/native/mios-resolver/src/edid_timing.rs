@@ -383,6 +383,36 @@ pub fn extended_vblank_modeline(
     extended_vblank(&q, target_hz, tolerance_hz, limits, Porch::Front)
 }
 
+/// `base` at `target_hz` with the lowest whole-MHz clock that reaches it: the same picture and sync timing sent more
+/// slowly, and a few extra blank lines for the exact rate. An extended-vblank mode keeps the fast timing's clock, so the
+/// link stays as full as at the fast rate; this one frees it, which is what makes room for a deeper picture.
+pub fn slower_clock_modeline(
+    base: &Timing,
+    target_hz: f64,
+    tolerance_hz: f64,
+    limits: Option<&RangeLimits>,
+) -> Result<Timing, NoMode> {
+    if !(target_hz.is_finite() && target_hz > 0.0) || target_hz > base.refresh_hz() + 1e-6 {
+        return Err(NoMode::AboveBase);
+    }
+    let khz = f64::from(base.htotal) * f64::from(base.vtotal) * target_hz / 1000.0;
+    let clock_khz = ((khz / 1000.0).ceil() * 1000.0) as u32;
+    if clock_khz > base.clock_khz {
+        return extended_vblank_modeline(base, target_hz, tolerance_hz, limits);
+    }
+    let t = extended_vblank(
+        &Timing { clock_khz, ..*base },
+        target_hz,
+        tolerance_hz,
+        limits,
+        Porch::Front,
+    )?;
+    if limits.is_some_and(|l| t.line_khz() < f64::from(l.min_h_khz)) {
+        return Err(NoMode::OutOfRange);
+    }
+    Ok(t)
+}
+
 /// `edid` with `t` added as a detailed timing descriptor (an EDID override blob for drivers that accept only EDID
 /// modes): into the first CTA-861 extension's free DTD space when there is room, else replacing a base-block dummy
 /// descriptor (tag 0x10). Checksums are recomputed. None when there is no free slot or `t` does not fit a DTD.
@@ -670,6 +700,63 @@ mod tests {
         assert_eq!(
             extended_vblank(&base, f64::NAN, 0.05, None, f),
             Err(NoMode::AboveBase)
+        );
+    }
+
+    #[test]
+    fn a_slower_clock_reaches_the_rate_and_frees_the_link() {
+        // LG 27" 2560x1440 at 143.991 Hz, 593.75 MHz: 90 Hz by blank lines alone keeps 593 MHz.
+        let base = Timing {
+            clock_khz: 593_750,
+            hdisplay: 2560,
+            hsync_start: 2608,
+            hsync_end: 2640,
+            htotal: 2720,
+            vdisplay: 1440,
+            vsync_start: 1443,
+            vsync_end: 1448,
+            vtotal: 1516,
+            hsync_positive: true,
+            vsync_positive: false,
+        };
+        let limits = RangeLimits {
+            min_v_hz: 48,
+            max_v_hz: 240,
+            min_h_khz: 30,
+            max_h_khz: 255,
+            max_clock_mhz: 1060,
+        };
+        assert_eq!(
+            extended_vblank_modeline(&base, 90.0, 0.05, Some(&limits))
+                .unwrap()
+                .clock_khz,
+            593_000
+        );
+        for hz in [48.0, 72.0, 90.0, 100.0] {
+            let t = slower_clock_modeline(&base, hz, 0.05, Some(&limits)).unwrap();
+            assert!(
+                (t.refresh_hz() - hz).abs() <= 0.05,
+                "{hz}: {}",
+                t.refresh_hz()
+            );
+            assert_eq!(t, t.whole_mhz());
+            assert!(t.vtotal >= base.vtotal && t.htotal == base.htotal);
+            // 12 bits need 1.5 times the clock on a TMDS link; HDMI 2.0 stops at 600 MHz.
+            assert_eq!(
+                t.clock_khz * 3 / 2 <= 600_000,
+                hz < 97.0,
+                "{hz}: {}",
+                t.clock_khz
+            );
+            assert_eq!(Timing::parse_modeline(&t.modeline()), Some(t));
+        }
+        assert_eq!(
+            slower_clock_modeline(&base, 150.0, 0.05, None),
+            Err(NoMode::AboveBase)
+        );
+        assert_eq!(
+            slower_clock_modeline(&base, 40.0, 0.05, Some(&limits)),
+            Err(NoMode::OutOfRange)
         );
     }
 

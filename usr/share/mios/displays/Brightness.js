@@ -1,0 +1,1 @@
+../quickshell/Brightness.js
