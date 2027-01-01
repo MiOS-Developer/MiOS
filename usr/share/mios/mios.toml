@@ -5856,6 +5856,8 @@ argv = ["udevadm", "verify", "--no-style", "{file}"]   # parses one rules file; 
 kind = "exec"
 argv = ["/usr/lib/systemd/system-generators/podman-system-generator", "-dryrun"]
 env = { QUADLET_UNIT_DIRS = "{dir}" }
+version_arg = "-version"
+min_major = 5   # Podman 4 knows no Pod= or GroupAdd= in a container
 
 [laws.projection_registry.consumers.desktop-file]
 kind = "exec"

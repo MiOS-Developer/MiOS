@@ -136,9 +136,13 @@ fn hyprland(data: &Value, [inner, outer, border]: Geometry) -> Outcome<String> {
     for key in ["follow_mouse_dwell_ms", "follow_mouse_dwell_deadband_px"] {
         if let Some(value) = at(data, &format!("desktop.hyprland.config.input.{key}")) {
             let number = value.as_float().or(value.as_integer().map(|n| n as f64));
-            let number = number.filter(|n| n.is_finite() && *n >= 0.0).ok_or_else(|| {
-                format!("[desktop.hyprland.config.input].{key}: {value} is not a number from 0 up")
-            })?;
+            let number = number
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .ok_or_else(|| {
+                    format!(
+                        "[desktop.hyprland.config.input].{key}: {value} is not a number from 0 up"
+                    )
+                })?;
             dwell += &format!("    {key} = {number}\n");
         }
     }
@@ -764,8 +768,10 @@ alpha_inactive = "40"
         );
 
         let dwell = |ms: &str| {
-            let keys = format!("follow_mouse_dwell_ms = {ms}\nfollow_mouse_dwell_deadband_px = 2.0");
-            let to = format!("[desktop.hyprland.config.input]\n{keys}\n[desktop.hyprland.environment]");
+            let keys =
+                format!("follow_mouse_dwell_ms = {ms}\nfollow_mouse_dwell_deadband_px = 2.0");
+            let to =
+                format!("[desktop.hyprland.config.input]\n{keys}\n[desktop.hyprland.environment]");
             hyprland(&ssot("[desktop.hyprland.environment]", &to), pixels)
         };
         let text = dwell("250").unwrap();
@@ -773,7 +779,10 @@ alpha_inactive = "40"
             "    follow_mouse = 1\n    follow_mouse_dwell_ms = 250\n    follow_mouse_dwell_deadband_px = 2\n    sensitivity"
         ));
         let error = dwell("-1").unwrap_err().to_string();
-        assert!(error.contains("input].follow_mouse_dwell_ms: -1"), "{error}");
+        assert!(
+            error.contains("input].follow_mouse_dwell_ms: -1"),
+            "{error}"
+        );
 
         for (from, to, named) in [
             (
