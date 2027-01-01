@@ -844,7 +844,6 @@ QS.Scope {
                 // One clamped global radius for the dock and drawer (GlassSurface: Glass.corner of its height).
                 // Expanding the drawer changes its size, not the glass material or the radius of its corners.
                 color: dock.theme.withAlpha(Glass.fillHex, dock.fillOpacity)
-                contourLight: true
                 clip: true
                 focus: dock.expanded
                 Keys.onEscapePressed: root.shellState.drawerOpen = false
