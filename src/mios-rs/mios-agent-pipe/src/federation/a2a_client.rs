@@ -408,6 +408,20 @@ fn declared(card: &Value, str: impl Fn(&Value) -> String) -> Value {
     })
 }
 
+/// This part of a card with null for each number that only a text can hold: where names are read, a number is none.
+fn names_in(sent: &py::Kept, part: &Value) -> Value {
+    match part {
+        Value::Array(rows) => rows.iter().map(|row| names_in(sent, row)).collect(),
+        Value::Object(rows) => {
+            let rows = rows.iter();
+            rows.map(|(key, row)| (key.clone(), names_in(sent, row)))
+                .collect()
+        }
+        Value::String(_) if !sent.exact(part, part) && sent.has_str(part) => Value::Null,
+        part => sent.plain(part.clone()),
+    }
+}
+
 /// Whether the card is signed with the key on file for this peer. Recorded and logged only: it never keeps a peer out.
 fn card_signature(app: &Arc<App>, id: &str, sent: Option<&py::Kept>) -> String {
     let Some(sent) = sent else {
@@ -486,6 +500,23 @@ async fn probe_peer(app: &Arc<App>, cfg: &Value) {
         },
     };
     let signed = card_signature(app, &id, sent.as_ref());
+    // What a card says of its agent counts only when it is signed with the key on file.
+    let attested = signed == "ok";
+    let believed = sent.as_ref().filter(|_| attested);
+    let believed = believed.map(|sent| names_in(sent, &sent.value));
+    let identity = believed.as_ref().and_then(pn::peer_identity_profile);
+    let profile = believed.as_ref().and_then(|names| {
+        let mut profile = pn::peer_reasoning_profile(&card)?;
+        let named = pn::peer_reasoning_profile(names)?;
+        let fields = profile.as_object_mut()?;
+        fields.shift_remove("capabilities");
+        fields.extend(
+            named
+                .get("capabilities")
+                .map(|all| ("capabilities".into(), all.clone())),
+        );
+        Some(profile)
+    });
     let (mut shown, exact) = match sent {
         Some(mut sent) => {
             sent.value = declared(&sent.value, |id| sent.str(id));
@@ -499,11 +530,6 @@ async fn probe_peer(app: &Arc<App>, cfg: &Value) {
     let skills = shown["skills"].take();
     let ids = skills.as_array().into_iter().flatten();
     let skill_ids: Vec<String> = ids.map(|skill| py::str(&skill["id"])).collect();
-    // What a card says of its agent counts only when it is signed with the key on file.
-    let attested = signed == "ok";
-    let believed = attested.then_some(&card);
-    let profile = believed.and_then(pn::peer_reasoning_profile);
-    let identity = believed.and_then(pn::peer_identity_profile);
     let frames = app.part::<A2a>().payload_semantic_frame;
     state["status"] = "ready".into();
     state["card_signature"] = signed.into();
@@ -667,8 +693,8 @@ fn attestation(app: &App, peer_id: &str) -> Option<Value> {
     })
 }
 
-/// Whether a peer's answer says that the work is done. An answer without a state counts as done, a task in any other
-/// state does not.
+/// Whether a peer's answer says that the work is done. An object without a state counts as done; a task in any other
+/// state and an answer that is no object do not.
 fn succeeded(reply: &Value) -> bool {
     let task = if reply["task"].is_object() {
         &reply["task"]
@@ -676,7 +702,9 @@ fn succeeded(reply: &Value) -> bool {
         reply
     };
     let state = &task["status"]["state"];
-    !py::truthy(&reply["error"]) && (!py::truthy(state) || state == TS_COMPLETED)
+    reply.is_object()
+        && !py::truthy(&reply["error"])
+        && (!py::truthy(state) || state == TS_COMPLETED)
 }
 
 /// One `message/send` round trip. What is signed is always the text the receiver will read.
@@ -1305,7 +1333,10 @@ zz x => {"error":"unknown A2A peer: zz"}"#
 {"status": {"state": 1}} => false
 {"status": "TASK_STATE_FAILED"} => true
 {"task": {"status": {"state": "TASK_STATE_FAILED"}}} => false
-{"task": 1, "status": {"state": "TASK_STATE_FAILED"}} => false"#,
+{"task": 1, "status": {"state": "TASK_STATE_FAILED"}} => false
+{} => true
+"done" => false
+[1] => false"#,
         ) {
             let reply: Value = serde_json::from_str(reply).unwrap();
             assert_eq!(succeeded(&reply).to_string(), good, "{reply}");
@@ -1442,6 +1473,12 @@ null => -"#,
             assert_eq!(held, [believed.clone(), believed], "{id} {reason}");
             assert_eq!(state["card_attested"], reason == "ok", "{id} {reason}");
         }
+
+        // A number is no name, also when only a text can hold it.
+        let card = br#"{"x": [100000000000000000000, "100000000000000000000", 1e400, 5, "\ud800"], "y": -9223372036854775809}"#;
+        let card = py::Kept::whole(card).unwrap();
+        let want = json!({"x": [null, "100000000000000000000", null, 5, "\u{fffd}"], "y": null});
+        assert_eq!(names_in(&card, &card.value), want);
 
         // What was seen of a peer goes into the signed claims once there is something, and only under the name that signs.
         let (at, seen) = network().await;
