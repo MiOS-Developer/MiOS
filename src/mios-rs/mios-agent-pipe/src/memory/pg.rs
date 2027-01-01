@@ -26,8 +26,9 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use tokio_postgres::{
+    error::Severity,
     types::{private::BytesMut, to_sql_checked, Format, FromSql, IsNull, Kind, ToSql, Type},
     Client, NoTls,
 };
@@ -60,6 +61,8 @@ struct Postgres {
     warned_unverified: AtomicBool,
     warned_no_login: AtomicBool,
     pool: Option<Arc<Pool>>,
+    /// How many requests to stop a statement are still on their way.
+    cancels: watch::Sender<usize>,
 }
 
 impl Part for Postgres {
@@ -88,6 +91,7 @@ impl Part for Postgres {
             warned_unverified: AtomicBool::new(false),
             warned_no_login: AtomicBool::new(false),
             pool: Pool::of(app),
+            cancels: watch::Sender::new(0),
         }
     }
 }
@@ -252,6 +256,16 @@ fn reason(error: &tokio_postgres::Error) -> String {
         Some(cause) => format!("{error}: {cause}"),
         None => error.to_string(),
     }
+}
+
+/// `reason`, with a line in the log when PostgreSQL refused the statement. Only the code, because its text may quote a value.
+fn refused(error: &tokio_postgres::Error) -> String {
+    if let Some(why) = error.as_db_error() {
+        if why.parsed_severity() == Some(Severity::Error) {
+            crate::warning!("PostgreSQL refused a statement ({})", why.code().code());
+        }
+    }
+    reason(error)
 }
 
 /// A parameter as the driver of the Python service sent it: its text, and a type only where the value has one.
@@ -543,19 +557,17 @@ fn numeric(raw: &[u8]) -> Option<Value> {
     text.parse::<f64>().ok().map(Value::from)
 }
 
-async fn run(client: &Client, sql: &str, params: &[Param]) -> Result<Vec<Value>, String> {
+async fn run(
+    client: &Client,
+    sql: &str,
+    params: &[Param],
+) -> Result<Vec<Value>, tokio_postgres::Error> {
     // Prepared first: `query_typed` looks up a type it does not know, such as vector, while the rows are already
     // arriving, and with more than a few rows neither side can go on.
     let kinds: Vec<_> = params.iter().map(|param| param.kind.clone()).collect();
-    let statement = client
-        .prepare_typed(sql, &kinds)
-        .await
-        .map_err(|e| reason(&e))?;
+    let statement = client.prepare_typed(sql, &kinds).await?;
     let values: Vec<_> = params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-    let rows = client
-        .query(&statement, &values)
-        .await
-        .map_err(|e| reason(&e))?;
+    let rows = client.query(&statement, &values).await?;
     let row = |row: &tokio_postgres::Row| {
         let cells = row.columns().iter().enumerate().map(|(at, column)| {
             // The database did its part: one odd value must not hide the rest, or count as its failure.
@@ -578,7 +590,7 @@ pub fn query<'a>(
 ) -> BoxFuture<'a, Result<Vec<Value>, String>> {
     Box::pin(async move {
         let (sql, params) = bind(sql, params)?;
-        run(client, &sql, &params).await
+        run(client, &sql, &params).await.map_err(|e| reason(&e))
     })
 }
 
@@ -593,7 +605,10 @@ pub fn query_blocking(app: &App, sql: &str) -> Result<Vec<Value>, String> {
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?
-                .block_on(async { run(&connect(&dsn, 2.0).await?, sql, &[]).await })
+                .block_on(async {
+                    let client = connect(&dsn, 2.0).await?;
+                    run(&client, sql, &[]).await.map_err(|e| reason(&e))
+                })
         });
         work.join()
             .unwrap_or_else(|_| Err("the database query stopped early".into()))
@@ -665,6 +680,7 @@ impl Pool {
             client,
             home: permit.map(|permit| (self.clone(), permit)),
             left: Left::Unknown,
+            cancels: app.part::<Postgres>().cancels.clone(),
         })
     }
 
@@ -692,6 +708,7 @@ pub struct Conn {
     client: Arc<Client>,
     home: Option<(Arc<Pool>, OwnedSemaphorePermit)>,
     left: Left,
+    cancels: watch::Sender<usize>,
 }
 
 impl Drop for Conn {
@@ -720,14 +737,26 @@ impl Drop for Conn {
             (Left::Running, _) => {
                 if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                     let cancel = client.cancel_token();
-                    runtime.spawn(tokio::time::timeout(limit, async move {
-                        let _ = cancel.cancel_query(NoTls).await;
-                    }));
+                    let cancels = self.cancels.clone();
+                    cancels.send_modify(|count| *count += 1);
+                    runtime.spawn(async move {
+                        let _ = tokio::time::timeout(limit, cancel.cancel_query(NoTls)).await;
+                        cancels.send_modify(|count| *count -= 1);
+                    });
                 }
             }
             _ => {}
         }
     }
+}
+
+/// Waits until PostgreSQL was asked to stop every statement whose caller was cancelled. If the process ended before,
+/// one that waits for a lock would stay there as long as somebody holds it.
+pub fn cancels_sent(app: &Arc<App>) -> BoxFuture<'_, ()> {
+    Box::pin(async move {
+        let mut cancels = app.part::<Postgres>().cancels.subscribe();
+        let _ = cancels.wait_for(|count| *count == 0).await;
+    })
 }
 
 async fn open(app: &Arc<App>) -> Result<Client, String> {
@@ -764,6 +793,7 @@ pub fn conn<'a>(app: &'a Arc<App>) -> BoxFuture<'a, Result<Conn, String>> {
             client: Arc::new(open(app).await?),
             home: None,
             left: Left::Unknown,
+            cancels: app.part::<Postgres>().cancels.clone(),
         })
     })
 }
@@ -812,7 +842,8 @@ async fn run_as(
         }
         let mut rows = Vec::new();
         for (sql, params) in statements {
-            rows = query(&conn, sql, params).await?;
+            let (sql, params) = bind(sql, params)?;
+            rows = run(&conn, &sql, &params).await.map_err(|e| refused(&e))?;
         }
         if owner.is_some() {
             conn.batch_execute("COMMIT").await.map_err(|e| reason(&e))?;
@@ -823,7 +854,8 @@ async fn run_as(
     conn.left = if result.is_ok() {
         Left::Clean
     } else {
-        if conn.is_closed() {
+        // The reason a session was ended arrives a moment before its end does.
+        if conn.check_connection().await.is_err() {
             state.mark_down();
         }
         Left::Failed
@@ -1872,6 +1904,8 @@ mod tests {
         let role =
             "TRUNCATE knowledge; DROP ROLE IF EXISTS mios_test_pg; CREATE ROLE mios_test_pg LOGIN;
             GRANT SELECT, INSERT ON knowledge, agent_memory TO mios_test_pg;
+            GRANT SELECT, INSERT ON event TO mios_test_pg;
+            GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO mios_test_pg;
             CREATE TEMP TABLE v AS SELECT q, array_fill(1, ARRAY[768])::vector emb, o
             FROM (VALUES ('hers', 'a'), ('his', 'b'), ('ours', NULL)) v (q, o);
             INSERT INTO knowledge (q, answer, emb, owner_user) SELECT q, '', emb, o FROM v;
@@ -2022,5 +2056,17 @@ mod tests {
         let one = conn(&app).await.unwrap();
         assert!(one.home.is_none());
         assert!(pid(&one).await.is_number());
+
+        // A refused statement says nothing about the server; a session it ended does.
+        for (sql, down) in [
+            ("SELECT no_such", false),
+            ("SELECT pg_terminate_backend(pg_backend_pid())", true),
+        ]
+        .repeat(10)
+        {
+            *held(&state.down_until) = None;
+            assert!(execute(&app, sql, &Value::Null).await.is_none(), "{sql}");
+            assert_eq!(state.is_down(), down, "{sql}");
+        }
     }
 }
