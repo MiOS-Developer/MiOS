@@ -250,6 +250,21 @@ struct DeferredGlobalButton {
     at: u64,
     elapsed_ms: f64,
 }
+
+/// Deliver a resolved, app-owned single across real frames. The physical
+/// chord was already resolved on release, so it cannot be replayed as a chord.
+/// 50 ms is a transport visibility floor (over one frame at 30 Hz), not a
+/// button mapping or remapping preference.
+const APP_SINGLE_PULSE_MS: f64 = 50.0;
+const APP_SINGLE_QUEUE_MAX: usize = 4;
+#[derive(Clone, Debug)]
+struct AppSinglePulse {
+    down: bool,
+    elapsed_ms: f64,
+    // The first tick may include time *before* the edge was emitted.
+    fresh: bool,
+    queued: usize,
+}
 #[derive(Clone, Debug)]
 struct GlobalChord {
     gesture: GlobalGesture,
@@ -357,6 +372,7 @@ pub struct Router {
     /// Global chord members never reach either single-button action before
     /// their physical release. State belongs to this physical device only.
     global_pending: BTreeMap<u16, DeferredGlobalButton>,
+    app_single_pulses: BTreeMap<u16, AppSinglePulse>,
     global_chord: Option<GlobalChord>,
     resolving_global_single: bool,
     /// Keyboard navigation belongs to the open shell surface, independently of window capture.
@@ -423,6 +439,7 @@ impl Router {
             guide_clean: None,
             guide_single: None,
             global_pending: BTreeMap::new(),
+            app_single_pulses: BTreeMap::new(),
             global_chord: None,
             resolving_global_single: false,
             shell_overlay: false,
@@ -489,12 +506,10 @@ impl Router {
         if context == self.capture_navigation_context {
             return Output::default();
         }
-        self.cancel_global_gestures();
-        let mut out = if self.app_owned() {
-            self.release_outputs()
-        } else {
-            Output::default()
-        };
+        let mut out = self.cancel_global_gestures();
+        if self.app_owned() {
+            out.extend(self.release_outputs());
+        }
         self.capture_navigation_context = context;
         if self.app_owned() {
             self.suppressed.extend(&self.pressed);
@@ -509,8 +524,8 @@ impl Router {
         if self.shell_overlay == open {
             return Output::default();
         }
-        self.cancel_global_gestures();
-        let mut out = self.release_outputs();
+        let mut out = self.cancel_global_gestures();
+        out.extend(self.release_outputs());
         out.extend(self.nav_flush());
         if open {
             self.shell_cursor = Some((
@@ -582,8 +597,9 @@ impl Router {
         from_room: bool,
     ) -> Output {
         let target_changed = self.capture_target != target;
+        let mut cancellation = Output::default();
         if target_changed {
-            self.cancel_global_gestures();
+            cancellation.extend(self.cancel_global_gestures());
             self.escape_elapsed = 0.0;
             self.escape_fired = false;
             self.guide_clean = None;
@@ -612,7 +628,8 @@ impl Router {
                 if target_changed {
                     out.extend(self.nav_flush());
                 }
-                return out;
+                cancellation.extend(out);
+                return cancellation;
             }
         }
         let (owned, room) = (self.app_owned(), self.room());
@@ -633,18 +650,21 @@ impl Router {
         if target_changed {
             o.extend(self.nav_flush());
         }
-        o
+        cancellation.extend(o);
+        cancellation
     }
     /// C-09: whether a MiOS tmux client runs under the focused terminal. A profile change flushes nav state.
     pub fn set_tmux(&mut self, tmux: bool) -> Output {
+        let mut out = Output::default();
         if self.tmux != tmux {
-            self.cancel_global_gestures();
+            out.extend(self.cancel_global_gestures());
             self.guide_clean = None;
             self.guide_long = None;
             self.guide_single = None;
         }
         self.tmux = tmux;
-        self.nav_sync()
+        out.extend(self.nav_sync());
+        out
     }
     /// P4: the verified foreground app (a key of [nav.apps]; anything else counts as none) and the target it was
     /// verified for (the focused window's address and pid; None on a VT or an explicit route). A result for another
@@ -657,7 +677,7 @@ impl Router {
             .map(str::to_owned);
         let mut out = Output::default();
         if self.app != app {
-            self.cancel_global_gestures();
+            out.extend(self.cancel_global_gestures());
             self.guide_clean = None;
             self.guide_long = None;
             self.guide_single = None;
@@ -702,19 +722,21 @@ impl Router {
         }
         // Pointer drags, held keys and cursor mode survive focus moving between uncaptured clients of any kind
         // (and a compositor confirming a capture this bridge already applied). Ownership or room boundaries reset.
+        let mut o = Output::default();
         if self.context != context {
-            self.cancel_global_gestures();
+            o.extend(self.cancel_global_gestures());
             self.guide_clean = None;
             self.guide_long = None;
             self.guide_single = None;
         }
         let previous = std::mem::replace(&mut self.context, context.into());
         if !force && self.app_owned() == was_owned && self.room() == was_room {
-            return self.nav_sync();
+            o.extend(self.nav_sync());
+            return o;
         }
         self.context = previous;
-        self.cancel_global_gestures();
-        let mut o = self.release_outputs();
+        o.extend(self.cancel_global_gestures());
+        o.extend(self.release_outputs());
         self.suppressed.extend(&self.pressed);
         self.blocked.extend(&self.pressed);
         self.room_pending.clear();
@@ -770,6 +792,7 @@ impl Router {
         o
     }
     fn release_outputs(&mut self) -> Output {
+        let mut pulse_releases = self.cancel_app_single_pulses().app;
         self.pointer_motion = PointerMotion::default();
         self.fraction_x = 0.0;
         self.fraction_y = 0.0;
@@ -779,6 +802,8 @@ impl Router {
             .map(|c| Event::new(EV_KEY, *c, 0))
             .collect();
         self.app_held.clear();
+        pulse_releases.append(&mut app);
+        let mut app = pulse_releases;
         for (code, axis) in &self.axes {
             app.push(Event::new(EV_ABS, *code, axis.neutral(*code)));
         }
@@ -904,14 +929,14 @@ impl Router {
             || axis_code(&self.legacy.resize_axis).ok() == Some(code)
     }
     fn set_ownership(&mut self, owned: bool) -> Output {
-        self.cancel_global_gestures();
+        let mut out = self.cancel_global_gestures();
         self.escape_elapsed = 0.0;
         self.escape_fired = false;
         self.guide_clean = None;
         self.guide_long = None;
         self.guide_single = None;
         let room = self.room();
-        let out = self.release_outputs();
+        out.extend(self.release_outputs());
         self.room_pending.clear();
         self.guide_tap = None;
         if owned && !self.app_owned() {
@@ -929,7 +954,6 @@ impl Router {
         self.pending_guide = false;
         self.pad.neutralize();
         self.suppressed.extend(&self.pressed);
-        let mut out = out;
         // INV-6: an owner change flushes held nav input even when a captured terminal keeps its profile, so a held
         // camera stick never repeats across a North capture or a release.
         out.extend(self.nav_flush());
@@ -1032,7 +1056,65 @@ impl Router {
             .filter_map(|button| button_code(button).ok())
             .collect()
     }
-    fn cancel_global_gestures(&mut self) {
+    fn cancel_app_single_pulses(&mut self) -> Output {
+        let mut out = Output::default();
+        for (code, pulse) in std::mem::take(&mut self.app_single_pulses) {
+            if pulse.down {
+                out.app.push(Event::new(EV_KEY, code, 0));
+            }
+        }
+        if !out.app.is_empty() {
+            out.app.push(Event::new(EV_SYN, SYN_REPORT, 0));
+        }
+        out
+    }
+    fn queue_app_single(&mut self, code: u16, out: &mut Output) {
+        if let Some(pulse) = self.app_single_pulses.get_mut(&code) {
+            // Never collapse a queued tap into an already-held button. A
+            // bounded queue also prevents a burst from replaying indefinitely.
+            pulse.queued = (pulse.queued + 1).min(APP_SINGLE_QUEUE_MAX);
+            return;
+        }
+        self.app_single_pulses.insert(code, AppSinglePulse {
+            down: true, elapsed_ms: 0.0, fresh: true, queued: 0,
+        });
+        out.app.push(Event::new(EV_KEY, code, 1));
+        out.app.push(Event::new(EV_SYN, SYN_REPORT, 0));
+    }
+    fn tick_app_singles(&mut self, dt: f64) -> Output {
+        if !self.app_owned() || self.shell_overlay || self.dropping {
+            return self.cancel_app_single_pulses();
+        }
+        let mut out = Output::default();
+        self.app_single_pulses.retain(|code, pulse| {
+            if pulse.fresh {
+                pulse.fresh = false;
+                return true;
+            }
+            pulse.elapsed_ms += dt * 1000.0;
+            if pulse.elapsed_ms < APP_SINGLE_PULSE_MS {
+                return true;
+            }
+            pulse.elapsed_ms = 0.0;
+            pulse.fresh = true;
+            if pulse.down {
+                pulse.down = false;
+                out.app.push(Event::new(EV_KEY, *code, 0));
+            } else if pulse.queued > 0 {
+                pulse.queued -= 1;
+                pulse.down = true;
+                out.app.push(Event::new(EV_KEY, *code, 1));
+            } else {
+                return false;
+            }
+            true
+        });
+        if !out.app.is_empty() {
+            out.app.push(Event::new(EV_SYN, SYN_REPORT, 0));
+        }
+        out
+    }
+    fn cancel_global_gestures(&mut self) -> Output {
         self.global_pending.clear();
         self.global_chord = None;
         let held = self
@@ -1043,6 +1125,7 @@ impl Router {
             .collect::<Vec<_>>();
         self.blocked.extend(&held);
         self.suppressed.extend(held);
+        self.cancel_app_single_pulses()
     }
     fn resolve_global_single(
         &mut self,
@@ -1094,6 +1177,16 @@ impl Router {
         }
         out.extend(self.event_inner(Event::new(EV_KEY, code, 0), now));
         self.resolving_global_single = false;
+        // Only split actual raw app replay, not nav/system/room actions or a
+        // consumed chord. The inner router has already balanced app_held and
+        // physical pressed state; this transport pulse owns its own release.
+        if self.app_owned()
+            && out.app.contains(&Event::new(EV_KEY, code, 1))
+            && out.app.contains(&Event::new(EV_KEY, code, 0))
+        {
+            out.app.retain(|e| e.kind != EV_KEY || e.code != code);
+            self.queue_app_single(code, &mut out);
+        }
         out
     }
     /// Arbitrate the two global chords before either app replay or ordinary
@@ -2245,6 +2338,9 @@ impl Router {
         // Neutral dwell and gesture deadlines must advance even when an idle
         // controller emits no SYN_REPORT. Event samples contribute no dwell.
         self.focus_gesture_sample(dt, &mut o);
+        // Ownership, shell and gesture transitions above have already
+        // cancelled any stale edges before the next transport edge can fire.
+        o.extend(self.tick_app_singles(dt));
         if !self.pointer_mode() {
             self.pointer_motion = PointerMotion::default();
             self.fraction_x = 0.0;
@@ -2531,6 +2627,7 @@ impl Router {
         let crossing = want.is_some() != self.nav.profile.is_some();
         let mut o = self.nav_flush();
         if crossing && (!self.app_owned() || self.captured_navigation()) {
+            o.extend(self.cancel_app_single_pulses());
             let mut app: Vec<_> = self
                 .app_held
                 .iter()
@@ -7858,6 +7955,45 @@ mod shipped_start_cursor {
         o.extend(r.event(Event::new(EV_KEY, START, 0), 4));
         assert_eq!(o.actions, ["input:window-zoom"]);
         assert!(!r.cursor, "a chord member never toggles cursor mode");
+
+        let app_keys = |out: &Output| {
+            out.app.iter().filter(|e| e.kind == EV_KEY).map(|e| (e.code,e.value)).collect::<Vec<_>>()
+        };
+        let mut captured = vendor("app-capture");
+        for code in [START, SELECT] {
+            assert!(app_keys(&captured.event(Event::new(EV_KEY, code, 1), 10)).is_empty());
+            let down = captured.event(Event::new(EV_KEY, code, 0), 11);
+            assert_eq!(app_keys(&down), [(code, 1)]);
+            assert_eq!(down.app.last(), Some(&Event::new(EV_SYN, SYN_REPORT, 0)));
+            assert!(app_keys(&captured.tick(0.05)).is_empty(), "the first tick may predate the press");
+            assert!(app_keys(&captured.tick(0.04)).is_empty());
+            assert_eq!(app_keys(&captured.tick(0.011)), [(code, 0)]);
+            captured.tick(0.05);
+            captured.tick(0.05);
+        }
+        // A rapid second single queues behind the first, with a visible up gap.
+        captured.event(Event::new(EV_KEY, START, 1), 100);
+        assert_eq!(app_keys(&captured.event(Event::new(EV_KEY, START, 0), 101)), [(START, 1)]);
+        captured.event(Event::new(EV_KEY, START, 1), 102);
+        assert!(app_keys(&captured.event(Event::new(EV_KEY, START, 0), 103)).is_empty());
+        captured.tick(0.05);
+        assert_eq!(app_keys(&captured.tick(0.05)), [(START, 0)]);
+        captured.tick(0.05);
+        assert_eq!(app_keys(&captured.tick(0.05)), [(START, 1)]);
+        // Changing captured target releases the pending pulse immediately.
+        let cancelled = captured.set_focus("app-capture", Some(("new-target".into(), 123)), false);
+        assert_eq!(app_keys(&cancelled), [(START, 0)]);
+        assert!(app_keys(&captured.tick(0.1)).is_empty());
+        // Overlapping global members still win in the captured game and never
+        // emit the two raw buttons (even on a late follow-up tick).
+        let mut captured = vendor("app-capture");
+        let mut chord = captured.event(Event::new(EV_KEY, START, 1), 200);
+        chord.extend(captured.event(Event::new(EV_KEY, SELECT, 1), 500));
+        chord.extend(captured.event(Event::new(EV_KEY, START, 0), 501));
+        chord.extend(captured.event(Event::new(EV_KEY, SELECT, 0), 502));
+        chord.extend(captured.tick(0.1));
+        assert!(app_keys(&chord).is_empty());
+        assert_eq!(chord.actions, ["input:window-zoom"]);
     }
     /// The whole vendor SSOT as shipped: room table, legacy buttons, global chords and app layers.
     fn vendor(context: &str) -> Router {
