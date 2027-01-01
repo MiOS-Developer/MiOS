@@ -1302,7 +1302,8 @@ bg = "#123456"
         assert_eq!(fs::metadata(&css).unwrap().mode() & 0o777, 0o600);
         assert_eq!(
             text(&ini),
-            "[Settings]\ngtk-foo = a:b=c\ncont = 1\n\ttwo\n\t\n\tthree\ngtk-font-name = Operator Font 15.5\n\
+            SETTINGS_HINT.to_owned()
+                + "\n[Settings]\ngtk-foo = a:b=c\ncont = 1\n\ttwo\n\t\n\tthree\ngtk-font-name = Operator Font 15.5\n\
              gtk-theme-name = operator-dark\ngtk-icon-theme-name = Operator-Icons\n\
              gtk-application-prefer-dark-theme = 1\ngtk-cursor-theme-name = Operator-Cursor\n\
              gtk-cursor-theme-size = 32\ngtk-decoration-layout = :\n\n[Other]\nk = \n\n"
