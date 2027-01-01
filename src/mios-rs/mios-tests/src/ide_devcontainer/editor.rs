@@ -79,7 +79,6 @@ fn lifecycle(stage: &Stage) -> String {
             "=/opt/mios/bin",
             format!("='{}'", stage.at("installed tools")),
         ),
-        ("/usr/lib/mios/agents/.venv/bin", stage.at("runtime")),
     ] {
         assert!(
             script.contains(from),
@@ -128,9 +127,6 @@ fn core(broken: &str, after: &str) -> Result<(Done, Vec<String>), Box<dyn std::e
     );
     for stale in ["bin/miosd", "bin/mios-gen"] {
         stage.program(stale, "exit 78");
-    }
-    if broken != "runtime" {
-        stage.program("runtime/python", "");
     }
     let script = lifecycle(&stage) + "mios_core\n" + after;
     let done = stage.bash(&script).env("BROKEN", broken).done()?;
@@ -254,7 +250,6 @@ const CASES: &[Case] = &[
                 done.out
             );
             let want = [
-            "python -c import fastapi, httpx, mcp, pydantic, uvicorn",
             "cargo build --locked --release --message-format=json-render-diagnostics",
             "cargo build --locked --release --workspace --exclude mios-wallpaperd --message-format=json-render-diagnostics",
             "sudo install -d -m 0755 installed tools",
@@ -280,7 +275,6 @@ const CASES: &[Case] = &[
             ("control", 71, 1, ""),
             ("native", 75, 2, ""),
             ("receipts", 1, 2, "Cargo did not report the required"),
-            ("runtime", 1, 0, "Missing agent-pipe runtime"),
         ] {
             let (done, calls) = core(broken, "")?;
             assert_eq!(done.code, code, "{broken}: {}", done.err);
