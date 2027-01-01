@@ -1,6 +1,6 @@
 // AI-hint: The native worker tools: their rows and the call that admits, reports, stops or adopts a worker.
 // AI-related: usr/lib/mios/mios_worker_launch.py
-use super::{adopt, common::*, fleet, headctx, ledger, mail, names::*, trust};
+use super::{adopt, common::*, fleet, headctx, ledger, mail, names::*, review, trust};
 use crate::obj;
 use mios_runtime::support::Json;
 use std::cell::Cell;
@@ -194,7 +194,10 @@ fn answer(name: &str, args: &Json) -> Res<Json> {
             return blocked("invalid_worker_context_arguments");
         }
         return match headctx::find_worker()? {
-            Some((_, row)) => Ok(ledger::public(&row)),
+            Some(held) => {
+                review::observe(&held, SELF, &Json::Null);
+                Ok(ledger::public(&held.1))
+            }
             None => blocked("worker_context_unavailable"),
         };
     }

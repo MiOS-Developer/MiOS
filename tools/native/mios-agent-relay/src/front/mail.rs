@@ -47,11 +47,8 @@ fn string(row: &Json, key: &str) -> Res<String> {
     text.ok_or_else(|| Fail::Other(format!("'{key}' is not a string")))
 }
 /// Seconds from the roster's sample to `now`.
-fn age(roster: &Json, now: f64) -> Res<f64> {
-    let sampled = field(roster, "sampled")?.number();
-    sampled
-        .map(|at| now - at)
-        .ok_or_else(|| "'sampled' is not a number".into())
+fn age(roster: &Json, now: f64) -> f64 {
+    now - optional(roster, "sampled").number().unwrap_or(0.0)
 }
 fn optional<'a>(row: &'a Json, key: &str) -> &'a Json {
     row.get(key).unwrap_or(&Json::Null)
@@ -225,10 +222,10 @@ fn head_rows(mut rows: Vec<Json>) -> Res<Vec<Json>> {
             "type" => "object", "required" => required, "additionalProperties" => false, "properties" => properties,
         } }
     };
-    let action = obj! { "type" => "string", "enum" => ["continue", "answer", "launch"] };
+    let action = obj! { "type" => "string", "enum" => ["continue", "answer", "launch", "refill"] };
     rows.push(obj! {
         "name" => "mios_agent_plan",
-        "description" => "Head only. Submit one batch of owned idle continuations. Each id is a fresh receipt ID. Read back goals separately. Or prepare a list of continue, answer or launch jobs, then confirm its returned ID once for serial dispatch.",
+        "description" => "Head only. Submit one batch of owned idle continuations. Each id is a fresh receipt ID. Read back goals separately. Or prepare continue, answer, launch or refill jobs and confirm once. For refill use id of the reviewed worker report and task of the owned successor. Verify native receipt with mios_agent_next.",
         "inputSchema" => obj! {
             "type" => "object",
             "additionalProperties" => false,
@@ -280,56 +277,53 @@ fn required_within(schema: &Json) -> Vec<Json> {
     required.filter(declared).cloned().collect()
 }
 
-pub fn peer_rosters(directory: &Path, head: Option<&str>) -> Res<Json> {
-    let kept: Res<Vec<Json>> = rosters(directory, head)?.collect();
-    Ok(Json::List(kept?))
-}
-/// Each roster is judged as it is reached, so a caller that has its answer never meets a later bad one.
-fn rosters(directory: &Path, head: Option<&str>) -> Res<impl Iterator<Item = Res<Json>>> {
+/// What every peer head holds, or only the peers of HEAD. A roster that cannot be read may hide claims: it is named in
+/// ISSUES, and without them it refuses the read.
+pub fn peer_rosters(
+    directory: &Path,
+    head: Option<&str>,
+    mut issues: Option<&mut Vec<String>>,
+) -> Res<Json> {
     let mut records = Vec::new();
     for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if !name.starts_with("peer-") || !name["peer-".len()..].ends_with("-members.json") {
+        let named = name.strip_prefix("peer-");
+        if !named.is_some_and(|rest| rest.ends_with("-members.json")) {
             continue;
         }
-        let info = entry.path().symlink_metadata()?;
-        if info.is_symlink() || info.uid() != uid() || info.mode() & 0o077 != 0 {
-            continue;
-        }
-        let record = strict_json(&fs::read_to_string(entry.path())?)?;
-        if !matches!(record, Json::Dict(_)) {
-            return fail("malformed peer roster");
-        }
-        if head.is_some_and(|head| !head.is_empty() && record.s("head") != head) {
-            continue;
-        }
-        let Json::Dict(members) = field(&record, "members")? else {
-            return fail("malformed peer roster");
-        };
-        let peer = field(&record, "peer")?.as_str();
-        if members
-            .iter()
-            .any(|(name, task)| Some(name.as_str()) == peer && task.as_str() == Some("head"))
-        {
-            records.push(record);
+        match read_private(&entry.path()).filter(whole_roster) {
+            Some(record) => records.push(record),
+            None => {
+                let issue = format!("peer_roster_invalid:{name}");
+                match issues.as_deref_mut() {
+                    Some(issues) => issues.push(issue),
+                    None => return Err(Fail::Blocked(issue)),
+                }
+            }
         }
     }
-    let (now, mut at) = (now(), 0);
-    Ok(std::iter::from_fn(move || loop {
-        let old = records.get(at)?;
-        at += 1;
-        match superseded(old, &records, now) {
-            Ok(true) => {}
-            Ok(false) => return Some(Ok(old.clone())),
-            Err(error) => return Some(Err(error)),
-        }
-    }))
+    records.retain(|record| head.is_none_or(|head| record.s("head") == head));
+    let now = now();
+    let kept = records.iter().filter(|old| !superseded(old, &records, now));
+    Ok(kept.cloned().collect::<Vec<_>>().to_json())
+}
+/// A sampled roster of one peer head and its workers, each with a task.
+fn whole_roster(record: &Json) -> bool {
+    let (peer, members) = (record.s("peer"), optional(record, "members"));
+    !record.s("head").is_empty()
+        && optional(record, "sampled").number().is_some()
+        && !peer.is_empty()
+        && members.s(peer) == "head"
+        && members.rows().iter().all(|(agent, task)| {
+            let task = task.as_str().unwrap_or_default();
+            !agent.is_empty() && !task.is_empty() && (task == "head") == (agent == peer)
+        })
 }
 /// A previous head's final snapshot survives handover. Only supersede a stale roster when
 /// the same local head has a fresh, same-node witness containing every prior worker.
 /// Age or link loss alone releases nothing.
-fn superseded(old: &Json, records: &[Json], now: f64) -> Res<bool> {
+fn superseded(old: &Json, records: &[Json], now: f64) -> bool {
     let workers = |roster: &Json| -> BTreeSet<String> {
         let names = optional(roster, "members").rows().iter();
         names
@@ -338,26 +332,21 @@ fn superseded(old: &Json, records: &[Json], now: f64) -> Res<bool> {
             .collect()
     };
     let held = workers(old);
-    if held.is_empty() || age(old, now)? <= 60.0 {
-        return Ok(false);
-    }
-    for new in records {
-        let node = new.s("node");
-        let prefix = format!("head-{node}-");
-        let same_node = |prior: &Json| prior.as_str() == Some(node);
-        if field(new, "head")? == field(old, "head")?
-            && new.s("peer") != old.s("peer")
-            && !node.is_empty()
-            && old.get("node").is_none_or(same_node)
-            && old.s("peer").starts_with(&prefix)
-            && new.s("peer").starts_with(&prefix)
-            && (0.0..=60.0).contains(&age(new, now)?)
-            && held.is_subset(&workers(new))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    !held.is_empty()
+        && age(old, now) > 60.0
+        && records.iter().any(|new| {
+            let node = new.s("node");
+            let prefix = format!("head-{node}-");
+            let same_node = |prior: &Json| prior.as_str() == Some(node);
+            new.s("head") == old.s("head")
+                && new.s("peer") != old.s("peer")
+                && !node.is_empty()
+                && old.get("node").is_none_or(same_node)
+                && old.s("peer").starts_with(&prefix)
+                && new.s("peer").starts_with(&prefix)
+                && (0.0..=60.0).contains(&age(new, now))
+                && held.is_subset(&workers(new))
+        })
 }
 
 /// Only a fresh local gateway witness can wake the recipient for a data read.
@@ -396,7 +385,7 @@ pub fn peer_wake_ids(directory: &Path, row: &Json, mail: &Json, now: f64) -> Res
         if matches(r"[A-Za-z0-9_.-]{1,128}", sender)
             && !blank(body)
             && body.len() <= PEER_NOTE_BYTES
-            && read_witness(&directory.join(format!("{gateway}-members.json")))
+            && read_private(&directory.join(format!("{gateway}-members.json")))
                 .is_some_and(|w| witnesses(&w, gateway, sender, &head, &worker, task, now))
         {
             ids.insert(id.to_owned());
@@ -404,7 +393,7 @@ pub fn peer_wake_ids(directory: &Path, row: &Json, mail: &Json, now: f64) -> Res
     }
     Ok(ids.into_iter().collect())
 }
-fn read_witness(path: &Path) -> Option<Json> {
+fn read_private(path: &Path) -> Option<Json> {
     let info = path.symlink_metadata().ok()?;
     if !info.is_file() || info.uid() != uid() || info.mode() & 0o077 != 0 || info.len() > 1 << 20 {
         return None;
@@ -447,12 +436,16 @@ pub fn peer_note(directory: &Path, row: &Json, args: &Json, now: f64) -> Res<Jso
     if target == Some(&head) {
         return Ok(args.clone());
     }
-    for peer in rosters(directory, Some(&head))? {
-        let peer = peer?;
-        let fresh = (0.0..=60.0).contains(&age(&peer, now)?);
-        let Some(target) = target.filter(|to| fresh && optional(&peer, "members").has(to)) else {
-            continue;
+    let Json::List(peers) = peer_rosters(directory, Some(&head), None)? else {
+        return fail("malformed peer rosters");
+    };
+    let reachable = |to: &&str| {
+        let has = |peer: &Json| {
+            (0.0..=60.0).contains(&age(peer, now)) && optional(peer, "members").has(to)
         };
+        peers.iter().any(has)
+    };
+    if let Some(target) = target.filter(reachable) {
         let body = args.s("message");
         if blank(body) || body.len() > PEER_NOTE_BYTES {
             return blocked("invalid_peer_note");
@@ -492,8 +485,7 @@ pub fn exclude_peer_claims(eligible: Vec<Json>, rows: &[Json], rosters: &Json) -
     eligible.into_iter().filter(free).collect()
 }
 
-/// Claims by id and by numeric alias, for `get`. An alias that names two claims has no entry,
-/// so a caller that finds a claim's `task_N` missing refuses with `ambiguous_task_alias`.
+/// Claims by id and by numeric alias, for `get`. An alias that names two claims has no entry.
 pub fn claim_index(rows: &[Json]) -> Json {
     let claims: BTreeMap<String, &Json> = rows
         .iter()
@@ -1035,7 +1027,7 @@ mod tests {
             );
         };
         let has_old = |node: &str| {
-            let Json::List(rows) = peer_rosters(dir.path(), None).unwrap() else {
+            let Json::List(rows) = peer_rosters(dir.path(), None, None).unwrap() else {
                 panic!()
             };
             let listed = |peer: &str| rows.iter().any(|row| row.s("peer") == peer);
@@ -1054,19 +1046,30 @@ mod tests {
             roster("new", ago, node, head, members);
             assert_eq!(has_old(node), listed, "{ago} {node} {head} {members:?}");
         }
-        assert_eq!(peer_rosters(dir.path(), Some("other")).unwrap(), arr![]);
-        // The first complete successor settles it, before a later damaged roster is read.
-        let seen = |peer: &str, at: i64| {
-            obj! {
-                "head" => "h", "peer" => peer, "node" => "a", "sampled" => at, "members" => obj! { peer => "head", "w" => "t" },
-            }
-        };
-        let mut rows = vec![seen("head-a-1", 1), seen("head-a-2", 100), obj! {}];
-        assert_eq!(superseded(&rows[0], &rows, 100.0), Ok(true));
-        rows.remove(1);
-        assert!(superseded(&rows[0], &rows, 100.0).is_err());
-        save(dir.path(), "peer-bad", "{", 0o600);
-        assert!(peer_rosters(dir.path(), None).is_err());
+        assert_eq!(peer_rosters(dir.path(), Some("other"), None).unwrap(), arr![]);
+        // A roster that cannot be read is named beside the good ones, or refuses the read.
+        let good = strict_json(
+            &fs::read_to_string(dir.path().join("peer-old-members.json")).unwrap(),
+        )
+        .unwrap();
+        let bad = "peer_roster_invalid:peer-bad-members.json";
+        for (body, mode) in [
+            ("{".to_owned(), 0o600),
+            (good.dumps(false, true), 0o644),
+            (good.clone().with(&obj! { "head" => "" }).dumps(false, true), 0o600),
+            (good.clone().with(&obj! { "peer" => "x" }).dumps(false, true), 0o600),
+            (good.clone().with(&obj! { "sampled" => true }).dumps(false, true), 0o600),
+            (good.clone().with(&obj! { "members" => arr![] }).dumps(false, true), 0o600),
+            (good.clone().with(&obj! { "members" => obj! { "head-a-old" => "head", "w" => 1 } }).dumps(false, true), 0o600),
+            (good.clone().with(&obj! { "members" => obj! { "head-a-old" => "head", "w" => "head" } }).dumps(false, true), 0o600),
+        ] {
+            save(dir.path(), "peer-bad", &body, mode);
+            assert_eq!(peer_rosters(dir.path(), None, None), blocked(bad), "{body}");
+            let mut issues = Vec::new();
+            let read = peer_rosters(dir.path(), None, Some(&mut issues)).unwrap();
+            let Json::List(read) = read else { panic!() };
+            assert_eq!((read.len(), issues), (1, vec![bad.to_owned()]), "{body}");
+        }
 
         // A note reaches only a fresh peer, through the head.
         let dir = tempfile::tempdir().unwrap();
@@ -1092,9 +1095,10 @@ mod tests {
             assert_eq!(got, blocked(reason), "{head} {now} {reason}");
         }
         link(dir.path(), "peer-test");
-        assert_eq!(note("h", "x", 11.0), blocked(not_head), "link");
+        let unread = "peer_roster_invalid:peer-test-members.json";
+        assert_eq!(note("h", "x", 11.0), blocked(unread), "link");
         save(dir.path(), "peer-test", &roster, 0o644);
-        assert_eq!(note("h", "x", 11.0), blocked(not_head), "0644");
+        assert_eq!(note("h", "x", 11.0), blocked(unread), "0644");
 
         // Only a private, fresh, bilateral witness wakes a worker.
         let dir = tempfile::tempdir().unwrap();

@@ -32,6 +32,7 @@ pub mod panes;
 pub mod proto;
 pub mod relay;
 pub mod release;
+pub mod review;
 pub mod server;
 pub mod trust;
 pub mod verbs;

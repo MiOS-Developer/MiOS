@@ -2,7 +2,7 @@
 // AI-related: usr/lib/mios/mios_worker_launch.py
 use super::common::*;
 use super::ledger::{canonical, digest, public, worktree_identity, Ledger};
-use super::{headctx, ledger, mail, names, relay, trust, worker};
+use super::{headctx, ledger, mail, names, relay, review, trust, worker};
 use crate::{arr, obj};
 use mios_runtime::support::Json;
 use std::{
@@ -315,7 +315,7 @@ pub fn handoff_check(
     }
     let holds = get(tasks, current.as_str().unwrap_or_default()).s("status");
     if get(row, "paused").truthy()
-        || matches!(holds, "paused" | "suspended")
+        || matches!(holds, "paused" | "suspended" | "blocked" | "ownership_conflict")
         || task.s("status") != "pending"
         || !(owner.as_str() == Some(worker) || (allow_claim && !owner.truthy()))
         || !eligible
@@ -336,8 +336,19 @@ pub fn handoff_check(
     if current != get(item, "from_task_id") || current == target {
         return blocked("handoff_prior_changed");
     }
+    let report = item.s("report_id");
+    let reviewed = row.s("execution") == "interactive" || report.starts_with("review-");
     let pid = get(row, "cli_pid");
-    if row.s("state") != "cli_started"
+    if reviewed {
+        let task = get(tasks, current.as_str().unwrap_or_default());
+        match review::release_witness(row, ctx, task, relay, now, None) {
+            Err(why) => return blocked(why),
+            Ok(seen) if seen.s("receipt_id") != report => {
+                return blocked("handoff_report_required")
+            }
+            Ok(_) => {}
+        }
+    } else if row.s("state") != "cli_started"
         || row.s("headless_status") != "waiting"
         || row.s("execution") != "headless"
         || !get(row, "mcp_verified").truthy()
@@ -365,8 +376,10 @@ pub fn handoff_check(
     if evidence.truthy() && !handoff_goal_verified(row, &evidence) {
         return blocked("handoff_goal_unverified");
     }
-    let report = item.s("report_id");
     let automatic = ["attached-", "startup-", "review-"];
+    if reviewed {
+        return Ok(Json::Bool(true));
+    }
     if automatic.iter().any(|prefix| report.starts_with(prefix))
         || !messages.iter().any(|m| {
             m.s("from") == worker
@@ -420,6 +433,17 @@ pub fn worker_refill_blocker(
         _ => false,
     };
     let pid = row.int("cli_pid");
+    // A client people type into reports no turns; its own use of the relay is its proof.
+    let interactive = row.s("execution") == "interactive";
+    let verified = pid.is_some()
+        && if interactive {
+            let cli = arr![pid, row.int("cli_start"), row.get("generation")];
+            row.int("cli_start").is_some()
+                && row.s("interactive_mcp_evidence") == "context_receive_send_observed"
+                && *get(row, "interactive_mcp_cli") == cli
+        } else {
+            get(row, "mcp_verified").truthy() && row.int("handoff_capable_pid") == pid
+        };
     if get(agent, "parent_agent_id") != get(row, "head_id")
         || get(agent, "closed").truthy()
         || number(agent, "expires") <= now
@@ -432,12 +456,9 @@ pub fn worker_refill_blocker(
         "paused"
     } else if row.s("state") != "cli_started" {
         "adapter_not_started"
-    } else if !get(row, "mcp_verified").truthy()
-        || pid.is_none()
-        || row.int("handoff_capable_pid") != pid
-    {
+    } else if !verified {
         "adapter_unverified"
-    } else if row.s("headless_status") == "running" {
+    } else if !interactive && row.s("headless_status") == "running" {
         "running"
     } else if goal_dispatch_mode(row).as_str() == Some("unsupported") {
         "unsupported_goal_protocol"
@@ -449,7 +470,7 @@ pub fn worker_refill_blocker(
         )
     } {
         "native_goal_blocked"
-    } else if row.s("headless_status") != "waiting" {
+    } else if !interactive && row.s("headless_status") != "waiting" {
         "adapter_not_waiting"
     } else if queued {
         "unread_mail"
@@ -562,15 +583,21 @@ fn cost(task: &Json) -> (bool, i64, &str) {
 
 /// `[eligible, rows]`: the open tasks in roadmap order, and a dict of every task by ID.
 pub fn fleet_registry_state(root: &Path) -> Res<Json> {
-    // The task tool applies overrides, dependency edges, priority and non-epic filtering.
-    let next = fleet_task(root, &["next", "--json", "--limit", "5000"])?;
-    let Json::List(eligible) = strict_json(&next)? else {
-        return fail("the task tool did not answer with a list");
+    registry_state(root, root, None)
+}
+/// The same of the head's own checkout SOURCE. What the primary checkout ROOT already gave away or closed stays so. With
+/// ISSUES an unreadable peer roster is named there and nothing is open; without them it refuses the read.
+pub fn registry_state(
+    root: &Path,
+    source: &Path,
+    issues: Option<&mut Vec<String>>,
+) -> Res<Json> {
+    let mut rows = registry_rows(source)?;
+    let closed = if source == root {
+        BTreeSet::new()
+    } else {
+        merge_claims(&mut rows, registry_rows(root)?)?
     };
-    // It omits completed and claimed records, so receipts are reconciled against the store itself.
-    let store = std::fs::read_to_string(root.join("tasks.jsonl"))?;
-    let rows = task_rows(&store, &std::fs::read_to_string(root.join("TASKS.md"))?)?;
-    drop(store);
     let config = config()?;
     let place = need(&config, "mcp.agents")?;
     let directory = match env("MIOS_AGENT_RELAY_STATE") {
@@ -579,19 +606,71 @@ pub fn fleet_registry_state(root: &Path) -> Res<Json> {
             .map_or_else(|| home().join(".local/state"), PathBuf::from)
             .join(word(place, "state_directory")?),
     };
-    let rosters = mail::peer_rosters(&directory, None)?;
-    let mut ready = mail::exclude_peer_claims(eligible, &rows, &rosters);
-    let rows = rows
-        .into_iter()
-        .map(|row| Ok((word(&row, "id")?.to_owned(), row)))
-        .collect::<Res<Vec<_>>>()?;
-    // Rank only eligible work, using full records after operator overrides.
-    let by_id: HashMap<&str, &Json> = rows.iter().map(|(id, row)| (id.as_str(), row)).collect();
+    let mut unread = Vec::new();
+    let named = issues.is_some();
+    let rosters = mail::peer_rosters(&directory, None, named.then_some(&mut unread))?;
+    let ready = if unread.is_empty() {
+        // The task tool applies overrides, dependency edges, priority and non-epic filtering.
+        let next = fleet_task(source, &["next", "--json", "--limit", "5000"])?;
+        let Json::List(mut open) = strict_json(&next)? else {
+            return fail("the task tool did not answer with a list");
+        };
+        open.retain(|task| !closed.contains(task.s("id")));
+        mail::exclude_peer_claims(open, &rows, &rosters)
+    } else {
+        Vec::new()
+    };
+    if let Some(issues) = issues {
+        issues.append(&mut unread);
+    }
+    Ok(ranked(ready, rows))
+}
+/// Rank only eligible work, using full records after operator overrides.
+fn ranked(mut ready: Vec<Json>, rows: Vec<Json>) -> Json {
+    let by_id: HashMap<&str, &Json> = rows.iter().map(|row| (row.s("id"), row)).collect();
     ready.sort_by_cached_key(|item| {
         let (unlinked, size, priority) = cost(by_id.get(item.s("id")).copied().unwrap_or(item));
         (unlinked, size, priority.to_owned())
     });
-    Ok(arr![Json::List(ready), Json::Dict(rows)])
+    let rows = rows.into_iter().map(|row| (row.s("id").to_owned(), row));
+    arr![Json::List(ready), Json::Dict(rows.collect())]
+}
+/// The store itself: the task tool omits completed and claimed records, which receipts are reconciled against.
+fn registry_rows(root: &Path) -> Res<Vec<Json>> {
+    let store = std::fs::read_to_string(root.join("tasks.jsonl"))?;
+    task_rows(&store, &std::fs::read_to_string(root.join("TASKS.md"))?)
+}
+/// Put the claims and stops of the primary checkout's PRIOR records on ROWS: the IDs no one may start from here.
+fn merge_claims(rows: &mut Vec<Json>, prior: Vec<Json>) -> Res<BTreeSet<String>> {
+    let places = rows.iter().enumerate();
+    let places: HashMap<String, usize> = places.map(|(at, row)| (row.s("id").into(), at)).collect();
+    let mut closed = BTreeSet::new();
+    for prior in prior {
+        let id = prior.s("id").to_owned();
+        let Some(&at) = places.get(&id) else {
+            rows.push(prior);
+            closed.insert(id);
+            continue;
+        };
+        let (theirs, ours) = (get(&prior, "owner"), get(&rows[at], "owner"));
+        let status = field(&prior, "status")?.as_str().unwrap_or_default();
+        if theirs.truthy() && theirs != ours {
+            let conflict = obj! { "status" => "ownership_conflict", "owner" => "" };
+            rows[at] = if ours.truthy() {
+                prior.with(&conflict)
+            } else {
+                prior
+            };
+        } else if status != "pending" {
+            if ["paused", "suspended", "blocked", "cancelled", "canceled"].contains(&status) {
+                rows[at].put("status", status);
+            }
+        } else {
+            continue;
+        }
+        closed.insert(id);
+    }
+    Ok(closed)
 }
 /// The store's records in file order, one per ID, with the overrides block of TASKS.md applied.
 fn task_rows(store: &str, doc: &str) -> Res<Vec<Json>> {
@@ -1167,51 +1246,110 @@ fn run_lock(store: &Ledger, id: &str) -> Res<File> {
     }
 }
 
-/// Launch IDs of proven-dead previous-generation processes, which leave capacity only: each
-/// receipt and its scope stay reserved for recovery. A missing witness alone never proves an exit.
-fn retired_receipts(ctx: &Json, receipts: &[Json], relay_dir: &Path) -> BTreeSet<String> {
-    let old = receipts.iter().filter(|row| {
-        row.s("state") == "cli_started"
-            && row.s("execution") == "headless"
-            && get(row, "generation").truthy()
-            && get(row, "generation") != get(ctx, "generation")
-            && get(row, "socket").truthy()
-            && get(row, "socket") == get(ctx, "socket")
-    });
-    let old: Vec<&Json> = old.collect();
-    if old.is_empty() {
+/// The panes and relay agents now, which say whether a launch of an earlier generation is over.
+struct Witness {
+    panes: String,
+    agents: Json,
+}
+impl Witness {
+    /// None when either cannot be read: a missing witness alone never proves an exit.
+    fn read(ctx: &Json, relay_dir: &Path) -> Option<Witness> {
+        let socket = ctx.at("ui.socket").and_then(Json::as_str)?;
+        let format = ["list-panes", "-a", "-F", "#{@mios-worker-launch-id}"];
+        let panes = tmux(socket, &format).ok()?;
+        let state = std::fs::read_to_string(relay_dir.join("state.json")).ok()?;
+        let agents = strict_json(&state).ok()?.take("agents")?;
+        matches!(agents, Json::Dict(_)).then_some(Witness { panes, agents })
+    }
+    fn gone(&self, row: &Json) -> bool {
+        let exited = |pid| {
+            row.int(pid).filter(|pid| *pid > 0).is_some_and(|pid| {
+                std::fs::metadata(format!("/proc/{pid}"))
+                    .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+            })
+        };
+        !self.panes.lines().any(|pane| pane == row.s("launch_id"))
+            && exited("cli_pid")
+            && exited("bootstrap_pid")
+    }
+}
+/// A launch that an earlier generation of this head started on the same tmux server.
+fn started_earlier(row: &Json, ctx: &Json) -> bool {
+    row.s("state") == "cli_started"
+        && get(row, "generation").truthy()
+        && get(row, "generation") != get(ctx, "generation")
+        && get(row, "socket").truthy()
+        && get(row, "socket") == get(ctx, "socket")
+}
+/// Launch IDs of the proven-dead headless workers of earlier generations, the ones whose task may be taken over.
+pub fn retired_receipts(ctx: &Json, receipts: &[Json], relay_dir: &Path) -> BTreeSet<String> {
+    let earlier = |row: &&Json| started_earlier(row, ctx) && row.s("execution") == "headless";
+    let expired = |agent: &Json| match agent {
+        Json::Dict(_) => agent.get("expires").map_or(Some(0.0), Json::number),
+        _ => None,
+    };
+    retired(ctx, receipts.iter().filter(earlier), relay_dir, |_, agent| {
+        agent.is_none_or(|agent| expired(agent).is_some_and(|at| at <= now()))
+    })
+}
+/// Launch IDs of workers that no longer take a place, however they were started. Each receipt and its scope stay
+/// reserved for recovery. An agent the relay has forgotten counts only when the machine started again since.
+fn capacity_retired(
+    ctx: &Json,
+    receipts: &[Json],
+    relay_dir: &Path,
+    boot: Option<(String, i64)>,
+) -> BTreeSet<String> {
+    let Some((boot, since)) = boot else {
+        return BTreeSet::new();
+    };
+    let earlier = |row: &&Json| {
+        let known = matches!(get(row, "execution"), Json::Null)
+            || matches!(row.s("execution"), "legacy" | "headless" | "interactive");
+        known
+            && started_earlier(row, ctx)
+            && match get(row, "boot_id") {
+                Json::Null => true,
+                id => id.as_str().is_some_and(|id| {
+                    matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", id)
+                }),
+            }
+    };
+    let before = |row: &Json| match get(row, "boot_id").as_str() {
+        None => {
+            // Receipts from before boot IDs carry only their times, in nanoseconds.
+            let times = ["created", "updated"].map(|key| row.int(key).filter(|at| *at > 0));
+            let times = || times.iter().flatten();
+            times().min().is_some_and(|at| *at >= 1_000_000_000_000_000)
+                && times().max().is_some_and(|at| *at / 1_000_000_000 < since)
+        }
+        Some(id) => id != boot,
+    };
+    retired(ctx, receipts.iter().filter(earlier), relay_dir, |row, agent| {
+        match agent {
+            None => before(row),
+            Some(agent) => agent
+                .get("expires")
+                .and_then(Json::number)
+                .is_some_and(|at| at <= now()),
+        }
+    })
+}
+fn retired<'a>(
+    ctx: &Json,
+    earlier: impl Iterator<Item = &'a Json>,
+    relay_dir: &Path,
+    released: impl Fn(&Json, Option<&Json>) -> bool,
+) -> BTreeSet<String> {
+    let mut earlier = earlier.peekable();
+    if earlier.peek().is_none() {
         return BTreeSet::new();
     }
-    let socket = ctx.at("ui.socket").and_then(Json::as_str);
-    let listing = ["list-panes", "-a", "-F", "#{@mios-worker-launch-id}"];
-    let panes = socket.and_then(|socket| tmux(socket, &listing).ok());
-    let state = std::fs::read_to_string(relay_dir.join("state.json")).ok();
-    let state = state.and_then(|text| strict_json(&text).ok());
-    let agents = state.as_ref().and_then(|state| state.get("agents"));
-    let (Some(panes), Some(Json::Dict(_)), Some(agents)) = (panes, agents, agents) else {
+    let Some(witness) = Witness::read(ctx, relay_dir) else {
         return BTreeSet::new();
     };
-    let exited = |pid: Option<i64>| {
-        pid.filter(|pid| *pid > 0).is_some_and(|pid| {
-            std::fs::metadata(format!("/proc/{pid}"))
-                .is_err_and(|error| error.kind() == ErrorKind::NotFound)
-        })
-    };
-    let expired = |peer: Option<&Json>| match peer {
-        None => true,
-        Some(peer @ Json::Dict(_)) => match peer.get("expires") {
-            None => true,
-            Some(expires) => expires.number().is_some_and(|at| at <= now()),
-        },
-        Some(_) => false,
-    };
-    old.into_iter()
-        .filter(|row| {
-            expired(agents.get(row.s("worker_id")))
-                && !panes.lines().any(|pane| pane == row.s("launch_id"))
-                && exited(row.int("cli_pid"))
-                && exited(row.int("bootstrap_pid"))
-        })
+    earlier
+        .filter(|row| released(row, witness.agents.get(row.s("worker_id"))) && witness.gone(row))
         .map(|row| row.s("launch_id").to_owned())
         .collect()
 }
@@ -1415,6 +1553,9 @@ fn page(
                 continue;
             };
             if args.is_some_and(|args| args.s("worker_id") == row.s("worker_id")) {
+                if ledger::reclaimable(&row, ctx) {
+                    continue;
+                }
                 return blocked("fleet_assignment_already_reserved");
             }
             receipts.push((place, row));
@@ -1423,7 +1564,8 @@ fn page(
     })?;
     let (places, receipts): (Vec<usize>, Vec<Json>) = receipts.into_iter().unzip();
     let relay_dir = store.root.parent().unwrap_or(&store.root);
-    let retired = retired_receipts(ctx, &receipts, relay_dir);
+    let boot = ledger::boot_id().zip(ledger::boot_time());
+    let retired = capacity_retired(ctx, &receipts, relay_dir, boot);
     let mut extra = 0;
     for (place, row) in places.into_iter().zip(&receipts) {
         let mut view = public(row);
@@ -1458,7 +1600,7 @@ fn page(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fmt, os::unix::fs::PermissionsExt};
+    use std::{collections::BTreeMap, fmt, os::unix::fs::PermissionsExt};
 
     fn json(text: &str) -> Json {
         strict_json(text).unwrap()
@@ -1633,6 +1775,8 @@ mod tests {
             held | {"mail": {"to": "w", "status": "queued"}} | handoff_mail_pending
             held | {"mail": {"status": "queued"}} | handoff_report_required
             held | {"mail": {"message_id": "review-1"}} | handoff_report_required
+            held | {"item": {"report_id": "review-1"}} | review_task_not_completed
+            held | {"row": {"execution": "interactive"}} | review_task_not_completed
             held | {"row": {"handoff_at": 10}} | handoff_report_required
             held | {"row": {"handoff_at": ""}} | Err(Other("handoff_at is not a number"))
             held | {"row": {"handoff_message_id": "x"}} | Err(Other("current_task_id is missing"))
@@ -1668,7 +1812,13 @@ mod tests {
             {"native_goal": "blocked"} | {} | [] | "native_goal_blocked"
             {"headless_status": "x"} | {} | [] | "adapter_not_waiting"
             {} | {} | [{"status": "queued"}] | "unread_mail"
-            {} | {"expires": 20} | [] | "lease_unavailable""#,
+            {} | {"expires": 20} | [] | "lease_unavailable"
+            {"execution": "interactive"} | {} | [] | "adapter_unverified"
+            {"execution": "interactive", "cli_start": 2, "interactive_mcp_evidence": "context_receive_send_observed", "interactive_mcp_cli": [11, 3, "g"]} | {} | [] | "adapter_unverified"
+            {"execution": "interactive", "cli_start": 2, "interactive_mcp_evidence": "context_receive_send_observed", "interactive_mcp_cli": [11, 2, "g"]} | {} | [] | null
+            {"execution": "interactive", "cli_start": 2, "interactive_mcp_evidence": "context_receive_send_observed", "interactive_mcp_cli": [11, 2, "g"], "mcp_verified": false, "headless_status": "running"} | {} | [] | null
+            {"execution": "interactive", "cli_start": 2, "interactive_mcp_evidence": "context_receive_send_observed", "interactive_mcp_cli": [11, 2, "g"], "native_goal": "paused"} | {} | [] | "native_goal_blocked"
+            {"execution": "interactive", "cli_start": 2, "interactive_mcp_evidence": "context_receive_send_observed", "interactive_mcp_cli": [11, 2, "g"]} | {} | [{"status": "queued"}] | "unread_mail""#,
         ) {
             let lane = json(LANE);
             let part = |key, change| get(&lane, key).clone().with(&json(change));
@@ -1677,7 +1827,32 @@ mod tests {
             assert_eq!(got.dumps(false, true), want, "{change} {agent:?} {inbox}");
         }
 
+        // The head's own checkout never opens what the primary one gave away or closed.
+        for [ours, theirs, status, owner, open] in table(
+            r#"
+            {"status": "pending", "owner": ""} | {"status": "pending", "owner": ""} | pending | - | open
+            {"status": "pending", "owner": ""} | {"status": "in_progress", "owner": "a"} | in_progress | a | closed
+            {"status": "pending", "owner": "b"} | {"status": "in_progress", "owner": "a"} | ownership_conflict | - | closed
+            {"status": "in_progress", "owner": "a"} | {"status": "in_progress", "owner": "a"} | in_progress | a | closed
+            {"status": "pending", "owner": "a"} | {"status": "pending", "owner": "a"} | pending | a | open
+            {"status": "pending", "owner": ""} | {"status": "paused", "owner": ""} | paused | - | closed
+            {"status": "completed", "owner": ""} | {"status": "cancelled", "owner": ""} | cancelled | - | closed
+            {"status": "pending", "owner": ""} | {"status": "completed", "owner": ""} | pending | - | closed
+            {"status": "pending", "owner": "b"} | {"status": "pending"} | pending | b | open
+            - | {"status": "pending", "owner": ""} | pending | - | closed"#,
+        ) {
+            let row = |text| json(text).with(&obj! { "id" => "t" });
+            let mut rows: Vec<Json> = (ours != "-").then(|| row(ours)).into_iter().collect();
+            let closed = merge_claims(&mut rows, vec![row(theirs)]).unwrap();
+            let case = format!("{ours} {theirs}");
+            assert_eq!(rows.len(), 1, "{case}");
+            assert_eq!(rows[0].s("status"), status, "{case}");
+            assert_eq!(rows[0].s("owner"), owner.trim_matches('-'), "{case}");
+            assert_eq!(closed.is_empty(), open == "open", "{case}");
+        }
+
         pages_are_bounded_and_refill_only_what_is_verified();
+        every_live_receipt_takes_a_place();
         assert_eq!(claim_args("new", "w"), ["claim", "new", "w", "--exact"]);
 
         // A dispatch is bound and read back exactly.
@@ -1869,6 +2044,92 @@ mod tests {
             let ids: BTreeSet<&str> = all.iter().map(|row| row.s(key)).collect();
             assert_eq!(ids.len(), 12, "{key}");
         }
+    }
+
+    fn every_live_receipt_takes_a_place() {
+        let places = (
+            HashMap::from([("worker-live".to_owned(), 0)]),
+            HashMap::from([("task-original".to_owned(), 0), ("task-current".to_owned(), 1)]),
+        );
+        for [row, want] in table(
+            r#"
+            {"worker_id": "worker-live", "task_id": "task-original", "current_task_id": "task-current"} | Some(0)
+            {"worker_id": "retired", "task_id": "task-original", "current_task_id": "task-current"} | Some(1)
+            {"worker_id": "retired", "task_id": "task-original"} | Some(0)
+            {"worker_id": "unknown", "task_id": "unknown"} | None"#,
+        ) {
+            let place = receipt_place(&json(row), &places);
+            assert_eq!(format!("{place:?}"), want, "{row}");
+        }
+        for (states, shown, extra) in [
+            (["cli_started", "bootstrapping"], "cli_started", 1),
+            (["exited", "cli_started"], "cli_started", 0),
+            (["cli_started", "exited"], "cli_started", 0),
+            (["blocked", "exited"], "blocked", 0),
+        ] {
+            let mut lane = obj! {};
+            let each = states.map(|state| attach_receipt(&mut lane, obj! { "state" => state }));
+            assert_eq!(each.iter().sum::<usize>(), extra, "{states:?}");
+            assert_eq!(lane.at("receipt.state"), Some(&shown.to_json()), "{states:?}");
+        }
+
+        let run = |jobs: &[(&str, &str)]| {
+            let tasks = jobs.iter().map(|(id, scope)| {
+                obj! { "id" => id, "scope" => scope, "node" => "node-a", "title" => id, "task" => id }
+            });
+            manifest().with(&obj! { "tasks" => tasks.collect::<Vec<_>>() })
+        };
+        // RECEIPTS are the states of the first lanes, OPEN the tasks the registry still offers.
+        let page = |run: &Json, target: i64, receipts: &[Json], done: &str, open: &[&str], extra| {
+            let mut plan = fleet_plan(run, "node-a").unwrap();
+            let Some(Json::List(mut lanes)) = plan.take("assignments") else {
+                panic!()
+            };
+            let mut rows = BTreeMap::new();
+            for (at, lane) in lanes.iter_mut().enumerate() {
+                let (id, held) = (lane.s("task_id").to_owned(), receipts.get(at));
+                let owner = if held.is_some() { lane.s("worker_id") } else { "" };
+                let mut row = obj! { "id" => &id, "status" => "pending", "owner" => owner };
+                if id == done {
+                    row.put("status", "completed");
+                    row.put("verification_evidence", "reviewed");
+                }
+                rows.insert(id, row);
+                if let Some(receipt) = held {
+                    lane.put("receipt", receipt.clone());
+                }
+            }
+            let plan = plan.with(&obj! { "assignments" => lanes, "target" => target });
+            let open = open.iter().map(|id| rows[*id].clone()).collect::<Vec<_>>();
+            let registry = arr![open, Json::Dict(rows.into_iter().collect())];
+            fleet_window(plan, run, &registry, "new", extra).unwrap()
+        };
+        let state = |state: &str| obj! { "state" => state, "generation" => "old" };
+        let count = |page: &Json| {
+            ["active_count", "recovery_count", "verified_count"].map(|key| page.int(key).unwrap())
+        };
+        // A dead worker's scope stays taken; its place does not.
+        let four = run(&[
+            ("task-old", "WS-OLD"),
+            ("task-live", "WS-LIVE"),
+            ("task-same", "WS-OLD"),
+            ("task-free", "WS-FREE"),
+        ]);
+        let both = [state("exited"), state("cli_started")];
+        let seen = page(&four, 2, &both, "", &["task-same", "task-free"], 0);
+        assert_eq!(count(&seen), [1, 1, 0]);
+        assert_eq!(offered(&seen), ["task-free"]);
+        let two = run(&[("task-live", "WS-LIVE"), ("task-free", "WS-FREE")]);
+        let live = [state("cli_started")];
+        for (extra, want) in [(1, &[][..]), (0, &["task-free"][..])] {
+            let seen = page(&two, 2, &live, "", &["task-free"], extra);
+            assert_eq!(count(&seen)[0], 1 + extra as i64);
+            assert_eq!(offered(&seen), want);
+        }
+        // An earlier generation's worker still runs after its task is done.
+        let seen = page(&two, 1, &live, "task-live", &["task-free"], 0);
+        assert_eq!(count(&seen), [1, 0, 1]);
+        assert_eq!(offered(&seen), [""; 0]);
     }
 
     /// Only a private document of root is read. Leaves DIR open to everyone.
@@ -2291,21 +2552,49 @@ mod tests {
         let row = obj! {
             "state" => "cli_started", "generation" => "old", "execution" => "headless", "worker_id" => "w",
             "launch_id" => &launch, "cli_pid" => 40_000_001, "bootstrap_pid" => 40_000_002, "socket" => &panes.0,
+            "boot_id" => "00000000-0000-0000-0000-000000000002",
+        };
+        const BOOT: &str = "00000000-0000-0000-0000-000000000001";
+        const STARTED: i64 = 1_798_478_554;
+        let boot = || Some((BOOT.to_owned(), STARTED));
+        // A receipt from before boot IDs, made and last changed so many seconds after this start.
+        let timed = |created: i64, updated: i64| {
+            let at = |seconds: i64| (STARTED + seconds) * 1_000_000_000;
+            obj! { "boot_id" => Json::Null, "created" => at(created), "updated" => at(updated) }
         };
         let none = r#"{"agents": {}}"#;
         let leased = format!(r#"{{"agents": {{"w": {{"expires": {}}}}}}}"#, now() + 300.0);
-        for (change, tag, state, gone) in [
-            (obj! {}, "", none, true),
-            (obj! { "generation" => "new" }, "", none, false),
-            (obj! { "cli_pid" => own }, "", none, false),
-            (obj! { "bootstrap_pid" => own }, "", none, false),
-            (obj! { "cli_pid" => Json::Null }, "", none, false),
-            (obj! { "state" => "dispatching" }, "", none, false),
-            (obj! { "execution" => "interactive" }, "", none, false),
-            (obj! { "socket" => "/other" }, "", none, false),
-            (obj! {}, &launch, none, false),
-            (obj! {}, "", &leased, false),
-            (obj! {}, "", "broken", false),
+        let expired = r#"{"agents": {"w": {"expires": 1}}}"#;
+        let unbound = r#"{"agents": {"w": {"online": false}}}"#;
+        let execution = |kind: &str| obj! { "execution" => kind };
+        // The last two: its task may be taken over, and it takes no place any more.
+        for (change, tag, state, gone, free) in [
+            (obj! {}, "", none, true, true),
+            (obj! {}, "", expired, true, true),
+            (obj! { "generation" => "new" }, "", none, false, false),
+            (obj! { "cli_pid" => own }, "", none, false, false),
+            (obj! { "bootstrap_pid" => own }, "", none, false, false),
+            (obj! { "cli_pid" => Json::Null }, "", none, false, false),
+            (obj! { "bootstrap_pid" => Json::Null }, "", none, false, false),
+            (obj! { "state" => "dispatching" }, "", none, false, false),
+            (obj! { "state" => "outcome_unknown" }, "", none, false, false),
+            (execution("interactive"), "", none, false, true),
+            (execution("interactive"), "", expired, false, true),
+            (execution("legacy"), "", none, false, true),
+            (obj! { "execution" => Json::Null }, "", expired, false, true),
+            (execution("future-mode"), "", expired, false, false),
+            (obj! { "socket" => "/other" }, "", none, false, false),
+            (obj! {}, &launch, none, false, false),
+            (obj! {}, "", &leased, false, false),
+            (obj! {}, "", "broken", false, false),
+            (obj! { "boot_id" => "malformed" }, "", expired, true, false),
+            (obj! { "boot_id" => BOOT }, "", none, true, false),
+            (obj! { "boot_id" => BOOT }, "", expired, true, true),
+            (obj! { "boot_id" => BOOT }, "", unbound, true, false),
+            (timed(-2, -1), "", none, true, true),
+            (timed(-1, 1), "", none, true, false),
+            (timed(-1, 1), "", expired, true, true),
+            (obj! { "boot_id" => Json::Null }, "", none, true, false),
         ] {
             tmux(
                 &panes.0,
@@ -2313,9 +2602,14 @@ mod tests {
             )
             .unwrap();
             std::fs::write(dir.join("state.json"), state).unwrap();
-            let found = retired_receipts(&ctx, &[row.clone().with(&change)], dir);
-            let want = BTreeSet::from_iter(gone.then(|| launch.clone()));
-            assert_eq!(found, want, "{change:?} {tag:.4} {state}");
+            let row = [row.clone().with(&change)];
+            let want = |gone: bool| BTreeSet::from_iter(gone.then(|| launch.clone()));
+            let case = format!("{change:?} {tag:.4} {state}");
+            assert_eq!(retired_receipts(&ctx, &row, dir), want(gone), "{case}");
+            let found = capacity_retired(&ctx, &row, dir, boot());
+            assert_eq!(found, want(free), "{case}");
+            // Without the time of this start nothing is proven.
+            assert_eq!(capacity_retired(&ctx, &row, dir, None), want(false));
         }
     }
 
