@@ -134,6 +134,15 @@ fn field<'a>(row: &'a Value, key: &str) -> &'a str {
     row[key].as_str().unwrap_or_default().trim()
 }
 
+/// The same where a field that is missing or no text may hide what the disk holds.
+fn told<'a>(row: &'a Value, key: &str) -> Outcome<&'a str> {
+    match &row[key] {
+        Value::String(text) => Ok(text.trim()),
+        Value::Null if row.get(key).is_some() => Ok(""),
+        _ => Err(format!("lsblk does not say the {key} of {}", row["path"]).into()),
+    }
+}
+
 /// The disks lsblk lists. An answer without a list is an error.
 fn disks(listing: &Value) -> Outcome<Vec<&Value>> {
     let rows = listing["blockdevices"].as_array();
@@ -143,9 +152,13 @@ fn disks(listing: &Value) -> Outcome<Vec<&Value>> {
 
 /// A disk and its partitions; None when something is built on top of a partition.
 fn parts(disk: &Value) -> Option<Vec<&Value>> {
-    let children = disk["children"].as_array().map_or(&[][..], Vec::as_slice);
+    let children = match disk.get("children") {
+        None => &[][..],
+        Some(list) => list.as_array()?,
+    };
     let simple = |part: &Value| {
-        part["type"] == "part" && part["children"].as_array().is_none_or(Vec::is_empty)
+        let below = part.get("children").filter(|below| !below.is_null());
+        part["type"] == "part" && below.is_none_or(|below| below == &json!([]))
     };
     children
         .iter()
@@ -193,7 +206,7 @@ fn install_target(args: &[String]) -> Outcome<String> {
     need(planned && real, refused)?;
     let mut named = false;
     for key in ["serial", "wwn"] {
-        if !field(disk, key).is_empty() {
+        if !told(disk, key)?.is_empty() {
             named = true;
             let count = rows.iter().filter(|row| row[key] == disk[key]).count();
             need(count == 1, refused)?;
@@ -204,7 +217,7 @@ fn install_target(args: &[String]) -> Outcome<String> {
         let number = part["maj:min"].as_str().ok_or(refused)?;
         need(number != archive && number != repo && unused(part), refused)?;
         for key in ["label", "partlabel"] {
-            let label = field(part, key).to_lowercase();
+            let label = told(part, key)?.to_lowercase();
             let media = ["mios-repo", "mios-data", "mios-field", "ventoy", "vtoyefi"];
             need(!media.contains(&label.as_str()), refused)?;
         }
@@ -630,6 +643,8 @@ mod tests {
             install_target(&words.map(str::to_owned))
         };
         let same = json!({});
+        let mut unlabelled = own.clone();
+        unlabelled.as_object_mut().unwrap().remove("label");
         let good = try_it(json!([own]), "1", same.clone(), same.clone()).unwrap();
         let wanted = r#"["/dev/example", "1", "8:7", "example", "test-ID", "test-ID", null, 1024]"#;
         assert_eq!(good, format!("{wanted}\n"));
@@ -649,6 +664,12 @@ mod tests {
             json!([part(json!({"type": "crypt"}))]),
             json!([part(json!({"partlabel": "VTOYEFI"}))]),
             json!([part(json!({"children": [{"type": "crypt"}]}))]),
+            // What lsblk leaves unsaid may be what the disk holds.
+            json!([with(&own, json!({"label": 5}))]),
+            json!([with(&own, json!({"wwn": [""]}))]),
+            json!([with(&own, json!({"children": 1}))]),
+            json!([part(json!({"children": 1}))]),
+            json!([unlabelled]),
         ] {
             let told = try_it(rows.clone(), "1", same.clone(), same.clone());
             assert!(told.is_err(), "{rows}");

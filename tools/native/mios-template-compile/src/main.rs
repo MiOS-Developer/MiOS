@@ -152,17 +152,9 @@ pub fn compile_template(
         "yaml" | "k3s-manifest" => {
             // A manifest holds several documents.
             let parsed = serde_yaml::Deserializer::from_str(&rendered)
-                .try_for_each(|one| <serde_yaml::Value as serde::Deserialize>::deserialize(one).map(drop));
+                .try_for_each(|one| serde_yaml::Value::deserialize(one).map(drop));
             if let Err(e) = parsed {
                 return Some(format!("YAML Parse Error: {}", e));
-            }
-        }
-        // Several documents, so each is read on its own.
-        "k3s-manifest" => {
-            for document in serde_yaml::Deserializer::from_str(&rendered) {
-                if let Err(e) = serde_yaml::Value::deserialize(document) {
-                    return Some(format!("YAML Parse Error: {}", e));
-                }
             }
         }
         "python-module" | "python-test" | "python-tool" => {

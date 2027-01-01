@@ -4783,7 +4783,10 @@ test_ci_suite_coverage() {
 
     # Unregister one suite the registry lists. The gate must notice it is
     # tracked and running nowhere -- the state thirteen suites were in.
-    grep -v 'tests/test-a2o-fallback.sh' "$bak" > "$toml"
+    local suite
+    suite="$(sed -n '/^\[ci\.tiers\]/,/^\[/{s/^ *"\(tests\/test-[^"]*\)",$/\1/p;T;q}' "$bak")"
+    [[ -f "${ROOT}/${suite}" ]] || die "no suite to unregister in [ci.tiers]"
+    grep -vF "\"${suite}\"," "$bak" > "$toml"
 
     _neg_gate check_ci_suite_coverage && die "check_ci_suite_coverage passed with a tracked suite in no tier"
 
