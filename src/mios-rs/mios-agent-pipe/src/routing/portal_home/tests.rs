@@ -218,6 +218,12 @@ fn the_browser_gets_checked_settings_and_no_secret() {
     let plain = plain_list(&[("a<b'".into(), "http://h/?a=1&b=\"2\"".into())]);
     let page = shell_html("<style>x</style>", "#282262", &boot, &plain);
     assert_eq!(page.matches("</script>").count(), 2, "{page}");
+    // The window's size is set once, before the script that measures it.
+    let (before, after) = page
+        .split_once(portal_assets::INSTALLED_WINDOW_HEAD)
+        .unwrap();
+    assert!(before.ends_with("<style>x</style>") && after.starts_with("</head>"));
+    assert!(!after.contains(portal_assets::INSTALLED_WINDOW_HEAD));
     for part in [
         r#"id="mh-boot">{"title":"Mi\u00e9\u003c/script\u003e\u003cscript\u003e\u0026","n":3.0}</script>"#,
         "<title>Mi\u{e9}/scriptscript</title>",
