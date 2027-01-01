@@ -69,6 +69,7 @@ pub mod mios_finetune_dataset;
 pub mod mios_firecrawl;
 pub mod mios_firewall_isolate;
 pub mod mios_flatpak_lockdown;
+pub mod mios_game_catalogue;
 pub mod mios_gamemode_helper;
 pub mod mios_generate_icons;
 pub mod mios_handoff;
@@ -170,6 +171,8 @@ pub mod mios_wsl_export;
 pub mod mios_wsl_sshd_ports;
 pub mod plugin_demo;
 pub mod powerd;
+pub mod retroarch_savestate;
+pub mod retroarch_vault;
 pub mod seed_db_config;
 pub mod self_heal;
 pub mod setup_looking_glass;
@@ -261,6 +264,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_firecrawl::TOOLS,
     mios_firewall_isolate::TOOLS,
     mios_flatpak_lockdown::TOOLS,
+    mios_game_catalogue::TOOLS,
     mios_gamemode_helper::TOOLS,
     mios_generate_icons::TOOLS,
     mios_handoff::TOOLS,
@@ -362,6 +366,8 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_wsl_sshd_ports::TOOLS,
     plugin_demo::TOOLS,
     powerd::TOOLS,
+    retroarch_savestate::TOOLS,
+    retroarch_vault::TOOLS,
     seed_db_config::TOOLS,
     self_heal::TOOLS,
     setup_looking_glass::TOOLS,
