@@ -74,8 +74,8 @@
 +                return error();
 +            g_pHyprRenderer->damageWindow(w, true);
 +        }
-+        return std::format("{{\"ok\":true,\"address\":\"0x{:x}\",\"pid\":{},\"preset\":\"{}\",\"enabled\":{},\"selection\":{},\"draws\":{},\"available\":{},\"policy\":\"client-radiance-before-cm-and-blur\"}}",
-+            id, pid, presetName(selectedPreset(w)), requested(w), hasSelection(w), drawCount(w), assetReady);
++        return std::format("{{\"ok\":true,\"address\":\"0x{:x}\",\"pid\":{},\"preset\":\"{}\",\"enabled\":{},\"selection\":{},\"draws\":{},\"child_draws\":{},\"available\":{},\"policy\":\"client-radiance-before-cm-and-blur\"}}",
++            id, pid, presetName(selectedPreset(w)), requested(w), hasSelection(w), drawCount(w), drawCount(w, true), assetReady);
 +    }
 +    return error();
 +}
@@ -113,21 +113,39 @@
              return reasons;
 --- a/src/render/ElementRenderer.cpp
 +++ b/src/render/ElementRenderer.cpp
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,7 @@
++#include "../protocols/core/Subcompositor.hpp"
  #include "ElementRenderer.hpp"
 +#include "MiosShaderGlass.hpp"
 +#include "../managers/SessionLockManager.hpp"
  #include "SceneResources.hpp"
  #include "Renderer.hpp"
  #include "../layout/LayoutManager.hpp"
-@@ -326,6 +328,19 @@
+@@ -326,6 +329,39 @@
          g_pHyprRenderer->blend(false);
      else
          g_pHyprRenderer->blend(true);
 +
-+    // Scope the actual mounted main client surface only; client radiance is
-+    // shaded before the ordinary alpha/blur composition, never the backdrop.
-+    const bool miosCRT = m_data.pWindow && m_data.mainSurface && !m_data.popup && !m_data.pLS &&
++    // Firefox/Portal presents browser content as an origin-aligned child
++    // with its own buffer. Only accept a direct, full-client child above
++    // the selected root. Exclude popups, inset widgets and offscreen helpers.
++    const bool miosChild = [&]() {
++        if (!m_data.pWindow || m_data.mainSurface || m_data.popup || m_data.pLS ||
++            !m_data.surface || m_data.localPos != Vector2D{} ||
++            !MiosShaderGlass::requested(m_data.pWindow))
++            return false;
++        const auto root = m_data.pWindow->wlSurface()->resource();
++        if (!root || root == m_data.surface || m_data.surface->m_current.size != root->m_current.size)
++            return false;
++        for (const auto& ref : root->m_subsurfaces) {
++            const auto sub = ref.lock();
++            if (sub && sub->m_parent.lock() == root && sub->m_surface.lock() == m_data.surface &&
++                sub->m_position == Vector2D{} && sub->m_zIndex >= 0)
++                return true;
++        }
++        return false;
++    }();
++    const bool miosCRT = m_data.pWindow && (m_data.mainSurface || miosChild) && !m_data.popup && !m_data.pLS &&
 +        m_data.surface && ALPHA > 0.F && OVERALL_ALPHA > 0.F &&
 +        !ctx.readOnlyEffects() && ctx.m_mode == RENDER_MODE_NORMAL && !ctx.m_renderingCapture &&
 +        !ctx.m_renderingSnapshot && !ctx.m_blockSurfaceFeedback && !ctx.m_gl.fakeFrame &&
@@ -136,13 +154,16 @@
 +    const MiosShaderGlass::Scope crtScope(&ctx, miosCRT ? m_data.surface.get() : nullptr,
 +        miosCRT ? TEXTURE.get() : nullptr, miosCRT ? MiosShaderGlass::selectedPreset(m_data.pWindow) : MiosShaderGlass::Preset::Off);
 +
-+    if (miosCRT) MiosShaderGlass::drawOwner = m_data.pWindow;
++    if (miosCRT) {
++        MiosShaderGlass::drawOwner = m_data.pWindow;
++        MiosShaderGlass::childDraw = miosChild;
++    }
 
      // FIXME: This is wrong and will bug the blur out as shit if the first surface
      // is a subsurface that does NOT cover the entire frame. In such cases, we probably should fall back
 --- /dev/null
 +++ b/src/render/MiosShaderGlass.hpp
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,108 @@
 +// MiOS native per-mounted-window ShaderGlass selection. No compositor class layout changes.
 +#pragma once
 +#include "../desktop/view/window/Window.hpp"
@@ -189,10 +210,10 @@
 +        return assetReady && selectedPreset(window) != Preset::Off;
 +    }
 +    // Keep plugin selection ABI intact. Count only submitted draws, never pixels.
-+    struct DrawInfo { PHLWINDOWREF owner; uint64_t draws = 0; };
++    struct DrawInfo { PHLWINDOWREF owner; uint64_t draws = 0, childDraws = 0; };
 +    inline std::unordered_map<const Desktop::View::CWindow*, DrawInfo> drawInfo;
 +    inline thread_local PHLWINDOWREF drawOwner;
-+    inline thread_local bool shaderBound = false;
++    inline thread_local bool shaderBound = false, childDraw = false;
 +    inline void erase(const PHLWINDOW& window) {
 +        if (window) { drawInfo.erase(window.get()); targets.erase(window.get()); selections.erase(window.get()); }
 +    }
@@ -227,11 +248,12 @@
 +            auto& info = drawInfo[w.get()];
 +            if (info.owner.lock() != w) info = {w, 0};
 +            ++info.draws;
++            if (childDraw) ++info.childDraws;
 +        }
 +    }
-+    inline uint64_t drawCount(const PHLWINDOW& w) {
++    inline uint64_t drawCount(const PHLWINDOW& w, bool children = false) {
 +        auto i = drawInfo.find(w.get());
-+        return i != drawInfo.end() && i->second.owner.lock() == w ? i->second.draws : 0;
++        return i != drawInfo.end() && i->second.owner.lock() == w ? (children ? i->second.childDraws : i->second.draws) : 0;
 +    }
 +    inline thread_local const void* surface = nullptr;
 +    inline thread_local const void* context = nullptr;
@@ -239,13 +261,13 @@
 +    inline thread_local Preset activePreset = Preset::Off;
 +    struct Scope {
 +        PHLWINDOWREF prevOwner = drawOwner;
-+        bool prevBound = shaderBound;
++        bool prevBound = shaderBound, prevChild = childDraw;
 +        const void* prevSurface = surface;
 +        const void* prevContext = context;
 +        const void* prevTexture = texture;
 +        const Preset prevPreset = activePreset;
 +        Scope(const void* ctx, const void* res, const void* tex, Preset preset) { shaderBound = false; context = ctx; surface = res; texture = tex; activePreset = preset; }
-+        ~Scope() { drawOwner = prevOwner; shaderBound = prevBound; surface = prevSurface; context = prevContext; texture = prevTexture; activePreset = prevPreset; }
++        ~Scope() { childDraw = prevChild; drawOwner = prevOwner; shaderBound = prevBound; surface = prevSurface; context = prevContext; texture = prevTexture; activePreset = prevPreset; }
 +        Scope(const Scope&) = delete;
 +        Scope& operator=(const Scope&) = delete;
 +    };
