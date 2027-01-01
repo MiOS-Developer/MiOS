@@ -35,38 +35,55 @@ find_on_volume() {
     done
 }
 
+REPO_LABEL="${MIOS_FIELD_REPO_PARTITION_LABEL:-MiOS-Repo}"
 REPO_MP="/mnt/mios-repo"
-REPO_DEV="$(blkid -L "MiOS-Repo" 2>/dev/null || true)"
+REPO_PRESENT=0
+REPO_DEV="$(blkid -L "$REPO_LABEL" 2>/dev/null || true)"
 if [[ -n "$REPO_DEV" ]]; then
-    mkdir -p /mnt/mios-repo
-    mount "$REPO_DEV" /mnt/mios-repo 2>/dev/null || true
+    _repo_mp="$(findmnt -rn -o TARGET --source "$REPO_DEV" 2>/dev/null | head -1 || true)"
+    if [[ -n "$_repo_mp" ]]; then
+        REPO_MP="${_repo_mp%/}"
+        REPO_PRESENT=1
+    else
+        mkdir -p /mnt/mios-repo
+        if mount "$REPO_DEV" /mnt/mios-repo 2>/dev/null; then
+            REPO_PRESENT=1
+        fi
+    fi
 else
-    found="$(find_on_volume "MiOS-Repo")"
+    found="$(find_on_volume "$REPO_LABEL")"
     if [[ -n "$found" ]]; then
         REPO_MP="$found"
         ONE_DRIVE_ROOT="$(dirname "$found")"
+        REPO_PRESENT=1
     fi
+fi
+if [[ "$REPO_PRESENT" -eq 0 ]]; then
+    # task_3230: degrade open when the MiOS-Repo shadow-config partition is absent.
+    echo "[install] ${REPO_LABEL} shadow-config partition not present; degrading open to checkout/host SSOT" >&2
 fi
 # Media staged before [field.data_partition].image_archive existed carry the archive here.
 LEGACY_ARCHIVE="$REPO_MP/mios-latest.tar"
 OCI_ARCHIVE="${MIOS_OCI_ARCHIVE:-}"
 
-# One [field.data_partition] key from the SSOT the stick carries, then this checkout's,
-# then the host's. Prints nothing when none has it; the caller never defaults it.
-ssot_field_data() {
+# One [field.TABLE] key from the SSOT the stick carries, then this checkout's, then the
+# host's. Prints nothing when none has it; the caller never defaults it.
+ssot_field() {
     local here path value
     here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     for path in "$REPO_MP/mios.toml" "$here/usr/share/mios/mios.toml" /usr/share/mios/mios.toml; do
         [[ -r "$path" ]] || continue
-        value="$(bash "$here/tools/lib/native.sh" mios-toml-get --from "$path" --value "field.data_partition.$1" "")" || continue
+        value="$(bash "$here/tools/lib/native.sh" mios-toml-get --from "$path" --value "field.$1.$2" "")" || continue
         read -r value <<<"$value"
         [[ -z "$value" ]] || { printf '%s\n' "$value"; return 0; }
     done
 }
+ssot_field_data() { ssot_field data_partition "$1"; }
+ssot_field_sysrescue() { ssot_field sysrescue "$1"; }
 
 # The stager writes the archive into MiOS-Data at [field.data_partition].image_archive.
 # MIOS_DATA_MP names an already-mounted MiOS-Data; otherwise its label is mounted, else
-# the <label>/ directory on a one-drive volume is used.
+# the <label>/ directory on a one-drive volume is used (including probing [field.sysrescue].ar_source_label).
 resolve_archive() {
     local rel label data_dev data_mp="${MIOS_DATA_MP:-}"
     rel="$(ssot_field_data image_archive)"
@@ -77,11 +94,36 @@ resolve_archive() {
             data_dev=""
             [[ -n "$label" ]] && data_dev="$(blkid -L "$label" 2>/dev/null || true)"
             if [[ -n "$data_dev" ]]; then
-                mkdir -p /mnt/mios-data
-                mount -o ro "$data_dev" /mnt/mios-data 2>/dev/null || true
-                data_mp=/mnt/mios-data
+                _data_mp="$(findmnt -rn -o TARGET --source "$data_dev" 2>/dev/null | head -1 || true)"
+                if [[ -n "$_data_mp" ]]; then
+                    data_mp="${_data_mp%/}"
+                else
+                    mkdir -p /mnt/mios-data
+                    mount -o ro "$data_dev" /mnt/mios-data 2>/dev/null || true
+                    data_mp=/mnt/mios-data
+                fi
             elif [[ -n "$label" ]]; then
                 data_mp="$(find_on_volume "$label")"
+                if [[ -z "$data_mp" && -z "${MIOS_USB_MP:-}" ]]; then
+                    local ar_label ar_dev="" ar_mp=""
+                    ar_label="$(ssot_field_sysrescue ar_source_label)"
+                    [[ -n "$ar_label" ]] && ar_dev="$(blkid -L "$ar_label" 2>/dev/null || true)"
+                    if [[ -n "$ar_dev" ]]; then
+                        ar_mp="$(findmnt -rn -o TARGET --source "$ar_dev" 2>/dev/null | head -1 || true)"
+                        if [[ -z "$ar_mp" ]]; then
+                            ar_mp="/mnt/mios-usb"
+                            mkdir -p "$ar_mp"
+                            if ! mount -o ro "$ar_dev" "$ar_mp" 2>/dev/null; then
+                                ar_mp=""
+                            fi
+                        fi
+                        if [[ -n "$ar_mp" ]]; then
+                            MIOS_USB_MP="${ar_mp%/}"
+                            export MIOS_USB_MP
+                            data_mp="$(find_on_volume "$label")"
+                        fi
+                    fi
+                fi
             fi
         fi
         if [[ -n "$data_mp" && -f "$data_mp/$rel" ]]; then
@@ -149,12 +191,34 @@ if [[ ! -f "$OCI_ARCHIVE" ]]; then
     exit 1
 fi
 
-echo "WARNING: All data on $TARGET_DISK will be destroyed"
-read -rp "Type 'YES' to proceed: " CONFIRM
-if [[ "$CONFIRM" != "YES" ]]; then
-    echo "Installation cancelled"
-    exit 0
-fi
+# Keep the public installer CLI unchanged. Its native disk planner accepts
+# a kernel device name, so pin the operator's persistent link around the prompt.
+[[ -t 0 && -t 2 ]] || { echo "Interactive disk confirmation required" >&2; exit 1; }
+[[ "$TARGET_DISK" =~ ^/dev/disk/by-id/[^/]+$ && -L "$TARGET_DISK" ]] ||
+    { echo "Use an explicit whole disk under /dev/disk/by-id/" >&2; exit 1; }
 
+disk_identity() {
+    local dev sequence plan inventory archive_dev repo_dev
+    dev="$(readlink -e -- "$TARGET_DISK")" || return 1
+    [[ -b "$dev" ]] || return 1
+    sequence="$(cat "/sys/class/block/${dev##*/}/diskseq")" || return 1
+    [[ "$sequence" =~ ^[1-9][0-9]*$ ]] || return 1
+    plan="$("$installer" disk --target-disk "$dev" --source "oci-archive:$OCI_ARCHIVE" --dry-run --json)" || return 1
+    inventory="$(lsblk -bJ --tree -o PATH,TYPE,RM,RO,SIZE,SERIAL,WWN,MAJ:MIN,MOUNTPOINTS,LABEL,PARTLABEL)" || return 1
+    archive_dev="$(findmnt -nro MAJ:MIN --target "$OCI_ARCHIVE")" || return 1
+    repo_dev="$(findmnt -nro MAJ:MIN --target "${BASH_SOURCE[0]}")" || return 1
+    bash "$(dirname "${BASH_SOURCE[0]}")/lib/miosd.sh" mios-build-step install-target \
+        "$dev" "$sequence" "$plan" "$inventory" "$archive_dev" "$repo_dev"
+}
+
+approved="$(disk_identity)" || exit 1
+printf 'WARNING: All data on %s will be destroyed.\nDisk, sequence, device, model, native ID, serial, WWN and bytes: %s\n' "$TARGET_DISK" "$approved" >&2
+IFS= read -rp "Type 'YES' to proceed: " CONFIRM
+[[ "$CONFIRM" == YES ]] || { echo "Installation cancelled" >&2; exit 1; }
+current="$(disk_identity)" || exit 1
+[[ "$current" == "$approved" ]] || { echo "Target changed after confirmation" >&2; exit 1; }
+# The first text of the approved list is the device.
+IFS='"' read -r _ approved_dev _ <<<"$approved"
+args[2]="$approved_dev"
 "$installer" "${args[@]}" --yes
 echo "[install.sh] Offline installation complete"

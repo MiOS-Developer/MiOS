@@ -1,5 +1,5 @@
 # AI-hint: Provides deterministic logic for the WS-6 HITL approval gate, determining if actions should proceed or be blocked/logged based on verb scope and mode.
-# AI-functions: parse_scope, requires_approval, gate_outcome, block_result
+# AI-functions: parse_scope, requires_approval, block_result
 
 from __future__ import annotations
 
@@ -17,14 +17,6 @@ def parse_scope(csv, default_set):
 def requires_approval(tool, enabled, scope):
     """True when the HITL gate applies to this verb dispatch."""
     return bool(enabled) and (tool in (scope or set()))
-
-def gate_outcome(mode, approved):
-    """'proceed' or 'block'. 'gate' mode blocks unless the action was approved
-    out-of-band; every other mode (incl. 'log' and any unknown value) is
-    non-blocking and proceeds (after the caller records/emits)."""
-    if str(mode).lower() == "gate":
-        return "proceed" if approved else "block"
-    return "proceed"
 
 def block_result(tool, args, action_hash):
     """The structured dispatch-refusal returned when a gated action is not yet

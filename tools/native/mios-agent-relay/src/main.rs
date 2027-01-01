@@ -1104,6 +1104,9 @@ fn handle_lease(
         return Ok(lease);
     }
     let caller = authenticate(state, request)?;
+    if state["agents"][caller]["external_client"] == true {
+        return Err("external clients may register, but cannot hold a workspace coordinator lease".into());
+    }
     let note = bounded(request, "note")?;
     let t = format_iso(now);
     let path = contained(directory, "lease.json")?;
@@ -1634,6 +1637,20 @@ fn dispatch_relay(
         return Err("invalid agent lease token".into());
     }
     if action == "register" {
+        let kind = string(request, "kind")?;
+        identifier(kind)?;
+        let external = cfg["external_registration_kinds"].as_array().is_some_and(|kinds| {
+            kinds.iter().any(|value| value.as_str() == Some(kind))
+        });
+        if external != (request["external_client"] == true)
+            || (external && (request["role"] != "worker"
+                || !id.starts_with(&format!("{kind}-")) || id.len() <= kind.len() + 1
+                || request.get("runtime_pid").is_some() || request.get("runtime_start").is_some()
+                || request["workspace_id"].as_str().is_some_and(|s| !s.is_empty())
+                || request["parent_agent_id"].as_str().is_some_and(|s| !s.is_empty())))
+        {
+            return Err("external registration requires a namespaced worker identity and local admission".into());
+        }
         // Keep live registrations, fresh unread mail, and every identity the
         // coordinator lease names. Expired registrations with only mail older
         // than mailbox_retention_s may be reclaimed on a new registration.
@@ -1674,6 +1691,11 @@ fn dispatch_relay(
         }
         let agents = state["agents"].as_object_mut().unwrap();
         if let Some(prior) = agents.get(id) {
+            if (prior["external_client"] == true) != external
+                || (external && prior["kind"] != kind)
+            {
+                return Err("external registration cannot change an existing identity's class".into());
+            }
             if prior["token_hash"] != digest(token)
                 && !same_head_runtime(prior, request)
                 && !prior_runtime_exited(prior)
@@ -1683,8 +1705,6 @@ fn dispatch_relay(
         } else if agents.len() as u64 >= max_agents {
             return Err("agent registry is full".into());
         }
-        let kind = string(request, "kind")?;
-        identifier(kind)?;
         let label = request["label"].as_str().unwrap_or(id);
         if label.len() > max_bytes as usize {
             return Err("agent label is too long".into());
@@ -1709,6 +1729,9 @@ fn dispatch_relay(
                 metadata[key] = json!(value);
             }
         }
+        if external {
+            metadata["external_client"] = json!(true);
+        }
         metadata["kind"] = json!(kind);
         metadata["label"] = json!(label);
         metadata["token_hash"] = json!(digest(token));
@@ -1718,7 +1741,11 @@ fn dispatch_relay(
         if !fit_state_budget(state, state_budget(cfg)) {
             return Err("relay_registry_full: retained relay state exceeds max_state_bytes".into());
         }
-        return Ok(json!({"agent_id":id,"expires":now+ttl}));
+        return Ok(if external {
+            json!({"agent_id":id,"expires":now+ttl,"external_client":true})
+        } else {
+            json!({"agent_id":id,"expires":now+ttl})
+        });
     }
     let agent = &state["agents"][id];
     if agent["token_hash"].as_str() != Some(digest(token).as_str()) {
@@ -1989,7 +2016,7 @@ fn workspace_number(config: &Value, name: &str, lower: u64, upper: u64) -> Resul
     val.and_then(|v| v.as_u64())
         .filter(|n| (lower..=upper).contains(n))
         .map(|n| n as usize)
-        .ok_or_else(|| format!("invalid [mcp.tmux.workspace].{name}"))
+        .ok_or_else(|| format!("invalid [terminal.desktop.layout.workspace].{name}"))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2081,13 +2108,13 @@ fn workspace_golden(config: &Value, available: usize, longer: bool) -> Result<us
         Some(value) => value
             .as_f64()
             .filter(|n| n.is_finite() && *n > 1.0 && *n < 2.0)
-            .ok_or("invalid [mcp.tmux.workspace].golden_ratio")?,
+            .ok_or("invalid [terminal.desktop.layout.workspace].golden_ratio")?,
     };
     let long = ((available as f64) / ratio).round() as usize;
     Ok(if longer { long } else { available - long })
 }
 
-// Tmux-OS layout policy ([mcp.tmux.workspace.layout]). Every key is optional:
+// Tmux-OS layout policy ([terminal.desktop.layout.workspace.layout]). Every key is optional:
 // an absent share derives from golden_ratio and the defaults reproduce the
 // established geometry (chat over metrics at left; monitor heading a clockwise
 // golden spiral of workers at right).
@@ -2134,9 +2161,9 @@ fn workspace_policy(config: &Value) -> Result<WorkspacePolicy, String> {
     let layout = match config.get("layout") {
         None | Some(Value::Null) => &empty,
         Some(value) if value.is_object() => value,
-        Some(_) => return Err("[mcp.tmux.workspace.layout] must be a table".into()),
+        Some(_) => return Err("[terminal.desktop.layout.workspace.layout] must be a table".into()),
     };
-    let invalid = |key: &str| format!("invalid [mcp.tmux.workspace.layout].{key}");
+    let invalid = |key: &str| format!("invalid [terminal.desktop.layout.workspace.layout].{key}");
     let share = |key: &str| -> Result<Option<f64>, String> {
         layout
             .get(key)
@@ -2405,7 +2432,7 @@ fn workspace_nested(
             }
             return Err("worker grid exceeds terminal dimensions".into());
         }
-        Some(_) => return Err("invalid [mcp.tmux.workspace].worker_layout".into()),
+        Some(_) => return Err("invalid [terminal.desktop.layout.workspace].worker_layout".into()),
     }
     if panes.len() == 1 {
         return rect.leaf(&panes[0]);
@@ -3068,6 +3095,77 @@ fn workspace_remote_viewer(socket: &str, session: &str, w: usize) -> Result<bool
     Ok(workspace_pid_is_remote_in(Path::new("/proc"), pid))
 }
 
+/// The observer can be parked by the native grid. Its pane tag is the role
+/// witness: unlike a worker it need not have a CLI or an agent-role option.
+fn launch_observer(
+    socket: &str,
+    server: &str,
+    session: &str,
+    window: &str,
+    head: &str,
+    observer: &str,
+) -> bool {
+    if observer == head
+        || !observer
+            .strip_prefix('%')
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let Ok(rows) = workspace_tmux(socket, &[
+        "list-panes", "-a", "-F",
+        "#{@mios-workspace-observer-for}|#{pane_id}|#{pane_dead}|#{pid}|#{pane_pid}|#{window_id}|#{session_name}|#{session_id}|#{@mios-agent-role}|#{@mios-workspace-worker}|#{@mios-mcp-owner}",
+    ]) else {
+        return false;
+    };
+    let mut tagged = rows
+        .lines()
+        .filter(|row| row.split('|').next() == Some(head));
+    let Some(row) = tagged.next() else {
+        return false;
+    };
+    let fields: Vec<_> = row.split('|').collect();
+    let [_, pane, "0", pid, process, win, owner, storage_id, "" | "observer" | "monitor", "", ""] =
+        fields.as_slice()
+    else {
+        return false;
+    };
+    if tagged.next().is_some()
+        || *pane != observer
+        || *pid != server
+        || !process
+            .parse()
+            .ok()
+            .is_some_and(|p| workspace_process_start(p).is_ok())
+    {
+        return false;
+    }
+    // Query the options at their owning scopes; a similarly named window
+    // option must never substitute for the storage session's owner.
+    let owned = |args: &[&str]| workspace_tmux(socket, args).ok().as_deref() == Some(head);
+    if !owned(&[
+        "show-options",
+        "-pv",
+        "-t",
+        observer,
+        "@mios-workspace-observer-for",
+    ]) {
+        return false;
+    }
+    if *win == window {
+        return *owner == session;
+    }
+    let storage = format!("mios-workspace-{}", head.trim_start_matches('%'));
+    *owner == storage
+        && owned(&[
+            "show-options",
+            "-v",
+            "-t",
+            storage_id,
+            "@mios-workspace-storage-for",
+        ])
+}
+
 fn workspace_process_start(pid: u32) -> Result<u64, String> {
     let path = PathBuf::from(format!("/proc/{pid}"));
     if !owned_path(&path) {
@@ -3233,7 +3331,7 @@ fn workspace_desktop_place_in(
         setting("keybindings.tmux.desktop.min_columns")?,
         setting("keybindings.tmux.desktop.min_rows")?,
     );
-    let config = at("mcp.tmux.workspace").ok_or("desktop workspace policy is missing")?;
+    let config = at("terminal.desktop.layout.workspace").ok_or("desktop workspace layout is missing")?;
     let spiral = mios_resolver::popup::SpiralPolicy::from_workspace(config)?;
     // A live receipt, not a global slot or an idle-looking pane, occupies a cell.
     let rows = tmux(&[
@@ -4038,19 +4136,7 @@ fn workspace(request: &Value) -> Result<Value, String> {
             return Ok(json!({"managed":false,"blocker":"workspace_capacity"}));
         };
         let observer = fields[5];
-        if !observer.starts_with('%')
-            || !observer[1..].chars().all(|c| c.is_ascii_digit())
-            || tmux(&[
-                "display-message",
-                "-p",
-                "-t",
-                observer,
-                "#{window_id}|#{pane_id}|#{@mios-workspace-observer-for}",
-            ])
-            .ok()
-            .as_deref()
-                != Some(format!("{window}|{observer}|{head}").as_str())
-        {
+        if !launch_observer(socket, witness[0], fields[0], window, &head, observer) {
             return Ok(json!({"managed":false,"blocker":"workspace_not_visible"}));
         }
         let launch_id = string(request, "launch_id")?;
@@ -5331,6 +5417,65 @@ fn workspace_menu(request: &Value) -> Result<Value, Box<dyn std::error::Error>> 
     }
 }
 
+// Parse data only: never invoke a shell, create a registry, or acquire a lease.
+fn agent_command(request: &Value) -> Result<Value, String> {
+    let command = request["command"].as_str().ok_or("command must be text")?;
+    let mut lexer = shlex::Shlex::new(command);
+    let words: Vec<String> = lexer.by_ref().collect();
+    if lexer.had_error || words.iter().any(|s| s.contains('\0')) {
+        return Err("invalid command quoting or NUL".into());
+    }
+    let args: Vec<&str> = words.iter().map(String::as_str).collect();
+    let id_ok = |id: &str| {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    };
+    match args.as_slice() {
+        ["/agent", "list"] => Ok(json!({"operation":"list"})),
+        ["/agent", "status" | "stop", id] if id_ok(id) => {
+            Ok(json!({"operation":args[1], "agent_id":id}))
+        }
+        ["/agent", "send", id, message @ ..] if id_ok(id) && !message.is_empty() => {
+            let message = message.join(" ");
+            if message.trim().is_empty() { return Err("send requires a message".into()); }
+            Ok(json!({"operation":"send", "to":id,"message":message}))
+        }
+        ["/agent", "spawn", name, rest @ ..] => {
+            let catalog = request["catalog"].as_array().ok_or("missing SSOT catalog")?;
+            let row = catalog.iter().find(|row| row["name"].as_str() == Some(name))
+                .ok_or("agent name is absent from the SSOT catalog")?;
+            let expected = if row["kind"] == "cloud" { "cloud" } else { "local" };
+            let mut backend = None;
+            let mut task = None;
+            let mut index = 0;
+            while index < rest.len() {
+                match rest[index] {
+                    "--backend" if backend.is_none() && index + 1 < rest.len() => {
+                        backend = Some(rest[index + 1]); index += 2;
+                    }
+                    "--task" if task.is_none() => {
+                        index += 1;
+                        let start = index;
+                        while index < rest.len() && !rest[index].starts_with("--") { index += 1; }
+                        if start == index { return Err("spawn requires nonempty --task text".into()); }
+                        task = Some(rest[start..index].join(" "));
+                    }
+                    _ => return Err("unknown, repeated or missing spawn option".into()),
+                }
+            }
+            let task = task.filter(|v| !v.trim().is_empty()).ok_or("spawn requires --task")?;
+            let backend = backend.unwrap_or(expected);
+            if !matches!(backend, "local" | "cloud") || backend != expected {
+                return Err("backend does not match the SSOT catalog entry".into());
+            }
+            Ok(json!({"operation":"spawn","name":name,"task":task,"backend":backend}))
+        }
+        _ => Err("usage: /agent list | spawn <name> --task <text> [--backend local|cloud] | status <id> | send <id> <message> | stop <id>".into()),
+    }
+}
+
 fn main() {
     let lossy = |word: std::ffi::OsString| word.to_string_lossy().into_owned();
     let args: Vec<String> = std::env::args_os().map(lossy).collect();
@@ -5365,6 +5510,14 @@ fn main() {
         workspace_hook::key_main(&args);
     }
     let result = (|| -> Result<Value, Box<dyn std::error::Error>> {
+        if args.len() == 2 && args[1] == "--agent-command" {
+            let mut raw = String::new();
+            std::io::stdin()
+                .take(2 * 1024 * 1024)
+                .read_to_string(&mut raw)?;
+            return agent_command(&serde_json::from_str(&raw)?)
+                .map_err(|e| std::io::Error::other(e).into());
+        }
         if args.len() == 2 && args[1] == "--workspace-menu" {
             let mut raw = String::new();
             std::io::stdin()
@@ -5433,6 +5586,56 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_commands_parse_data_without_shell_expansion() {
+        let parse = |command: &str| {
+            agent_command(&json!({"command":command,
+            "catalog":[{"name":"worker","kind":"native"},{"name":"remote","kind":"cloud"}]}))
+        };
+        assert_eq!(parse("/agent list").unwrap(), json!({"operation":"list"}));
+        assert_eq!(
+            parse("/agent status lane-15-x570").unwrap()["agent_id"],
+            "lane-15-x570"
+        );
+        assert_eq!(
+            parse("/agent stop lane-15-x570").unwrap()["operation"],
+            "stop"
+        );
+        assert_eq!(
+            parse("/agent send lane-15-x570 '$(id); literal'").unwrap()["message"],
+            "$(id); literal"
+        );
+        assert_eq!(
+            parse("/agent spawn worker --task review the docs").unwrap()["task"],
+            "review the docs"
+        );
+        assert_eq!(
+            parse("/agent spawn remote --backend cloud --task 'review --flags'").unwrap()
+                ["backend"],
+            "cloud"
+        );
+        for invalid in [
+            "/agent",
+            "/agents list",
+            "/agent list extra",
+            "/agent status ../worker",
+            "/agent send worker",
+            "/agent send worker ''",
+            "/agent spawn worker",
+            "/agent spawn unknown --task test",
+            "/agent spawn worker --task test --backend cloud",
+            "/agent spawn remote --task test --backend local",
+            "/agent spawn worker --task ''",
+            "/agent spawn worker --task test --unknown option",
+            "/agent spawn worker --task 'unterminated",
+            "/agent spawn worker --task test --backend local --backend local",
+        ] {
+            assert!(
+                parse(invalid).is_err(),
+                "accepted invalid command: {invalid}"
+            );
+        }
+    }
     #[test]
     fn chooser_keeps_intro_choices_and_hints_visible_at_portrait_sizes() {
         let request = json!({"workspace":{"window_name":"MiOS AI", "introduction":"Choose a head CLI.",
@@ -7194,7 +7397,7 @@ mod tmuxos_layout_tests {
         let Ok(text) = std::fs::read_to_string(path) else {
             return;
         };
-        let Some(start) = text.find("\n[mcp.tmux.workspace.layout]\n") else {
+        let Some(start) = text.find("\n[terminal.desktop.layout.workspace.layout]\n") else {
             return;
         };
         let body = &text[start + 1..];

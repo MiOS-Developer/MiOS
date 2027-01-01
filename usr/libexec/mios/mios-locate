@@ -56,10 +56,15 @@ if [ "${JSON_OUT:-0}" -eq 1 ]; then
     [ -n "$TYPE" ] && _ARGS+=("-type" "$TYPE")
     for p in "${PATHS[@]}"; do _ARGS+=("-path" "$p"); done
     _ARGS+=("$QUERY")
-    _OUT="$("$0" "${_ARGS[@]}" 2>/tmp/.mios-locate-err.$$)"
-    _RC=$?
-    _ERR="$(cat /tmp/.mios-locate-err.$$ 2>/dev/null)"
-    rm -f /tmp/.mios-locate-err.$$ 2>/dev/null
+    _ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/.mios-locate-err.XXXXXX")" || {
+        echo "mios-locate: failed to create secure temp file" >&2
+        exit 1
+    }
+    trap '_trc=$?; rm -f "${_ERR_FILE:-}" 2>/dev/null || true; exit "$_trc"' EXIT
+    _RC=0
+    _OUT="$("$0" "${_ARGS[@]}" 2>"$_ERR_FILE")" || _RC=$?
+    _ERR="$(cat "$_ERR_FILE" 2>/dev/null || true)"
+    rm -f "$_ERR_FILE" 2>/dev/null || true
     _OUT="$_OUT" _ERR="$_ERR" _RC="$_RC" _QUERY="$QUERY" \
         python3 - <<'PYEOF'
 import json, os, re

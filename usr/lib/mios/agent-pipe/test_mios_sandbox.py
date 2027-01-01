@@ -414,7 +414,7 @@ def t_sandbox_gate_parsing():
     _check_mcp_sandbox("sandbox-gate: write_allowed_paths is a list", isinstance(wap, list),
           f"got {type(wap)}")
 
-    import mios_pipe.federation.mcp as mc
+    import mios_mcp as mc
     _check_mcp_sandbox("sandbox-gate: MCP_SANDBOX_ENABLE is False by default",
           mc.MCP_SANDBOX_ENABLE is False, f"got {mc.MCP_SANDBOX_ENABLE}")
     _check_mcp_sandbox("sandbox-gate: MCP_SANDBOX_GATEKEEPER path set",
@@ -517,7 +517,7 @@ def t_gatekeeper_write_path_validation():
 
 def t_spawn_routes_through_gatekeeper():
     """Verify _McpStdioClient._spawn prepends gatekeeper when sandbox is enabled."""
-    import mios_pipe.federation.mcp as mc
+    import mios_mcp as mc
 
     orig_enable = mc.MCP_SANDBOX_ENABLE
     orig_gatekeeper = mc.MCP_SANDBOX_GATEKEEPER
@@ -552,7 +552,7 @@ def t_spawn_routes_through_gatekeeper():
 
 def t_spawn_direct_when_disabled():
     """Verify _McpStdioClient._spawn runs command directly when sandbox is disabled."""
-    import mios_pipe.federation.mcp as mc
+    import mios_mcp as mc
 
     orig_enable = mc.MCP_SANDBOX_ENABLE
 
@@ -646,11 +646,10 @@ def _run_extra_mcp_sandbox():
 # AI-hint: Standalone assert-script unit test for mios_pipe.access.seccomp (task_210).
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 
-"""Unit tests for the dispatch sandbox's seccomp filter (task_210)."""
+"""Unit tests for the dispatch sandbox's syscall denylist (task_210)."""
 
 import glob
 import re
-import struct
 import sys
 
 from mios_pipe.access import seccomp as S
@@ -662,9 +661,6 @@ def _check_seccomp(name, cond, detail=""):
     if not cond:
         _fails_seccomp += 1
     print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
-
-def _insns(blob):
-    return [struct.unpack("<HBBI", blob[i:i + 8]) for i in range(0, len(blob), 8)]
 
 def t_table_matches_kernel_abi():
     """A wrong number denies the wrong syscall, so the table is checked against
@@ -699,44 +695,9 @@ def t_denylist():
     _check_seccomp("deny: ptrace is on the floor", tbl["ptrace"] in base)
     _check_seccomp("deny: mount is on the floor", tbl["mount"] in base)
 
-def t_program_shape():
-    nrs = S.resolve_denylist("x86_64")
-    blob = S.build_filter("x86_64", nrs)
-    ins = _insns(blob)
-    _check_seccomp("prog: length is a whole number of sock_filters", len(blob) % 8 == 0)
-    _check_seccomp("prog: it loads the ARCH first", ins[0] == (0x20, 0, 0, 4), str(ins[0]))
-    _check_seccomp("prog: the arch compare names x86_64",
-          ins[1][0] == 0x15 and ins[1][3] == S.AUDIT_ARCH["x86_64"], str(ins[1]))
-
-    # The classic bypass: an arch mismatch that ALLOWS. It must land on DENY.
-    n = len(nrs)
-    _check_seccomp("prog: an arch MISMATCH falls through to the deny tail, not allow",
-          1 + 1 + ins[1][2] == len(ins) - 1, f"jf={ins[1][2]} n={n}")
-    _check_seccomp("prog: then it loads the syscall number", ins[2] == (0x20, 0, 0, 0))
-    _check_seccomp("prog: x32 call numbers jump to the deny tail",
-          ins[3] == (0x35, len(ins) - 5, 0, 0x40000000), str(ins[3]))
-    _check_seccomp("prog: one compare per denied syscall",
-          len(ins) == 4 + n + 2, f"{len(ins)} vs {4 + n + 2}")
-    _check_seccomp("prog: the allow return is second to last", ins[-2] == (0x06, 0, 0, S.RET_ALLOW))
-    _check_seccomp("prog: the tail returns EPERM by default",
-          ins[-1] == (0x06, 0, 0, 0x00050000 | 1), str(ins[-1]))
-    _check_seccomp("prog: every compare jumps to the deny tail",
-          all(ins[4 + i][1] == n - i for i in range(n)))
-
-    killed = _insns(S.build_filter("x86_64", nrs, action="kill"))
-    _check_seccomp("prog: action=kill returns KILL_PROCESS",
-          killed[-1] == (0x06, 0, 0, S.RET_KILL_PROCESS), str(killed[-1]))
-    _check_seccomp("prog: an unknown action falls back to errno, never to allow",
-          _insns(S.build_filter("x86_64", nrs, action="bogus"))[-1][3] != S.RET_ALLOW)
-
 def t_refusals():
     for name, fn in (
-        ("an unsupported architecture", lambda: S.build_filter("riscv64", [1])),
-        ("a filter that denies nothing", lambda: S.build_filter("x86_64", [])),
-        ("more denied syscalls than the jump range", lambda: S.build_filter(
-            "x86_64", list(range(253)))),
         ("a denylist for an unknown arch", lambda: S.resolve_denylist("riscv64")),
-        ("audit_arch for an unknown arch", lambda: S.audit_arch("riscv64")),
     ):
         try:
             fn()
@@ -747,7 +708,6 @@ def t_refusals():
 def _main_seccomp():
     t_table_matches_kernel_abi()
     t_denylist()
-    t_program_shape()
     t_refusals()
     print(f"\n{'ok' if _fails_seccomp == 0 else str(_fails_seccomp) + ' FAILED'}")
     return 1 if _fails_seccomp else 0

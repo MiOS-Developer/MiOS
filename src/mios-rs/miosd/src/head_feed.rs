@@ -1,8 +1,5 @@
-// AI-hint: `miosd head-feed serve|once|show`: keeps the MiOS AI workspace head fed. Every [mcp.tmux.workspace.dispatch].poll_s it reads the head pane and the agent panes on the workspace tmux server; when the head has sat idle at an empty prompt for head_interval_s it types ONE short nudge naming the agent count against target, unread relay mail for the head, stalled agent panes (no output for evidence_s) and the next open tasks from the head's tasks.jsonl. It never types over text in the prompt, types a nudge only when it differs from the last one that head got, and at most once per busy_interval_s. Workspace panes with no agent in them are not counted. Settings: [mcp.tmux.workspace.feed] + [mcp.tmux.workspace.dispatch].
-// AI-related: usr/share/mios/mios.toml [mcp.tmux.workspace.feed], usr/lib/systemd/user/mios-head-feed.service, usr/libexec/mios/mios-mcp-server (@mios-agent-role / @mios-workspace-worker pane options), usr/share/mios/ai/head-orchestrator.md
-//
-// Why: a head that finishes its turn sits idle with work queued, because nothing else in MiOS sends it the
-// dispatch cadence the SSOT defines. The nudge's wording is [mcp.tmux.workspace.feed.text].
+// AI-hint: Read-only workspace counts and an explicit Head preview. Delivery belongs to the authenticated workspace dispatcher.
+// AI-related: usr/libexec/mios/mios-workspace-dispatch, usr/lib/systemd/user/mios-head-feed.service, usr/share/mios/mios.toml
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,7 +13,7 @@ use toml::Value;
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum HeadFeedCommand {
-    /// Watch the workspace head and nudge it when it idles
+    /// Observe workspace counts without sending input
     Serve,
     /// Look once and print what would be sent (nothing is typed)
     Once,
@@ -30,7 +27,7 @@ pub struct Config {
     pub socket_name: String,
     pub poll: Duration,
     pub head_idle: Duration,
-    /// Least time between two nudges; an unchanged nudge is never typed again.
+    /// Configured minimum spacing for delivery by the workspace dispatcher.
     pub spacing: Duration,
     pub stall: Duration,
     pub target_agents: u32,
@@ -107,15 +104,13 @@ impl Config {
         };
         let ds = "mcp.tmux.workspace.dispatch";
         let fs = "mcp.tmux.workspace.feed";
-        let socket_name = f
-            .get("socket_name")
+        let socket_name = doc
+            .get("terminal")
+            .and_then(|v| v.get("desktop"))
+            .and_then(|v| v.get("namespace"))
             .and_then(Value::as_str)
-            .filter(|s| {
-                !s.is_empty()
-                    && s.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            })
-            .ok_or(format!("[{fs}].socket_name must be a plain tmux -L name"))?
+            .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .ok_or("[terminal.desktop].namespace must be a plain tmux -L name")?
             .to_owned();
         let tasks_file = f
             .get("tasks_file")
@@ -428,39 +423,26 @@ impl Activity {
     }
 }
 
-/// The last nudge typed, and into which head pane.
-struct Sent {
-    pane: String,
-    text: String,
-    at: Instant,
+fn panes(cfg: &Config) -> Result<Vec<Pane>, String> {
+    tmux(&cfg.socket_name, &["list-panes", "-a", "-F", PANE_FORMAT]).map(|s| parse_panes(&s))
 }
 
-/// Each nudge costs the head a turn: type it only when it says something new to this head.
-fn should_send(
-    last: Option<&Sent>,
-    pane: &str,
-    text: &str,
-    now: Instant,
-    spacing: Duration,
-) -> bool {
-    !text.is_empty()
-        && last.is_none_or(|l| {
-            l.pane != pane || (l.text != text && now.saturating_duration_since(l.at) >= spacing)
-        })
+fn counts(rows: &[Pane]) -> (usize, usize) {
+    (rows.iter().filter(|p| p.role == "head").count(), rows.iter().filter(|p| p.worker).count())
 }
 
 struct Look {
     head: Option<Pane>,
-    head_ready: bool,
+    prompt_pattern: Option<bool>,
     text: String,
 }
 
+// Explicit preview only. A prompt pattern is never evidence of a live idle Head.
 fn look(cfg: &Config, act: &mut Activity, now: Instant) -> Result<Look, String> {
-    let panes = parse_panes(&tmux(
-        &cfg.socket_name,
-        &["list-panes", "-a", "-F", PANE_FORMAT],
-    )?);
-    let head = panes.iter().find(|p| p.role == "head").cloned();
+    let panes = panes(cfg)?;
+    if counts(&panes).0 != 1 {
+        return Ok(Look { head: None, prompt_pattern: None, text: String::new() });
+    }
     let workers: Vec<&Pane> = panes.iter().filter(|p| p.worker).collect();
     let mut stalled = Vec::new();
     for w in &workers {
@@ -474,22 +456,15 @@ fn look(cfg: &Config, act: &mut Activity, now: Instant) -> Result<Look, String> 
             });
         }
     }
-    let Some(h) = head.clone() else {
-        return Ok(Look {
-            head: None,
-            head_ready: false,
-            text: String::new(),
-        });
-    };
-    let screen = tmux(&cfg.socket_name, &["capture-pane", "-p", "-t", &h.id])?;
-    let quiet = act.quiet_for(&h.id, &screen, now);
-    let ready = quiet >= cfg.head_idle && prompt_is_empty(&screen, &cfg.idle_prompt);
+    let h = panes.iter().find(|p| p.role == "head").ok_or("missing head")?;
+    let prompt_pattern = tmux(&cfg.socket_name, &["capture-pane", "-p", "-t", &h.id])
+        .ok().map(|screen| prompt_is_empty(&screen, &cfg.idle_prompt));
     let tasks = std::fs::read_to_string(Path::new(&h.path).join(&cfg.tasks_file))
         .map(|t| open_tasks(&t, cfg.max_tasks))
         .unwrap_or_default();
     Ok(Look {
-        head,
-        head_ready: ready,
+        head: Some(h.clone()),
+        prompt_pattern,
         text: nudge_text(
             &cfg.text,
             &cfg.global_goal,
@@ -502,51 +477,23 @@ fn look(cfg: &Config, act: &mut Activity, now: Instant) -> Result<Look, String> 
     })
 }
 
-fn send(cfg: &Config, pane: &str, text: &str) -> Result<(), String> {
-    tmux(&cfg.socket_name, &["send-keys", "-t", pane, "-l", text])?;
-    tmux(&cfg.socket_name, &["send-keys", "-t", pane, "Enter"])?;
-    Ok(())
-}
-
+// Keep the opted-in observer available, without another producer, captures,
+// model turns or a second delivery loop. Report count changes only.
 async fn serve(cfg: Config) -> Result<(), String> {
     if !cfg.enabled {
-        log("[mcp.tmux.workspace.feed] enabled is not true: nothing to feed");
+        log("workspace feed disabled");
         return Ok(());
     }
-    log(&format!(
-        "feeding the head on tmux -L {} (idle {} s, at most one nudge per {} s, stall {} s)",
-        cfg.socket_name,
-        cfg.head_idle.as_secs(),
-        cfg.spacing.as_secs(),
-        cfg.stall.as_secs()
-    ));
-    let mut act = Activity::default();
-    let mut last: Option<Sent> = None;
+    log("observation only. mios-workspace-dispatch owns delivery");
+    let mut previous = None;
     loop {
-        let now = Instant::now();
-        match look(&cfg, &mut act, now) {
-            Ok(Look {
-                head: Some(h),
-                head_ready: true,
-                text,
-            }) => {
-                let fresh = should_send(last.as_ref(), &h.id, &text, now, cfg.spacing);
-                if fresh {
-                    match send(&cfg, &h.id, &text) {
-                        Ok(()) => {
-                            log(&format!("nudged {}: {text}", h.id));
-                            last = Some(Sent {
-                                pane: h.id,
-                                text,
-                                at: now,
-                            });
-                        }
-                        Err(e) => log(&format!("send to {} failed: {e}", h.id)),
-                    }
-                }
+        let current = panes(&cfg).ok().map(|rows| counts(&rows));
+        if previous != Some(current) {
+            match current {
+                Some((heads, workers)) => log(&format!("heads={heads} workers={workers} readiness=unknown")),
+                None => log("workspace unavailable"),
             }
-            Ok(_) => {}
-            Err(e) => log(&e),
+            previous = Some(current);
         }
         tokio::time::sleep(cfg.poll).await;
     }
@@ -559,6 +506,7 @@ pub async fn run(cmd: &HeadFeedCommand) -> Result<(), String> {
             println!(
                 "{}",
                 serde_json::json!({"enabled": cfg.enabled, "socket_name": cfg.socket_name,
+                    "observation_only": true, "delivery_owner": "mios-workspace-dispatch",
                     "poll_s": cfg.poll.as_secs(), "head_idle_s": cfg.head_idle.as_secs(),
                     "spacing_s": cfg.spacing.as_secs(), "stall_s": cfg.stall.as_secs(),
                     "target_agents": cfg.target_agents, "tasks_file": cfg.tasks_file})
@@ -570,7 +518,9 @@ pub async fn run(cmd: &HeadFeedCommand) -> Result<(), String> {
             let l = look(&cfg, &mut act, Instant::now())?;
             println!(
                 "{}",
-                serde_json::json!({"head": l.head.map(|h| h.id), "prompt_empty_now": l.head_ready || false, "nudge": l.text})
+                serde_json::json!({"head": l.head.map(|h| h.id), "prompt_empty_now": null,
+                    "head_state": "unknown", "prompt_pattern_matched": l.prompt_pattern,
+                    "observation_only": true, "nudge": l.text})
             );
             Ok(())
         }
@@ -625,7 +575,7 @@ mod tests {
         let c = Config::from_ssot(&doc).unwrap();
         let f = &doc["mcp"]["tmux"]["workspace"]["feed"];
         assert_eq!(c.enabled, f["enabled"].as_bool().unwrap());
-        assert_eq!(c.socket_name, f["socket_name"].as_str().unwrap());
+        assert_eq!(c.socket_name, doc["terminal"]["desktop"]["namespace"].as_str().unwrap());
         assert_eq!(
             c.target_agents as i64,
             f["target_agents"].as_integer().unwrap()
@@ -759,24 +709,15 @@ mod tests {
     }
 
     #[test]
-    fn a_nudge_is_typed_once_until_it_changes() {
-        let c = cfg();
-        let t0 = Instant::now();
-        let (a, b) = (&c.global_goal, &c.text.closing);
-        let send = |last: Option<&Sent>, p: usize, text: &str, after: Duration| {
-            should_send(last, &pane(p), text, t0 + after, c.spacing)
-        };
-        assert!(send(None, 1, a, Duration::ZERO));
-        assert!(!send(None, 1, "", Duration::ZERO));
-        let last = Sent {
-            pane: pane(1),
-            text: a.clone(),
-            at: t0,
-        };
-        assert!(!send(Some(&last), 1, a, c.spacing * 100));
-        assert!(!send(Some(&last), 1, b, c.spacing - c.poll));
-        assert!(send(Some(&last), 1, b, c.spacing));
-        assert!(send(Some(&last), 2, a, Duration::ZERO));
+    fn observer_counts_changes_without_a_delivery_target() {
+        let mut rows = parse_panes(&row(&pane(1), "head", false, "", false, "cli"));
+        assert_eq!(counts(&rows), (1, 0));
+        rows.extend(parse_panes(&row(&pane(2), "worker", true, "pending", false, "cli")));
+        assert_eq!(counts(&rows), (1, 1));
+        rows[1].task = "changed".into();
+        assert_eq!(counts(&rows), (1, 1));
+        rows.extend(parse_panes(&row(&pane(3), "head", false, "", false, "cli")));
+        assert_eq!(counts(&rows), (2, 1));
     }
 
     #[test]

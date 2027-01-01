@@ -517,6 +517,15 @@ def _emit_ro2_event(tool: str, args: dict, session_id: "Optional[str]",
     except Exception:  # noqa: BLE001 -- audit is best-effort; never breaks dispatch
         pass
 
+async def _session_tainted(session_id: "Optional[str]") -> bool:
+    """True when either the session taint ledger or sqlite-vec scratchpad carries taint."""
+    tainted = await _read_untrusted_before(session_id)
+    if not tainted and session_id and mios_scratchpad.SQLITE_VEC_ENABLE:
+        scratchpad_dir = os.environ.get("MIOS_CONVERGE_MEMORY_SCRATCHPAD_DIR", "/tmp")
+        if mios_scratchpad.has_tainted(session_id, scratchpad_dir):
+            return True
+    return tainted
+
 async def _rule_of_two_gate(tool: str, args: dict, *,
                             session_id: "Optional[str]" = None) -> "Optional[dict]":
     try:
@@ -524,7 +533,7 @@ async def _rule_of_two_gate(tool: str, args: dict, *,
         if mode == mios_ruleof2.MODE_OFF:
             return None
         vmeta = _VERB_CATALOG.get(tool) or {}
-        a_tainted = await _read_untrusted_before(session_id)
+        a_tainted = await _session_tainted(session_id)
         verdict = mios_ruleof2.evaluate(
             session_tainted=a_tainted,
             permission_tier=vmeta.get("permission"),
@@ -583,12 +592,7 @@ async def _quarantine_gate(tool: str, args: dict, *,
         if mode == mios_quarantine.MODE_OFF:
             return None
         vmeta = _VERB_CATALOG.get(tool) or {}
-        a_tainted = await _read_untrusted_before(session_id)
-        if session_id:
-            if not a_tainted and mios_scratchpad.SQLITE_VEC_ENABLE:
-                scratchpad_dir = os.environ.get("MIOS_CONVERGE_MEMORY_SCRATCHPAD_DIR", "/tmp")
-                if mios_scratchpad.has_tainted(session_id, scratchpad_dir):
-                    a_tainted = True
+        a_tainted = await _session_tainted(session_id)
 
         sensitive = bool(vmeta.get("sensitive"))
         is_side_effecting = mios_ruleof2.is_state_change(vmeta.get("permission"))

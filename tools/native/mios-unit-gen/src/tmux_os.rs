@@ -1176,7 +1176,8 @@ pub(crate) fn render_tmux_keys(
     }
     out += &format!("set -s extended-keys {ext}\n");
     if ext != "off" {
-        out += &format!("set -s extended-keys-format {fmt}\n");
+        // Quiet: tmux 3.4 has no such option, and a refused line would show its error over the first pane.
+        out += &format!("set -sq extended-keys-format {fmt}\n");
         for (i, t) in terms.iter().enumerate() {
             out += &format!(
                 "set -s terminal-features[{}] '{t}:extkeys'\n",
@@ -2092,7 +2093,7 @@ mod tests {
     #[test]
     fn extended_keys_come_from_the_ssot_and_off_clears_them() {
         let conf = render(&ssot()).unwrap();
-        assert!(conf.contains("set -s extended-keys on\nset -s extended-keys-format csi-u\n"));
+        assert!(conf.contains("set -s extended-keys on\nset -sq extended-keys-format csi-u\n"));
         assert!(conf.contains("set -su terminal-features[127]\n"));
         assert!(conf.contains("set -s terminal-features[123] 'alacritty*:extkeys'"));
         let mut d = ssot();

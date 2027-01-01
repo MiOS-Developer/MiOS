@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable, Optional
 import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
-from mios_pipe.routing import portal_glass, portal_person
+from mios_pipe.routing import portal_assets, portal_glass, portal_person
 
 from mios_pipe.routing.portal_guacamole import (guacamole_bindings, guacamole_client_binding,  # noqa: F401  (re-exported)
                                                 guacamole_target_available, guacamole_target_roles,
@@ -388,7 +388,8 @@ def shell_html(theme_css: str, theme_color: str, boot: Json, plain: str = "") ->
             '<meta name="color-scheme" content="dark light">'
             '<link rel="icon" href="/portal/icon.svg" type="image/svg+xml"><link rel="icon" type="image/png" sizes="192x192" href="/portal/icon-192.png">'
             '<link rel="apple-touch-icon" sizes="192x192" href="/portal/icon-192.png">'
-            + theme_css + '</head><body><div id="mh-root"><noscript>' + plain + '</noscript></div>'
+            + theme_css + portal_assets.INSTALLED_WINDOW_HEAD
+            + '</head><body><div id="mh-root"><noscript>' + plain + '</noscript></div>'
             f'<script type="application/json" id="mh-boot">{data}</script>'
             '<script src="/portal/home.js" defer></script></body></html>')
 

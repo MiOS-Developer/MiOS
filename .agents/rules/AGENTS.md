@@ -50,15 +50,16 @@ When executing in CI/CD pipeline cycles or automated dev-loops:
 
 - **Promoted dev-loop manager**: load `.agents/skills/dev-loop/SKILL.md` (or `/dev-loop`). A promoted manager may spawn nested CLI lanes through the dev-loop adapters (`.agents/skills/dev-loop/reference/adapters.py`, detached via `job.py spawn`), use a harness's parallel fleet or autopilot agent modes where it offers them, manage interactive sessions in tmux and delegate to team workflows. For `/goal`, follow `.agents/workflows/goal.md` (`GOALS.md` stopping conditions). A task that starts with `lanes:` makes the agent the L0 host: run `sh .agents/skills/dev-loop/reference/devloop.sh --config <lanes.json>` and report each lane's result; every lane writes its Definition of Done first, runs both controls before claiming done, stages explicit paths only and ends with a machine-readable report. A pipeline run (`.agents/skills/pipeline/SKILL.md`) also packages SBOMs, container manifests and UKI cmdline drop-ins.
 
-## 6. MiOS MCP plugin (`.agents/plugins/mios-mcp/`)
+## 6. Native MiOS MCP
 
-When the `mios-mcp` plugin is active, the following MCP tools are available:
-
-1. **`mios-control`** — The MiOS MCP server exposing all `[verbs.*]` and `[recipes.*]` from `mios.toml` as MCP tools.
-   - Use `tools/list` to discover available system verbs (launch, configure, status, etc.)
-   - Use `tools/call` to execute verbs via agent-pipe dispatch
-   - Falls back to SSOT floor (mios.toml verbs+recipes) when agent-pipe is unavailable
-2. **`dev-loop`** — Multi-harness dev-loop orchestrator for lane management, verification gates, and task ledger operations.
+The native user configuration owns the single `mios-control` transport. For
+an AGY Head, read `/usr/share/mios/ai/head-orchestrator.md` and the
+`mios-workspace-head` skill on the operator's first turn. Use the live
+`mios_tmux_worker_context` to verify the generation and Head ID. When a tool
+is lazy, read its advertised schema and use `call_mcp_tool` with
+`ServerName="mios-control"`, exact `ToolName` and matching `Arguments`.
+Check registration, inbox, agent list and workspace slots on that connection.
+Report a missing live capability before dispatching any work.
 
 ## 7. Agent definitions
 

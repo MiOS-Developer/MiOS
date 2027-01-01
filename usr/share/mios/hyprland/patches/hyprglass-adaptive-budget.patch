@@ -1,0 +1,292 @@
+diff --git a/src/GlassDecoration.cpp b/src/GlassDecoration.cpp
+index af6c955..74f922d 100644
+--- a/src/GlassDecoration.cpp
++++ b/src/GlassDecoration.cpp
+@@ -475,11 +475,12 @@ bool CGlassDecoration::wantsBackgroundResample(Render::CRenderContext& ctx, PHLM
+     const std::string preset              = resolvePresetName();
+     const SResolveContext resolveContext  = {preset, isDark, config, g_pGlobalState->customPresets};
+     const float blurStrength              = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
+-    const int   downscale                 = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
++    const float   downscale                 = GlassRenderer::intermediateDownscale(resolveContext.config, blurStrength);
+ 
+     const auto required = GlassRenderer::sampleMapFor(windowBox, source->m_size, downscale);
+ 
+-    if (m_sampleFramebuffer->m_size.x != required.width || m_sampleFramebuffer->m_size.y != required.height ||
++    if (m_sampleMap.downscale != required.downscale ||
++        m_sampleFramebuffer->m_size.x != required.width || m_sampleFramebuffer->m_size.y != required.height ||
+         m_sampleFramebuffer->m_drmFormat != source->m_drmFormat)
+         return true;
+ 
+@@ -597,7 +598,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+ 
+         if (covered) {
+             float blurStrength   = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
+-            int downscale        = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
++            float downscale        = GlassRenderer::intermediateDownscale(resolveContext.config, blurStrength);
+ 
+             GlassRenderer::sampleBackground(ctx, m_sampleFramebuffer, xray ? snapshot : source, windowBox, m_sampleMap, downscale);
+ 
+@@ -674,8 +675,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+             damageFrost();
+ 
+         if (m_frost.amount() > Frost::MINIMUM_AMOUNT) {
+-            const float blurStrength = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
+-            const int   downscale    = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
++            const float downscale = m_sampleMap.downscale;
+             // the copy is half the sample's size on top of the sample's own downscale
+             const float radius = frostBlurFor(resolveContext) * 12.0f / (2.0f * downscale);
+ 
+diff --git a/src/GlassLayerSurface.cpp b/src/GlassLayerSurface.cpp
+index 96582bc..e0f0bfe 100644
+--- a/src/GlassLayerSurface.cpp
++++ b/src/GlassLayerSurface.cpp
+@@ -475,7 +475,14 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
+     // but no window moved behind us, we reuse the cached blurred background.
+     // This skips the most expensive GPU work (blit + 6 blur passes).
+     const uint64_t currentGeneration = g_pGlobalState->getSceneGeneration(monitor);
+-    const bool     backgroundChanged = wantsBackgroundResample(monitor, *layerBox, xray);
++    const auto budgetPreset = resolvePresetName();
++    const SResolveContext budgetContext = {budgetPreset, resolveThemeIsDark(), g_pGlobalState->config, g_pGlobalState->customPresets};
++    const auto budgetBlur = resolvePresetFloat(budgetContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
++    const auto budgetMap = GlassRenderer::sampleMapFor(regionSampleBox.value_or(*layerBox), source->m_size, GlassRenderer::intermediateDownscale(budgetContext.config, budgetBlur));
++    const bool budgetChanged = !m_sampleFramebuffer || m_sampleMap.downscale != budgetMap.downscale ||
++                               m_sampleFramebuffer->m_size.x != budgetMap.width || m_sampleFramebuffer->m_size.y != budgetMap.height ||
++                               m_sampleFramebuffer->m_drmFormat != source->m_drmFormat;
++    const bool     backgroundChanged = wantsBackgroundResample(monitor, *layerBox, xray) || budgetChanged;
+ 
+     // X-ray never samples the live frame: it holds the windows it hides.
+     const CBox sampleBox     = regionSampleBox.value_or(*layerBox);
+@@ -507,7 +514,7 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
+         const SResolveContext resolveContext  = {preset, isDark, g_pGlobalState->config, g_pGlobalState->customPresets};
+ 
+         float blurStrength   = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
+-        int downscale        = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
++        float downscale        = GlassRenderer::intermediateDownscale(resolveContext.config, blurStrength);
+ 
+         GlassRenderer::sampleBackground(ctx, m_sampleFramebuffer, xray ? snapshot : source, sampleBox, m_sampleMap, downscale);
+         // only here: a deferred or cached frame keeps compositing the old texture
+diff --git a/src/GlassRenderer.cpp b/src/GlassRenderer.cpp
+index cabdf20..5e9fbac 100644
+--- a/src/GlassRenderer.cpp
++++ b/src/GlassRenderer.cpp
+@@ -117,7 +117,7 @@ CBox SSampleMap::toSample(const CBox& framebufferBox) const {
+                 framebufferBox.width * scaleX, framebufferBox.height * scaleY};
+ }
+ 
+-SSampleMap sampleMapFor(const CBox& box, const Vector2D& framebufferSize, int downscale) {
++SSampleMap sampleMapFor(const CBox& box, const Vector2D& framebufferSize, float downscale) {
+     // Only the part of the box on the framebuffer has pixels to sample. The box's size is
+     // the client's choice and can exceed any texture size the GPU accepts. A non-finite
+     // coordinate lands on a bound, never in an int conversion.
+@@ -145,8 +145,9 @@ SSampleMap sampleMapFor(const CBox& box, const Vector2D& framebufferSize, int do
+ 
+     // Reduced resolution when blur is strong enough to hide it.
+     // Weak blur at half-res shows pixelation.
+-    map.width  = std::max(1, map.fullWidth / downscale);
+-    map.height = std::max(1, map.fullHeight / downscale);
++    map.downscale = std::isfinite(downscale) && downscale >= 1.0f && downscale <= 4.0f ? downscale : 1.0f;
++    map.width  = std::max(1, static_cast<int>(map.fullWidth / map.downscale));
++    map.height = std::max(1, static_cast<int>(map.fullHeight / map.downscale));
+     map.scaleX = static_cast<float>(map.width) / map.fullWidth;
+     map.scaleY = static_cast<float>(map.height) / map.fullHeight;
+ 
+@@ -183,6 +184,32 @@ bool sampleRegionCovered(const CBox& box, const SP<Render::IFramebuffer>& source
+                            source, damage);
+ }
+ 
++void damageSampleRegion(const CBox& box, const SP<Render::IFramebuffer>& source, PHLMONITOR monitor) {
++    if (!source || !monitor)
++        return;
++    if (monitor->m_transform != WL_OUTPUT_TRANSFORM_NORMAL || !(monitor->m_scale > 0.0f) ||
++        source->m_size.x != monitor->m_transformedSize.x || source->m_size.y != monitor->m_transformedSize.y) {
++        g_pHyprRenderer->damageMonitor(monitor);
++        return;
++    }
++    const auto map = sampleMapFor(box, source->m_size, 1);
++    CBox roi{static_cast<double>(map.readX0), static_cast<double>(map.readY0),
++             static_cast<double>(map.readX1 - map.readX0), static_cast<double>(map.readY1 - map.readY0)};
++    roi = roi.intersection(CBox{0.0, 0.0, source->m_size.x, source->m_size.y}).noNegativeSize();
++    if (roi.w <= 0.0 || roi.h <= 0.0)
++        return;
++    // Device source pixels -> global logical coordinates. Round out rather than
++    // shrink the damage at fractional DPI.
++    const double scale = monitor->m_scale;
++    const double left = std::floor(roi.x / scale);
++    const double top = std::floor(roi.y / scale);
++    const double right = std::ceil((roi.x + roi.w) / scale);
++    const double bottom = std::ceil((roi.y + roi.h) / scale);
++    CBox logical{left, top, right - left, bottom - top};
++    logical.translate(monitor->m_position);
++    g_pHyprRenderer->damageBox(logical);
++}
++
+ SFoldedBlur foldBlurPasses(float radius, int iterations) noexcept {
+     const float totalRadius      = radius * std::sqrt(static_cast<float>(iterations));
+     const float cappedRatio      = totalRadius / BLUR_SHADER_TAP_CAP;
+@@ -195,7 +222,7 @@ SFoldedBlur foldBlurPasses(float radius, int iterations) noexcept {
+ }
+ 
+ void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sampleFramebuffer,
+-                       SP<Render::IFramebuffer> sourceFramebuffer, CBox box, SSampleMap& outMap, int downscale) {
++                       SP<Render::IFramebuffer> sourceFramebuffer, CBox box, SSampleMap& outMap, float downscale) {
+     if (!sourceFramebuffer)
+         return;
+ 
+diff --git a/src/GlassRenderer.hpp b/src/GlassRenderer.hpp
+index a27dd1a..89deb4c 100644
+--- a/src/GlassRenderer.hpp
++++ b/src/GlassRenderer.hpp
+@@ -24,7 +24,19 @@ inline constexpr int SAMPLE_PADDING_PX = 60;
+ // per blur pass. Only applied when blur is strong enough to hide the lower
+ // resolution — weak blur at half-res shows visible pixelation.
+ inline constexpr int   BLUR_DOWNSCALE_MAX       = 2;
+-inline constexpr float BLUR_DOWNSCALE_THRESHOLD = 0.35f; // min blur_strength for downscale
++inline constexpr float BLUR_DOWNSCALE_THRESHOLD = 0.35f; // min blur_strength for auto downscale
++
++// MiOS adaptive renderer: policy selects the intermediate backdrop density independently
++// of monitor mode, mask size and live resample cadence. Invalid requests keep legacy auto.
++// Explicit bounds are renderer capability limits, not a machine-specific policy.
++[[nodiscard]] inline float intermediateDownscale(const SPluginConfig& config, float blurStrength) noexcept {
++    if (config.intermediateScale) {
++        const float scale = static_cast<float>(**config.intermediateScale);
++        if (std::isfinite(scale) && scale >= 0.25f && scale <= 1.0f)
++            return 1.0f / scale;
++    }
++    return blurStrength >= BLUR_DOWNSCALE_THRESHOLD ? BLUR_DOWNSCALE_MAX : 1.0f;
++}
+ 
+ // Tap cap in gaussianblur.frag's `min(int(ceil(blurRadius)), 8)` (Shaders.hpp) — the
+ // per-pass radius where taps stop tracking radius 1:1 and the shader's designed ~3 sigma
+@@ -146,6 +158,7 @@ struct SSampleMap {
+     int   srcX0 = 0, srcY0 = 0, srcX1 = 1, srcY1 = 1; // sampled rect in source pixels, (srcX0, srcY0) lands on sample (0, 0)
+     int   readX0 = 0, readY0 = 0, readX1 = 1, readY1 = 1; // the part of it read from the framebuffer
+     float scaleX = 1, scaleY = 1;
++    float downscale = 1.0f; // sampling density of this specific cached backdrop
+     // the box's own UV -> sample texture UV (toTexUV() in Shaders.hpp); identity until a sample is taken
+     Vector2D uvOffset{0.0, 0.0};
+     Vector2D uvScale{1.0, 1.0};
+@@ -164,7 +177,7 @@ struct SAdaptiveMap {
+     Vector2D uvOffset{0.0, 0.0};
+ };
+ 
+-[[nodiscard]] SSampleMap sampleMapFor(const CBox& box, const Vector2D& framebufferSize, int downscale);
++[[nodiscard]] SSampleMap sampleMapFor(const CBox& box, const Vector2D& framebufferSize, float downscale);
+ 
+ // True when every pixel of `box`, clipped to the framebuffer, lies inside `damage`: the
+ // frame redraws all of it. The only coverage predicate; sampleRegionCovered() asks it for
+@@ -177,8 +190,12 @@ struct SAdaptiveMap {
+ // `damage`. `box` is in framebuffer pixels, not the logical space boundingBox() pads in.
+ [[nodiscard]] bool sampleRegionCovered(const CBox& box, const SP<Render::IFramebuffer>& source, const CRegion& damage);
+ 
++// Schedule only the padded, clipped source region for an incomplete sample on
++// normal outputs. Transformed targets keep the known-safe whole-output fallback.
++void damageSampleRegion(const CBox& box, const SP<Render::IFramebuffer>& source, PHLMONITOR monitor);
++
+ void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sampleFramebuffer,
+-                       SP<Render::IFramebuffer> sourceFramebuffer, CBox box, SSampleMap& outMap, int downscale = 1);
++                       SP<Render::IFramebuffer> sourceFramebuffer, CBox box, SSampleMap& outMap, float downscale = 1.0f);
+ 
+ // Draws the window's own committed surfaces over the sampled background, so the
+ // blur that follows works on a mix of the desktop and the window's own content.
+diff --git a/src/GlassSubsurfaceState.cpp b/src/GlassSubsurfaceState.cpp
+index 1c1fc63..cc3919e 100644
+--- a/src/GlassSubsurfaceState.cpp
++++ b/src/GlassSubsurfaceState.cpp
+@@ -128,7 +128,14 @@ void CGlassSubsurfaceState::sampleAndRedirect(Render::CRenderContext& ctx, PHLMO
+     const MONITORID monitorId = monitor ? monitor->m_id : -1; // -1 mirrors Hyprland's own MONITOR_INVALID
+ 
+     const uint64_t currentGeneration = g_pGlobalState->getSceneGeneration(monitor);
+-    const bool     backgroundChanged = wantsBackgroundResample(monitor, pixelBox);
++    const auto budgetPreset = resolvePresetName();
++    const SResolveContext budgetContext = {budgetPreset, resolveThemeIsDark(), g_pGlobalState->config, g_pGlobalState->customPresets};
++    const auto budgetBlur = resolvePresetFloat(budgetContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
++    const auto budgetMap = GlassRenderer::sampleMapFor(pixelBox, source->m_size, GlassRenderer::intermediateDownscale(budgetContext.config, budgetBlur));
++    const bool budgetChanged = !m_sampleFramebuffer || m_sampleMap.downscale != budgetMap.downscale ||
++                               m_sampleFramebuffer->m_size.x != budgetMap.width || m_sampleFramebuffer->m_size.y != budgetMap.height ||
++                               m_sampleFramebuffer->m_drmFormat != source->m_drmFormat;
++    const bool     backgroundChanged = wantsBackgroundResample(monitor, pixelBox) || budgetChanged;
+ 
+     const bool sampleCovered = !backgroundChanged ||
+         GlassRenderer::sampleRegionCovered(pixelBox, source, ctx.m_data.damage);
+@@ -138,7 +145,7 @@ void CGlassSubsurfaceState::sampleAndRedirect(Render::CRenderContext& ctx, PHLMO
+         // would cache black. Defer to next frame; reuse the cached sample if we
+         // have one, otherwise skip the redirect entirely (compositeAndRestore
+         // bails via m_redirectedThisFrame).
+-        g_pHyprRenderer->damageMonitor(monitor);
++        GlassRenderer::damageSampleRegion(pixelBox, source, monitor);
+         Diagnostics::recordSubsurfaceDeferredResample(monitorId);
+         if (!m_hasCachedSample)
+             return;
+@@ -150,7 +157,7 @@ void CGlassSubsurfaceState::sampleAndRedirect(Render::CRenderContext& ctx, PHLMO
+         const SResolveContext  resolveContext  = {preset, isDark, g_pGlobalState->config, g_pGlobalState->customPresets};
+ 
+         float blurStrength = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
+-        int   downscale    = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
++        float   downscale    = GlassRenderer::intermediateDownscale(resolveContext.config, blurStrength);
+ 
+         GlassRenderer::sampleBackground(ctx, m_sampleFramebuffer, source, pixelBox, m_sampleMap, downscale);
+ 
+diff --git a/src/MiosGlass.cpp b/src/MiosGlass.cpp
+index 6eab282..6be1bc4 100644
+--- a/src/MiosGlass.cpp
++++ b/src/MiosGlass.cpp
+@@ -183,12 +183,17 @@ extern "C" __attribute__((visibility("default"))) int mios_hyprglass_draw_shape_
+ 
+     const SResolveContext resolveContext = {glass->presetName(), glass->isThemeDark(), g_pGlobalState->config, g_pGlobalState->customPresets};
+     const float blurStrength  = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
+-    const int   downscale     = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
++    const float   downscale     = GlassRenderer::intermediateDownscale(resolveContext.config, blurStrength);
+ 
+     auto&                     sample = g_pGlobalState->miosShapeSamples[s->key];
+     GlassRenderer::SSampleMap sampleMap;
+-    if (s->backdropFbo == 0)
++    if (s->backdropFbo == 0) {
++        if (!GlassRenderer::sampleRegionCovered(box, source, ctx.m_data.damage)) {
++            GlassRenderer::damageSampleRegion(box, source, monitor);
++            return 0;
++        }
+         GlassRenderer::sampleBackground(ctx, sample, source, box, sampleMap, downscale);
++    }
+     else {
+         // the caller's padded copy of the backdrop: the same blit sampleBackground() does, from its framebuffer
+         constexpr int PAD = GlassRenderer::SAMPLE_PADDING_PX;
+diff --git a/src/PluginConfig.cpp b/src/PluginConfig.cpp
+index bd3edb4..c14a497 100644
+--- a/src/PluginConfig.cpp
++++ b/src/PluginConfig.cpp
+@@ -75,6 +75,7 @@ void registerConfig(HANDLE handle) {
+     addConfigValue<Config::Values::Float>(handle, ConfigKeys::FADE_GAMMA, Config::FLOAT{1.0});
+     addConfigValue<Config::Values::Float>(handle, ConfigKeys::EDGE_PASS, Config::FLOAT{1.0});
+     addConfigValue<Config::Values::Float>(handle, ConfigKeys::EDGE_PASS_WIDTH, Config::FLOAT{28.0});
++    addConfigValue<Config::Values::Float>(handle, ConfigKeys::INTERMEDIATE_SCALE, Config::FLOAT{0.0});
+     addConfigValue<Config::Values::Bool>(handle, ConfigKeys::BLUR_FOLD, true);
+     addConfigValue<Config::Values::String>(handle, ConfigKeys::DEFAULT_THEME, Config::STRING{"dark"});
+     addConfigValue<Config::Values::String>(handle, ConfigKeys::DEFAULT_PRESET, Config::STRING{"default"});
+@@ -364,6 +365,7 @@ void initConfigPointers(HANDLE handle, SPluginConfig& config) {
+     config.fadeGamma         = getStaticPtr<Config::FLOAT>(handle, ConfigKeys::FADE_GAMMA);
+     config.edgePass          = getStaticPtr<Config::FLOAT>(handle, ConfigKeys::EDGE_PASS);
+     config.edgePassWidth     = getStaticPtr<Config::FLOAT>(handle, ConfigKeys::EDGE_PASS_WIDTH);
++    config.intermediateScale = getStaticPtr<Config::FLOAT>(handle, ConfigKeys::INTERMEDIATE_SCALE);
+     config.blurFold          = getStaticPtr<Config::BOOL>(handle, ConfigKeys::BLUR_FOLD);
+     config.xpMode            = getBoolPtr(handle, "render:xp_mode");
+     config.animationsEnabled = getBoolPtr(handle, "animations:enabled");
+diff --git a/src/PluginConfig.hpp b/src/PluginConfig.hpp
+index 47b3482..e048f73 100644
+--- a/src/PluginConfig.hpp
++++ b/src/PluginConfig.hpp
+@@ -103,6 +103,7 @@ inline constexpr auto EDGE_PASS           = "plugin:hyprglass:edge_pass";
+ // MiOS: width (logical px) the edge pass' fresnel/specular falloff spans; 0 = edge_thickness x the window's
+ // smaller side, exactly as the glass pane under it.
+ inline constexpr auto EDGE_PASS_WIDTH     = "plugin:hyprglass:edge_pass_width";
++inline constexpr auto INTERMEDIATE_SCALE = "plugin:hyprglass:intermediate_scale";
+ inline constexpr auto BLUR_FOLD           = "plugin:hyprglass:blur_fold";
+ 
+ // Performance diagnostics
+@@ -457,6 +458,7 @@ struct SPluginConfig {
+     Config::FLOAT* const*   fadeGamma         = nullptr; // MiOS
+     Config::FLOAT* const*   edgePass          = nullptr; // MiOS
+     Config::FLOAT* const*   edgePassWidth     = nullptr; // MiOS
++    Config::FLOAT* const*   intermediateScale = nullptr; // MiOS: 0 auto, 0.25..1 native backdrop scale
+     // Derives a smaller blur pass count from the requested radius (GlassRenderer::
+     // foldBlurPasses) instead of always running blur_iterations passes at full radius.
+     Config::BOOL* const*    blurFold          = nullptr;

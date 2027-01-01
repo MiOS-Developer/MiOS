@@ -19,6 +19,29 @@ Singleton {
             }
         }
     }
+    // The installed desktop entry starts the native app without the catalog's
+    // Wayland flags. GIO field codes and launch receipts still belong to the
+    // desktop dispatcher. Never add flags to a user override or a nested app.
+    property string nativeChatDesktop: ""
+    property Process nativeChatReader: Process {
+        command: [Quickshell.env("MIOS_TOML_GET") || "/usr/bin/mios-toml-get", "--section", "agent_cli.desktop_apps.apps.chatgpt"]
+        running: true
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const app = JSON.parse(text)
+                    if (app.launch_flags?.includes("--ozone-platform=wayland"))
+                        launches.nativeChatDesktop = app.vendor_icon_metadata || ""
+                } catch (e) { launches.nativeChatDesktop = "" }
+            }
+        }
+    }
+    function inputMethodArgs(desktopFile) {
+        if (!nativeChatDesktop || nativeChatDesktop !== desktopFile || !DockConfig.oskEnabled
+                || !Quickshell.env("WAYLAND_DISPLAY") || !cfg.desktop_launcher_program) return []
+        return ["--ozone-platform=wayland", "--enable-wayland-ime", "--wayland-text-input-version=3",
+                "--force-renderer-accessibility"]
+    }
     function failed(entry, message) {
         console.warn("Application launch failed:", entry ? entry.id : "", message)
         Quickshell.execDetached([cfg.notification_program || "notify-send", "Could not open " + (entry ? entry.name : "application"), message])
@@ -98,11 +121,8 @@ Singleton {
                     try { response = JSON.parse(result) } catch (e) {}
                     if (code === 0 && response.ok && response.desktop_file) {
                         const targetOutput = outputName || (Quickshell.screens.length ? Quickshell.screens[0].name : "")
-                        const r = (Array.isArray(iconRect) && iconRect.length === 4 && iconRect.some(x => x > 0))
-                            ? iconRect
-                            : [936, 1016, 48, 48]
                         if (targetOutput)
-                            DockLamp.recordLaunch(entry, targetOutput, r)
+                            DockLamp.recordLaunch(entry, targetOutput, check.iconRect)
                         if (entry.runInTerminal) {
                             const terminal = launches.cfg.terminal_command || []
                             if (!terminal.length) launches.failed(entry, "The application terminal is not configured.")
@@ -112,6 +132,7 @@ Singleton {
                             // GIO handles D-Bus activation and desktop field
                             // codes; execute() omits some of these.
                             let argv = [launches.cfg.desktop_launcher_program || "gio", "launch", response.desktop_file]
+                            argv = argv.concat(launches.inputMethodArgs(response.desktop_file))
                             let envArgs = ["XDG_CURRENT_DESKTOP=Hyprland:GNOME:Phosh"]
                             if (response.unset_environment && response.unset_environment.length) {
                                 let prefix = [launches.cfg.environment_program || "env"]

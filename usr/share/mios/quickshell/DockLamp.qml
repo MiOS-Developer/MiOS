@@ -28,6 +28,101 @@ Singleton {
         || ((Quickshell.env("XDG_CONFIG_HOME") || ((Quickshell.env("HOME") || "/home/mios") + "/.config")) + "/mios/dock-prefs.json")
 
     // ---- Pin / Star / Favourite & Reorganize persistence -----------------------------------------------------------
+    // Layout profiles refer to stable control names. Geometry, transient windows and
+    // device data never enter preferences. Pins keep their existing sync protocol.
+    readonly property var layoutSchema: ({
+        hud: [["fps", "brightness", "sound", "network", "workspaces", "sysmon"],
+              ["clock", "date"], ["batteries", "remote", "settings", "power", "notifications"]],
+        dock: [["drawer", "keyboard", "provision"], ["pins", "running"], ["minimized"]]
+    })
+    function checkBands(value, schema) {
+        if (!Array.isArray(value) || value.length !== schema.length) return null
+        const remaining = new Set([].concat(...schema))
+        const result = []
+        for (const band of value) {
+            if (!Array.isArray(band)) return null
+            const row = []
+            for (const key of band) {
+                if (typeof key !== "string" || !remaining.delete(key)) return null
+                row.push(key)
+            }
+            result.push(row)
+        }
+        return remaining.size === 0 ? result : null
+    }
+    function checkedLayout(value) {
+        if (!value || value.version !== 1) return null
+        const hud = checkBands(value.hud, layoutSchema.hud)
+        const dock = checkBands(value.dock, layoutSchema.dock)
+        return hud && dock ? {version:1, hud:hud, dock:dock} : null
+    }
+    readonly property var layoutDefaults: {
+        const source = DockConfig.sub("layout")
+        return { version:1, hud:checkBands(source.hud, layoutSchema.hud) || layoutSchema.hud,
+            dock:checkBands(source.dock, layoutSchema.dock) || layoutSchema.dock }
+    }
+    property var userLayout: null
+    readonly property var savedLayout: userLayout || layoutDefaults
+    property QtObject layoutOwner: null
+    property var trialLayout: null
+    readonly property var activeLayout: layoutOwner && trialLayout ? trialLayout : savedLayout
+    function previewLayout(owner, layout, pins, seed, move) {
+        if (!owner || pendingLayout || (layoutOwner && layoutOwner !== owner)) return false
+        const next = checkedLayout(layout)
+        if (!next || !checkBands([pins], [seed])) return false
+        layoutOwner = owner
+        trialLayout = {version:1, hud:next.hud, dock:next.dock, pins:pins.slice(), seed:seed.slice(), move:move || null}
+        return true
+    }
+    function endLayout(owner) {
+        if (layoutOwner !== owner) return
+        trialLayout = null
+        layoutOwner = null
+    }
+    function displayedPins(defaultPins) {
+        const real = effectivePinned(defaultPins)
+        if (!layoutOwner || !trialLayout || !samePins(real, trialLayout.seed)) return real
+        return trialLayout.pins
+    }
+    // The existing preferences writer is the only writer. Keep the draft private
+    // until its atomic replacement succeeds. An unsuccessful save stays editable.
+    property var pendingLayout: null
+    readonly property bool layoutBusy: !prefsReady || !!pendingLayout || prefsWriter.running
+        || queuedPrefsJson !== "" || !!pinsRequest || reorderMode
+    signal layoutSaved(var owner, bool success)
+    function applyLayout(owner, defaultPins) {
+        if (layoutBusy || !owner || layoutOwner !== owner || !trialLayout) return false
+        const next = checkedLayout(trialLayout)
+        const live = effectivePinned(defaultPins)
+        if (!next || !samePins(live, trialLayout.seed) || !checkBands([trialLayout.pins], [live])) return false
+        const reordered = !samePins(trialLayout.pins, live)
+        if (!reordered && samePins(next, savedLayout)) {
+            endLayout(owner)
+            layoutSaved(owner, true)
+            return true
+        }
+        pendingLayout = {owner:owner, layout:samePins(next, layoutDefaults) ? null : next,
+            seed:customPinned, pins:reordered ? trialLayout.pins.slice() : customPinned, reordered:reordered}
+        prefsWriter.payload = prefsPayload(pendingLayout)
+        prefsWriter.running = true
+        return true
+    }
+    function finishLayoutWrite(ok) {
+        const pending = pendingLayout
+        if (!pending) return
+        if (ok) {
+            userLayout = pending.layout
+            if (pending.reordered && samePins(customPinned, pending.seed)) {
+                customPinned = pending.pins
+                pinsUnsent = true
+                if (pinsTimer.running) pinsSoon.restart()
+            }
+            endLayout(pending.owner)
+        }
+        pendingLayout = null
+        layoutSaved(pending.owner, ok)
+    }
+
     property var customPinned: null
     property var starredApps: []
     property bool reorderMode: false
@@ -252,6 +347,7 @@ Singleton {
         try {
             const j = JSON.parse(String(raw || "").trim() || "{}")
             if (j && typeof j === "object") {
+                lamp.userLayout = checkedLayout(j.layout)
                 if (Array.isArray(j.pinned)) {
                     const p = []
                     for (const id of j.pinned) {
@@ -303,16 +399,22 @@ Singleton {
         return lamp.starredApps.some(id => id.toLowerCase() === c.toLowerCase())
     }
 
-    function savePrefs() {
-        const payload = JSON.stringify({
+    function prefsPayload(change) {
+        const pins = change ? change.pins : lamp.customPinned
+        const layout = change ? change.layout : lamp.userLayout
+        return JSON.stringify({
             version: 1,
             updated_ms: Date.now(),
-            pinned: Array.isArray(lamp.customPinned) ? lamp.customPinned : undefined,
+            layout: layout || undefined,
+            pinned: Array.isArray(pins) ? pins : undefined,
             starred: Array.isArray(lamp.starredApps) ? lamp.starredApps : [],
-            sync: lamp.pinsRevision >= 0 ? { revision: lamp.pinsRevision, unsent: lamp.pinsUnsent } : undefined,
+            sync: lamp.pinsRevision >= 0 ? { revision: lamp.pinsRevision, unsent: lamp.pinsUnsent || !!(change && change.reordered) } : undefined,
             before_sync: lamp.pinsBeforeSync || undefined
         })
-        if (!prefsWriter.running) {
+    }
+    function savePrefs() {
+        const payload = prefsPayload(null)
+        if (!prefsWriter.running && !pendingLayout) {
             prefsWriter.payload = payload
             prefsWriter.running = true
         } else {
@@ -328,8 +430,11 @@ Singleton {
             "sh", lamp.prefsFile, prefsWriter.payload]
         onExited: (code, status) => {
             if (code === 0) lamp.prefsWriteCount++
+            const completing = !!lamp.pendingLayout
+            if (completing) lamp.finishLayoutWrite(code === 0)
             if (lamp.queuedPrefsJson) {
-                prefsWriter.payload = lamp.queuedPrefsJson
+                // A concurrent star edit must keep the layout that just reached disk.
+                prefsWriter.payload = completing ? lamp.prefsPayload(null) : lamp.queuedPrefsJson
                 lamp.queuedPrefsJson = ""
                 prefsWriter.running = true
             }
@@ -383,6 +488,7 @@ Singleton {
     }
 
     function syncPins() {
+        if (lamp.pendingLayout) return
         if (lamp.pinsRequest) {
             // An answer that never comes must not end the sync; the next tick asks again.
             if (Date.now() - lamp.pinsRequest.began < 10000) return
@@ -631,14 +737,13 @@ Singleton {
     function toggleShaderGlass(address) {
         const a = normAddress(address)
         if (a) {
-            Quickshell.execDetached(["/usr/bin/mios-shaderglass", "attach", "--window", a])
-            return "attach:" + a
+            Quickshell.execDetached(["/usr/bin/mios-shaderglass", "native", "--window", a])
+            return "native:" + a
         }
-        Quickshell.execDetached(["/usr/bin/mios-shaderglass", "toggle"])
-        return "toggle"
+        return ""
     }
 
-    // Per-output state reported by each Sidebar.qml instance: { "<output>": { visible, edge, dock_rect, edge_rect, minimized_slot, icons, minimized } }
+    // Per-output state reported by each Sidebar.qml instance: { "<output>": { visible, edge, output_rect, dock_rect, edge_rect, minimized_slot, icons, minimized } }
     property var outputs: ({})
     // Pending launches younger than 10 s: [{ id, time_ms, app_id, desktop_id, classes, output, rect }]
     property var pendingLaunches: []
@@ -1006,14 +1111,17 @@ Singleton {
         for (const m of minimizedWindows) {
             if (m.address === a) { meta = m; break }
         }
+        // A reversal before the minimize finishes has no tile to preserve.
+        // A synthetic tile would widen the dock and move the icon mid-flight.
+        if (!meta) return
         const next = Object.assign({}, restoringWindows)
         next[a] = {
             address: a,
-            appId: meta ? meta.appId : "",
-            initialClass: meta ? meta.initialClass : "",
-            title: meta ? meta.title : a,
-            monitor: meta ? meta.monitor : -1,
-            monitorName: meta ? meta.monitorName : "",
+            appId: meta.appId,
+            initialClass: meta.initialClass,
+            title: meta.title,
+            monitor: meta.monitor,
+            monitorName: meta.monitorName,
             rect: (Array.isArray(targetRect) && targetRect.length === 4) ? targetRect : [0, 0, 48, 48],
             source: (source === "icon" || source === "minimized") ? source : "minimized",
             time_ms: Date.now()
@@ -1073,6 +1181,36 @@ Singleton {
     // ---- pure geometry calculator for an output's dock (used by Sidebar.qml and unit tests) ------------------------
     // params: { monX, monY, screenW, screenH, ui, edgeMargin, dockHeight, dockRevealPx, visible, edge,
     //           tiles: [{ kind: "drawer"|"icon"|"minimized", app_id, desktop_id, classes, address, scale }] }
+    // Produce the tile positions once. The scene, hit targets and published lamp
+    // rectangles all consume these same offsets, including variable-width widgets.
+    function arrangeTiles(bands, apps, minimized, keyboard, provision, usual, gap, available, ranks) {
+        const parts = {drawer:["drawer"],keyboard:keyboard ? ["keyboard"] : [],
+            provision:provision > 0 ? ["provision"] : [],pins:[],running:[],minimized:[]}
+        for (let i = 0; i < apps.length; ++i) parts[apps[i] ? "pins" : "running"].push("app" + i)
+        for (let i = 0; i < minimized; ++i) parts.minimized.push("min" + i)
+        if (ranks) parts.pins.sort((a, b) => ranks[a] - ranks[b])
+        const keys = [], at = {}
+        let slot = 0
+        for (const band of bands) for (const section of band) {
+            keys.push(...parts[section])
+            if (section === "minimized") slot = keys.length
+        }
+        const count = keys.length - (provision > 0 ? 1 : 0)
+        const separators = Math.max(0, keys.length - 1)
+        const room = Math.max(1, available)
+        const scale = Math.min(1, room / Math.max(1, count * usual + provision + separators * gap))
+        const width = Math.max(1, Math.floor(usual * scale))
+        const spacing = Math.max(0, Math.floor(gap * scale))
+        const widgetWidth = Math.max(0, Math.floor(provision * scale))
+        let x = 0
+        for (const key of keys) {
+            at[key] = x
+            x += (key === "provision" ? widgetWidth : width) + spacing
+        }
+        return {order:keys, parts:parts, x:at, width:width, gap:spacing, widget:widgetWidth,
+                row:Math.max(0, x - spacing), next:slot < keys.length ? at[keys[slot]] : x}
+    }
+
     function computeOutputGeometry(p) {
         const ui = (p && p.ui > 0) ? Number(p.ui) : 1
         const monX = (p && isFinite(p.monX)) ? Number(p.monX) : 0
@@ -1092,7 +1230,12 @@ Singleton {
         const n = Math.max(1, list.length)
         let rowShellW = n * tileBaseW + Math.max(0, n - 1) * spacing
         const maxShellW = (screenLogicalW / ui) - 2 * edgeMargin
-        if (rowShellW > maxShellW) {
+        const measured = p && p.rowPlan
+        if (measured) {
+            tileBaseW = measured.width
+            spacing = measured.gap
+            rowShellW = measured.row
+        } else if (rowShellW > maxShellW) {
             spacing = Math.max(2, Math.floor((maxShellW - n * tileBaseW) / Math.max(1, n - 1)))
             rowShellW = n * tileBaseW + Math.max(0, n - 1) * spacing
             if (rowShellW > maxShellW) {
@@ -1122,6 +1265,7 @@ Singleton {
 
         for (let i = 0; i < list.length; i++) {
             const it = list[i] || ({})
+            if (measured) cursorShellX = rowOffsetShellX + measured.x[measured.order[i]]
             const mag = (typeof it.scale === "number" && it.scale > 0) ? it.scale : 1
             const w = Math.round(tileBaseW * ui * mag)
             const h = Math.round(tileBaseH * ui * mag)
@@ -1147,7 +1291,8 @@ Singleton {
             cursorShellX += tileBaseW + spacing
         }
 
-        // Next free slot at the right end of the dock row (clamped inside the output).
+        // Use the end of the selected minimized section for the next window.
+        if (measured) cursorShellX = rowOffsetShellX + measured.next
         const slotW = Math.round(tileBaseW * ui)
         const slotH = Math.round(tileBaseH * ui)
         const slotX = Math.min(monX + screenLogicalW - marginBottom - slotW,
@@ -1158,6 +1303,7 @@ Singleton {
         return ({
             visible: visible,
             edge: edge,
+            output_rect: [monX, monY, screenLogicalW, screenLogicalH],
             dock_rect: dockRect,
             edge_rect: edgeRect,
             minimized_slot: minimizedSlot,
@@ -1188,7 +1334,9 @@ Singleton {
         const next = Object.assign({}, outputs)
         delete next[outputName]
         outputs = next
-        scheduleDockWrite()
+        // A reload destroys the old sidebar after its successor publishes. Only
+        // a surviving shell may commit a removal to the shared geometry file.
+        Qt.callLater(lamp.scheduleDockWrite)
     }
 
     function pruneStaleOutputs() {
@@ -1241,6 +1389,14 @@ Singleton {
         dockWriter.setText(buildDockPayload() + "\n")
     }
 
+    property Connections generation: Connections {
+        target: Quickshell
+        function onReloadCompleted() {
+            // Reassert the new generation even when replacing an older writer.
+            if (Object.keys(lamp.outputs).length) Qt.callLater(lamp.scheduleDockWrite)
+        }
+    }
+
     property Timer throttleTimer: Timer {
         interval: 34
         repeat: false
@@ -1269,9 +1425,13 @@ Singleton {
         const appId = stripDesktop(rawId)
         const desktopId = rawId.endsWith(".desktop") ? rawId : rawId + ".desktop"
         const classes = classesForEntry(entry, [])
-        let r = (Array.isArray(rect) && rect.length === 4) ? rect.map(Number) : null
+        // AppLaunch passes through Component.createObject and asynchronous
+        // preflight. On Qt this can be a QVariantList even for a JS input.
+        const box = rect && rect.length === 4 ? Array.from(rect) : []
+        let r = box.length === 4 && box.every(n => typeof n === "number" && isFinite(n))
+            && box[2] > 0 && box[3] > 0 ? box : null
         if (!r || (r[0] === 0 && r[1] === 0 && r[2] <= 48 && r[3] <= 48)) {
-            // Attempt recovery from known outputs
+            r = null
             const out = (outputName && lamp.outputs) ? lamp.outputs[outputName] : null
             if (out && Array.isArray(out.icons)) {
                 for (const ic of out.icons) {
@@ -1397,7 +1557,7 @@ Singleton {
             })
         }
         function flush(): string {
-            lamp.flushDockWrite()
+            lamp.scheduleDockWrite()
             return state()
         }
         function minimize(address: string): string {

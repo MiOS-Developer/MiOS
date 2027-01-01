@@ -170,18 +170,15 @@ impl Tui {
         // The pane's own process must be the monitor: the desktop check compares process numbers.
         let line = format!("exec {clean} /{PROGRAM} {args} {piped}");
         let (w, h) = (size.0.to_string(), size.1.to_string());
-        let options = [
-            "status off",
-            "remain-on-exit on",
-            "allow-set-title off",
-            "window-size manual",
-        ];
+        let options = ["status off", "remain-on-exit on", "allow-set-title off"];
         let options: String = options.iter().map(|o| format!("set -g {o}\n")).collect();
         self.put("tmux.conf", &options);
         // The server and its panes stay in the namespace it starts in.
         let script = format!("set -e\n{OWN_PROGRAMS}\nexec tmux \"$@\"");
         let tmux = run("unshare").args(SPACE).args(["sh", "-c", &script, "sh"]);
         self.run(tmux, &["new-session", "-d", "-x", &w, "-y", &h, &line])?;
+        // Not in the settings file: with it, tmux 3.4 crashes as it makes its first session.
+        self.tmux(&["set", "-g", "window-size", "manual"])?;
         self.tmux(&["set", "-p", "@mios-desktop-panel", "1"])?;
         Ok(())
     }
@@ -506,8 +503,10 @@ const CASES: &[Case] = &[
         t.raw("\x1b")?;
         let status = "#{pane_dead} #{pane_dead_status}";
         t.until("exit 0", |_| {
-            t.tmux(&["display", "-p", status])
-                .is_ok_and(|s| s == "1 0\n")
+            // tmux 3.4 may miss the end of a pane's program until another child ends.
+            t.tmux(&["run-shell", "true"]).is_ok()
+                && t.tmux(&["display", "-p", status])
+                    .is_ok_and(|s| s == "1 0\n")
         })?;
         Ok(())
     }),

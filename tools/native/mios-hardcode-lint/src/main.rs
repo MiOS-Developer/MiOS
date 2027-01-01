@@ -19,7 +19,17 @@ const EXEMPT: &[&str] = &[
     "/.claude/",
     "/.agents/",
 ];
-const UNIT_EXT: &[&str] = &[".service", ".socket", ".container", ".timer", ".conf"];
+const UNIT_EXT: &[&str] = &[
+    ".service",
+    ".socket",
+    ".container",
+    ".timer",
+    ".target",
+    ".path",
+    ".mount",
+    ".slice",
+    ".conf",
+];
 const PORT_IP_EXT: &[&str] = &[
     ".py",
     ".sh",
@@ -30,6 +40,10 @@ const PORT_IP_EXT: &[&str] = &[
     ".socket",
     ".container",
     ".timer",
+    ".target",
+    ".path",
+    ".mount",
+    ".slice",
     ".conf",
 ];
 const CODE_EXT: &[&str] = &[
@@ -45,6 +59,10 @@ const CODE_EXT: &[&str] = &[
     ".socket",
     ".container",
     ".timer",
+    ".target",
+    ".path",
+    ".mount",
+    ".slice",
     ".conf",
 ];
 

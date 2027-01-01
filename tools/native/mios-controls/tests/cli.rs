@@ -289,6 +289,7 @@ fn the_controller_maps_of_the_user_and_of_another_root_are_read() {
         format!("{table}]\nenabled = true\n{table}.contexts]\ndesktop-2d = \"{profile}\"\n{table}.{profile}]\nBTN_SOUTH = \"{south}\"\n{rows}")
     };
     let down = "hypr:movefocus down";
+    let launcher = |keys| format!("[desktop.hyprland]\nlauncher_keys = {keys}\n");
     // The shipped settings fill a gap in their own profile, not in one that only the user has.
     for (tier, code, said) in [
         (nav("desktop", down, ""), 0, "0 finding(s)"),
@@ -303,6 +304,13 @@ fn the_controller_maps_of_the_user_and_of_another_root_are_read() {
             1,
             "desktop-2d (mine): BTN_EAST unmapped",
         ),
+        // The Dock's row declares SUPER+Space and SUPER+r; a launcher key beside them is a second source.
+        (launcher("[\"SPACE\", \"R\"]"), 0, "0 finding(s)"),
+        (
+            launcher("[\"SPACE\", \"D\"]"),
+            1,
+            "FINDING: desktop.hyprland.launcher_keys: \"SUPER + D\" binds SUPER+d for the app-drawer row",
+        ),
     ] {
         let done = Editor::new(&tier).run("check");
         assert!(
@@ -311,7 +319,18 @@ fn the_controller_maps_of_the_user_and_of_another_root_are_read() {
         );
     }
 
-    let listed = Editor::new(&nav("desktop", down, "")).json("list");
+    // A user may unbind the Guide tap: the Dock rule binds the shipped settings, and the stale column is a note.
+    let unbound = Editor::new(&nav("desktop", down, ""));
+    let said = unbound.run("check").out;
+    assert!(
+        said.contains("NOTE: app-drawer: controller \"guide:tap\" but the Guide tap"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("FINDING:") && !said.contains("must be the Dock action"),
+        "{said}"
+    );
+    let listed = unbound.json("list");
     assert_eq!(listed["nav"]["desktop"]["BTN_SOUTH"], down);
     assert!(
         listed["room"].is_object()

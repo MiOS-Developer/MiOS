@@ -402,10 +402,17 @@ const CASES: &[Case] = &[
             assert!(label.is_some_and(|label| !label.is_empty()), "{table}");
         }
         let stager = "installation/stage-mios-repo.sh";
+        let own = regex::Regex::new("\"/(usr/share|etc)/mios/mios.toml\"")?;
         // The script has a reader of its own for when the shared one is not beside it.
         for beside in [&[stager][..], &[stager, "installation/mios-common.sh"]] {
             let dir = tree(beside);
             let root = dir.path();
+            if let Some(common) = beside.get(1) {
+                // Without the settings of a MiOS that this machine runs.
+                let alone = own.replace_all(text(common), "\"\"");
+                assert_ne!(alone, text(common));
+                write(&root.join(common), &alone);
+            }
             write(&root.join("usr/share/mios/ventoy/mios-oci-install.ks"), "");
             write(&root.join("oci-archive/mios-0.3.0.tar"), "");
             let stage = |settings: &str| {

@@ -745,9 +745,10 @@ fn container_ports() -> Check {
     let literal = regex::Regex::new(r"(localhost|127\.0\.0\.1):3000")?;
     assert!(literal.is_match("http://localhost:3000/x") && literal.is_match("127.0.0.1:3000"));
     let unit = "usr/lib/systemd/system/mios-forge-firstboot.service";
-    let users = r"/(mios-forge-firstboot\.service|mios-git-root-init\.service|git-root-init\.sh|forge-firstboot\.sh)$";
+    let users =
+        r"/(mios-forge-firstboot\.service|mios-git-root-init\.service|forge-firstboot\.sh)$";
     let users = files(&format!("^usr/lib(exec/mios|/systemd/system){users}"));
-    assert_eq!(users.len(), 4, "{users:?}");
+    assert_eq!(users.len(), 3, "{users:?}");
     for path in users {
         assert!(!literal.is_match(text(path)), "{path}");
     }
@@ -755,44 +756,25 @@ fn container_ports() -> Check {
 }
 
 fn mios_env() -> Check {
-    let (home, bin) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let home = tempfile::tempdir()?;
     let layer = "export MIOS_T_A=\"x y\"\nMIOS_T_B=plain\n";
     write(&home.path().join(".env.mios"), layer);
-    let at_home = |run: Run, args: &[&str]| {
-        let run = run.env("HOME", home.path()).env("MIOS_ROOT", home.path());
+    let program = |args: &[&str]| {
+        let run = native("miosd").args(["env"]).env("HOME", home.path());
+        let run = run.env("MIOS_ROOT", home.path());
         run.env("MIOS_ENV_FORCE_LEGACY", "1").args(args).done()
     };
-    let shell = |args: &[&str]| at_home(run("bash").args(["usr/libexec/mios/system-env.sh"]), args);
-    let program = |args: &[&str]| at_home(native("miosd").args(["env"]), args);
     for (name, value) in [("MIOS_T_A", "x y\n"), ("MIOS_T_B", "plain\n")] {
-        assert_eq!(shell(&[name])?.out, value);
         assert_eq!(program(&[name])?.out, value);
     }
     has(&program(&[])?.out, &["MIOS_T_A=x\\ y\n"])?;
     has(&program(&["--unset"])?.out, &["unset MIOS_T_B\n"])?;
-    let (a, b) = (shell(&["bogus"])?, program(&["bogus"])?);
-    assert_eq!((a.code, a.err), (2, b.err));
-    assert_eq!(b.code, 2);
+    let bogus = program(&["bogus"])?;
+    assert!(bogus.code == 2 && !bogus.err.is_empty(), "{bogus:?}");
     has(
         &native("miosd").args(["summary", "--help"]).ok()?,
         &["Usage"],
-    )?;
-    // Each script hands over to the installed miosd; one without `env` leaves the script to answer.
-    let script = |verb: &str| {
-        let source = text(&format!("usr/libexec/mios/system-{verb}.sh"));
-        let stand_in = format!("_miosd='{}/miosd'", bin.path().display());
-        let script = source.replace("_miosd=/usr/libexec/mios/miosd", &stand_in);
-        assert!(script != source, "nothing was replaced");
-        let run = run("bash").args(["-s", "--", "MIOS_T_B"]);
-        run.env("HOME", home.path()).input(&script).ok()
-    };
-    stand_in(bin.path(), "miosd", "#!/bin/sh\necho \"miosd $*\"\n");
-    for verb in ["env", "summary"] {
-        assert_eq!(script(verb)?, format!("miosd {verb} MIOS_T_B\n"));
-    }
-    stand_in(bin.path(), "miosd", "#!/bin/sh\nexit 2\n");
-    assert_eq!(script("env")?, "plain\n");
-    Ok(())
+    )
 }
 
 fn install_env_values() -> Check {

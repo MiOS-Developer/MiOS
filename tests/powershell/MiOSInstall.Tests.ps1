@@ -133,11 +133,11 @@ Describe 'The monitor program starts, or its absence never stops an install' {
         foreach ($name in 'MIOS_NATIVE_BIN', 'MIOS_BUILD_LOG', 'MIOS_UNIFIED_LOG', 'MIOS_NO_MONITOR', 'MIOS_HEADLESS', 'SystemDrive', 'LOCALAPPDATA') {
             $script:savedEnv[$name] = [Environment]::GetEnvironmentVariable($name)
         }
-        # Stand-ins for the programs of a Windows PC.
+        # Stand-ins for the programs of a Windows PC. A script that calls one has its own $script: variables.
         function wsl.exe {
-            if ($args[0] -eq '--list') { return $script:runningDistros }
+            if ($args[0] -eq '--list') { return $global:MiosTestDistros }
             # A function never sees a bare `--`.
-            $script:guestCalls.Add(($args -join ' ') -replace ' -- ', ' ')
+            $global:MiosTestCalls.Add((($args -join ' ') -replace ' -- ', ' '))
         }
         function Start-Process { [CmdletBinding()] param($FilePath, $ArgumentList) $script:launches.Add("$(Split-Path $FilePath -Leaf) $ArgumentList") }
         function Get-MiosInstalledLayout { [pscustomobject]@{ NativeBin = $env:MIOS_NATIVE_BIN } }
@@ -150,14 +150,15 @@ Describe 'The monitor program starts, or its absence never stops an install' {
         $env:SystemDrive = $env:LOCALAPPDATA = Join-Path $script:bin 'absent'
         $env:MIOS_NATIVE_BIN = $script:bin
         $env:MIOS_BUILD_LOG = 'the-build.log'
-        $script:guestCalls = [Collections.Generic.List[string]]::new()
+        $global:MiosTestCalls = [Collections.Generic.List[string]]::new()
         $script:launches = [Collections.Generic.List[string]]::new()
-        $script:runningDistros = @()
+        $global:MiosTestDistros = @()
         $script:MiosMonitorNoted = $false
     }
     AfterEach { Remove-Item -LiteralPath $script:bin -Recurse -Force -ErrorAction SilentlyContinue }
     AfterAll {
         foreach ($name in $script:savedEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $script:savedEnv[$name]) }
+        Remove-Variable MiosTestDistros, MiosTestCalls -Scope Global -ErrorAction SilentlyContinue
     }
     It 'warns once with the log when a program is missing and starts the launcher when both are there' {
         $script:starts[0] | Should -BeExactly $script:starts[1]
@@ -183,24 +184,24 @@ Describe 'The monitor program starts, or its absence never stops an install' {
         Set-Content -LiteralPath (Join-Path $script:bin 'native-binding.json') -Value '{"distro":"Bound","linuxUser":"me"}'
         $verb = Join-Path $script:bin 'mios-mon.ps1'
         Set-Content -LiteralPath $verb -Value $script:verb
-        $script:runningDistros = @('Other')
+        $global:MiosTestDistros = @('Other')
         Invoke-MiosMonitor -Arguments @('--mini')
         $global:LASTEXITCODE | Should -Be 1
         & $verb
         $global:LASTEXITCODE | Should -Be 1
-        $script:guestCalls.Count | Should -Be 0
+        $global:MiosTestCalls.Count | Should -Be 0
         # Older wsl.exe versions print UTF-16.
-        $script:runningDistros = @('Other', "B`0o`0u`0n`0d`0")
+        $global:MiosTestDistros = @('Other', "B`0o`0u`0n`0d`0")
         Invoke-MiosMonitor -Arguments @('--mini')
         & $verb
-        @($script:guestCalls) | Should -Be @('-d Bound -u me /usr/bin/mios mon --mini', '-d Bound -u me /usr/bin/mios mon --monitor')
+        @($global:MiosTestCalls) | Should -Be @('-d Bound -u me /usr/bin/mios mon --mini', '-d Bound -u me /usr/bin/mios mon --monitor')
         # Before the native install there is no binding: the verb asks the distro it was written for.
-        $script:guestCalls.Clear()
+        $global:MiosTestCalls.Clear()
         Remove-Item -LiteralPath (Join-Path $script:bin 'native-binding.json')
         & $verb
-        $script:guestCalls.Count | Should -Be 0
-        $script:runningDistros = @('Written')
+        $global:MiosTestCalls.Count | Should -Be 0
+        $global:MiosTestDistros = @('Written')
         & $verb
-        @($script:guestCalls) | Should -Be @('-d Written -u login /usr/bin/mios mon --monitor')
+        @($global:MiosTestCalls) | Should -Be @('-d Written -u login /usr/bin/mios mon --monitor')
     }
 }

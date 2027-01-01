@@ -23,12 +23,8 @@ native_target() {
 
 # The native tools [generation.sync].steps calls, plus the runner itself.
 sync_tools() {
-    python3 - "$root/usr/share/mios/mios.toml" <<'PY'
-import sys, tomllib
-with open(sys.argv[1], "rb") as fh:
-    steps = tomllib.load(fh)["generation"]["sync"]["steps"]
-print(*sorted({"mios-gen"} | {c["tool"] for s in steps for c in s.get("calls", []) if "tool" in c}), sep="\n")
-PY
+    MIOS_TOML_ROOT="$root" "$root/usr/libexec/mios/mios-toml-get" --vendor --section generation.sync \
+        | jq -er '["mios-gen", (.steps[].calls // [])[].tool // empty] | unique[]'
 }
 
 install_packages() {

@@ -4,6 +4,8 @@ pub mod config;
 #[cfg(target_os = "linux")]
 pub mod console;
 #[cfg(target_os = "linux")]
+pub mod broker;
+#[cfg(target_os = "linux")]
 pub mod linux;
 pub mod nav;
 #[cfg(target_os = "linux")]

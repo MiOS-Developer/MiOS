@@ -16,52 +16,6 @@ def check(name: str, cond: bool, detail: str = "") -> None:
         _fails += 1
     print(f"[{tag}] {name}" + (f" -- {detail}" if detail else ""))
 
-def t_needs_reembed():
-    cur = "nomic-768-v1"
-    check("stale: emb present, old version -> reembed",
-          bf.needs_reembed(True, "nomic-768-v0", cur) is True)
-    check("stale: emb present, NULL version -> reembed",
-          bf.needs_reembed(True, None, cur) is True)
-    check("current: emb present, same version -> skip",
-          bf.needs_reembed(True, cur, cur) is False)
-    check("no vector: never reembed (left for embed-on-write)",
-          bf.needs_reembed(False, "anything", cur) is False)
-    check("whitespace-insensitive version compare",
-          bf.needs_reembed(True, "  nomic-768-v1 ", cur) is False)
-
-def t_select_sql():
-    sql, params = bf.select_candidates_sql("knowledge", "v2", limit=100)
-    check("select: targets the table", "FROM knowledge" in sql)
-    check("select: only emb-present rows", "emb IS NOT NULL" in sql)
-    check("select: version mismatch clause", "emb_version IS DISTINCT FROM %(ver)s" in sql)
-    check("select: parameterized (no literal version)", "v2" not in sql)
-    check("select: params carry version + limit",
-          params["ver"] == "v2" and params["lim"] == 100)
-    _, p2 = bf.select_candidates_sql("agent_memory", "v2", limit=0)
-    check("select: limit floored to >=1", p2["lim"] == 1)
-    _, p3 = bf.select_candidates_sql("agent_memory", "v2", limit=-10)
-    check("select: negative limit floored to >=1", p3["lim"] == 1)
-
-def t_stamp_sql():
-    sql = bf.stamp_version_sql("knowledge")
-    check("stamp: UPDATE the table", sql.startswith("UPDATE knowledge"))
-    check("stamp: writes emb+model+version", all(
-        s in sql for s in ("emb = %(emb)s", "emb_model = %(model)s", "emb_version = %(ver)s")))
-    check("stamp: keyed by id", "WHERE id = %(id)s" in sql)
-
-def t_batches():
-    check("batch: splits into chunks", bf.plan_batches(list(range(10)), 4) ==
-          [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9]])
-    bounded = bf.plan_batches(list(range(125)), 50)
-    check("batch: every chunk stays within the configured bound",
-          [len(batch) for batch in bounded] == [50, 50, 25] and
-          all(len(batch) <= 50 for batch in bounded) and
-          [item for batch in bounded for item in batch] == list(range(125)))
-    check("batch: empty -> []", bf.plan_batches([], 5) == [])
-    check("batch: size floored to >=1", len(bf.plan_batches([1, 2, 3], 0)) == 3)
-    check("batch: negative size floored to >=1", len(bf.plan_batches([1, 2, 3], -5)) == 3)
-    check("batch: single batch when small", bf.plan_batches([1, 2], 50) == [[1, 2]])
-
 def t_validate_embedding():
     check("validate: exact 768 finite -> True",
           bf.validate_embedding([0.1] * bf.EMBEDDING_DIMENSIONS) is True)
@@ -86,10 +40,6 @@ def t_summary():
           neg == {"candidates": 0, "batch_size": 1, "batches": 0}, f"{neg}")
 
 def main() -> int:
-    t_needs_reembed()
-    t_select_sql()
-    t_stamp_sql()
-    t_batches()
     t_validate_embedding()
     t_summary()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")

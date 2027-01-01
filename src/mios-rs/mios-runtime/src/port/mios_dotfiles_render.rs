@@ -1,5 +1,5 @@
 // AI-hint: Renders, checks, captures and applies every theme and settings file that mios.toml [dotfiles.registry.*] declares.
-// AI-related: usr/lib/mios/mios_theme_bridge.py, usr/libexec/mios/mios-dotfiles-render, usr/share/mios/mios.toml [dotfiles.registry]
+// AI-related: usr/libexec/mios/mios-dotfiles-render, usr/share/mios/mios.toml [dotfiles.registry]
 use crate::{
     shared::mios_people,
     support::{at, float_repr, repr, run, standard_flags, Json},
@@ -28,7 +28,8 @@ const USAGE: &str = "usage: mios-dotfiles-render <render|check|capture|apply|dif
   capture <names|all>  templatize existing artifact(s), self-verifying the round-trip
   apply  [names] [--dry-run]  write rendered surface(s) to LIVE HOME (backs up existing)
   diff   [names]   show what `apply` WOULD write to live HOME (writes nothing)";
-const KINDS: &str = "ini-merge, json-merge, mode-select, registry, ssh-merge, template";
+const KINDS: &str =
+    "ini-merge, json-merge, kargs-flatten, mode-select, registry, ssh-merge, template";
 /// The palette names a template should use before any ansi_* one of the same colour.
 #[rustfmt::skip]
 const SEMANTIC: [&str; 12] = ["bg", "fg", "accent", "cursor", "success", "warning", "error", "info",
@@ -266,8 +267,33 @@ fn surfaces(merged: &Value) -> Res<Vec<Surface>> {
     Ok(out)
 }
 
+/// The `kargs` of every *.toml in `dir`, by file name, on one line.
+fn kernel_arguments(dir: &Path) -> Res<String> {
+    let mut files: Vec<PathBuf> = wrote(dir, fs::read_dir(dir))?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.extension().is_some_and(|end| end == "toml"))
+        .collect();
+    files.sort();
+    let mut all = Vec::new();
+    for path in files {
+        let data: Value = wrote(&path, read(&path)?.parse())?;
+        for value in at(&data, "kargs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            match value.as_str() {
+                Some(value) => all.extend((!value.is_empty()).then(|| value.to_owned())),
+                None => return fatal!(1, "{}: kargs holds more than strings", path.display()),
+            }
+        }
+    }
+    Ok(all.join(" ") + "\n")
+}
+
 fn is_merge(kind: &str) -> bool {
-    !matches!(kind, "template" | "mode-select")
+    !matches!(kind, "template" | "mode-select" | "kargs-flatten")
 }
 
 fn edges(entry: &str, cfg: &Value) -> Res<Vec<(String, Edge)>> {
@@ -353,6 +379,16 @@ impl Render {
             &surface.expected
         } else {
             &surface.target
+        }
+    }
+
+    /// A kargs-flatten surface projects from a folder, every other one from a file.
+    fn has_template(&self, surface: &Surface) -> bool {
+        let template = self.root.join(&surface.template);
+        if surface.kind == "kargs-flatten" {
+            template.is_dir()
+        } else {
+            template.is_file()
         }
     }
 
@@ -623,6 +659,9 @@ impl Render {
                 None => mode.and_then(|mode| surface.modes.get(mode)).cloned(),
             });
         }
+        if surface.kind == "kargs-flatten" {
+            return kernel_arguments(&self.root.join(&surface.template)).map(Some);
+        }
         let template = read(&self.root.join(&surface.template))?;
         let owned = self.render(
             &template,
@@ -750,7 +789,7 @@ impl Render {
                 return fatal!(1, "unknown surface '{name}'");
             };
             let template = &surface.template;
-            if !self.root.join(template).is_file() {
+            if !self.has_template(surface) {
                 warn!("skip {name}: no template ({template}) -- run `capture {name}`");
                 continue;
             }
@@ -789,7 +828,7 @@ impl Render {
                 return fatal!(1, "unknown surface '{name}'");
             };
             let (template, art) = (self.root.join(&surface.template), self.committed(surface));
-            if !template.is_file() {
+            if !self.has_template(surface) {
                 if !surface.edges.is_empty() {
                     drift.push(format!(
                         "{name}: edge surface template missing ({})",
@@ -826,8 +865,11 @@ impl Render {
             warn!("FAIL: {} surface(s) drifted -- re-run `mios-sync-theme` / `mios-gen sync-dotfiles` (or fix the template) so every surface projects from the SSOT", drift.len());
             return Ok(1);
         }
-        let templates = self.surfaces.iter().map(|s| self.root.join(&s.template));
-        let count = templates.filter(|template| template.is_file()).count();
+        let count = self
+            .surfaces
+            .iter()
+            .filter(|s| self.has_template(s))
+            .count();
         say!("PASS: {count} theme surface(s) match the SSOT projection");
         Ok(0)
     }
@@ -996,7 +1038,7 @@ impl Render {
                 say!("apply {name}: registry surface is Windows-only -- skipping");
                 continue;
             }
-            if !self.root.join(&surface.template).is_file() {
+            if !self.has_template(surface) {
                 warn!(
                     "{verb} {name}: no template ({}) -- skipping",
                     surface.template
@@ -1829,7 +1871,7 @@ mod tests {
         let rendered = "#10101080 ABCDEF false false 8 none\n";
         let named = "a @MIOS:accent@ #FFFFFF #ABCDEF0\n";
         #[rustfmt::skip]
-        let trees: [(&str, &[Call]); 2] = [
+        let trees: [(&str, &[Call]); 3] = [
             ("literals = \"js\"\n", &[
                 ("check, nothing rendered", &[("t", every)], "check", &[], Ok(1), &[]),
                 ("render all", &[], "render", &[], Ok(0), &[("out/s", rendered)]),
@@ -1848,6 +1890,16 @@ mod tests {
                 ("capture refuses a lossy file", &[("out/s", "#abcdef")],
                     "capture", &["s"], Ok(1), &[("t", named)]),
             ]),
+            ("kind = \"kargs-flatten\"\n", &[
+                ("kernel arguments by file name",
+                    &[("t/20.toml", "kargs = [\"c\"]"), ("t/10.toml", "kargs = [\"a=1\", \"\", \"b\"]"),
+                        ("t/30.toml", "x = 1"), ("t/note", "kargs")],
+                    "render", &[], Ok(0), &[("out/s", "a=1 b c\n")]),
+                ("kernel arguments, rendered", &[], "check", &[], Ok(0), &[]),
+                ("kernel arguments, changed", &[("t/20.toml", "kargs = []")], "check", &[], Ok(1), &[]),
+                ("a kernel argument that is no text", &[("t/20.toml", "kargs = [1]")],
+                    "render", &[], Err(1), &[]),
+            ]),
         ];
         for (more, calls) in trees {
             let dir = tempfile::tempdir().unwrap();
@@ -1858,7 +1910,7 @@ mod tests {
             for (label, writes, verb, names, want, reads) in calls {
                 for (file, text) in *writes {
                     let file = dir.path().join(file);
-                    if *verb == "capture" {
+                    if *verb == "capture" || file.parent().is_some_and(|dir| dir.ends_with("t")) {
                         fs::create_dir_all(file.parent().unwrap()).unwrap();
                     }
                     fs::write(file, text).unwrap();

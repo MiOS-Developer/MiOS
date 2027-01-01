@@ -2,8 +2,18 @@
 <html>
 <head><meta charset="utf-8"><title>mios-osk-qa-chrome</title></head>
 <body>
-<input id="editable" autofocus>
+<div id="editable" contenteditable="true" role="textbox" aria-multiline="true" autofocus></div>
 <input id="password" type="password">
 <input id="readonly" readonly>
+<script>
+  // Only event counts escape the disposable editor. Never inspect the text.
+  const editor = document.getElementById("editable");
+  let count = 0;
+  editor.addEventListener("input", () => {
+    document.title = "mios-osk-qa-commits-" + (++count);
+    if (count === 2) setTimeout(() => document.getElementById("password").focus(), 0);
+  });
+  editor.focus();
+</script>
 </body>
 </html>

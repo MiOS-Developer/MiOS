@@ -11,7 +11,10 @@ buffering with sub-150ms token latency targets, and bridges to local Whisper STT
 from __future__ import annotations
 
 import argparse
+import functools
+import http.client
 import io
+import ipaddress
 import json
 import math
 import os
@@ -19,6 +22,7 @@ import select
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import time
 import urllib.error
@@ -68,7 +72,8 @@ def _resolve_whisper_url() -> str:
 
 
 DEFAULT_SOCKET_PATH = "/run/mios/audio-stream.sock"
-DEFAULT_WHISPER_URL = _resolve_whisper_url()
+# The dock must start capture before slow model configuration lookups.
+DEFAULT_WHISPER_URL = "" if __name__ == "__main__" and sys.argv[1:2] == ["dictate"] else _resolve_whisper_url()
 DEFAULT_VAD_THRESHOLD = 0.015
 DEFAULT_BUFFER_SECONDS = 5.0
 LATENCY_TARGET_MS = 150.0
@@ -314,6 +319,34 @@ class WhisperBridge:
             wf.writeframes(pcm_data)
         return out.getvalue()
 
+    def multipart(self, pcm_chunk: bytes, *, dictation: bool = False):
+        wav_data = self.pcm_to_wav(pcm_chunk)
+        boundary = "----MiOSWhisperBoundary" + hex(int(time.time()))
+        body_parts = []
+        if dictation:
+            # The bound service ships the English-only ggml-base.en model.
+            # Keep preview and final decoding deterministic and in one language.
+            for key, value in (("language", "en"), ("temperature", "0.0"), ("response_format", "json")):
+                body_parts.extend([
+                    f"--{boundary}".encode("ascii"),
+                    f'Content-Disposition: form-data; name="{key}"'.encode("ascii"),
+                    b"", value.encode("ascii"),
+                ])
+        body_parts.extend([
+            f"--{boundary}".encode("ascii"),
+            b'Content-Disposition: form-data; name="file"; filename="audio.wav"',
+            b"Content-Type: audio/wav",
+            b"",
+            wav_data,
+            f"--{boundary}--".encode("ascii"),
+            b"",
+        ])
+        body = b"\r\n".join(body_parts)
+        return body, {
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "User-Agent": "MiOS-Audio-Stream/1.0",
+        }
+
     def transcribe_chunk(
         self,
         pcm_chunk: bytes,
@@ -361,27 +394,8 @@ class WhisperBridge:
                 "Whisper URL unresolved: set MIOS_WHISPER_URL or configure "
                 "[network].loopback + [ports].whisper in mios.toml"
             )
-        wav_data = self.pcm_to_wav(pcm_chunk)
-        boundary = "----MiOSWhisperBoundary" + hex(int(time.time()))
-        body_parts = [
-            f"--{boundary}".encode("ascii"),
-            b'Content-Disposition: form-data; name="file"; filename="audio.wav"',
-            b"Content-Type: audio/wav",
-            b"",
-            wav_data,
-            f"--{boundary}--".encode("ascii"),
-            b"",
-        ]
-        body = b"\r\n".join(body_parts)
-
-        req = urllib.request.Request(
-            self.whisper_url,
-            data=body,
-            headers={
-                "Content-Type": f"multipart/form-data; boundary={boundary}",
-                "User-Agent": "MiOS-Audio-Stream/1.0",
-            },
-        )
+        body, headers = self.multipart(pcm_chunk)
+        req = urllib.request.Request(self.whisper_url, data=body, headers=headers)
 
         try:
             with urllib.request.urlopen(req, timeout=1.0) as resp:
@@ -663,6 +677,424 @@ class AudioStreamIngress:
 # CLI Entry Point & Subcommands
 # ==============================================================================
 
+def _selected_microphone():
+    """Validate only the dock's cached id. A recycled node id must never redirect capture."""
+    node, serial = os.environ["MIOS_OSK_SOURCE"].split(":")
+    if not (node.isdecimal() and serial.isdecimal() and int(node) and int(serial)):
+        raise PermissionError
+    objects = json.loads(subprocess.check_output(
+        ["/usr/bin/pw-dump", node], timeout=0.6, stderr=subprocess.DEVNULL))
+    for obj in objects:
+        if obj["type"] != "PipeWire:Interface:Node" or str(obj["id"]) != node:
+            continue
+        props = obj["info"]["props"]
+        if (str(props.get("object.serial")) != serial or props.get("media.class") != "Audio/Source"
+                or props.get("device.api") not in {"alsa", "bluez5"} or "device.id" not in props
+                or str(props.get("node.virtual")).lower() in {"1", "true"}
+                or str(props.get("stream.capture.sink")).lower() in {"1", "true"}):
+            break
+        label = props.get("node.description") or props.get("node.name")
+        if label:
+            return serial, " ".join(label.split())
+    raise PermissionError("Selected microphone disconnected")
+
+
+class _LocalSeat:
+    """Watch the actual logind session, including Lock before LockedHint updates."""
+
+    def __init__(self):
+        from gi.repository import Gio, GLib
+        self.context = GLib.MainContext.default()
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        self.pid = int(os.environ["MIOS_OSK_COMPOSITOR_PID"])
+        self.seat = os.environ.get("XDG_SEAT", "seat0")
+        self.invalid = False
+        self.path, = self.call("/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+                               "GetSessionByPID", GLib.Variant("(u)", (self.pid,)))
+        for interface, signal_name in (("org.freedesktop.login1.Session", "Lock"),
+                                       ("org.freedesktop.DBus.Properties", "PropertiesChanged")):
+            self.bus.signal_subscribe("org.freedesktop.login1", interface, signal_name,
+                                      self.path, None, Gio.DBusSignalFlags.NONE, self.changed)
+        self.check()
+
+    def call(self, path, interface, method, args):
+        from gi.repository import Gio
+        return self.bus.call_sync("org.freedesktop.login1", path, interface, method, args,
+                                  None, Gio.DBusCallFlags.NONE, 500, None).unpack()
+
+    def changed(self, bus, sender, path, interface, name, args):
+        if name == "Lock":
+            self.invalid = True
+        else:
+            _, changes, invalidated = args.unpack()
+            if (changes.get("LockedHint") or changes.get("Active") is False
+                    or changes.keys() & {"Seat", "User", "Remote", "Type"}
+                    or set(invalidated) & {"Active", "LockedHint", "Seat", "User"}):
+                self.invalid = True
+
+    def check(self, refresh=True):
+        from gi.repository import GLib
+        while self.context.pending():
+            self.context.iteration(False)
+        if self.invalid or self.bus.is_closed():
+            raise PermissionError
+        if refresh:
+            props, = self.call(self.path, "org.freedesktop.DBus.Properties", "GetAll",
+                               GLib.Variant("(s)", ("org.freedesktop.login1.Session",)))
+            if not (props["Seat"][0] == self.seat
+                    and props["User"][0] == os.getuid() and props["Class"] == "user"
+                    and props["Type"] == "wayland" and props["Active"]
+                    and not props["LockedHint"] and not props["Remote"]):
+                raise PermissionError
+
+
+def _dictation_event(state, text="", **fields):
+    print(json.dumps({"state": state, "text": text, **fields}), flush=True)
+
+
+@functools.lru_cache(maxsize=1)
+def _dictation_endpoint():
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from mios_config import _toml_section
+    port = _toml_section("ports")["whisper"]
+    host = _toml_section("network")["loopback"]
+    if not ipaddress.ip_address(host).is_loopback or not 0 < port <= 65535:
+        raise ValueError
+    return host, port
+
+
+def _dictation_text(pcm):
+    # The Portal speech model is local only. Never forward to a proxy or redirect.
+    host, port = _dictation_endpoint()
+    # A pipe read can split a signed sample. Never give the decoder a half
+    # sample. Only this bounded window is ever submitted for recognition.
+    body, headers = WhisperBridge().multipart(pcm[:len(pcm) // BYTES_PER_SAMPLE * BYTES_PER_SAMPLE],
+                                             dictation=True)
+    conn = http.client.HTTPConnection(host, port, timeout=12)
+    try:
+        conn.request("POST", "/inference", body=body, headers=headers)
+        response = conn.getresponse()
+        if response.status != 200:
+            raise OSError
+        result = json.loads(response.read(65536))
+        text = result["text"].strip()
+        if not text or text.casefold() in {"[audio]", "[blank_audio]", "[silence]"} or not text.isprintable():
+            raise ValueError
+        return text
+    finally:
+        conn.close()
+
+
+# Limit each decode and the one in-memory backlog, never the session lifetime.
+_PCM_SECOND = DEFAULT_SAMPLE_RATE * BYTES_PER_SAMPLE
+_WINDOW_LIMIT = 9 * _PCM_SECOND
+_BACKLOG_LIMIT = 24 * _PCM_SECOND
+
+
+class _SpeechWindow(VADDetector):
+    """Find a non-overlapping phrase boundary on the PCM frame grid."""
+
+    def __init__(self):
+        super().__init__()
+        self.cursor = 0
+        self.boundary = 0
+
+    def evaluate_frame(self, frame_bytes):
+        if self.boundary:
+            return  # Bytes beyond the cut belong to the next detector.
+        _, energy, event = super().evaluate_frame(frame_bytes)
+        self.cursor += len(frame_bytes)
+        # Prefer natural pauses, then a low-energy gap for continuous speech.
+        if self.speech_frames and (event == "speech_end" or self.cursor >= _WINDOW_LIMIT
+                or (self.cursor >= 7 * _PCM_SECOND and energy < self.threshold)):
+            self.boundary = self.cursor
+
+    def trim_silence(self, pcm):
+        if not self.speech_frames and self.cursor > 10 * BYTES_PER_FRAME:
+            drop = self.cursor - 10 * BYTES_PER_FRAME
+            del pcm[:drop]
+            self.cursor -= drop
+
+    @classmethod
+    def advance(cls, pcm, consumed):
+        backlog = pcm[consumed:]
+        pcm.clear()
+        following = cls()
+        for pos in range(0, len(backlog), 8192):
+            _append_pcm(pcm, following, backlog[pos:pos + 8192])
+            following.trim_silence(pcm)
+        return following
+
+
+def _append_pcm(pcm, vad, chunk):
+    start = len(pcm) // BYTES_PER_FRAME * BYTES_PER_FRAME
+    pcm.extend(chunk)
+    for pos in range(start, len(pcm) - BYTES_PER_FRAME + 1, BYTES_PER_FRAME):
+        vad.evaluate_frame(pcm[pos:pos + BYTES_PER_FRAME])
+
+
+def _stop_recording(recorder, seat, pcm, vad):
+    """Explicit Stop only. Freeze the writer before consuming its finite pipe tail."""
+    # SIGTERM lets pw-record flush its output buffer. Never keep recording
+    # indefinitely if the writer is stuck or the pipe is full.
+    recorder.terminate()
+    try:
+        recorder.wait(timeout=0.1)
+    except subprocess.TimeoutExpired:
+        recorder.kill()
+        recorder.wait(timeout=0.2)
+    seat.check()
+    fd = recorder.stdout.fileno()
+    os.set_blocking(fd, False)
+    # The writer has exited. Read at most one pipe capacity, independently
+    # of how long the recording lasted. No drain happens on cancellation.
+    import fcntl
+    remaining = fcntl.fcntl(fd, fcntl.F_GETPIPE_SZ)
+    while remaining > 0:
+        seat.check(refresh=False)
+        try:
+            chunk = os.read(fd, min(remaining, 8192))
+        except BlockingIOError:
+            break
+        if not chunk:
+            break
+        _append_pcm(pcm, vad, chunk)
+        remaining -= len(chunk)
+    recorder.stdout.close()
+    seat.check()
+    if len(pcm) % BYTES_PER_SAMPLE:
+        raise ValueError("incomplete microphone sample")
+    # Score the final short frame without appending padding to the transcript audio.
+    tail = len(pcm) % BYTES_PER_FRAME
+    if tail:
+        vad.evaluate_frame(pcm[-tail:].ljust(BYTES_PER_FRAME, b"\0"))
+
+
+class _LiveTranscript:
+    """Agreement within one speech window. Never replace already typed words."""
+
+    def __init__(self, separate=False):
+        self.separate = separate
+        self.previous = []
+        self.committed = []
+        self.ready = []
+        self.last = False
+
+    @staticmethod
+    def keys(words):
+        return [word.casefold().rstrip(".,!?;:") or word for word in words]
+
+    def update(self, text, *, stopped, paused):
+        words = text.split()
+        keys = self.keys(words)
+        sent = len(self.committed)
+        if keys[:sent] != self.committed:
+            # A later hypothesis rewrote already typed speech. Resume only
+            # at an unambiguous shared boundary, never replay the prefix.
+            anchor = self.committed[-3:]
+            ends = [i for i in range(len(anchor), len(keys) + 1)
+                    if keys[i - len(anchor):i] == anchor]
+            if len(ends) != 1 or len(anchor) < 2:
+                if stopped:
+                    raise ValueError("Uncertain transcript boundary")
+                return ""
+            sent = ends[0]
+            self.committed = keys[:sent]
+        common = 0
+        for old, new in zip(self.previous, keys):
+            if old != new:
+                break
+            common += 1
+        self.previous = keys
+        # Keep the live trailing word in preview until a pause or Stop.
+        end = len(words) if stopped else min(common, len(words) - int(not paused))
+        end = max(sent, end)
+        self.ready = words[sent:end]
+        self.last = stopped
+        return " ".join(words[end:])
+
+    def chunk(self):
+        # A Wayland commit is capped at 256 bytes. Split only between words.
+        text = ""
+        count = 0
+        for word in self.ready:
+            candidate = text + (" " if text or self.committed or self.separate else "") + word
+            if len(candidate.encode("utf-8")) > 256:
+                break
+            text = candidate
+            count += 1
+        if not count:
+            raise ValueError("Word exceeds input limit")
+        self.committed.extend(self.keys(self.ready[:count]))
+        del self.ready[:count]
+        return text, not self.last or bool(self.ready)
+
+
+def dictate():
+    """One deliberate Mic activation. EOF, lease loss and cancel discard pending audio."""
+    from concurrent.futures import ThreadPoolExecutor
+    seat = _LocalSeat()
+    serial, label = _selected_microphone()
+    seat.check()
+    pcm = bytearray()
+    vad = _SpeechWindow()
+    transcript = _LiveTranscript()
+    pool = ThreadPoolExecutor(max_workers=1)
+    pending = None
+    commands = b""
+    recorder = subprocess.Popen([
+        "/usr/bin/pw-record", "--raw", "--target", serial,
+        "--properties", "node.dont-reconnect=true node.dont-fallback=true node.dont-move=true",
+        "--rate", str(DEFAULT_SAMPLE_RATE), "--channels", "1", "--format", "s16",
+        "--latency", f"{FRAME_DURATION_MS}ms", "--quality", "10",
+        "-",
+    ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    heartbeat = time.monotonic()
+    next_preview = heartbeat + 0.8
+    last_size = 0
+    request_end = 0
+    request_deadline = 0.0
+    offer_deadline = 0.0
+    retired = 0
+    typed = False
+    failures = 0
+
+    def offer():
+        nonlocal offer_deadline
+        offer_deadline = time.monotonic() + 2
+        # Only the last native-sized commit may move the dock to "inserting".
+        # Earlier pieces still need acknowledgements while it is processing.
+        text = " ".join(transcript.ready)
+        prefix = 1 if transcript.committed or transcript.separate else 0
+        fits = len(text.encode("utf-8")) + prefix <= 256
+        _dictation_event("final" if transcript.last and fits else "stable", text)
+
+    def decode(end):
+        nonlocal pending, request_end, request_deadline, last_size, next_preview
+        # At most one request in flight. A preview never queues up behind
+        # another preview. The immutable cut stays in memory until accepted.
+        request_end = end
+        last_size = end or len(pcm)
+        request_deadline = time.monotonic() + 15
+        next_preview = time.monotonic() + 0.8
+        pending = pool.submit(_dictation_text, bytes(pcm[:last_size]))
+
+    try:
+        _dictation_event("recording", label)
+        pool.submit(_dictation_endpoint)
+        while True:
+            seat.check(refresh=False)
+            inputs = [0] + ([recorder.stdout] if recorder else [])
+            ready, _, _ = select.select(inputs, [], [], 0.04)
+            now = time.monotonic()
+            if now - heartbeat > 1:
+                return
+            if 0 in ready:
+                data = os.read(0, 1024)
+                if not data:
+                    return
+                commands += data
+            while b"\n" in commands:
+                action, commands = commands.split(b"\n", 1)
+                seat.check()
+                if action == b"keep":
+                    heartbeat = now
+                elif action == b"stop" and recorder:
+                    _stop_recording(recorder, seat, pcm, vad)
+                    recorder = None
+                    _dictation_event("processing")
+                elif action == b"insert" and transcript.ready:
+                    try:
+                        text, more = transcript.chunk()
+                    except ValueError:
+                        _dictation_event("error", "Word too long. Earlier words kept.")
+                        return
+                    seat.check()
+                    _dictation_event("commit", text, more=more)
+                    typed = True
+                    if not more:
+                        return
+                    if transcript.ready:
+                        offer()
+                else:
+                    return
+            if recorder and recorder.stdout in ready:
+                chunk = os.read(recorder.stdout.fileno(), 8192)
+                if not chunk:
+                    _dictation_event("error", "Microphone disconnected. Select a microphone to resume.")
+                    return
+                _append_pcm(pcm, vad, chunk)
+                vad.trim_silence(pcm)
+            if len(pcm) > _BACKLOG_LIMIT:
+                _dictation_event("error", "Local recognition fell behind. Tap Mic to resume.")
+                return
+            if transcript.ready:
+                if now >= offer_deadline:
+                    _dictation_event("error", "Keyboard did not respond. Tap Mic to resume.")
+                    return
+                continue
+            if retired:
+                # Only retire a complete span after all its commits. Keep one
+                # spacing bit, never the previous phrase or any field text.
+                vad = _SpeechWindow.advance(pcm, retired)
+                transcript = _LiveTranscript(separate=typed)
+                retired = last_size = 0
+                if not recorder and len(pcm) % BYTES_PER_FRAME:
+                    tail = len(pcm) % BYTES_PER_FRAME
+                    vad.evaluate_frame(pcm[-tail:].ljust(BYTES_PER_FRAME, b"\0"))
+            if pending is not None:
+                if now >= request_deadline:
+                    _dictation_event("error", "Local recognition timed out. Tap Mic to retry.")
+                    return
+                if not pending.done():
+                    continue
+                seat.check()
+                task, pending = pending, None
+                if not request_end and (not recorder or vad.boundary):
+                    continue  # A complete span supersedes this preview.
+                try:
+                    text = task.result()
+                except Exception:
+                    failures += 1
+                    if failures >= 2:
+                        _dictation_event("error", "Local recognition unavailable. Tap Mic to retry.")
+                        return
+                    if request_end:
+                        decode(request_end)
+                    continue
+                failures = 0
+                try:
+                    preview = transcript.update(text, stopped=bool(request_end), paused=False)
+                except ValueError:
+                    _dictation_event("error", "Recognition changed. Earlier words kept. Tap Mic to resume.")
+                    return
+                if request_end:
+                    retired = request_end
+                    transcript.last = not recorder and request_end == len(pcm)
+                if transcript.ready:
+                    offer()
+                if recorder:
+                    _dictation_event("partial", preview)
+                continue
+            if not vad.speech_frames:
+                if recorder:
+                    continue
+                if not typed:
+                    _dictation_event("error", "No speech detected")
+                return
+            if vad.boundary or not recorder:
+                decode(min(vad.boundary or len(pcm), len(pcm)))
+            elif now >= next_preview and len(pcm) > last_size:
+                decode(0)
+    finally:
+        if recorder:
+            recorder.kill()
+            recorder.wait()
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def build_parser() -> argparse.ArgumentParser:
     common_parser = argparse.ArgumentParser(add_help=False)
     common_parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose diagnostics")
@@ -676,6 +1108,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     subparsers = parser.add_subparsers(dest="subcommand", help="Operational modes")
+
+    subparsers.add_parser("dictate", help="Private local voice typing session for mios-inputd osk")
 
     # Subcommand: serve
     serve_parser = subparsers.add_parser("serve", parents=[common_parser], help="Run the audio streaming ingress daemon")
@@ -703,6 +1137,16 @@ def main() -> int:
 
     if not args.subcommand:
         parser.print_help()
+        return 0
+
+    if args.subcommand == "dictate":
+        if args.mock or args.dry_run or sys.stdin.isatty() or not os.getuid():
+            return 2
+        try:
+            dictate()
+        except Exception:
+            _dictation_event("error", "Check local session and microphone permission")
+            return 1
         return 0
 
     if args.subcommand == "serve":

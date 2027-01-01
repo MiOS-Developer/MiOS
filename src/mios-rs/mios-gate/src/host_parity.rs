@@ -131,9 +131,8 @@ pub const RUNTIME_WAYLAND_STACK: [&str; 3] = [
     "usr/share/mios/quickshell",
 ];
 
-pub const RUNTIME_NEURAL_PLANE: [&str; 5] = [
+pub const RUNTIME_NEURAL_PLANE: [&str; 4] = [
     "usr/lib/mios/agent-pipe/server.py",
-    "usr/libexec/mios/gpu_arbiter.py",
     "usr/share/mios/llamacpp/mios-llm-light.yaml",
     "usr/share/containers/systemd/mios-llm-heavy.container",
     "usr/share/containers/systemd/mios-pgvector.container",
@@ -545,7 +544,7 @@ mod tests {
             }
             change(root);
             let report = check_fhs_overlay(root);
-            let clean = "18/18 FHS dirs, 13 runtime, 3 build, 4 install, 3 pipeline components verified in native root overlay";
+            let clean = "18/18 FHS dirs, 12 runtime, 3 build, 4 install, 3 pipeline components verified in native root overlay";
             if report.findings != want
                 || report.code() != u8::from(!want.is_empty())
                 || (want.is_empty() && report.summary != clean)

@@ -1,6 +1,6 @@
 ---
 description: Deep upstream repository research, release diffing, and breaking change analysis (alias /rs)
-argument-hint: [base_ref] [upstream_ref]
+argument-hint: '[base_ref] [upstream_ref]'
 ---
 
 # /research (alias /rs): Upstream Repository Research for Gemini Spark

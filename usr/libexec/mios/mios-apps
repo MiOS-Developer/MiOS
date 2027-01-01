@@ -353,12 +353,21 @@ foreach($root in 'HKLM:\SOFTWARE\Clients\StartMenuInternet','HKCU:\SOFTWARE\Clie
 }
 PSEOF
 )"
-        _br_tmp="/tmp/mios-win-browsers.$$.tmp"
-        timeout 8 mios-windows ps "$_BR_PS_CACHED" 2>/dev/null | tr -d '\r' > "$_br_tmp" || true
-        if grep -q '|' "$_br_tmp" 2>/dev/null; then
-            cp "$_br_tmp" "$_BR_CACHE.new.$$" 2>/dev/null && mv -f "$_BR_CACHE.new.$$" "$_BR_CACHE" 2>/dev/null || true
+        if _br_tmp="$(mktemp "${TMPDIR:-/tmp}/mios-win-browsers.XXXXXX" 2>/dev/null)"; then
+            _cleanup_br_tmp() {
+                local rc=$?
+                trap - EXIT
+                rm -f -- "$_br_tmp" "$_BR_CACHE.new.$$" 2>/dev/null || true
+                exit "$rc"
+            }
+            trap _cleanup_br_tmp EXIT
+            timeout 8 mios-windows ps "$_BR_PS_CACHED" 2>/dev/null | tr -d '\r' > "$_br_tmp" || true
+            if grep -q '|' "$_br_tmp" 2>/dev/null; then
+                cp "$_br_tmp" "$_BR_CACHE.new.$$" 2>/dev/null && mv -f "$_BR_CACHE.new.$$" "$_BR_CACHE" 2>/dev/null || true
+            fi
+            rm -f -- "$_br_tmp" "$_BR_CACHE.new.$$" 2>/dev/null || true
+            trap - EXIT
         fi
-        rm -f "$_br_tmp" "$_BR_CACHE.new.$$" 2>/dev/null || true
     fi
     if [ -s "$_BR_CACHE" ]; then
         while IFS='|' read -r _bn _bdef _bexe; do

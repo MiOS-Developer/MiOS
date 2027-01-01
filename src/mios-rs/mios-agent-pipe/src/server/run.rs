@@ -173,9 +173,7 @@ async fn run(app: &Arc<App>, inherited: Vec<OwnedFd>, person: bool) -> Result<()
         config.router_enabled,
         config.router_model
     );
-    let router = guarded(app, person);
-    let mut options = Options::of(app);
-    options.guard = person.then(|| portal_person::guard_protocol(app));
+    let (router, options) = guarded(app, person);
 
     let (listeners, own_socket) = if inherited.is_empty() {
         listen(&host, config.port, Path::new(&socket)).await?
@@ -404,13 +402,17 @@ fn gates(app: &Arc<App>, router: Router) -> Router {
         .layer(from_fn_with_state(app.clone(), ops::psi_shed_load_mw))
 }
 
-/// The whole server: every route behind all of its gates, for the owner or as one `person`'s Portal.
-fn guarded(app: &Arc<App>, person: bool) -> Router {
+/// The whole server, for the owner or as one `person`'s Portal: every route behind all of its gates, and how to serve
+/// it, with who may connect at all.
+fn guarded(app: &Arc<App>, person: bool) -> (Router, Options) {
     let inner = application(app, routes(), |router| gates(app, router));
+    let mut options = Options::of(app);
     if person {
-        portal_person::person_gate(inner)
+        options.guard = Some(portal_person::guard_protocol(app));
+        (portal_person::person_gate(inner), options)
     } else {
-        auth::tailnet_sign_in(app, auth::local_callers(inner))
+        let router = auth::tailnet_sign_in(app, auth::local_callers(inner));
+        (router, options)
     }
 }
 
@@ -1249,7 +1251,7 @@ mod tests {
         only_the_sign_in_pages_answer_a_stranger(&python).await;
     }
 
-    /// The image's configuration with these tables changed.
+    /// The image's configuration with these values changed.
     fn shipped_with(changes: &str, env: &[(&str, &str)]) -> Arc<App> {
         let shipped = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1257,10 +1259,15 @@ mod tests {
         );
         let shipped = std::fs::read_to_string(shipped).unwrap();
         let mut table: toml::Table = shipped.parse().unwrap();
-        for (name, changed) in changes.parse::<toml::Table>().unwrap() {
-            let section = table[&name].as_table_mut().unwrap();
-            section.extend(changed.as_table().unwrap().clone());
+        fn change(table: &mut toml::Table, changes: toml::Table) {
+            for (name, changed) in changes {
+                match (table.get_mut(&name), changed) {
+                    (Some(toml::Value::Table(old)), toml::Value::Table(new)) => change(old, new),
+                    (_, changed) => drop(table.insert(name, changed)),
+                }
+            }
         }
+        change(&mut table, changes.parse().unwrap());
         App::for_test(&table.to_string(), env)
     }
 
@@ -1281,7 +1288,12 @@ mod tests {
                  tailnet_allow_users = ['owner@example.com']\ntailnet_allow_tags = ['tag:mios-admin']"
             );
             let keys = [("MIOS_CALLER_KEYS_PATH", keys.to_str().unwrap())];
-            guarded(&shipped_with(&changes, &keys), false)
+            let (router, options) = guarded(&shipped_with(&changes, &keys), false);
+            assert_eq!(
+                options.guard, None,
+                "the gates decide who the owner's Portal answers"
+            );
+            router
         };
         let both = ["caller_key", "whois"];
         let servers = [
@@ -1613,16 +1625,20 @@ mod tests {
         }
 
         // A person's whole Portal on its unix socket.
-        let app = shipped_with("psi.enable = false", &[("MIOS_PORTAL_PERSON", "1")]);
-        let guard = portal_person::guard_protocol(&app);
-        let running =
-            Running::new(guarded(&app, true), |options| options.guard = Some(guard)).await;
         let accounts = std::fs::read_to_string("/etc/passwd").unwrap();
         let mut accounts = accounts
             .lines()
             .map(|line| line.split(':').collect::<Vec<_>>());
         let own = accounts.find(|account| account[2] == uid.to_string());
         let name = own.unwrap()[0].to_owned();
+        let changes =
+            "psi.enable = false\ndesktop.portal.person = {enable = true, front_user = 'daemon'}";
+        let app = shipped_with(changes, &[("MIOS_PORTAL_PERSON", "1")]);
+        let (router, served) = guarded(&app, true);
+        let guard = served.guard.expect("a person's Portal asks who connects");
+        let allowed = [uid, portal_person::uid_of("daemon").unwrap()].into();
+        assert_eq!(guard.allowed_uids, allowed, "the person and front_user");
+        let running = Running::new(router, |options| options.guard = Some(guard)).await;
         let session = format!(r#"{{"signed_in": true, "user": "{name}", "admin": false}}"#);
         for (path, kind, part) in [
             ("/portal/session", "application/json", &*session),

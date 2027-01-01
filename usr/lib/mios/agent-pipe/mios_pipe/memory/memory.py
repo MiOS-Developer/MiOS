@@ -1,10 +1,123 @@
-# AI-hint: WS-A15 pluggable MemoryProvider seam for the agent-pipe. Wraps the pgvector recall/store path behind a small MemoryProvider interface (retri...
+# AI-hint: WS-A15 MemoryProvider seam plus the STD26-04 MemoryBlock abstraction for typed pgvector-backed memory.
 # AI-doc: usr/share/doc/mios/manual/memory.md
 
 from __future__ import annotations
 
+import json
 from abc import ABC, abstractmethod
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
 from typing import Any, Optional
+
+
+@dataclass(frozen=True)
+class MemoryBlock(Mapping[str, Any]):
+    """Typed memory unit independent of its pgvector table row representation."""
+
+    value: str
+    label: str = "fact"
+    scope: str = "global"
+    key: Optional[str] = None
+    source: str = "agent"
+    owner_user: Optional[str] = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+    embedding: Optional[tuple[float, ...]] = None
+    score: Optional[float] = None
+    block_id: Optional[str] = None
+    timestamp: Any = None
+    _row: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any], *, table: str = "agent_memory") -> "MemoryBlock":
+        raw = dict(row)
+        table_name = str(table or "agent_memory")
+        metadata = raw.get("metadata") or {}
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except (TypeError, ValueError):
+                metadata = {}
+        if not isinstance(metadata, Mapping):
+            metadata = {}
+        if table_name == "knowledge":
+            value = str(raw.get("answer") or "")
+            metadata = {**dict(metadata), "question": raw.get("q"),
+                        "sources": raw.get("sources") or []}
+            label = "knowledge"
+        else:
+            value = str(raw.get("fact") or raw.get("content") or "")
+            label = str(dict(metadata).get("label") or raw.get("source") or "fact")
+        emb = raw.get("emb")
+        return cls(
+            value=value,
+            label=label,
+            scope=str(raw.get("scope") or "global"),
+            key=(str(raw.get("mem_key")) if raw.get("mem_key") is not None else None),
+            source=str(raw.get("source") or "agent"),
+            owner_user=(str(raw.get("owner_user")) if raw.get("owner_user") is not None else None),
+            metadata=dict(metadata),
+            embedding=tuple(float(x) for x in emb) if isinstance(emb, (list, tuple)) else None,
+            score=(float(raw["score"]) if raw.get("score") is not None else None),
+            block_id=(str(raw.get("id")) if raw.get("id") is not None else None),
+            timestamp=raw.get("ts"),
+            _row=raw,
+        )
+
+    def to_fields(self, table: str = "agent_memory") -> dict[str, Any]:
+        """Project the logical block into a supported pgvector row shape."""
+        table_name = str(table or "agent_memory")
+        if table_name == "knowledge":
+            question = self.metadata.get("question", self.metadata.get("q"))
+            if not isinstance(question, str) or not question.strip():
+                raise ValueError("knowledge blocks require metadata.question")
+            fields = {"q": question, "answer": self.value,
+                      "sources": self.metadata.get("sources") or []}
+            if self.owner_user:
+                fields["owner_user"] = self.owner_user
+            if self.embedding is not None:
+                fields["emb"] = list(self.embedding)
+            return fields
+
+        if table_name != "agent_memory":
+            raise ValueError(f"unsupported memory block table: {table_name!r}")
+        metadata = dict(self.metadata)
+        if self.label and self.label != "fact":
+            metadata.setdefault("label", self.label)
+        fields = {"fact": self.value, "scope": self.scope,
+                  "source": self.source, "metadata": metadata}
+        if self.key:
+            fields["mem_key"] = self.key
+        if self.owner_user:
+            fields["owner_user"] = self.owner_user
+        if self.embedding is not None:
+            fields["emb"] = list(self.embedding)
+        return fields
+
+    def __getitem__(self, key: str) -> Any:
+        if key in self._row:
+            return self._row[key]
+        compat = {
+            "id": self.block_id, "fact": self.value, "answer": self.value,
+            "content": self.value, "scope": self.scope, "mem_key": self.key,
+            "source": self.source, "owner_user": self.owner_user,
+            "metadata": self.metadata, "emb": self.embedding,
+            "score": self.score, "ts": self.timestamp,
+        }
+        if key not in compat:
+            raise KeyError(key)
+        return compat[key]
+
+    def __iter__(self) -> Iterator[str]:
+        keys = dict.fromkeys(self._row)
+        for key in ("id", "fact", "answer", "content", "scope", "mem_key",
+                    "source", "owner_user", "metadata", "emb", "score", "ts"):
+            keys.setdefault(key, None)
+        return iter(keys)
+
+    def __len__(self) -> int:
+        return len(set(self._row) | {"id", "fact", "answer", "content", "scope",
+                                     "mem_key", "source", "owner_user", "metadata",
+                                     "emb", "score", "ts"})
 
 class MemoryProvider(ABC):
     """The long-term memory backend contract: semantic retrieve + add."""
@@ -19,6 +132,20 @@ class MemoryProvider(ABC):
     async def add(self, table: str, fields: dict, **kw) -> Any:
         """Persist one memory row to `table`."""
         raise NotImplementedError
+
+    async def retrieve_blocks(self, qvec, **kw) -> list[MemoryBlock]:
+        """Recall typed blocks while retaining mapping compatibility with row consumers."""
+        table = str(kw.get("table") or "agent_memory")
+        rows = await self.retrieve(qvec, **kw)
+        return [MemoryBlock.from_row(row, table=table)
+                for row in (rows or []) if isinstance(row, Mapping)]
+
+    async def store_block(self, block: MemoryBlock, *, table: str = "agent_memory",
+                          **kw) -> Any:
+        """Persist a logical block through the provider's existing table writer."""
+        if not isinstance(block, MemoryBlock):
+            raise TypeError("store_block requires a MemoryBlock")
+        return await self.add(table, block.to_fields(table), **kw)
 
 class PgVectorMemoryProvider(MemoryProvider):
     """The default provider: a verbatim pass-through to the injected mios_pg-like
@@ -57,7 +184,6 @@ def get_memory_provider(name: str, backend) -> MemoryProvider:
 
 import os
 from mios_pipe.kernel.config import env_str   # noqa: E402
-import json
 import httpx
 import logging
 
@@ -162,12 +288,14 @@ class LettaMemoryClient:
                 for b in blocks:
                     val = b.get("value") or ""
                     if val.strip():
-                        db_create_func("agent_memory", {
-                            "fact": f"[{b.get('label', 'core')}] {val}",
-                            "scope": f"conversation:{session_id}",
-                            "mem_key": f"letta-{b.get('label')}",
-                            "source": "letta"
-                        })
+                        label = str(b.get("label") or "core")
+                        block = MemoryBlock(
+                            value=f"[{label}] {val}", label=label,
+                            scope=f"conversation:{session_id}",
+                            key=f"letta-{label}", source="letta",
+                            metadata={"label": label},
+                        )
+                        db_create_func("agent_memory", block.to_fields())
         except Exception as e:
             log.warning("Letta client sync_to_pg error: %s", e)
 

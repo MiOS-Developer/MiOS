@@ -129,6 +129,7 @@ Singleton {
     // ---- desktop motion ([desktop.hyprland] animations / curves) ----------------------------------------------------
     property var animations: []
     property var curves: []
+    property var lamp: ({})
     property bool animationsEnabled: true
     // A named curve as [x1, y1, x2, y2]: [desktop.hyprland] curves, else Hyprland's built-ins ("linear", "default").
     function curve(name) {
@@ -150,7 +151,7 @@ Singleton {
     }
     property string resolver: Quickshell.env("MIOS_TOML_GET") || "/usr/bin/mios-toml-get"
     property Process motionReader: Process {
-        command: ["sh", "-c", "for k in animations curves; do printf '%s\\t' \"$k\"; \"$1\" desktop.hyprland \"$k\" 2>/dev/null | tr -d '\\n'; printf '\\n'; done; " +
+        command: ["sh", "-c", "for k in animations curves lamp; do printf '%s\\t' \"$k\"; \"$1\" desktop.hyprland \"$k\" 2>/dev/null | tr -d '\\n'; printf '\\n'; done; " +
                   "printf 'enabled\\t'; \"$1\" desktop.hyprland.config.animations enabled true 2>/dev/null | tr -d '\\n'; printf '\\n'",
                   "sh", mobile.resolver]
         stdout: StdioCollector {
@@ -162,6 +163,7 @@ Singleton {
                     try {
                         if (k === "animations") { const a = JSON.parse(v); if (Array.isArray(a)) mobile.animations = a }
                         else if (k === "curves") { const c = JSON.parse(v); if (Array.isArray(c)) mobile.curves = c }
+                        else if (k === "lamp") { const settings = JSON.parse(v); if (settings && typeof settings === "object") mobile.lamp = settings }
                         else if (k === "enabled") mobile.animationsEnabled = v !== "false"
                     } catch (e) { /* unreadable: keep the last good value */ }
                 }

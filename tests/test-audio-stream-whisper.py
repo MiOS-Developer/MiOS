@@ -251,6 +251,61 @@ def test_4_negative_control_corrupted_and_zero_frames() -> None:
     except FileNotFoundError:
         assert_pass("transcribe_file raised FileNotFoundError cleanly on non-existent file")
 
+    # 4e. Stop and the last recorder bytes can arrive in the same poll. The
+    # first byte of a sample may already have been read. No real audio device.
+    from unittest.mock import Mock
+    tone = struct.pack("<h", 4096) * (mas.SAMPLES_PER_FRAME + 32)
+    for revoked in (False, True):
+        recorder, seat = Mock(), Mock()
+        pcm = bytearray(tone[:1])
+        vad = mas.VADDetector()
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as recorder.stdout:
+            with os.fdopen(writer, "wb") as out:
+                out.write(tone[1:])
+            if revoked:
+                seat.check.side_effect = PermissionError
+            try:
+                mas._stop_recording(recorder, seat, pcm, vad)
+            except PermissionError:
+                assert revoked and pcm == tone[:1] and not vad.speech_frames
+            else:
+                assert not revoked and pcm == tone and vad.speech_frames == 2
+    assert_pass("Explicit Stop scored the exact buffered tail and revocation refused it")
+
+    live = mas._LiveTranscript()
+    assert live.update("Front senator", stopped=False, paused=False) == "Front senator"
+    assert live.update("Front center.", stopped=False, paused=False) == "center."
+    assert live.chunk() == ("Front", True)
+    assert live.update("Front center.", stopped=False, paused=True) == ""
+    assert live.chunk() == (" center.", True)
+    assert live.update("Front center. Left.", stopped=True, paused=False) == ""
+    assert live.chunk() == (" Left.", False)
+    assert_pass("Live agreement discarded the unstable suffix and appended the final remainder once")
+
+    # Feed sustained PCM in deliberately unaligned reads. Completed windows
+    # neither overlap nor lose the final partial frame.
+    run = struct.pack("<h", 4096) * (mas.DEFAULT_SAMPLE_RATE * 42 + 33)
+    buf, window, taken = bytearray(), mas._SpeechWindow(), 0
+    for offset in range(0, len(run), 8191):
+        mas._append_pcm(buf, window, run[offset:offset + 8191])
+        if window.boundary:
+            assert 0 < window.boundary <= mas._WINDOW_LIMIT
+            assert buf[:window.boundary] == run[taken:taken + window.boundary]
+            taken += window.boundary
+            window = mas._SpeechWindow.advance(buf, window.boundary)
+    assert taken > 30 * mas._PCM_SECOND and run[taken:] == buf
+    silence = mas._SpeechWindow()
+    buf.clear()
+    for _ in range(200):
+        mas._append_pcm(buf, silence, bytes(8192))
+        silence.trim_silence(buf)
+        assert len(buf) < 11 * mas.BYTES_PER_FRAME and not silence.speech_frames
+    next_phrase = mas._LiveTranscript(separate=True)
+    next_phrase.update("Next phrase", stopped=True, paused=True)
+    assert next_phrase.chunk() == (" Next phrase", False)
+    assert_pass("42 seconds of sustained audio bounded and consumed once, long silence trimmed")
+
 
 # ==============================================================================
 # Test 5: Quadlet container syntax validation

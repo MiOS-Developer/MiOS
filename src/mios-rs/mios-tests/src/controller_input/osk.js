@@ -65,6 +65,9 @@ assert.deepEqual(pressed, [["up", true]])
 const keyboard = { targetInput: null, imBridge: { active: true, commit }, shiftActive: false, capsActive: false,
                    ctrlActive: false, altActive: false, superActive: false, clearTemporaryMods() {} }
 const { dispatchChar } = functions("VirtualKeyboard", ["dispatchChar"], keyboard)
+dispatchChar("x", "x")
+assert.deepEqual(sent, [], "typed into a session that is not at this machine")
+bridge.hostLocal = true
 dispatchChar("a", "a")
 assert.deepEqual(sent, [{ commit: "a" }])
 bridge.active = false

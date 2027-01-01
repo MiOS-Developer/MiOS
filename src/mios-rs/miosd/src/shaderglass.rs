@@ -49,6 +49,13 @@ use state::{Attached, StateCfg, Store};
 
 #[derive(clap::Subcommand, Debug)]
 pub enum ShaderglassCommand {
+    /// Toggle a native compositor effect. No capture pane or Wine process.
+    Native {
+        #[arg(long, conflicts_with = "window", required_unless_present = "window")]
+        canvas: bool,
+        #[arg(long)]
+        window: Option<String>,
+    },
     /// Install or update ShaderGlass from its newest verified release into [desktop.shaderglass].update_dir (run as the desktop user)
     #[command(alias = "update")]
     Install {
@@ -1560,10 +1567,19 @@ fn stop(cfg: &Config) -> Result<String, String> {
 }
 
 fn status(cfg: &Config) -> Json {
+    let native = cfg.enabled
+        && ssot_doc().ok().is_some_and(|doc| {
+            doc.get("desktop")
+                .and_then(|d| d.get("shaderglass"))
+                .and_then(|s| s.get("native_enabled"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        });
     let image = Tree::at(cfg, &cfg.install_dir, Origin::Image);
     let update = Tree::at(cfg, &cfg.update_dir, Origin::Update);
     let active = choose_tree(image.clone(), update.clone());
     json!({
+        "native_enabled": native,
         "enabled": cfg.enabled,
         "install_dir": cfg.install_dir,
         "update_dir": cfg.update_dir,
@@ -3529,6 +3545,231 @@ fn serve(cfg: Config) -> Result<(), String> {
 
 // ---------------------------------------------------------------- entry
 
+fn native_selection(
+    cfg: &Config,
+    canvas: bool,
+    window: Option<&str>,
+    from_controller: bool,
+    advance: bool,
+) -> Result<String, String> {
+    let hypr = Hypr::connect()?;
+    let scope = hypr.dir().join("mios-shaderglass-selection.json");
+    let selected = if from_controller && window.is_none() {
+        match std::fs::read(&scope) {
+            Ok(bytes) => serde_json::from_slice::<Json>(&bytes)
+                .map_err(|_| "invalid ShaderGlass selection")?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({"scope":"focused"}),
+            Err(e) => return Err(e.to_string()),
+        }
+    } else if canvas {
+        json!({"scope":"canvas"})
+    } else {
+        json!({"scope":"focused"})
+    };
+    let (target, receipt) = match selected.get("scope").and_then(Json::as_str) {
+        Some("canvas") => (None, json!({"scope":"canvas"})),
+        Some("window" | "focused") => {
+            let saved = selected["scope"] == "window";
+            let w = resolve_window(
+                &hypr,
+                if saved {
+                    Some(
+                        selected["address"]
+                            .as_str()
+                            .ok_or("missing selected window")?,
+                    )
+                } else {
+                    window
+                },
+            )?;
+            let id = w["address"]
+                .as_str()
+                .ok_or("window unavailable")?
+                .to_owned();
+            let pid = w["pid"]
+                .as_i64()
+                .filter(|p| *p > 0)
+                .ok_or("window owner unavailable")?;
+            if saved && (selected["pid"].as_i64() != Some(pid) || selected["address"] != id) {
+                return Err("window closed or changed; reselect in dock".into());
+            }
+            (
+                Some((id.clone(), pid)),
+                json!({"scope":"window","address":id,"pid":pid}),
+            )
+        }
+        _ => return Err("invalid ShaderGlass scope".into()),
+    };
+    let response = native_shaderglass(
+        cfg,
+        target.is_none(),
+        target.as_ref().map(|(id, _)| id.as_str()),
+        target.as_ref().map(|(_, pid)| *pid),
+        advance,
+    )?;
+    if !from_controller {
+        write_atomic(&scope, receipt.to_string().as_bytes(), 0o600)?;
+    }
+    Ok(response)
+}
+
+fn native_shaderglass(
+    cfg: &Config,
+    canvas: bool,
+    window: Option<&str>,
+    expected_pid: Option<i64>,
+    advance: bool,
+) -> Result<String, String> {
+    require_enabled(cfg)?;
+    if canvas && advance {
+        return Err("No additional verified native canvas presets installed".into());
+    }
+    if canvas == window.is_some() {
+        return Err("choose exactly one of --canvas or --window".into());
+    }
+    let doc = ssot_doc()?;
+    let settings = doc
+        .get("desktop")
+        .and_then(|x| x.get("shaderglass"))
+        .ok_or("missing ShaderGlass policy")?;
+    if settings.get("native_enabled").and_then(Value::as_bool) != Some(true) {
+        return Err("native ShaderGlass not enabled".into());
+    }
+    let profile = settings
+        .get("profile")
+        .ok_or("missing ShaderGlass profile")?;
+    let category = profile
+        .get("ShaderCategory")
+        .and_then(Value::as_str)
+        .ok_or("no ShaderGlass category")?;
+    let preset = profile
+        .get("ShaderName")
+        .and_then(Value::as_str)
+        .ok_or("no ShaderGlass preset")?;
+    if (category, preset) != ("crt", "crt-geom") {
+        return Err("selected ShaderGlass preset has no verified native adapter".into());
+    }
+    let hypr = Hypr::connect()?;
+    if canvas {
+        let asset = format!("/usr/share/mios/shaderglass/{category}/{preset}.frag");
+        let path = asset.as_str();
+        let file = std::path::Path::new(path);
+        if !file.starts_with("/usr/share/mios/shaderglass")
+            || file
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            || file.extension().and_then(|s| s.to_str()) != Some("frag")
+        {
+            return Err("unapproved canvas shader location".into());
+        }
+        let read = || -> Result<String, String> {
+            let o = hypr.json("getoption decoration:screen_shader")?;
+            Ok(o.get("str")
+                .and_then(Json::as_str)
+                .ok_or("screen shader control unavailable")?
+                .to_owned())
+        };
+        let prev = read()?;
+        let turn_off = prev == path;
+        if !turn_off && !matches!(prev.as_str(), "" | "[[EMPTY]]") {
+            return Err("another screen shader is active; refusing to replace it".into());
+        }
+        if !turn_off {
+            use std::os::unix::fs::MetadataExt;
+            let m = file.symlink_metadata().map_err(|e| e.to_string())?;
+            if !m.is_file()
+                || m.uid() != 0
+                || m.mode() & 0o022 != 0
+                || file.canonicalize().map_err(|e| e.to_string())? != file
+            {
+                return Err("canvas shader must be an installed protected file".into());
+            }
+        }
+        let target = if turn_off { "" } else { path };
+        hypr.eval(&format!(
+            "hl.config({{decoration={{screen_shader={}}}}})",
+            lua_str(target)
+        ))?;
+        let after = read()?;
+        if (turn_off && !matches!(after.as_str(), "" | "[[EMPTY]]")) || (!turn_off && after != path)
+        {
+            return Err("screen shader option did not change".into());
+        }
+        return Ok(if turn_off {
+            "canvas disabled"
+        } else {
+            "canvas configured"
+        }
+        .into());
+    }
+    let w = resolve_window(&hypr, window)?;
+    if is_pane(cfg, &w) || !Win::from_json(&w).as_ref().is_some_and(can_begin_capture) {
+        return Err("not a visible application window".into());
+    }
+    let id = w
+        .get("address")
+        .and_then(Json::as_str)
+        .ok_or("missing window address")?;
+    let pid = w
+        .get("pid")
+        .and_then(Json::as_i64)
+        .filter(|p| *p > 0)
+        .ok_or("missing owner pid")?;
+    if expected_pid != Some(pid) {
+        return Err("window changed during selection".into());
+    }
+    if !id
+        .strip_prefix("0x")
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Err("bad window identity".into());
+    }
+    // A mounted pane can have both a native selection and a room preset.
+    // Read, change and verify the same owner within one compositor event.
+    // eval returns only ok/error. Only the explicit pre-mutation inactive
+    // marker permits 2D handling; never replay a failed/uncertain toggle.
+    let action = if advance { "cycle" } else { "toggle" };
+    let room = format!(
+        r#"local p=hl.plugin and hl.plugin.hypr3d
+if not p or not p.active() then error("MIOS_ROOM_INACTIVE",0) end
+assert(p.crt_owner,"room shader controls unavailable")
+local function owner(op) return p.crt_owner(op,"{id}",{pid}) end
+local before=owner("status")
+if before.result=="inactive" then error("MIOS_ROOM_INACTIVE",0) end
+assert(before.result=="handled","room shader target unavailable")
+local changed=owner("{action}")
+assert(changed.result=="handled","room shader action rejected")
+local after=owner("status")
+assert(after.result=="handled" and after.enabled==changed.enabled and after.mode==changed.mode and after.preset==changed.preset,"room shader state mismatch")
+assert(("{action}"=="cycle" and after.enabled) or ("{action}"=="toggle" and after.enabled~=before.enabled),"room shader did not change")"#
+    );
+    match hypr.eval(&room) {
+        Ok(()) => return Ok(format!("room window {id}: {action} verified")),
+        Err(e) if e == "error: MIOS_ROOM_INACTIVE" || e == "MIOS_ROOM_INACTIVE" => {}
+        Err(e) => return Err(e),
+    }
+    if advance {
+        return Err("No additional verified native presets installed".into());
+    }
+    let status = || -> Result<String, String> {
+        let v = hypr.json(&format!("mios-shaderglass status {id} {pid}"))?;
+        v.get("preset")
+            .and_then(Json::as_str)
+            .map(str::to_owned)
+            .ok_or("window shader interface unavailable".into())
+    };
+    let want = match status()?.as_str() {
+        "off" => preset,
+        current if current == preset => "off",
+        _ => return Err("unrecognized active window shader".into()),
+    };
+    hypr.json(&format!("mios-shaderglass set {id} {pid} {want}"))?;
+    if status()? != want {
+        return Err("window shader change not confirmed".into());
+    }
+    Ok(format!("window {id}: {want}"))
+}
+
 pub fn run(cmd: &ShaderglassCommand) -> Result<(), String> {
     if let ShaderglassCommand::Pick { args } = cmd {
         return pick(Config::load(), args);
@@ -3539,6 +3780,13 @@ pub fn run(cmd: &ShaderglassCommand) -> Result<(), String> {
         Ok(())
     };
     match cmd {
+        ShaderglassCommand::Native { canvas, window } => print(native_selection(
+            &cfg,
+            *canvas,
+            window.as_deref(),
+            false,
+            false,
+        )?),
         ShaderglassCommand::Install {
             channel,
             releases_json,
@@ -3623,6 +3871,20 @@ pub fn run(cmd: &ShaderglassCommand) -> Result<(), String> {
             print(attach(&cfg, window.as_deref(), *setup)?)
         }
         ShaderglassCommand::Detach { window } => print(detach(&cfg, window.as_deref())?),
+        ShaderglassCommand::Toggle | ShaderglassCommand::Cycle { .. }
+            if ssot_doc()?
+                .get("desktop")
+                .and_then(|d| d.get("shaderglass"))
+                .and_then(|d| d.get("native_enabled"))
+                .and_then(Value::as_bool)
+                == Some(true) =>
+        {
+            let (window, advance) = match cmd {
+                ShaderglassCommand::Cycle { window } => (window.as_deref(), true),
+                _ => (None, false),
+            };
+            print(native_selection(&cfg, false, window, true, advance)?)
+        }
         ShaderglassCommand::Toggle => print(toggle(&cfg)?),
         ShaderglassCommand::Setup { window } => print(setup(&cfg, window.as_deref())?),
         ShaderglassCommand::Cycle { window } => print(cycle(&cfg, window.as_deref())?),
@@ -3731,11 +3993,10 @@ mod tests {
         let mut source = vendor();
         let cfg = Config::from_ssot(&source).unwrap();
         assert_eq!(cfg.wine.max_fps, 30);
-        assert!(
-            cfg.profile
-                .iter()
-                .any(|(k, v)| k == "FrameSkip" && v == "2")
-        );
+        assert!(cfg
+            .profile
+            .iter()
+            .any(|(k, v)| k == "FrameSkip" && v == "2"));
         let wine = &mut source["desktop"]["shaderglass"]["wine"];
         wine["max_fps"] = Value::Integer(60);
         let cfg = Config::from_ssot(&source).unwrap();
@@ -3743,24 +4004,18 @@ mod tests {
         let child = wine::command("/bin/sh", &cfg, None);
         assert!(child.get_envs().any(|(k, v)| k == "DXVK_CONFIG"
             && v == Some(std::ffi::OsStr::new("dxgi.maxFrameRate = 60"))));
-        assert!(
-            child
-                .get_envs()
-                .any(|(k, v)| k == "DXVK_FRAME_RATE" && v == Some(std::ffi::OsStr::new("60")))
-        );
+        assert!(child
+            .get_envs()
+            .any(|(k, v)| k == "DXVK_FRAME_RATE" && v == Some(std::ffi::OsStr::new("60"))));
         source["desktop"]["shaderglass"]["wine"]["d3d"] = Value::String("wined3d".into());
         let cfg = Config::from_ssot(&source).unwrap();
         let child = wine::command("/bin/sh", &cfg, None);
-        assert!(
-            child
-                .get_envs()
-                .any(|(k, v)| k == "DXVK_CONFIG" && v.is_none())
-        );
-        assert!(
-            child
-                .get_envs()
-                .any(|(k, v)| k == "DXVK_FRAME_RATE" && v.is_none())
-        );
+        assert!(child
+            .get_envs()
+            .any(|(k, v)| k == "DXVK_CONFIG" && v.is_none()));
+        assert!(child
+            .get_envs()
+            .any(|(k, v)| k == "DXVK_FRAME_RATE" && v.is_none()));
         for bad in [
             Value::Integer(0),
             Value::Integer(61),
@@ -3776,18 +4031,15 @@ mod tests {
                 Value::String(mnemonic.into());
             let cfg = Config::from_ssot(&source).unwrap();
             let expected = if mnemonic == "0" { "2" } else { mnemonic };
-            assert!(
-                cfg.profile
-                    .iter()
-                    .any(|(k, v)| k == "FrameSkip" && v == expected)
-            );
+            assert!(cfg
+                .profile
+                .iter()
+                .any(|(k, v)| k == "FrameSkip" && v == expected));
         }
         source["desktop"]["shaderglass"]["profile"]["FrameSkip"] = Value::String("11".into());
-        assert!(
-            Config::from_ssot(&source)
-                .unwrap_err()
-                .contains("FrameSkip")
-        );
+        assert!(Config::from_ssot(&source)
+            .unwrap_err()
+            .contains("FrameSkip"));
         let mut win = Win::from_json(
             &json!({"address":"0x123","pid":11,"at":[0,0],"size":[800,600],"mapped":true}),
         )

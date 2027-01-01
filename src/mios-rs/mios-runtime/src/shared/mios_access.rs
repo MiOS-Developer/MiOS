@@ -1,6 +1,9 @@
 // AI-hint: Reads the people in PostgreSQL and what each may reach, and keeps a signed copy for the network rules, image builds and while PostgreSQL is down.
-// AI-related: usr/libexec/mios/mios-account-sync, usr/libexec/mios/mios-tailscale-sync, usr/libexec/mios/mios-ai-firstboot, account (pgvector table)
-use crate::support::{at, run, Json, Outcome};
+// AI-related: src/mios-rs/mios-runtime/src/shared/mios_db_login.rs, usr/libexec/mios/mios-account-sync, usr/libexec/mios/mios-tailscale-sync, usr/libexec/mios/mios-ai-firstboot, account (pgvector table)
+use crate::{
+    shared::mios_db_login::{ask_shared, shared, SHARED},
+    support::{at, run, Json, Outcome},
+};
 use regex::Regex;
 use std::{
     collections::BTreeSet, fs, io::Write, os::unix::fs::PermissionsExt, path::Path, sync::LazyLock,
@@ -112,16 +115,47 @@ fn rows_of(bytes: &[u8]) -> Option<Vec<Json>> {
 
 /// The rows of the people, or None while PostgreSQL does not answer or does not know the owner
 /// yet: a database that is being set up must not take anyone's access away.
+///
+/// The people live in the login database that the machines share, once there is one. Its copies answer too, so a machine
+/// knows everyone its own PostgreSQL never saw.
 pub fn from_database() -> Option<Vec<Json>> {
-    ask(&pg_query())
+    let links = shared_links(mios_resolver::resolve_below_user(None).ok(), SHARED).ok()?;
+    let key = format!("{SHARED}/key");
+    ask(&links, |link| ask_shared(link, &key, SQL), &pg_query())
 }
 
-fn ask(program: &str) -> Option<Vec<Json>> {
-    let done = run(&[program, SQL], None, Some(LIMIT)).ok()?;
-    if done.timed_out || done.code != 0 {
-        return None;
+/// How to reach the shared login database, this machine's own copy first. None when there is none or this program may
+/// not read the machine's key, as only root may, or the settings file is broken. An error when only [shared_login] is:
+/// this machine's own PostgreSQL may not know everyone.
+fn shared_links(view: Option<toml::Value>, folder: &str) -> Outcome<Vec<String>> {
+    let Some(view) = view else {
+        return Ok(Vec::new());
+    };
+    let mut links = shared(&view, folder)?;
+    if fs::File::open(format!("{folder}/key")).is_err() {
+        return Ok(Vec::new());
     }
-    let mut rows = rows_of(&done.stdout)?;
+    let me = at(&view, "shared_login.machine").and_then(toml::Value::as_str);
+    links.sort_by_key(|(name, _)| Some(name.as_str()) != me);
+    Ok(links.into_iter().map(|(_, link)| link).collect())
+}
+
+/// The rows from the first of `links` that answers, or from `program` when there are no links.
+fn ask(
+    links: &[String],
+    server: impl Fn(&str) -> Outcome<String>,
+    program: &str,
+) -> Option<Vec<Json>> {
+    let answer = if links.is_empty() {
+        let done = run(&[program, SQL], None, Some(LIMIT)).ok()?;
+        (!done.timed_out && done.code == 0).then_some(done.stdout)?
+    } else {
+        links
+            .iter()
+            .find_map(|link| server(link).ok())?
+            .into_bytes()
+    };
+    let mut rows = rows_of(&answer)?;
     if !rows.iter().any(|row| uid(row) == OWNER_UID) {
         return None;
     }
@@ -352,6 +386,68 @@ mod tests {
     }
 
     #[test]
+    fn machines_that_share_a_login_database_read_the_people_from_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path().to_str().unwrap();
+        let view = |login: &str| {
+            let text = format!("ports.login_db = 8610\n[shared_login]\n{login}");
+            toml::from_str(&text).ok()
+        };
+        let three = "machine = 'ps5'\nmachines = { b550 = '100.64.0.1', x570 = '100.64.0.2', ps5 = '100.64.0.3' }";
+        let found = |login: &str| {
+            let links = shared_links(view(login), at).unwrap();
+            let start = |link: &String| link.split(" port=").next().unwrap().to_owned();
+            links.iter().map(start).collect::<Vec<_>>()
+        };
+        assert!(found(three).is_empty(), "this program cannot read the key");
+        fs::write(folder.path().join("key"), "key").unwrap();
+        let own = "host=ps5 hostaddr=127.0.0.1";
+        let others = [
+            "host=b550 hostaddr=100.64.0.1",
+            "host=x570 hostaddr=100.64.0.2",
+        ];
+        assert_eq!(found(three), [own, others[0], others[1]]);
+        for none in ["machine = ''\nmachines = {}", "broken = = "] {
+            assert!(found(none).is_empty(), "{none}");
+        }
+        assert!(shared_links(view("machines = 'x'"), at).is_err());
+
+        let owner = r#"[{"name":"kabu","uid":1000,"password_hash":"$6$a$b"}]"#;
+        let both = owner.replace(
+            ']',
+            r#",{"name":"gaboo","uid":2000,"password_hash":"$6$a$c"}]"#,
+        );
+        let nobody = r#"[{"name":"gaboo","uid":2000,"password_hash":"$6$a$c"}]"#;
+        let links = [own, others[0]].map(str::to_owned);
+        for (label, answers, names, asked) in [
+            (
+                "its own copy",
+                [Some(both.as_str()), None],
+                Some("kabu gaboo"),
+                1,
+            ),
+            ("the next machine", [None, Some(owner)], Some("kabu"), 2),
+            ("no server", [None, None], None, 2),
+            ("no owner", [Some(nobody), Some(owner)], None, 1),
+        ] {
+            let count = std::cell::Cell::new(0);
+            let server = |link: &str| {
+                let place = links.iter().position(|known| known == link).unwrap();
+                count.set(count.get() + 1);
+                Ok(answers[place].ok_or("refused")?.to_owned())
+            };
+            let rows = ask(&links, server, "/nonexistent");
+            let found = rows.map(|rows| {
+                rows.iter()
+                    .map(|row| text(row, "name"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
+            assert_eq!((found.as_deref(), count.get()), (names, asked), "{label}");
+        }
+    }
+
+    #[test]
     fn the_database_feeds_a_signed_copy_and_the_image_list() {
         let scratch = tempfile::tempdir().unwrap();
         let at = |name: &str| scratch.path().join(name);
@@ -364,7 +460,7 @@ mod tests {
         let database = |answer: &[u8], code: &str| {
             fs::write(at("answer"), answer).unwrap();
             fs::write(at("code"), code).unwrap();
-            ask(&program)
+            ask(&[], |_| unreachable!(), &program)
         };
         for (label, answer, code) in [
             ("a failed query", ROWS.as_bytes(), "1"),
@@ -375,10 +471,13 @@ mod tests {
         ] {
             assert_eq!(database(answer, code), None, "{label}");
         }
-        assert_eq!(ask("/nonexistent"), None);
+        assert_eq!(ask(&[], |_| unreachable!(), "/nonexistent"), None);
         let rows = database(ROWS.as_bytes(), "0").unwrap();
         let names: Vec<_> = rows.iter().map(|row| text(row, "name")).collect();
         assert_eq!(names, ["user", "anna", "bob", "eve", "a:b"]);
+        // While no machine's login database answers, this machine's own PostgreSQL is not asked instead.
+        let silent = ask(&["host=a".into()], |_| Err("refused".into()), &program);
+        assert_eq!(silent, None);
 
         let folder = &at("access");
         let image = |config: &str| image_list_of(load_from(folder), || Ok(toml::from_str(config)?));

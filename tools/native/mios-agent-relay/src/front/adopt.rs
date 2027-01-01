@@ -687,6 +687,8 @@ mod tests {
 session = "ops"
 namespace = "mios-human"
 start_directory = "/"
+[terminal.desktop.layout.workspace]
+worker_layout = "balanced"
 [mcp]
 python = "python3"
 [mcp.agents]

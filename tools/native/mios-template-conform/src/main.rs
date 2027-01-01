@@ -18,6 +18,8 @@ const MAX_CHECKED_FILE_BYTES: u64 = 8 * 1024 * 1024;
 struct CompiledTemplate {
     name: String,
     pattern: Regex,
+    /// Explicit match precedence (higher wins; default 0, task_1914).
+    precedence: i64,
     required_header: bool,
     required_markers: Vec<String>,
     required_ordered: Vec<String>,
@@ -162,6 +164,13 @@ fn check_template_registry(
                 ));
             }
         }
+        if let Some(value) = config.get("precedence") {
+            if !value.is_integer() {
+                return Err(format!(
+                    "template '{name}' precedence must be an integer (task_1914)"
+                ));
+            }
+        }
         let markers = config
             .get("required_markers")
             .and_then(toml::Value::as_array)
@@ -185,6 +194,58 @@ fn check_template_registry(
                 return Err(format!(
                     "template '{name}' required_ordered entries must be non-empty strings"
                 ));
+            }
+        }
+        if let Some(generated_val) = config.get("generated") {
+            let is_generated = generated_val
+                .as_bool()
+                .ok_or_else(|| format!("template '{name}' generated must be a boolean"))?;
+            if is_generated {
+                let generator = config
+                    .get("generator")
+                    .and_then(toml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        format!("generated template '{name}' must declare a non-empty generator path (task_1921)")
+                    })?;
+                if generator.starts_with('/') || generator.split('/').any(|seg| seg == "..") {
+                    return Err(format!(
+                        "generated template '{name}' generator '{generator}' must be a repo-relative path"
+                    ));
+                }
+                let gen_path = root.join(generator);
+                match fs::symlink_metadata(&gen_path) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        return Err(format!(
+                            "generated template '{name}' generator '{generator}' must be a regular file, not a symlink"
+                        ));
+                    }
+                    Ok(meta) if meta.file_type().is_file() => {}
+                    Ok(_) => {
+                        return Err(format!(
+                            "generated template '{name}' generator '{generator}' must be a regular file"
+                        ));
+                    }
+                    Err(err) => {
+                        return Err(format!(
+                            "generated template '{name}' generator '{generator}' is missing or unreadable: {err}"
+                        ));
+                    }
+                }
+                let check_cmd = config
+                    .get("generator_check")
+                    .and_then(toml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        format!("generated template '{name}' must declare a non-empty generator_check command (task_1921)")
+                    })?;
+                if !check_cmd.split_whitespace().any(|tok| tok == "--check") {
+                    return Err(format!(
+                        "generated template '{name}' generator_check '{check_cmd}' must include --check for byte-reproducibility"
+                    ));
+                }
             }
         }
 
@@ -553,6 +614,10 @@ fn run_conformance(
                 }
             }
         }
+        let precedence = tcfg
+            .get("precedence")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
         let install_exemptions = parse_install_exemptions(tname, &tcfg, &re)?;
         compiled_templates.push(CompiledTemplate {
             shebang_lf: script_rules.0.contains(tname),
@@ -560,12 +625,20 @@ fn run_conformance(
             exec_bit: script_rules.1.contains(tname),
             name: tname.clone(),
             pattern: re,
+            precedence,
             required_header,
             required_markers,
             required_ordered,
             install_exemptions,
         });
     }
+
+    // Task 1914: deterministic match order by descending explicit precedence, then name.
+    compiled_templates.sort_by(|a, b| {
+        b.precedence
+            .cmp(&a.precedence)
+            .then_with(|| a.name.cmp(&b.name))
+    });
 
     if compiled_templates.is_empty() {
         return Err("no template compiled from [templates]".to_string());
@@ -641,67 +714,89 @@ fn run_conformance(
             .unwrap_or(0);
         let head = &content[..head_end];
 
-        for ct in &compiled_templates {
-            if ct.pattern.is_match(&rel_path) {
-                if ct.required_header && !head.contains("AI-hint:") {
-                    let err = diag::missing_header(&rel_path, &content, &ct.name);
+        let matched: Vec<&CompiledTemplate> = compiled_templates
+            .iter()
+            .filter(|ct| ct.pattern.is_match(&rel_path))
+            .collect();
+        // Task 1914: detect ambiguous multi-matches among specific templates at equal top precedence.
+        let specific_matched: Vec<&CompiledTemplate> = matched
+            .iter()
+            .copied()
+            .filter(|ct| !ct.required_markers.is_empty())
+            .collect();
+        if specific_matched.len() > 1
+            && specific_matched[0].precedence == specific_matched[1].precedence
+        {
+            let names: Vec<&str> = specific_matched
+                .iter()
+                .take_while(|ct| ct.precedence == specific_matched[0].precedence)
+                .map(|ct| ct.name.as_str())
+                .collect();
+            unconforming.push((
+                rel_path.clone(),
+                format!(
+                    "ambiguous template multi-match at precedence {} ({}); set distinct [templates.<name>].precedence",
+                    specific_matched[0].precedence,
+                    names.join(", ")
+                ),
+            ));
+            continue;
+        }
+
+        // Templates are sorted by precedence. Only the winner applies to this file.
+        let Some(ct) = matched.first().copied() else {
+            continue;
+        };
+        if ct.required_header && !head.contains("AI-hint:") {
+            let err = diag::missing_header(&rel_path, &content, &ct.name);
+            unconforming.push((rel_path.clone(), err.to_string()));
+            diagnostics.push(err);
+            continue;
+        }
+        if let Some(problem) = script_violation(p, &content, ct) {
+            unconforming.push((rel_path.clone(), problem));
+            continue;
+        }
+        let exempt_install = match ct.install_exemptions.get(&rel_path) {
+            None => false,
+            Some(ruling) => {
+                if content.contains(INSTALL_MARKER) {
+                    let err = diag::stale_exemption(&rel_path, &content, &ct.name, INSTALL_MARKER);
                     unconforming.push((rel_path.clone(), err.to_string()));
                     diagnostics.push(err);
-                    break;
+                    continue;
                 }
-                if let Some(problem) = script_violation(p, &content, ct) {
-                    unconforming.push((rel_path.clone(), problem));
-                    break;
+                if !content.contains(&format!("Ruling {ruling}")) {
+                    let err = diag::exemption_ruling(&rel_path, &content, &ct.name, ruling);
+                    unconforming.push((rel_path.clone(), err.to_string()));
+                    diagnostics.push(err);
+                    continue;
                 }
-                let exempt_install = match ct.install_exemptions.get(&rel_path) {
-                    None => false,
-                    Some(ruling) => {
-                        if content.contains(INSTALL_MARKER) {
-                            let err = diag::stale_exemption(
-                                &rel_path,
-                                &content,
-                                &ct.name,
-                                INSTALL_MARKER,
-                            );
-                            unconforming.push((rel_path.clone(), err.to_string()));
-                            diagnostics.push(err);
-                            break;
-                        }
-                        if !content.contains(&format!("Ruling {ruling}")) {
-                            let err = diag::exemption_ruling(&rel_path, &content, &ct.name, ruling);
-                            unconforming.push((rel_path.clone(), err.to_string()));
-                            diagnostics.push(err);
-                            break;
-                        }
-                        true
-                    }
-                };
-                let waived = |m: &String| exempt_install && m == INSTALL_MARKER;
-                let mut marker_failed = false;
-                for marker in ct.required_markers.iter().filter(|m| !waived(m)) {
-                    if !content.contains(marker) {
-                        let err = diag::missing_marker(&rel_path, &content, &ct.name, marker);
-                        unconforming.push((rel_path.clone(), err.to_string()));
-                        diagnostics.push(err);
-                        marker_failed = true;
-                        break;
-                    }
-                }
-                if marker_failed {
-                    break;
-                }
-                let mut last_pos = 0;
-                for marker in ct.required_ordered.iter().filter(|m| !waived(m)) {
-                    if let Some(pos) = content[last_pos..].find(marker) {
-                        last_pos += pos + marker.len();
-                    } else {
-                        let err =
-                            diag::ordered_marker(&rel_path, &content, &ct.name, marker, last_pos);
-                        unconforming.push((rel_path.clone(), err.to_string()));
-                        diagnostics.push(err);
-                        break;
-                    }
-                }
+                true
+            }
+        };
+        let waived = |m: &String| exempt_install && m == INSTALL_MARKER;
+        let mut marker_failed = false;
+        for marker in ct.required_markers.iter().filter(|m| !waived(m)) {
+            if !content.contains(marker) {
+                let err = diag::missing_marker(&rel_path, &content, &ct.name, marker);
+                unconforming.push((rel_path.clone(), err.to_string()));
+                diagnostics.push(err);
+                marker_failed = true;
+                break;
+            }
+        }
+        if marker_failed {
+            continue;
+        }
+        let mut last_pos = 0;
+        for marker in ct.required_ordered.iter().filter(|m| !waived(m)) {
+            if let Some(pos) = content[last_pos..].find(marker) {
+                last_pos += pos + marker.len();
+            } else {
+                let err = diag::ordered_marker(&rel_path, &content, &ct.name, marker, last_pos);
+                unconforming.push((rel_path.clone(), err.to_string()));
+                diagnostics.push(err);
                 break;
             }
         }

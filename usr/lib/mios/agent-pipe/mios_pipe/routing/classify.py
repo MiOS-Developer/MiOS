@@ -1,14 +1,12 @@
 # AI-hint: Layer-1 micro-LLM CLASSIFIER cluster, extracted verbatim from server.py
 # AI-related: server.py, mios_config.py, mios_jsonsalvage.py, mios_chat.py, mios_refine.py
-# AI-functions: classify_intent, _route_domain, configure
-"""Layer-1 micro-LLM classifiers (classify_intent + _route_domain), from server.py."""
+# AI-functions: _route_domain, configure
+"""Layer-1 micro-LLM classifier (_route_domain), from server.py."""
 
 from __future__ import annotations
 
 from mios_lanes_resolver import _leading_card, _pick_inference_backend, _inference_headers
 
-import asyncio
-import json
 import os
 from mios_pipe.kernel.config import env_str   # noqa: E402
 import re
@@ -18,20 +16,13 @@ from typing import Optional
 import httpx
 
 from mios_config import (
-    ROUTER_ENABLED,
     ROUTER_MODEL,
-    ROUTER_ENDPOINT,
-    ROUTER_TIMEOUT_S,
     PREFILTER_CLASSIFY_TIMEOUT_S,
     PREFILTER_CLASSIFY_INPUT_CHARS,
-    PREFILTER_CONVERSATIONAL_BYPASS_MODE,
-    ROUTER_MAX_TOKENS,
-    _ROUTER_SYSTEM,
     PLANNER_ENDPOINT,
     PLANNER_TIMEOUT_S,
 )
 from mios_jsonsalvage import loads_lenient as _loads_lenient
-from mios_pipe.routing.router import BYPASS_OFF, BYPASS_REASON
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -61,88 +52,6 @@ def configure(*, verb_catalog=None, routing_domains=None, routing_enable=None,
         _db_post = db_post
     if db_fire is not None:
         _db_fire = db_fire
-
-async def classify_intent(user_text: str) -> Optional[dict]:
-    """NOT on the live request path (the refine pass + mios_pipe.routing.router
-    decide chat-vs-agent; see router.Router.route). Kept for the legacy server
-    import. Call the micro-LLM router. Returns the parsed verdict dict
-    or None to fall through to backend proxy. Best-effort: any error
-    falls through cleanly."""
-    if not ROUTER_ENABLED or not user_text or not user_text.strip():
-        return None
-    payload = {
-        "model": ROUTER_MODEL,
-        "messages": [
-            {"role": "system", "content": _ROUTER_SYSTEM},
-            {"role": "user",
-             "content": user_text[:PREFILTER_CLASSIFY_INPUT_CHARS]},
-        ],
-        "temperature": 0.0,
-        "max_tokens": ROUTER_MAX_TOKENS,
-        "response_format": {"type": "json_object"},
-        "stream": False,
-    }
-    if env_str("MIOS_ROUTER_STRUCTURED", "true").strip().lower() not in {
-            "0", "false", "no", "off"}:
-        payload["response_format"] = {"type": "json_schema", "json_schema": {
-            "name": "mios_route", "strict": True, "schema": {
-                "type": "object", "additionalProperties": False,
-                "properties": {
-                    "action": {"type": "string",
-                               "enum": ["dispatch", "chat", "agent"]},
-                    "tool": {"type": ["string", "null"],
-                             "enum": sorted(_VERB_CATALOG.keys()) + [None]},
-                    "args": {"type": ["object", "null"], "additionalProperties": True},
-                    "reason": {"type": ["string", "null"]},
-                    "reply": {"type": ["string", "null"]}},
-                "required": ["action", "tool", "args", "reason", "reply"]}}}
-        payload["chat_template_kwargs"] = {"enable_thinking": False}
-    endpoint, selected_model = await _pick_inference_backend(
-        ROUTER_ENDPOINT, ROUTER_MODEL,
-        endpoint_env=("MIOS_AGENT_PIPE_ROUTER_ENDPOINT", "MIOS_MICRO_ENDPOINT"),
-        model_env=("MIOS_AGENT_PIPE_ROUTER_MODEL", "MIOS_MICRO_MODEL"))
-    payload["model"] = selected_model
-    url = f"{endpoint}/chat/completions"
-    try:
-        async with httpx.AsyncClient(
-                timeout=PREFILTER_CLASSIFY_TIMEOUT_S or ROUTER_TIMEOUT_S) as s:
-            r = await s.post(url, json=payload,
-                             headers=_inference_headers(endpoint))
-            if r.status_code != 200:
-                return None
-            body = r.json()
-    except (httpx.HTTPError, asyncio.TimeoutError):
-        return None
-    except Exception as e:
-        log.warning("router unexpected error: %s", e)
-        return None
-    choices = body.get("choices") or []
-    msg = (choices[0].get("message") if choices else {}) or {}
-    content = (msg.get("content") or "").strip()
-    if not content:
-        return None
-    content = re.sub(r"^\s*```(?:json)?\s*\n?", "", content)
-    content = re.sub(r"\n?```\s*$", "", content)
-    try:
-        parsed = _loads_lenient(content)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(parsed, dict) or "action" not in parsed:
-        return None
-    if (PREFILTER_CONVERSATIONAL_BYPASS_MODE == BYPASS_OFF
-            and str(parsed.get("action") or "") == "chat"):
-        # Same rule the live Router applies to a refined "chat" intent.
-        parsed["action"] = "agent"
-        parsed.pop("reply", None)
-        parsed["reason"] = BYPASS_REASON
-    _db_fire(_db_post(_db_create("event", {
-        "source": "mios-agent-pipe",
-        "kind": "classify",
-        "severity": "info",
-        "summary": str(parsed.get("action", "?"))[:120],
-        "payload": parsed,
-    }, now_fields=("ts",))))
-    return parsed
 
 _RECIPE_NAMES_CACHE: Optional[tuple[str, ...]] = None
 _VERB_DOMAIN_INDEX_KEY: Optional[tuple[int, int]] = None

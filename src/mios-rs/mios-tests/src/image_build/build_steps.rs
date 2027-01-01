@@ -609,6 +609,12 @@ const IMAGE_STAGES: &[Case] = &[
     }),
     ("the heavy model is baked only when chosen", || {
         const MODEL: &str = "org/heavy";
+        /// A hub with one file: it lists the file, then saves it where -o says.
+        const HUB: &str = r#"curl() {
+            local out=; while (($#)); do [[ $1 != -o ]] || out=$2; shift; done
+            if [[ -n $out ]]; then echo x >"$out"; return; fi
+            echo listed >>"$CALLS"; echo '{"sha":"r","siblings":[{"rfilename":"a"}]}'
+        }"#;
         for (engine, model, baked) in [
             ("", MODEL, false),
             ("auto", MODEL, false),
@@ -618,12 +624,8 @@ const IMAGE_STAGES: &[Case] = &[
         ] {
             let root = Root::new();
             root.put("usr/share/mios/llamacpp/models/a.gguf", "x");
-            let said = root
-                .stage(
-                    "73-model-prep",
-                    "python3() { echo python3 >> \"$CALLS\"; }\ncurl() { :; }",
-                    false,
-                )
+            let stage = root.stage("73-model-prep", HUB, false);
+            let said = with_programs(stage, &root.at("programs"))
                 .env("MIOS_LLAMACPP_BAKE_MODELS", "a.gguf=o/r:a")
                 .env(
                     "MIOS_LLAMACPP_MODELS_DIR",
@@ -634,7 +636,7 @@ const IMAGE_STAGES: &[Case] = &[
                 .ok()?;
             assert_eq!(
                 root.calls(),
-                if baked { "python3\n" } else { "" },
+                if baked { "listed\n" } else { "" },
                 "{engine}"
             );
             let done = format!("Baked {MODEL}");
@@ -842,7 +844,7 @@ const IMAGE_STAGES: &[Case] = &[
             text("automation/lint-python.sh"),
         );
         root.git(&["init", "-q"])?;
-        root.commit("sample.py", "import os\nx = 1\n")?;
+        root.commit("sample.py", "import os  # noqa: F401\nx = 1\n")?;
         let lint = |pyflakes: &str| {
             root.program("bin/pyflakes", &format!("#!/bin/sh\n{pyflakes}\n"));
             let path = format!("{}:/usr/bin:/bin", root.at("bin").display());

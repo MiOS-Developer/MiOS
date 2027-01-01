@@ -23,11 +23,11 @@ fn string<'a>(doc: &'a Value, path: &str) -> Result<&'a str, String> {
 }
 
 pub fn milliseconds(doc: &Value, key: &str) -> Result<Duration, String> {
-    doc["dashboard"][key]
+    doc["terminal"]["desktop"]["views"]["system"]["dashboard"][key]
         .as_u64()
         .filter(|v| *v > 0 && *v <= 10000)
         .map(Duration::from_millis)
-        .ok_or_else(|| format!("Invalid SSOT dashboard.{key}"))
+        .ok_or_else(|| format!("Invalid SSOT terminal.desktop.views.system.dashboard.{key}"))
 }
 
 /// Categories enumerate the public and supporting listeners. The resolver has
@@ -318,10 +318,10 @@ pub fn render(
     }
     let values = metrics(doc, facts)?;
     let rows = doc
-        .pointer("/dashboard/rows")
+        .pointer("/terminal/desktop/views/system/dashboard/rows")
         .and_then(Value::as_array)
         .filter(|r| !r.is_empty())
-        .ok_or("Missing SSOT dashboard.rows")?;
+        .ok_or("Missing SSOT terminal.desktop.views.system.dashboard.rows")?;
     let mut out = String::new();
     let rule = format!("+{}+\n", "-".repeat(width - 2));
     out.push_str(&rule);
@@ -333,11 +333,11 @@ pub fn render(
             ));
         }
     };
-    if doc["dashboard"]["show_title"]
+    if doc["terminal"]["desktop"]["views"]["system"]["dashboard"]["show_title"]
         .as_bool()
-        .ok_or("Invalid SSOT dashboard.show_title")?
+        .ok_or("Invalid SSOT terminal.desktop.views.system.dashboard.show_title")?
     {
-        emit(&mut out, string(doc, "/dashboard/title")?);
+        emit(&mut out, string(doc, "/terminal/desktop/views/system/dashboard/title")?);
     }
     out.push_str(&rule);
     // Paired columns retain alignment at narrow widths by wrapping independently.
@@ -382,9 +382,9 @@ pub fn render(
             }
         }
     }
-    if doc["dashboard"]["show_services"]
+    if doc["terminal"]["desktop"]["views"]["system"]["dashboard"]["show_services"]
         .as_bool()
-        .ok_or("Invalid SSOT dashboard.show_services")?
+        .ok_or("Invalid SSOT terminal.desktop.views.system.dashboard.show_services")?
     {
         if endpoints.is_empty() {
             return Err("Dashboard has no SSOT endpoints".into());
@@ -411,12 +411,12 @@ pub fn render(
             );
         }
     }
-    if doc["dashboard"]["show_verb_hints"]
+    if doc["terminal"]["desktop"]["views"]["system"]["dashboard"]["show_verb_hints"]
         .as_bool()
-        .ok_or("Invalid SSOT dashboard.show_verb_hints")?
+        .ok_or("Invalid SSOT terminal.desktop.views.system.dashboard.show_verb_hints")?
     {
         out.push_str(&rule);
-        emit(&mut out, string(doc, "/dashboard/verb_hint")?);
+        emit(&mut out, string(doc, "/terminal/desktop/views/system/dashboard/verb_hint")?);
     }
     out.push_str(&rule);
     Ok(out)

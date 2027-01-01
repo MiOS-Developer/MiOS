@@ -10,14 +10,6 @@ Repairs a corrupted SQLite database.
 
 <!-- mios-src:568bc9e403e0 from usr/libexec/mios/db/mios-db-doctor.py:157-161 -->
 
-### Executes a single migration wrapped in an explicit...
-
-Executes a single migration wrapped in an explicit transaction block (BEGIN ... COMMIT).
-        MANDATORY INVARIANT: Records version ID and SHA-256 checksum in schema_version ledger.
-        If an error occurs, executes ROLLBACK immediately.
-
-<!-- mios-src:662d53f2e754 from usr/libexec/mios/db/mios-db-migrate.py:231-235 -->
-
 ### Promotes the standby replica to become the active primary....
 
 Promotes the standby replica to become the active primary.

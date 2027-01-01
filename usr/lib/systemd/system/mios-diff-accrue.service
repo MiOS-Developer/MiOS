@@ -1,0 +1,24 @@
+# AI-hint: Boot-start oneshot that classifies the previous boot's immutable diff snapshots into safe, high-risk and review ledger entries for operator review.
+[Unit]
+Description='MiOS' startup accrual and risk classification of boot-cycle diffs
+Documentation=file:///usr/share/doc/mios/manual/ch63-diff-snapshotting-boot-accrual-and-hitl-rollin.md
+After=local-fs.target
+ConditionPathIsDirectory=/var/lib/mios/snapshots/boot-diffs
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-diff-accrue accrue
+TimeoutStartSec=15s
+RuntimeDirectory=mios
+RuntimeDirectoryMode=0755
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/var/lib/mios/snapshots/boot-diffs
+ReadWritePaths=/run/mios
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

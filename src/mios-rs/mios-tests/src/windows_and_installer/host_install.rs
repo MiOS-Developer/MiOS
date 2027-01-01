@@ -1138,7 +1138,7 @@ fn bootstrap() -> Got<PathBuf> {
 const SHIMS: &[Pair] = &[
     ("shims/git", "case \"$*\" in *https://*|*ssh://*) exit 23;; esac\nexec /usr/bin/git \"$@\""),
     ("shims/bash", "export DEPTH=$(( ${DEPTH:-0} + 1 ))\n[ $DEPTH -le 8 ] || exit 99\nexec /usr/bin/bash \"$@\""),
-    ("shims/curl", "[[ \"$*\" == *raw.githubusercontent.com/mios-dev/mios-bootstrap/main/install.sh* ]] || exit 22\ncat \"$SERVED\""),
+    ("shims/curl", "[[ \"$*\" == *raw.githubusercontent.com/mios-developer/mios-bootstrap/main/install.sh* ]] || exit 22\ncat \"$SERVED\""),
     ("shims/bootc", "exit 1"),
     ("elsewhere/install.sh", "echo SHADOW; exit 88"),
     ("elsewhere/field/MiOS-Field.sh", "echo SHADOW; exit 88"),
@@ -1364,8 +1364,9 @@ fn older_entries() -> Check {
     let (_keep, shims) = temp();
     let clone = format!("cp -a {}/. \"${{@: -1}}\"", from.path().display());
     stand_in(&shims, "git", &format!("#!/bin/bash\n{clone}\n"));
-    for (booted, target) in [("", "fedora"), ("booted", "bootc")] {
-        let status = format!("#!/bin/bash\necho '{{\"{booted}\": {{}}}}'\n");
+    // An installed bootc that did not boot this machine reports null.
+    for (booted, target) in [("null", "fedora"), ("{}", "bootc")] {
+        let status = format!("#!/bin/bash\necho '{{\"booted\": {booted}}}'\n");
         stand_in(&shims, "bootc", &status);
         let piped = run("bash").args(["-s", "--"]).input(text(&entries[0]));
         let files = entries

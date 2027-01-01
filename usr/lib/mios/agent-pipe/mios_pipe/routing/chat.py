@@ -138,8 +138,6 @@ NATIVE_LOOP_ENABLE = None
 NATIVE_LOOP_MATH_HINT = None
 PLANNER_ENABLED = None
 POLISH_ENABLED = None
-SLOW_LANES = None
-SLOW_LANE_BLOCK_CHARS = None
 SWARM_DECOMPOSE_DEFAULT = None
 SWARM_DECOMPOSE_MIN_WORDS = None
 SWARM_MAX_WIDTH = None
@@ -163,7 +161,6 @@ _TOOL_BACKEND = None
 _TOOL_BACKEND_MODEL = None
 _VERB_CATALOG = None
 _VIA_HEADER = None
-_agent_contract = None
 _agent_lane = None
 _agent_offload_engine = None
 _build_agent_hint = None
@@ -231,7 +228,6 @@ _turn_volatile_var = None
 _vram_checkpoint = None
 _worker_tools_surface_async = None
 _write_skill_md_fire = None
-classify_intent = None
 LETTA_MEMORY_BACKEND = False
 _LETTA_CLIENT = None
 _db_write = None
@@ -250,14 +246,14 @@ _INJECTED = frozenset((
     "GATEWAY_QUEUE",
     "CLIENT_TOOLS_PASSTHROUGH", "COUNCIL_DEFAULT", "DCI_ENABLED", "KERNEL_ROUTE", "KERNEL_DISPATCH",
     "LOCAL_STATE_FASTPATH", "MAX_DISPATCH_DEPTH", "NATIVE_LOOP_ENABLE",
-    "NATIVE_LOOP_MATH_HINT", "PLANNER_ENABLED", "POLISH_ENABLED", "SLOW_LANES",
-    "SLOW_LANE_BLOCK_CHARS", "SWARM_DECOMPOSE_DEFAULT",
+    "NATIVE_LOOP_MATH_HINT", "PLANNER_ENABLED", "POLISH_ENABLED",
+    "SWARM_DECOMPOSE_DEFAULT",
     "SWARM_DECOMPOSE_MIN_WORDS", "SWARM_MAX_WIDTH", "SWARM_TRUST_ATOMIC", "VISION_ENABLE",
     "VISION_MODEL", "WORKER_TOOLS_ENABLE", "WORKER_TOOL_CTX", "_AGENT_REGISTRY",
     "_BACKEND_IS_LIGHT", "_BACKEND_KEY", "_BROWSER_ACTION_ALT", "_FASTPATH_VERBS",
     "_HOP_HEADER", "_HUMAN_LABELS", "_INGRESS_KEY", "_KERNEL", "_SRC_TURN_HEADER",
     "_THINK_ORPHAN_RE", "_TOOL_BACKEND", "_TOOL_BACKEND_MODEL", "_VERB_CATALOG", "_VIA_HEADER",
-    "_agent_contract", "_agent_lane", "_agent_offload_engine",
+    "_agent_lane", "_agent_offload_engine",
     "_build_agent_hint", "_call_agent_stream",
     "_casual_agent_label", "_client_env", "_client_env_var", "_conv_key_var",
     "_council_mode_var", "_council_role_lens", "_critic_refine_agent", "_current_year",
@@ -277,7 +273,7 @@ _INJECTED = frozenset((
     "_src_turn_key", "_src_turn_var", "_sse_done", "_sse_reasoning", "_sse_status_phase",
     "_strip_owui_scaffold", "_strip_think_tags", "_trace_id_var",
     "_turn_volatile_var", "_vram_checkpoint", "_worker_tools_surface_async",
-    "_write_skill_md_fire", "classify_intent",
+    "_write_skill_md_fire",
 ))
 
 def configure(**deps) -> None:
@@ -290,32 +286,6 @@ def configure(**deps) -> None:
     for _k, _v in deps.items():
         if _k in _INJECTED:
             g[_k] = _v
-
-def _pretty_name(n: str) -> str:
-    """Display name for roster/credit emits -- strips the internal node:/a2a:
- namespacing so emits never show raw registry keys (
-    'NO INTERNAL NAMES')."""
-    s = str(n)
-    for _pre in ("node:", "a2a:"):
-        if s.startswith(_pre):
-            return s[len(_pre):]
-    return s
-
-def _trim_sys_prefix(sys_prefix: list, lane: str) -> list:
-    if lane not in SLOW_LANES or SLOW_LANE_BLOCK_CHARS <= 0:
-        return sys_prefix
-    _pin = _agent_contract()
-    trimmed: list = []
-    for m in sys_prefix:
-        c = str(m.get("content", ""))
-        if _pin and c == _pin:
-            trimmed.append(m)
-            continue
-        if len(c) > SLOW_LANE_BLOCK_CHARS:
-            c = (mios_tokenize.truncate_to_tokens(c, SLOW_LANE_BLOCK_CHARS // 4)
-                 + "\n[...trimmed for the light lane...]")
-        trimmed.append({**m, "content": c})
-    return trimmed
 
 async def _quick_chat_reply(user_text: str, history: list = None) -> str:
     if not user_text or not user_text.strip():
@@ -1223,6 +1193,24 @@ async def chat_completions_logic(request: Request) -> Any:
             body = dict(body)
             body.setdefault("chat_template_kwargs", {"enable_thinking": False})
         return await _plain_chat_complete(body)
+
+    # Explicit commands do not enter model planning, replay, or automatic retry.
+    # Tool-free requests already returned above; normal ingress auth still applies.
+    if (isinstance(messages[-1], dict) and messages[-1].get("role") == "user"
+            and _last_raw_user.strip().split(maxsplit=1)[:1] == ["/agent"]):
+        if _INGRESS_KEY:
+            credential = (request.headers.get("authorization") or "").removeprefix("Bearer ").strip()
+            from mios_pipe.access.authn import _check_inbound_principal
+            if credential != _INGRESS_KEY and not _check_inbound_principal(credential):
+                return JSONResponse(status_code=401, content={"error": {
+                    "message": "unauthorized", "type": "invalid_request_error"}})
+        from mios_mcp import dispatch_agent_command
+        try:
+            result = await dispatch_agent_command(_last_raw_user.strip())
+        except Exception:
+            result = {"error": "node-local agent command failed; inspect the private service status"}
+        return _location_prompt_response(json.dumps(result), streaming=streaming,
+            chat_id=f"chatcmpl-{uuid.uuid4().hex[:24]}", model=body.get("model") or BACKEND_MODEL)
 
     gateway_cfg = _toml_section("gateway") or {}
     meta = body.get("metadata") or {}

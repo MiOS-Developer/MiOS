@@ -1,5 +1,5 @@
 // AI-hint: Decentralized Remote Development Environment (RDE) platform engine (M2: WS-RDE).
-// AI-related: usr/share/mios/mios.toml, .devcontainer/devcontainer.json, usr/bin/mios, tests/test-rde-engine.py
+// AI-related: usr/share/mios/mios.toml, .devcontainer/devcontainer.json, usr/bin/mios, src/mios-rs/mios-tests/src/ide_devcontainer/ide.rs
 // AI-doc: usr/share/doc/mios/manual/rde.md
 
 use clap::Subcommand;
@@ -115,108 +115,107 @@ impl RdeConfig {
 
         // mios_resolver::resolve_merged, with derive_ports_checked in place of
         // its derive_ports so the agent port is checked before derivation.
-        let merged = mios_resolver::layers::merge_layer_files(
+        // A layer that is refused stops here: the defaults would hide it.
+        let mut doc = mios_resolver::layers::merge_layer_files(
             &mios_resolver::layers::resolve_layer_paths(root),
         )
-        .ok();
-        if let Some(mut doc) = merged {
-            mios_resolver::db_overlay::maybe_apply_db_overlay(&mut doc, false);
-            let doc = derive_ports_checked(doc)?;
-            if let Some(rde_tab) = doc.get("rde").and_then(|v| v.as_table()) {
-                if let Some(v) = rde_tab.get("orchestrator").and_then(|v| v.as_str()) {
-                    cfg.orchestrator = v.to_string();
-                }
-                if let Some(v) = rde_tab.get("engine").and_then(|v| v.as_str()) {
-                    cfg.engine = v.to_string();
-                }
-                if let Some(v) = rde_tab.get("ide").and_then(|v| v.as_str()) {
-                    cfg.ide = v.to_string();
-                }
-                if let Some(v) = rde_tab.get("devpod_version").and_then(|v| v.as_str()) {
-                    cfg.devpod_version = v.to_string();
-                }
-                if let Some(v) = rde_tab.get("opentofu_version").and_then(|v| v.as_str()) {
-                    cfg.opentofu_version = v.to_string();
-                }
-                if let Some(v) = rde_tab.get("code_server_version").and_then(|v| v.as_str()) {
-                    cfg.code_server_version = v.to_string();
-                }
-                if let Some(v) = rde_tab.get("socket_path").and_then(|v| v.as_str()) {
-                    cfg.socket_path = v.to_string();
-                }
-                if let Some(v) = rde_tab.get("workspace_dir").and_then(|v| v.as_str()) {
-                    cfg.workspace_dir = v.to_string();
-                }
-                if let Some(v) = rde_tab.get("storage_driver").and_then(|v| v.as_str()) {
-                    cfg.storage_driver = v.to_string();
-                }
-                if let Some(v) = rde_tab.get("telemetry").and_then(|v| v.as_bool()) {
-                    cfg.telemetry = v;
-                }
+        .map_err(|e| e.to_string())?;
+        mios_resolver::db_overlay::maybe_apply_db_overlay(&mut doc, false);
+        let doc = derive_ports_checked(doc)?;
+        if let Some(rde_tab) = doc.get("rde").and_then(|v| v.as_table()) {
+            if let Some(v) = rde_tab.get("orchestrator").and_then(|v| v.as_str()) {
+                cfg.orchestrator = v.to_string();
+            }
+            if let Some(v) = rde_tab.get("engine").and_then(|v| v.as_str()) {
+                cfg.engine = v.to_string();
+            }
+            if let Some(v) = rde_tab.get("ide").and_then(|v| v.as_str()) {
+                cfg.ide = v.to_string();
+            }
+            if let Some(v) = rde_tab.get("devpod_version").and_then(|v| v.as_str()) {
+                cfg.devpod_version = v.to_string();
+            }
+            if let Some(v) = rde_tab.get("opentofu_version").and_then(|v| v.as_str()) {
+                cfg.opentofu_version = v.to_string();
+            }
+            if let Some(v) = rde_tab.get("code_server_version").and_then(|v| v.as_str()) {
+                cfg.code_server_version = v.to_string();
+            }
+            if let Some(v) = rde_tab.get("socket_path").and_then(|v| v.as_str()) {
+                cfg.socket_path = v.to_string();
+            }
+            if let Some(v) = rde_tab.get("workspace_dir").and_then(|v| v.as_str()) {
+                cfg.workspace_dir = v.to_string();
+            }
+            if let Some(v) = rde_tab.get("storage_driver").and_then(|v| v.as_str()) {
+                cfg.storage_driver = v.to_string();
+            }
+            if let Some(v) = rde_tab.get("telemetry").and_then(|v| v.as_bool()) {
+                cfg.telemetry = v;
+            }
 
-                if let Some(devpod_tab) = rde_tab.get("devpod").and_then(|v| v.as_table()) {
-                    if let Some(v) = devpod_tab.get("default_provider").and_then(|v| v.as_str()) {
-                        cfg.devpod.default_provider = v.to_string();
-                    }
-                    if let Some(v) = devpod_tab
-                        .get("inactivity_timeout")
-                        .and_then(|v| v.as_integer())
-                    {
-                        cfg.devpod.inactivity_timeout = v as u32;
-                    }
-                    if let Some(v) = devpod_tab
-                        .get("git_credentials_sync")
-                        .and_then(|v| v.as_bool())
-                    {
-                        cfg.devpod.git_credentials_sync = v;
-                    }
-                    if let Some(v) = devpod_tab
-                        .get("docker_credentials_sync")
-                        .and_then(|v| v.as_bool())
-                    {
-                        cfg.devpod.docker_credentials_sync = v;
-                    }
-                    if let Some(v) = devpod_tab.get("devcontainer_path").and_then(|v| v.as_str()) {
-                        cfg.devpod.devcontainer_path = v.to_string();
-                    }
+            if let Some(devpod_tab) = rde_tab.get("devpod").and_then(|v| v.as_table()) {
+                if let Some(v) = devpod_tab.get("default_provider").and_then(|v| v.as_str()) {
+                    cfg.devpod.default_provider = v.to_string();
                 }
-
-                if let Some(tofu_tab) = rde_tab.get("opentofu").and_then(|v| v.as_table()) {
-                    if let Some(v) = tofu_tab.get("binary_path").and_then(|v| v.as_str()) {
-                        cfg.opentofu.binary_path = v.to_string();
-                    }
-                    if let Some(v) = tofu_tab
-                        .get("terraform_compatibility_symlink")
-                        .and_then(|v| v.as_bool())
-                    {
-                        cfg.opentofu.terraform_compatibility_symlink = v;
-                    }
-                    if let Some(v) = tofu_tab.get("parallelism").and_then(|v| v.as_integer()) {
-                        cfg.opentofu.parallelism = v as u32;
-                    }
+                if let Some(v) = devpod_tab
+                    .get("inactivity_timeout")
+                    .and_then(|v| v.as_integer())
+                {
+                    cfg.devpod.inactivity_timeout = v as u32;
                 }
-
-                if let Some(blade_tab) = rde_tab.get("blade").and_then(|v| v.as_table()) {
-                    if let Some(v) = blade_tab.get("enabled").and_then(|v| v.as_bool()) {
-                        cfg.blade.enabled = v;
-                    }
-                    if let Some(v) = blade_tab.get("target_host").and_then(|v| v.as_str()) {
-                        cfg.blade.target_host = v.to_string();
-                    }
-                    if let Some(v) = blade_tab.get("target_user").and_then(|v| v.as_str()) {
-                        cfg.blade.target_user = v.to_string();
-                    }
-                    if let Some(v) = blade_tab.get("target_port").and_then(|v| v.as_integer()) {
-                        cfg.blade.target_port = v as u16;
-                    }
-                    if let Some(v) = blade_tab.get("identity_file").and_then(|v| v.as_str()) {
-                        cfg.blade.identity_file = v.to_string();
-                    }
+                if let Some(v) = devpod_tab
+                    .get("git_credentials_sync")
+                    .and_then(|v| v.as_bool())
+                {
+                    cfg.devpod.git_credentials_sync = v;
+                }
+                if let Some(v) = devpod_tab
+                    .get("docker_credentials_sync")
+                    .and_then(|v| v.as_bool())
+                {
+                    cfg.devpod.docker_credentials_sync = v;
+                }
+                if let Some(v) = devpod_tab.get("devcontainer_path").and_then(|v| v.as_str()) {
+                    cfg.devpod.devcontainer_path = v.to_string();
                 }
             }
 
-            cfg.apply_ports(&doc)?;
+            if let Some(tofu_tab) = rde_tab.get("opentofu").and_then(|v| v.as_table()) {
+                if let Some(v) = tofu_tab.get("binary_path").and_then(|v| v.as_str()) {
+                    cfg.opentofu.binary_path = v.to_string();
+                }
+                if let Some(v) = tofu_tab
+                    .get("terraform_compatibility_symlink")
+                    .and_then(|v| v.as_bool())
+                {
+                    cfg.opentofu.terraform_compatibility_symlink = v;
+                }
+                if let Some(v) = tofu_tab.get("parallelism").and_then(|v| v.as_integer()) {
+                    cfg.opentofu.parallelism = v as u32;
+                }
+            }
+
+            if let Some(blade_tab) = rde_tab.get("blade").and_then(|v| v.as_table()) {
+                if let Some(v) = blade_tab.get("enabled").and_then(|v| v.as_bool()) {
+                    cfg.blade.enabled = v;
+                }
+                if let Some(v) = blade_tab.get("target_host").and_then(|v| v.as_str()) {
+                    cfg.blade.target_host = v.to_string();
+                }
+                if let Some(v) = blade_tab.get("target_user").and_then(|v| v.as_str()) {
+                    cfg.blade.target_user = v.to_string();
+                }
+                if let Some(v) = blade_tab.get("target_port").and_then(|v| v.as_integer()) {
+                    cfg.blade.target_port = v as u16;
+                }
+                if let Some(v) = blade_tab.get("identity_file").and_then(|v| v.as_str()) {
+                    cfg.blade.identity_file = v.to_string();
+                }
+            }
         }
+
+        cfg.apply_ports(&doc)?;
 
         Ok(cfg)
     }
@@ -1214,11 +1213,8 @@ mod tests {
         let (config, applied) = resolve_onto(with_user_forward(), layers);
         // A flat value is refused where its layer is read, a pin where the ports are derived.
         let said = applied.unwrap_err();
-        assert!(
-            said == format!("[ports].devpod_agent = {shown} is not a TCP port")
-                || said.contains("[ports].devpod_agent must be an integer"),
-            "{layers:?}: {said}"
-        );
+        let want = format!("[ports].devpod_agent = {shown} is not a TCP port");
+        assert!(said.contains(&want), "{layers:?}: {said}");
         assert_eq!(
             config.devpod.agent_port, 8910,
             "{shown}: nothing was applied"
@@ -1280,6 +1276,26 @@ mod tests {
         for bad in ["0", "65536", "-1", "74446"] {
             assert_refused(&[VENDOR_DEVTOOLS, &flat_overlay(bad)], bad);
         }
+    }
+
+    #[test]
+    fn test_a_refused_layer_stops_the_engine() {
+        let root = tempfile::tempdir().unwrap();
+        let from = |text: &str| {
+            let file = root.path().join("usr/share/mios/mios.toml");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+            RdeConfig::from_ssot(Some(root.path()))
+        };
+        for bad in NOT_INTEGERS.into_iter().chain(["0", "65536", "-1"]) {
+            for overlay in [flat_overlay(bad), agent_overlay(bad)] {
+                let said = from(&overlay).unwrap_err();
+                let want = format!("[ports].devpod_agent = {bad} is not a TCP port");
+                assert!(said.contains(&want), "{overlay}: {said}");
+            }
+        }
+        assert!(from("[ports").is_err());
+        assert_eq!(from("[rde]\nide = \"x\"\n").unwrap().ide, "x");
     }
 
     #[test]

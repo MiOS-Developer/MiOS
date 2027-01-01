@@ -19,30 +19,29 @@ pub const TOOLS: &[crate::Tool] = &[("seed-db-config.py", main)];
 /// The sections kept in config_kv. A gate holds this list equal to the sections of mios.toml, so a new
 /// section is a decision here. [verbs] has its own rows.
 pub const SECTIONS: &str = "\
-    a2a accounts aci adguard admission agent_cli agent_passport agent_pipe agents agntcy ai \
-    ai_tag aihints aliases android appearance apps artifacts atlas audit auth autounattend blade blades \
-    boot boot_trust bootc_install bootstrap branding browser browser_ai btop budget build cat ci \
-    cli_contract cockpit code_mode colors compliance computer_use consensus containers converge \
-    cost council daemon dashboard database dci debt deploy deployment desktop determinism \
-    devcontainer dispatch docs dotfiles drift drift_monitor edge editions enhanced_session env \
-    env_alias_guard eval field finetune firewall flatpak frontier fs_watcher gaming gateway \
-    generation generator git_pre_commit gitconfig gossip gpu graphics greenboot guacamole hardware \
-    headscale hermes hitl host hostshim hwcaps ide identity image images install install_phases \
-    k3s kargs keybindings keymap knowledge lanes langx laws layers legibility llamacpp locale \
-    logging lsfs management_mesh materialize mcp memory messages meta metal migration mios \
-    mios-find monitor mons mons_install mons_persistence mons_verify namespace_bijection namespace_census \
-    nanokvm network networks node nodes observability offline open_terminal orchestration \
-    os_control owui packages passport paths pgvector pipeline pkg planner pods polish portal \
-    ports power powershell preflight presets profiles projector_coverage ps5 psi quadlets rde \
-    recipes refactor refine reflect registry reliability remote repos repro_gate resolver \
-    routing run_template rust sandbox sbom sched scheduler schema scripts search security \
-    security_enroll selfimprove selinux services settings_page shared_login shell shell_session \
-    skills slo smoke_tests snapshots spec ssh ssot_consumers ssot_tables storage streaming \
-    supply_chain system tailscale tasks template_exclude template_gate template_registry \
-    template_script_rules template_validation templates templates_parity terminal testing \
-    testlib tests theme tools ttyd tune typing uki unit_bases unit_projection unit_templates \
-    units updates urls user user_units variants verify_snapshot verity versions vfio \
-    virt vm web_research windows windows_quadlets worker_tools workspace wsl2";
+    a2a accounts aci adguard admission agent_cli agent_passport agent_pipe agents agntcy ai ai_tag \
+    aihints aliases android appearance apps artifacts atlas audit auth autounattend blade blades \
+    boot boot_trust bootc_install bootstrap branding browser browser_ai budget build cat ci \
+    cli_contract cockpit code_mode colors compliance computer_use consensus containers converge cost \
+    council daemon database dci debt deploy deployment desktop determinism devcontainer diff_accrual \
+    dispatch docs dotfiles drift drift_monitor edge editions enhanced_session env env_alias_guard \
+    eval field finetune firewall flatpak frontier fs_watcher gaming gateway generation generator \
+    git_pre_commit gitconfig gossip gpu graphics greenboot guacamole hardware headscale hermes hitl \
+    host hostshim hwcaps ide identity image images install install_phases k3s kargs keybindings \
+    knowledge lanes langx laws layers legibility llamacpp locale logging lsfs management_mesh \
+    materialize mcp memory messages meta metal migration mios mios-find monitor mons mons_install \
+    mons_persistence mons_verify namespace_bijection namespace_census nanokvm network networks node \
+    nodes observability offline open_terminal orchestration os_control owui packages passport paths \
+    pgvector pipeline pkg planner pods polish portal ports power powershell preflight presets \
+    profiles projector_coverage ps5 psi quadlets rde recipes refactor refine reflect registry \
+    reliability remote repos repro_gate resolver routing run_template rust sandbox sbom sched \
+    scheduler schema scripts search security security_enroll selfimprove selinux services \
+    settings_page shared_login shell shell_session skills slo smoke_tests snapshots spec ssh \
+    ssot_consumers ssot_tables storage streaming supply_chain system tailscale tasks \
+    template_exclude template_gate template_registry template_script_rules template_validation \
+    templates templates_parity terminal testing testlib tests theme tools ttyd tune typing uki \
+    unit_bases unit_projection unit_templates units updates urls user user_units variants \
+    verify_snapshot verity versions vfio virt vm web_research windows worker_tools workspace wsl2";
 
 /// The sections also kept in system_config, one row per key.
 const SYSTEM_SECTIONS: [&str; 11] = [
@@ -224,7 +223,10 @@ pub fn load(path: &str) -> Outcome<Table> {
     let mut data = Value::Table(table);
     mios_resolver::merge::normalize_mons_layer(&mut data);
     check_secret_list(&data).map_err(|e| format!("{path}: {e}"))?;
-    let secret = mios_resolver::names::secret_projection(&data).0;
+    let mut secret = mios_resolver::names::secret_projection(&data).0;
+    let paths = crate::support::at(&data, "security.secret_keys.paths");
+    let paths = paths.and_then(Value::as_array).into_iter().flatten();
+    secret.extend(paths.filter_map(Value::as_str).map(str::to_owned));
     let Value::Table(mut data) = data else {
         return Err(format!("{path}: not a table").into());
     };
@@ -237,16 +239,18 @@ fn check_secret_list(data: &Value) -> Outcome<()> {
     let list = data.get("security").and_then(Value::as_table);
     let sound = match list.and_then(|table| given(table, "secret_keys")) {
         None => true,
-        Some(Value::Table(list)) => list.get("keys").is_none_or(|names| {
-            names
-                .as_array()
-                .is_some_and(|names| names.iter().all(Value::is_str))
+        Some(Value::Table(list)) => ["keys", "paths"].iter().all(|of| {
+            list.get(*of).is_none_or(|names| {
+                names
+                    .as_array()
+                    .is_some_and(|names| names.iter().all(Value::is_str))
+            })
         }),
         Some(_) => false,
     };
     sound
         .then_some(())
-        .ok_or_else(|| "[security.secret_keys].keys is not a list of names".into())
+        .ok_or_else(|| "[security.secret_keys].keys or .paths is not a list of names".into())
 }
 
 fn withhold(table: &mut Table, prefix: &str, secret: &BTreeSet<String>) {
@@ -645,7 +649,9 @@ mod tests {
             a = 1
             [security.secret_keys]
             keys = ["MIOS_PORTAL_PASSWORD", "MIOS_VERBS_LOGIN_TOKEN"]
+            paths = ["portal.secret"]
             [portal]
+            secret = "hunter2"
             password = "hunter2"
             title = "Portal"
             [routing.domains.files]
@@ -662,7 +668,8 @@ mod tests {
         let mut found = rows(&data).unwrap();
         found.sort_by_key(|row| (row.0, row.1));
         // What config_kv_rows() and verb_kv_rows() of the Python return for this file.
-        let secret_keys = json!({"keys": ["MIOS_PORTAL_PASSWORD", "MIOS_VERBS_LOGIN_TOKEN"]});
+        let secret_keys = json!({"keys": ["MIOS_PORTAL_PASSWORD", "MIOS_VERBS_LOGIN_TOKEN"],
+            "paths": ["portal.secret"]});
         assert_eq!(
             found,
             [
@@ -699,6 +706,10 @@ mod tests {
             ),
             ("ai.key = 'hunter2'\nsecurity.secret_keys.keys = {}", list),
             ("security.secret_keys = ['MIOS_AI_KEY']", list),
+            (
+                "ai.key = 'hunter2'\nsecurity.secret_keys.paths = 'ai.key'",
+                list,
+            ),
         ] {
             let error = loaded(text).unwrap_err().to_string();
             assert!(error.ends_with(refusal), "{text}: {error}");

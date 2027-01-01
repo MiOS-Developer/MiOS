@@ -43,7 +43,6 @@ pub const FAULTS: &[Fault] = &[
         check: "check_doc_near_duplicates",
         base: Files(&[
             SSOT,
-            "tests/test-task-276-doc-near-duplicates.py",
             "docs/design/operating-agreement.md",
             "usr/share/doc/mios/controls.md",
         ]),

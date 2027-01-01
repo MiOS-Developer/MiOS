@@ -28,35 +28,6 @@ gate permanently.
 
 <!-- mios-src:257291d28a99 from automation/lib/mios_var_closure.py:71-78 -->
 
-### AI-hint
-
-AI-hint: PowerShell script that displays and enforces legal/policy acknowledgments for interactive users, supporting bypass via MIOS_AGREEMENT_* environment variables to control entry-point access.
-AI-related: mios-bootstrap
-AI-functions: Get-MiOSAgreementSummary, Test-MiOSInteractiveHost, Show-MiOSAgreementScrollable, Invoke-MiOSAgreementBanner
-automation/lib/agreements-banner.ps1 -- PowerShell sibling of
-agreements-banner.sh. Dot-sourced by every PowerShell entry point in
-'MiOS' (mios.git) and 'mios-bootstrap' (mios-bootstrap.git).
-
-Behavior summary:
-  * Default for an interactive operator: print a scrollable summary
-    of the project's licenses, research-project framing, third-party
-    agreements, and data/network posture, then require an explicit
-    "Acknowledged" or "No thanks" choice.
-  * Default for non-interactive runs (CI, no console host, irm|iex
-    redirected through a non-RawUI host): print a one-line note and
-    continue. There is no way to accept-by-prompt without a host UI.
-  * Escape hatches (any one of these skips the prompt):
-        $env:MIOS_AGREEMENT_BANNER = 'quiet' | 'silent' | 'off' | '0' | 'false'
-        $env:MIOS_AGREEMENT_ACK = 'accepted'                # explicit accept
-        $env:MIOS_REQUIRE_AGREEMENT_ACK = '0'                # explicit waive
-  * CI users that need the prompt skipped should set
-    `$env:MIOS_AGREEMENT_ACK = 'accepted'` -- declaring acknowledgment
-    by external policy is more honest than silently bypassing.
-
-Exit code 78 (EX_CONFIG) on decline, matching the bash sibling.
-
-<!-- mios-src:8aef9c3bb4a6 from automation/lib/agreements-banner.ps1:1-24 -->
-
 ### !/usr/bin/env bash AI-hint: Provides the canonical...
 
 !/usr/bin/env bash
@@ -74,15 +45,6 @@ AI-related: globals.sh, build.sh, /usr/share/mios/tools/lib/userenv.sh, /usr/lib
 AI-functions: _mios_locate_userenv, log_ts, log, warn, die, diag, record_version
 
 <!-- mios-src:7605dc150172 from automation/lib/common.sh:1-4 -->
-
-### !/usr/bin/env bash AI-hint: WS-A17 build-time materializer...
-
-!/usr/bin/env bash
-AI-hint: WS-A17 build-time materializer for the local package registry. Thin, flag-gated wrapper around `mios-registry generate`: when [ai].package_registry (MIOS_PACKAGE_REGISTRY) is true it projects the live SSOT catalogs into ai/v1/packages/<author>/<name>/<version>/mios-pkg.toml + registry.json; when false (the default) it is a no-op so the feature ships dormant. Sourced/called by the build (or run manually); never fails the build when the flag is off.
-AI-related: /usr/libexec/mios/mios-registry, /usr/lib/mios/agent-pipe/mios_registry.py, /usr/share/mios/mios.toml, ./build.sh
-AI-functions: (sourced helper -- no functions; guards on MIOS_PACKAGE_REGISTRY)
-
-<!-- mios-src:ae74b5e69761 from automation/lib/generate-packages.sh:1-4 -->
 
 ### AI-hint
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Task 1783: six residual agent-pipe modules live under mios_pipe.*, top-level
+"""Task 1783: five residual agent-pipe modules live under mios_pipe.*, top-level
 files are shims, and gateway_queue takes a typed context instead of globals."""
 import ast
 import sys
@@ -11,7 +11,6 @@ AP = ROOT / "usr/lib/mios/agent-pipe"
 MOVES = {
     "mios_gateway_queue": "mios_pipe/routing/gateway_queue.py",
     "mios_endpoints": "mios_pipe/routing/endpoints.py",
-    "mios_registry": "mios_pipe/lifecycle/registry.py",
     "mios_template": "mios_pipe/context/template.py",
     "mios_cold_evict": "mios_pipe/scheduler/cold_evict.py",
     "mios_scratchpad": "mios_pipe/context/scratchpad.py",
@@ -35,10 +34,9 @@ class Moves(unittest.TestCase):
         self.assertEqual(src.count("def create_scratchpad"), 2)  # enabled/disabled branches only
 
     def test_shim_resolves_attrs(self):
-        import mios_registry
-        import mios_pipe.lifecycle.registry as real
-        self.assertIs(mios_registry.build_package, real.build_package)
         import mios_scratchpad
+        import mios_pipe.context.scratchpad as real
+        self.assertIs(mios_scratchpad.create_scratchpad, real.create_scratchpad)
         self.assertTrue(callable(mios_scratchpad.has_tainted))
         self.assertTrue(callable(mios_scratchpad._scratchpad_note))
 

@@ -1,4 +1,4 @@
-// AI-hint: Registers running Steam and gamescope games with GameMode, and renders each agent role's system prompt from mios.toml, the live verb list and the A2A peers.
+// AI-hint: Registers running Steam and gamescope games with GameMode and starts its offload once a game window is mapped, and renders each agent role's system prompt from mios.toml, the live verb list and the A2A peers.
 // AI-related: usr/lib/systemd/user/mios-gamemode-watch.service, usr/lib/systemd/system/mios-aios-refresh.service, usr/libexec/mios/mios-gamemode, usr/lib/mios/agent-pipe/server.py
 use crate::support::{self, Json, Outcome};
 use std::{
@@ -6,7 +6,7 @@ use std::{
     env, fs,
     io::Write,
     os::unix::fs::MetadataExt,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -63,9 +63,10 @@ fn hyprland_clients() -> Vec<u8> {
     }
 }
 
-fn steam_windows(clients: &[u8]) -> BTreeSet<i64> {
+/// The processes with a Steam game window, and whether one of those windows is mapped and visible.
+fn steam_windows(clients: &[u8]) -> (BTreeSet<i64>, bool) {
     let Ok(Json::List(clients)) = serde_json::from_slice(clients) else {
-        return BTreeSet::new();
+        return Default::default();
     };
     let game = |client: &Json| {
         ["class", "initialClass"]
@@ -75,14 +76,14 @@ fn steam_windows(clients: &[u8]) -> BTreeSet<i64> {
             .and_then(|class| class.strip_prefix("steam_app_"))
             .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
     };
-    clients
-        .iter()
-        .filter(|client| game(client))
-        .filter_map(|client| match client.get("pid") {
-            Some(Json::Int(pid)) if *pid > 1 => Some(*pid),
-            _ => None,
-        })
-        .collect()
+    let is = |client: &Json, key: &str| client.get(key) == Some(&Json::Bool(true));
+    let games = || clients.iter().filter(|client| game(client));
+    let pids = games().filter_map(|client| match client.get("pid") {
+        Some(Json::Int(pid)) if *pid > 1 => Some(*pid),
+        _ => None,
+    });
+    let placed = games().any(|client| is(client, "mapped") && !is(client, "hidden"));
+    (pids.collect(), placed)
 }
 
 /// `uid`'s processes in a Steam app scope, and its gamescope processes.
@@ -107,26 +108,44 @@ fn game_processes(proc_root: &Path, uid: u32) -> BTreeSet<i64> {
 struct Games {
     registered: Option<i64>,
     seen: BTreeSet<i64>,
+    offloaded: bool,
+    /// Tells mios-gamemode-helper that a game window is up; the helper removes it once every game process is gone.
+    stamp: PathBuf,
 }
 
 impl Games {
-    fn update(&mut self, current: &BTreeSet<i64>, busctl: &str, starter: &str) -> Outcome<()> {
+    fn update(
+        &mut self,
+        (current, placed): (&BTreeSet<i64>, bool),
+        busctl: &str,
+        starter: &str,
+    ) -> Outcome<()> {
         if let Some(pid) = self.registered.filter(|pid| !current.contains(pid)) {
             gamemode(busctl, "UnregisterGame", pid)?;
             self.registered = None;
             log(&format!("unregistered exited game pid {pid}"));
         }
         let Some(&first) = current.first() else {
-            self.seen.clear();
+            if self.offloaded || !self.seen.is_empty() || self.stamp.is_file() {
+                command(&[starter, "end"], 30)?;
+            }
+            if !self.stamp.is_file() {
+                self.offloaded = false;
+                self.seen.clear();
+            }
             return Ok(());
         };
         if self.registered.is_none() && gamemode(busctl, "RegisterGame", first)? {
             self.registered = Some(first);
             log(&format!("registered game pid {first}"));
         }
-        if !current.is_subset(&self.seen) {
-            self.seen.extend(current);
+        let new = !current.is_subset(&self.seen);
+        self.seen.extend(current);
+        if placed && (new || !self.offloaded) {
+            support::write_changed(&self.stamp, "{\"placed\": true}\n")
+                .map_err(|error| format!("{}: {error}", self.stamp.display()))?;
             command(&[starter, "start"], 30)?;
+            self.offloaded = true;
         }
         Ok(())
     }
@@ -163,12 +182,19 @@ fn gamemode_watch(_: &[String]) -> i32 {
     ));
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
-    let mut games = Games::default();
+    let runtime = env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|dir| !dir.is_empty());
+    let runtime = runtime.unwrap_or_else(|| format!("/run/user/{uid}"));
+    let mut games = Games {
+        stamp: Path::new(&runtime).join("mios/gamemode.placed"),
+        ..Default::default()
+    };
     let mut result = Ok(());
     while result.is_ok() && !STOP.load(Ordering::Relaxed) {
-        let mut current = steam_windows(&hyprland_clients());
+        let (mut current, placed) = steam_windows(&hyprland_clients());
         current.extend(game_processes(Path::new("/proc"), uid));
-        result = games.update(&current, busctl, &starter);
+        result = games.update((&current, placed), busctl, &starter);
         if result.is_ok() && !STOP.load(Ordering::Relaxed) {
             // Unlike std's sleep, poll returns as soon as a signal arrives.
             // SAFETY: no descriptors are passed, so the null pointer is never read.
@@ -380,8 +406,25 @@ mod tests {
     fn finds_games_and_registers_one_at_a_time() {
         let clients = br#"[{"class":"steam_app_620","pid":7},{"class":"","initialClass":"steam_app_1","pid":8},
             {"class":"steam_app_x","pid":9},{"class":"kitty","initialClass":"steam_app_1","pid":10},{"class":"steam_app_2","pid":1}]"#;
-        assert_eq!(steam_windows(clients), [7, 8].into(), "window classes");
-        assert_eq!(steam_windows(b"no clients"), [].into(), "not JSON");
+        let found = ([7, 8].into(), false);
+        assert_eq!(steam_windows(clients), found, "window classes");
+        assert_eq!(steam_windows(b"no clients"), Default::default(), "not JSON");
+        for (window, placed) in [
+            (r#""class":"steam_app_1","mapped":true"#, true),
+            (
+                r#""class":"steam_app_1","mapped":true,"hidden":false"#,
+                true,
+            ),
+            (
+                r#""class":"steam_app_1","mapped":true,"hidden":true"#,
+                false,
+            ),
+            (r#""class":"steam_app_1","mapped":1"#, false),
+            (r#""class":"kitty","mapped":true"#, false),
+        ] {
+            let clients = format!("[{{{window}}}]");
+            assert_eq!(steam_windows(clients.as_bytes()).1, placed, "{window}");
+        }
 
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
@@ -411,11 +454,37 @@ mod tests {
             path.to_str().unwrap().to_owned()
         };
         let (busctl, starter) = (stub("busctl", "echo 'i 0'"), stub("starter", "exit 7"));
-        let mut games = Games::default();
-        for pids in [&[20, 30][..], &[20, 30], &[30], &[30, 40], &[], &[40]] {
+        let stamp = root.join("run/mios/gamemode.placed");
+        let mut games = Games {
+            stamp: stamp.clone(),
+            ..Default::default()
+        };
+        // Each poll: the game processes, whether a window is up, and whether the helper has just removed the stamp.
+        for (pids, placed, helper_done) in [
+            (&[20, 30][..], false, false),
+            (&[20, 30], true, false),
+            (&[20, 30], true, false),
+            (&[30], true, false),
+            (&[30, 40], false, false),
+            (&[30, 40], true, false),
+            (&[30, 40, 50], true, false),
+            (&[], false, false),
+            (&[], false, true),
+            (&[], false, false),
+            // This one never gets a window.
+            (&[40], false, false),
+            (&[], false, false),
+            (&[], false, false),
+            (&[40], true, false),
+        ] {
+            if helper_done {
+                fs::remove_file(&stamp).unwrap();
+            }
             let current = pids.iter().copied().collect();
-            games.update(&current, &busctl, &starter).unwrap();
+            let polled = (&current, placed);
+            games.update(polled, &busctl, &starter).unwrap();
         }
+        assert_eq!(fs::read_to_string(&stamp).unwrap(), "{\"placed\": true}\n");
         games.release(&busctl).unwrap();
         let call = "--user call com.feralinteractive.GameMode /com/feralinteractive/GameMode com.feralinteractive.GameMode ";
         let made = fs::read_to_string(&calls).unwrap().replace(call, "");
@@ -428,6 +497,11 @@ mod tests {
                 "RegisterGame i 30",
                 "start",
                 "UnregisterGame i 30",
+                "end",
+                "end",
+                "RegisterGame i 40",
+                "UnregisterGame i 40",
+                "end",
                 "RegisterGame i 40",
                 "start",
                 "UnregisterGame i 40",
@@ -435,9 +509,10 @@ mod tests {
         );
 
         let refuses = stub("refuses", "echo 'i -1'");
-        games.update(&[9].into(), &refuses, &starter).unwrap();
+        let polled = (&[9].into(), false);
+        games.update(polled, &refuses, &starter).unwrap();
         assert_eq!(games.registered, None, "GameMode refused");
-        let missing = games.update(&[9].into(), "/nonexistent", &starter);
+        let missing = games.update(polled, "/nonexistent", &starter);
         assert!(missing.is_err(), "no busctl");
     }
 

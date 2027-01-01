@@ -1,5 +1,5 @@
 // AI-hint: The people of MiOS as mios.toml declares them ([users.<name>], checked against [accounts.people]) and the plan that makes the login database (the account table) follow them on this machine. No password is ever part of it.
-// AI-related: usr/lib/mios/mios_people.py, usr/libexec/mios/mios-people, usr/libexec/mios/mios-first-password, usr/libexec/mios/mios-userdb-render, usr/share/mios/mios.toml [accounts.people] [users]
+// AI-related: usr/libexec/mios/mios-people, usr/libexec/mios/mios-first-password, usr/libexec/mios/mios-userdb-render, usr/share/mios/mios.toml [accounts.people] [users]
 //! A person is a [users.<name>] entry of the vendor or host tier: only root decides who is a person, so
 //! callers pass `mios_resolver::resolve_below_user`. The owner is [identity], never such an entry.
 //! A declared person gets a row, a change updates it, and a person who is removed, switched off or not meant
