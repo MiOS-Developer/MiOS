@@ -205,6 +205,7 @@ fn audit_envelope(dag: &Value, result: &Value) -> String {
     let audit = json!({
         "dag": {
             "summary": dag.get("summary").cloned().unwrap_or_else(|| "".into()),
+            "run_id": result["run_id"],
             "nodes_total": total,
             "nodes_executed": or("nodes_executed", 0.into()),
             "success": or("success", false.into()),
@@ -585,7 +586,7 @@ impl Run {
                 );
             }
             let session = self.turn.session_id.as_deref();
-            let fresh = execute_dag_bounded(&self.app, &mut self.dag, session, false).await;
+            let fresh = execute_dag_bounded(&self.app, &mut self.dag, session, false, None).await;
             let (before, after) = (count_satisfied(&result), count_satisfied(&fresh));
             if after > before {
                 crate::info!("DAG replan ADOPTED ({before} -> {after} facets satisfied)");
@@ -781,11 +782,13 @@ impl Run {
     async fn complete(mut self) -> Result<Response, String> {
         self.ground(None).await;
         self.old_stalls = self.session_stalls().await;
+        let run_id = py::uuid_hex();
         let result = execute_dag_bounded(
             &self.app,
             &mut self.dag,
             self.turn.session_id.as_deref(),
             self.settings.swarm_deepen_enabled,
+            Some(run_id.clone()),
         )
         .await;
         let answer = self.synthesise(result, None).await?;
@@ -796,7 +799,7 @@ impl Run {
         let (main, refs) = self.cite(main);
         Ok(axum::Json(json!({
             "id": self.turn.chat_id, "object": "chat.completion", "created": py::now() as i64,
-            "model": self.turn.model,
+            "model": self.turn.model, "run_id": run_id,
             "choices": [{
                 "index": 0,
                 "message": {
@@ -862,6 +865,7 @@ impl Run {
                 turn.chat_id.clone(),
                 turn.model.clone(),
                 self.settings.swarm_deepen_enabled,
+                py::uuid_hex(),
             );
             while let Some(item) = events.next().await {
                 match item {
@@ -1533,13 +1537,13 @@ mod tests {
         assert!(empty.contains("couldn't find specific results from live sources"));
 
         let result = json!({
-            "nodes_total": 1, "nodes_executed": 1, "success": false,
+            "run_id": "r1", "nodes_total": 1, "nodes_executed": 1, "success": false,
             "node_results": [{"tool": "kill", "node_id": "t1", "success": true, "output": "é2"}, 5],
         });
         assert_eq!(
             audit_envelope(&json!({"summary": "é"}), &result),
             "<details type=\"tool_calls\" done=\"true\">\n<summary>⚠️ agents · 1 parallel</summary>\n\n\
-             ```json\n{\n  \"dag\": {\n    \"summary\": \"\\u00e9\",\n    \"nodes_total\": 1,\n    \
+             ```json\n{\n  \"dag\": {\n    \"summary\": \"\\u00e9\",\n    \"run_id\": \"r1\",\n    \"nodes_total\": 1,\n    \
              \"nodes_executed\": 1,\n    \"success\": false\n  },\n  \"nodes\": [\n    {\n      \
              \"tool\": \"kill\",\n      \"node_id\": \"t1\",\n      \"success\": true,\n      \
              \"latency_ms\": null,\n      \"retries\": null,\n      \"deepened\": null,\n      \
