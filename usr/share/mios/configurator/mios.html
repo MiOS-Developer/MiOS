@@ -2030,7 +2030,7 @@ fields = [
 { key = "desktop.hyprland.placement.games.candidate_tag", label = "Floated game-class window candidate tag", text = "Rule; may be a dialog" },
 { key = "desktop.hyprland.config.debug.disable_scale_checks", label = "Allow every display scale (1 % steps)" },
 { key = "desktop.hyprland.resample.mode", label = "Resized windows", text = "How a window is filtered when its picture is not the size it is drawn at", options = ["learned", "spatial", "off"] },
-{ key = "desktop.hyprland.config.xwayland.force_zero_scaling", label = "XWayland reports device pixels" },
+{ key = "desktop.hyprland.config.xwayland.force_zero_scaling", label = "Sharp X11 apps on a scaled screen", text = "Apps that ignore the text size get smaller" },
 { key = "theme.shell.top_height_px", min = 1 },
 { key = "theme.shell.top_width_px", min = 1 },
 { key = "desktop.hyprland.config.decoration.rounding", label = "Shared surface radius (pixels)", min = 0 },
@@ -6991,7 +6991,7 @@ windowshade_open = "none-open"
 hide_hyprbars = true
 remote = "same"
 [desktop.hyprland.compositor]
-patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch", "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch", "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch", "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch", "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch", "usr/share/mios/hyprland/patches/hyprland-deep-color.patch", "usr/share/mios/hyprland/patches/hyprland-auto-hdr-disconnect.patch", "usr/share/mios/hyprland/patches/hyprland-mios-resample.patch"]
+patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch", "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch", "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch", "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch", "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch", "usr/share/mios/hyprland/patches/hyprland-deep-color.patch", "usr/share/mios/hyprland/patches/hyprland-auto-hdr-disconnect.patch", "usr/share/mios/hyprland/patches/hyprland-mios-resample.patch", "usr/share/mios/hyprland/patches/hyprland-xwayland-text-size.patch"]
 library_patches = { aquamarine = ["usr/share/mios/hyprland/patches/aquamarine-mios-density.patch"] }
 release_tag = "mios18"
 [desktop.hyprland.resample]

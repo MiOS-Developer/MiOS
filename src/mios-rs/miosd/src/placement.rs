@@ -85,6 +85,8 @@ pub struct Config {
     pub games: Option<mios_resolver::window_opening::Games>,
     /// [desktop.remote_windows] when enabled: windows of remote displays ([`crate::remote_windows`]).
     pub remote: Option<crate::remote_windows::Config>,
+    /// [desktop.hyprland.config.xwayland].force_zero_scaling: X11 counts in pixels of the screen, not logical ones.
+    pub x11_device_px: bool,
 }
 
 /// One SSOT window rule (other than placement) reduced to the match keys a client JSON carries.
@@ -157,6 +159,9 @@ impl Config {
             opening: mios_resolver::window_opening::Policy::from_ssot(doc)?,
             games: mios_resolver::window_opening::Games::from_ssot(doc)?,
             remote: crate::remote_windows::Config::from_ssot(doc)?.filter(|r| r.enabled),
+            x11_device_px: get(doc, "desktop.hyprland.config.xwayland.force_zero_scaling")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         };
         let ratio = |v: f64| v > 0.0 && v <= 1.0;
         if !ratio(cfg.width_ratio) || !ratio(cfg.max_width_ratio) || !ratio(cfg.max_height_ratio) {
@@ -610,6 +615,24 @@ pub struct X11Props {
     pub dialog: bool,
 }
 
+impl X11Props {
+    /// The sizes in logical pixels, for an X11 pixel that is 1/`scale` of one.
+    fn logical(self, scale: f64) -> Self {
+        X11Props {
+            fixed: self.fixed.map(|(w, h)| (w / scale, h / scale)),
+            ..self
+        }
+    }
+}
+
+/// X11 pixels per logical pixel for client `c`: its output's scale when X11 counts in pixels of the screen, else 1.
+fn x11_scale(cfg: &Config, hypr: &Hypr, c: &Json) -> f64 {
+    match c.get("monitor").and_then(Json::as_i64) {
+        Some(id) if cfg.x11_device_px => monitors_scale(hypr, id),
+        _ => 1.0,
+    }
+}
+
 /// min == max from a WM_SIZE_HINTS property (flags, x, y, w, h, min_w, min_h, max_w, max_h, ...), the raw values
 /// Hyprland's float heuristic compares.
 pub fn fixed_from_hints(h: &[u32]) -> Option<(f64, f64)> {
@@ -653,6 +676,8 @@ pub fn game_kind(cfg: &Config, c: &Json, x11: Option<&X11Props>) -> Option<GameK
 pub struct GamePlan {
     pub monitor: i64,
     pub geometry: Geometry,
+    /// The size the window gets; not whole for a game that counts in pixels of a scaled screen.
+    pub size: (f64, f64),
     pub resized: bool,
     /// Active workspace of the focused output when the window opened elsewhere (X11 games are put on the output
     /// their requested position falls in, e.g. 0,0 of the XWayland root = the leftmost output).
@@ -673,14 +698,22 @@ pub fn focus_on(monitors: &Json, id: i64) -> Json {
 }
 
 /// Lua pinning a fixed-size game's min_size/max_size (drags clamp to it). Refreshed whenever the game changes its
-/// own size: Hyprland's ConfigureRequest path ignores both, so the pin never blocks a resolution change.
-fn pin_lua(address: &str, w: i64, h: i64) -> String {
+/// own size: Hyprland's ConfigureRequest path ignores both, so the pin never blocks a resolution change. A size that is
+/// not whole (640 X11 pixels at 150 %) is pinned between the whole ones around it.
+fn pin_lua(address: &str, w: f64, h: f64) -> String {
     let win = lua_str(&format!("address:{address}"));
-    ["min_size", "max_size"]
-        .iter()
-        .map(|p| format!("hl.dispatch(hl.dsp.window.set_prop({{prop='{p}', value='{w} {h}', window={win}}}))"))
-        .collect::<Vec<_>>()
-        .join("; ")
+    [
+        ("min_size", w.floor(), h.floor()),
+        ("max_size", w.ceil(), h.ceil()),
+    ]
+    .iter()
+    .map(|(p, w, h)| {
+        format!(
+            "hl.dispatch(hl.dsp.window.set_prop({{prop='{p}', value='{w} {h}', window={win}}}))"
+        )
+    })
+    .collect::<Vec<_>>()
+    .join("; ")
 }
 
 /// Geometry for a game window: the focused output (the operator launched it there; the window's own monitor only
@@ -763,10 +796,16 @@ pub fn game_plan(
     let size_it = resized
         || (kind == GameKind::Fixed
             && current.is_some_and(|(cw, ch)| (cw - w).abs() > 2.0 || (ch - h).abs() > 2.0));
+    // Its own size exactly, so that it is whole again in X11 pixels; a fitted one in whole logical pixels.
+    let size = if resized {
+        (g.w as f64, g.h as f64)
+    } else {
+        (w, h)
+    };
     if size_it {
         lua += &format!(
             "hl.dispatch(hl.dsp.window.resize({{x={}, y={}, window=w}})); ",
-            g.w, g.h
+            size.0, size.1
         );
     }
     lua += &format!(
@@ -775,7 +814,7 @@ pub fn game_plan(
     );
     if kind == GameKind::Fixed && pin {
         lua += "; ";
-        lua += &pin_lua(address, g.w, g.h);
+        lua += &pin_lua(address, size.0, size.1);
     }
     if let (GameKind::Resizable, Some(t)) = (kind, managed) {
         lua += &format!(
@@ -793,6 +832,7 @@ pub fn game_plan(
     Some(GamePlan {
         monitor: mon,
         geometry: g,
+        size,
         resized,
         workspace,
         lua,
@@ -822,7 +862,7 @@ pub fn pin_restore(c: &Json, target: (f64, f64)) -> Option<String> {
     );
     Some(format!(
         "local w={}; hl.dispatch(hl.dsp.window.resize({{x={}, y={}, window=w}})); hl.dispatch(hl.dsp.window.move({{x={}, y={}, window=w}}))",
-        lua_str(&format!("address:{address}")), target.0 as i64, target.1 as i64, nx as i64, ny as i64
+        lua_str(&format!("address:{address}")), target.0, target.1, nx as i64, ny as i64
     ))
 }
 
@@ -839,7 +879,8 @@ pub enum Remap {
 /// or a size no single output can hold (wider or taller than every output). Position alone never makes a remap: a
 /// box partly off-screen or straddling two outputs is where the operator (or the game) put it, and miosd cannot
 /// tell who moved it (a keyboard move binding or a released drag leaves no trace), so it stands. Any other size a
-/// game asks for (a windowed resolution change) is its own business. Outputs reporting no size are ignored.
+/// game asks for (a windowed resolution change) is its own business. Outputs reporting no size are ignored. When X11 counts
+/// in pixels of the screen, the root of several outputs is not their logical box, but it is still wider than each of them.
 pub fn remap_kind(g: (f64, f64, f64, f64), monitors: &HashMap<i64, MonitorBox>) -> Option<Remap> {
     let live: Vec<&MonitorBox> = monitors
         .values()
@@ -1052,7 +1093,7 @@ pub fn game_step(
             w.declared = Some(d);
             w.refused = None;
             w.target = Some(d);
-            return GameStep::Repin(pin_lua(address, d.0 as i64, d.1 as i64));
+            return GameStep::Repin(pin_lua(address, d.0, d.1));
         }
         return GameStep::Nothing;
     }
@@ -1165,7 +1206,7 @@ impl X11 {
         )
     }
 
-    fn window_for(&mut self, c: &Json) -> Option<u32> {
+    fn window_for(&mut self, c: &Json, scale: f64) -> Option<u32> {
         use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
         let address = c.get("address").and_then(Json::as_str)?.to_owned();
         self.connect()?;
@@ -1217,10 +1258,10 @@ impl X11 {
                     .as_ref()
                     .and_then(|(cn, _, _)| cn.get_geometry(win).ok()?.reply().ok()),
             ) {
-                score += (g.0 - r.x as f64).abs()
-                    + (g.1 - r.y as f64).abs()
-                    + (g.2 - r.width as f64).abs()
-                    + (g.3 - r.height as f64).abs();
+                score += (g.0 - r.x as f64 / scale).abs()
+                    + (g.1 - r.y as f64 / scale).abs()
+                    + (g.2 - r.width as f64 / scale).abs()
+                    + (g.3 - r.height as f64 / scale).abs();
             }
             if best.is_none_or(|(s, _)| score < s) {
                 best = Some((score, win));
@@ -1231,10 +1272,11 @@ impl X11 {
         Some(id)
     }
 
-    /// None when XWayland is unreachable or the window is not (yet) in its client list.
-    pub fn props(&mut self, c: &Json) -> Option<X11Props> {
+    /// None when XWayland is unreachable or the window is not (yet) in its client list. `scale` is [`x11_scale`]; the
+    /// sizes come back in logical pixels.
+    pub fn props(&mut self, c: &Json, scale: f64) -> Option<X11Props> {
         use x11rb::protocol::xproto::AtomEnum;
-        let win = self.window_for(c)?;
+        let win = self.window_for(c, scale)?;
         let atoms = self.conn.as_ref()?.2.clone();
         let hints = self.prop32(win, AtomEnum::WM_NORMAL_HINTS.into());
         let Some(hints) = hints else {
@@ -1249,14 +1291,15 @@ impl X11 {
         let types = self
             .prop32(win, atoms["_NET_WM_WINDOW_TYPE"])
             .unwrap_or_default();
-        Some(props_from(
+        let props = props_from(
             &hints,
             &transient,
             &state,
             &types,
             atoms["_NET_WM_STATE_MODAL"],
             atoms["_NET_WM_WINDOW_TYPE_NORMAL"],
-        ))
+        );
+        Some(props.logical(scale))
     }
 
     /// Strict, uncached identity check for the Forza stack fix. The ordinary placement
@@ -1789,7 +1832,7 @@ impl Server {
             // Games placed before a restart: watched again at their current geometry, fixed ones at their declared
             // size (the daemon's per-window state is not persisted; X11 still has the hints).
             if self.filtered(&c) && c.get("xwayland").and_then(Json::as_bool) == Some(true) {
-                let x11 = self.x11.props(&c);
+                let x11 = self.x11.props(&c, x11_scale(&self.cfg, &self.hypr, &c));
                 if let Some(w) = adopted_game(&self.cfg, &c, x11.as_ref()) {
                     self.games.insert(a.to_owned(), w);
                 }
@@ -1826,7 +1869,7 @@ impl Server {
             .unwrap_or_default();
         let xwayland = c.get("xwayland").and_then(Json::as_bool) == Some(true);
         let x11 = if xwayland && !game_tags.is_empty() {
-            self.x11.props(c)
+            self.x11.props(c, x11_scale(&self.cfg, &self.hypr, c))
         } else {
             None
         };
@@ -1916,7 +1959,7 @@ impl Server {
                         kind,
                         ok: Some((g.x as f64, g.y as f64, g.w as f64, g.h as f64)),
                         workspace: ws,
-                        target: pin.then_some((g.w as f64, g.h as f64)),
+                        target: pin.then_some(plan.size),
                         declared,
                         refused: None,
                         since: None,
@@ -2254,7 +2297,9 @@ impl Server {
                     monitors = Some(monitor_boxes(&self.hypr.json("monitors")?));
                 }
                 let declared = if w.kind == GameKind::Fixed {
-                    self.x11.props(c).and_then(|p| p.fixed)
+                    self.x11
+                        .props(c, x11_scale(&self.cfg, &self.hypr, c))
+                        .and_then(|p| p.fixed)
                 } else {
                     None
                 };
@@ -2648,7 +2693,11 @@ fn toggle(cfg: &Config, window: Option<String>) -> Result<(), String> {
         .ok_or("no active window")?
         .to_owned();
     let xwayland = c.get("xwayland").and_then(Json::as_bool) == Some(true);
-    let x11 = if xwayland { X11::new().props(&c) } else { None };
+    let x11 = if xwayland {
+        X11::new().props(&c, x11_scale(cfg, &hypr, &c))
+    } else {
+        None
+    };
     if game_kind(cfg, &c, x11.as_ref()) == Some(GameKind::Fixed) {
         // Tiling resizes; a fixed-size game cannot re-render at another size. Re-centre it at its declared size.
         let pin = xwayland && cfg.games.as_ref().is_some_and(|g| g.pin_fixed_size);
@@ -3266,6 +3315,60 @@ candidate_tag = "mios-place-game-candidate"
         assert_eq!(game_kind(&c, &wl, None), None);
         wl["contentType"] = Json::String("game".into());
         assert_eq!(game_kind(&c, &wl, None), Some(GameKind::Fixed));
+    }
+
+    /// With force_zero_scaling a 640x480 game asks for 640x480 pixels of the screen: 426.67x320 logical ones at 150 %.
+    #[test]
+    fn a_game_that_counts_in_device_pixels_keeps_its_exact_size() {
+        let mut c = cfg_games("fit");
+        assert!(!c.x11_device_px, "off unless the settings say so");
+        c.x11_device_px = true;
+        let x = X11Props {
+            fixed: Some((640.0, 480.0)),
+            dialog: false,
+        };
+        let fixed = x.logical(1.5).fixed.unwrap();
+        assert!((fixed.0 - 426.667).abs() < 0.001 && fixed.1 == 320.0);
+        assert_eq!(x.logical(1.0), x);
+        let w = game(
+            "steam_app_12",
+            (700, 500),
+            (427, 320),
+            &["mios-place-game-fixed*"],
+        );
+        let plan = |size: (i64, i64)| {
+            let mut w = w.clone();
+            w["size"] = serde_json::json!([size.0, size.1]);
+            game_plan(
+                &c,
+                &w,
+                &two_outputs(),
+                GameKind::Fixed,
+                Some(fixed),
+                None,
+                true,
+            )
+            .unwrap()
+        };
+        let p = plan((427, 320));
+        assert!(
+            !p.lua.contains("window.resize"),
+            "it has its size: {}",
+            p.lua
+        );
+        assert!(
+            p.lua.contains("prop='min_size', value='426 320'")
+                && p.lua.contains("prop='max_size', value='427 320'"),
+            "the pin never cuts into it: {}",
+            p.lua
+        );
+        assert_eq!(p.size, fixed);
+        let grown = plan((800, 600)).lua;
+        assert!(grown.contains("window.resize({x=426.66"), "{grown}");
+        assert!(
+            pin_restore(&w, fixed).is_none(),
+            "within the tolerance: left alone"
+        );
     }
 
     #[test]

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 6105,
-  "total_metadata_entries": 4553,
-  "total_hints": 4547,
+  "total_files_scanned": 6107,
+  "total_metadata_entries": 4554,
+  "total_hints": 4548,
   "total_functions_indexed": 3671,
-  "total_related_links": 10182,
+  "total_related_links": 10185,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -11462,6 +11462,19 @@
       "related": [
         "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch",
         "tools/native/mios-gen/src/hyprland_build.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-hyprland-xwayland-text-size.py",
+      "hint": "Checks the compositor patch that tells X11 apps the text size of a scaled screen: registration, when it runs, and the rewriting of the X resources compiled on its own.",
+      "related": [
+        "usr/share/mios/hyprland/patches/hyprland-xwayland-text-size.patch",
+        "usr/share/mios/mios.toml [desktop.hyprland.config.xwayland].force_zero_scaling",
+        "src/mios-rs/miosd/src/placement.rs"
       ],
       "functions": [],
       "doc": null,

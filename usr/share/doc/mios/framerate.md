@@ -153,9 +153,10 @@ desktop every session was drawn at 100 % and enlarged, text included. It now dra
 its logical size. The session reads the density from its output's physical size (1/96 inch per logical pixel), so a session with
 `scale_mode = "native"` keeps its size and only gets finer. On a host without the two protocols nothing changes.
 
-**Scale range.** The desktop, the HUD and every nested session go from 33.3 % to 400 % in 1 % steps
-(`[desktop.scaling].session_min`, `session_max`, `session_step`). The Displays app offers the resolutions of DLSS, FSR and XeSS as
-presets below 100 %. Names differ between the three, so MiOS uses the numbers:
+**Scale range.** The desktop and the HUD go from 33.3 % to 400 % in 1 % steps (`[desktop.scaling].session_min`, `session_max`,
+`session_step`). A nested session takes the same steps around the size that fits its window, between `[desktop.nested].scale_min`
+and `scale_max`. The Displays app offers the resolutions of DLSS, FSR and XeSS as presets below 100 %. Names differ between the
+three, so MiOS uses the numbers:
 
 | Per axis | Share of pixels | DLSS | FSR | XeSS |
 |---|---|---|---|---|
@@ -175,8 +176,11 @@ as 640x480 on a CRT, where a scale below 100 % makes room for a whole desktop.
   is filtered down. Canvases are above 1.
 - The cursor is drawn for the output's scale and never goes through the network.
 - Text in the 3D room goes below it only in the last quality steps, under load.
-- X11 apps are the exception. They draw at 100 % on every screen (`[desktop.hyprland.config.xwayland].force_zero_scaling`), so above
-  100 % their text is enlarged by the network.
+- X11 apps are the exception. They draw at 100 % on every screen, so above 100 % their text is enlarged by the network. With
+  `[desktop.hyprland.config.xwayland].force_zero_scaling = true` they draw at the screen's resolution instead.
+  `hyprland-xwayland-text-size.patch` then sets `Xft.dpi` to 96 times the largest scale, and window placement converts the sizes
+  that games declare. Toolkits read that value when an app starts. Apps that ignore it get smaller. The setting is off until it
+  has been tried on a scaled screen.
 
 **The network.** `cargo run --release -p xtask -- resampler --root ../..` in `tools/native` trains it like the glass network: from
 generated pictures only, with the same bits for the same seed. `--check` proves that the committed weights and shader came from

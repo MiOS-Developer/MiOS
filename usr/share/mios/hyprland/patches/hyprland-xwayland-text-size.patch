@@ -1,0 +1,115 @@
+diff --git a/src/state/MonitorLayoutController.cpp b/src/state/MonitorLayoutController.cpp
+index 622f644..e4c5ef8 100644
+--- a/src/state/MonitorLayoutController.cpp
++++ b/src/state/MonitorLayoutController.cpp
+@@ -85,6 +85,7 @@ void CMonitorLayoutController::arrange() const {
+             g_pXWayland->m_wm->updateWorkArea(box->x, box->y, box->w, box->h);
+         else
+             g_pXWayland->m_wm->updateWorkArea(0, 0, 0, 0);
++        g_pXWayland->m_wm->updateTextSize();
+     }
+ 
+ #endif
+diff --git a/src/xwayland/XWM.cpp b/src/xwayland/XWM.cpp
+index 9f081e5..b616385 100644
+--- a/src/xwayland/XWM.cpp
++++ b/src/xwayland/XWM.cpp
+@@ -9,6 +9,9 @@
+ #include <fcntl.h>
+ #include <cstring>
+ #include <algorithm>
++#include <cmath>
++#include <format>
++#include <string_view>
+ #include <unordered_map>
+ #include <xcb/xcb_icccm.h>
+ 
+@@ -23,6 +26,9 @@
+ #include "../protocols/core/Compositor.hpp"
+ #include "../desktop/state/FocusState.hpp"
+ #include "../desktop/view/window/X11Backend.hpp"
++#include "../config/ConfigValue.hpp"
++#include "../output/Monitor.hpp"
++#include "../state/MonitorState.hpp"
+ using Hyprutils::Memory::CUniquePointer;
+ 
+ using namespace Hyprutils::OS;
+@@ -1075,6 +1081,7 @@ CXWM::CXWM() : m_connection(makeUnique<CXCBConnection>(g_pXWayland->m_server->m_
+     m_listeners.newXShellSurface = PROTO::xwaylandShell->m_events.newSurface.listen([this](const auto& surface) { onNewResource(surface); });
+ 
+     createWMWindow();
++    updateTextSize();
+ 
+     xcb_flush(getConnection());
+ }
+@@ -1286,6 +1293,50 @@ void CXWM::updateWorkArea(int x, int y, int w, int h) {
+     xcb_flush(connection);
+ }
+ 
++// MiOS: with xwayland:force_zero_scaling X11 apps draw in the pixels of the screen, so text at the usual 96 dpi would shrink
++// by the scale. Toolkits read Xft.dpi when they start. The other resources (xrdb) stay as they are.
++void CXWM::updateTextSize() {
++    static auto PXWLFORCESCALEZERO = CConfigValue<Config::INTEGER>("xwayland:force_zero_scaling");
++
++    if (!getConnection() || !m_screen)
++        return;
++
++    float scale = 0;
++    if (*PXWLFORCESCALEZERO) {
++        for (const auto& m : State::monitorState()->monitors()) {
++            scale = std::max(scale, m->m_scale);
++        }
++    }
++
++    const int DPI = std::lround(96 * scale);
++    if (DPI == m_textDpi || (*PXWLFORCESCALEZERO && DPI == 0))
++        return; // nothing new, or no output at the moment
++
++    const auto                            COOKIE = xcb_get_property(getConnection(), 0, m_screen->root, XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING, 0, 64 * 1024);
++    XCBReplyPtr<xcb_get_property_reply_t> reply(xcb_get_property_reply(getConnection(), COOKIE, nullptr));
++    if (!reply)
++        return;
++
++    std::string_view old{sc<const char*>(xcb_get_property_value(reply.get())), sc<size_t>(xcb_get_property_value_length(reply.get()))};
++    std::string      resources;
++    while (!old.empty()) {
++        const auto END  = std::min(old.find('\n'), old.size() - 1) + 1;
++        const auto LINE = old.substr(0, END);
++        old.remove_prefix(END);
++        if (LINE.starts_with("Xft.dpi:"))
++            continue;
++        resources += LINE;
++        if (!LINE.ends_with('\n'))
++            resources += '\n';
++    }
++    if (DPI > 0)
++        resources += std::format("Xft.dpi:\t{}\n", DPI);
++
++    xcb_change_property(getConnection(), XCB_PROP_MODE_REPLACE, m_screen->root, XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING, 8, resources.size(), resources.c_str());
++    xcb_flush(getConnection());
++    m_textDpi = DPI;
++}
++
+ bool CXWM::isWMWindow(xcb_window_t w) {
+     return w == m_wmWindow || w == m_clipboard.window || w == m_dndSelection.window;
+ }
+diff --git a/src/xwayland/XWM.hpp b/src/xwayland/XWM.hpp
+index 83c9185..5a3bb3d 100644
+--- a/src/xwayland/XWM.hpp
++++ b/src/xwayland/XWM.hpp
+@@ -119,6 +119,7 @@ class CXWM {
+     SP<CX11DataDevice> getDataDevice();
+     SP<IDataOffer>     createX11DataOffer(SP<CWLSurfaceResource> surf, SP<IDataSource> source);
+     void               updateWorkArea(int x, int y, int w, int h);
++    void               updateTextSize();
+ 
+   private:
+     void                 setCursor(unsigned char* pixData, uint32_t stride, const Vector2D& size, const Vector2D& hotspot);
+@@ -208,6 +209,7 @@ class CXWM {
+ 
+     WP<CXWaylandSurface>                      m_focusedSurface;
+     uint64_t                                  m_lastFocusSeq = 0;
++    int                                       m_textDpi      = 0; // MiOS: the Xft.dpi this compositor set, 0 = none
+ 
+     SXSelection                               m_clipboard;
+     SXSelection                               m_primarySelection;
