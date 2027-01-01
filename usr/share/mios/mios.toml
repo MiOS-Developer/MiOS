@@ -39587,6 +39587,27 @@ enable = true
 [units."mios-verify-root.service"]
 enable = true
 
+[units."mios-diff-snapshot.service"]
+enable = true
+scope = "system"
+preset_comment = '''
+# Snapshot the current cycle during shutdown and classify it on the next boot.
+'''
+[units."mios-diff-accrue.service"]
+enable = true
+scope = "system"
+[units."mios-diff-bake.service"]
+enable = false
+scope = "system"
+preset_comment = '''
+# Stages a new image from approved changes; stays off until a person turns it on.
+'''
+[units."mios-bound-images-firstboot.timer"]
+enable = true
+scope = "system"
+[units."mios-hw-modules-load.service"]
+enable = true
+scope = "system"
 [units."mios-verify.service"]
 enable = true
 
@@ -40085,6 +40106,9 @@ order = [
   "atd.service",
   "mios-role.service",
   "mios-inputd-broker.service",
+  "mios-diff-snapshot.service",
+  "mios-diff-accrue.service",
+  "mios-diff-bake.service",
   "mios-luks-enroll.service",
   "mios-gpu-detect.service",
   "mios-gpu-roles.service",
@@ -40188,6 +40212,7 @@ order = [
   "mios-models-firstboot.timer",
   "mios-shell-session-gc.timer",
   "mios-bound-images-firstboot.service",
+  "mios-bound-images-firstboot.timer",
   "bootc-fetch-apply-updates.timer",
   "rpm-ostreed-automatic.timer",
   "systemd-remount-fs.service",
@@ -40276,6 +40301,7 @@ order = [
   "mios-portal-person@.socket",
   "mios-verify-root.service",
   "mios-verify.service",
+  "mios-hw-modules-load.service",
   "mios-vfio-setup.service",
   "mios-vpn-killswitch.service",
   "mios-webtools-firstboot.service",
