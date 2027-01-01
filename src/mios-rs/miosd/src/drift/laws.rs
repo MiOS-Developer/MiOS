@@ -202,6 +202,8 @@ impl Check for QuadletPrivilegeCheck {
             if ctx.root.join("etc/containers/systemd").exists() {
                 paths.extend(files(&ctx.root, "etc/containers/systemd")?);
             }
+            let privileged_flag = regex::Regex::new(r"(?m)^\s*PodmanArgs=.*--privileged(\s|$)")
+                .map_err(|e| e.to_string())?;
             let mut errors = Vec::new();
             let mut count = 0;
             for path in paths.iter().filter(|p| p.ends_with(".container")) {
@@ -215,6 +217,14 @@ impl Check for QuadletPrivilegeCheck {
                 if is_root && !root.iter().any(|s| s == name) {
                     errors.push(format!(
                         "{path}: User={user} runs as root without a roster entry"
+                    ));
+                }
+                let label = ini(&body, "Container", "SecurityLabelDisable");
+                let privileged =
+                    privileged_flag.is_match(&body) || label.as_deref() == Some("true");
+                if !is_root && privileged && !root.iter().any(|s| s == name) {
+                    errors.push(format!(
+                        "{path}: --privileged or SecurityLabelDisable=true without a roster entry"
                     ));
                 }
                 if !exempt.iter().any(|s| s == name) {
@@ -1247,6 +1257,10 @@ mod tests {
                 ("no Group=", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "")], Err(&["a.container: non-root User requires Group="])),
                 ("empty Group=", &[Sub("usr/share/containers/systemd/a.container", "Group=9", "Group=")], Err(&["a.container: non-root User requires Group="])),
                 ("Delegate=no", &[Sub("usr/share/containers/systemd/a.container", "=yes", "=no")], Err(&["a.container: missing Delegate=yes"])),
+                ("--privileged under another user", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nPodmanArgs=--pull=never --privileged\n")], Err(&["a.container: --privileged or SecurityLabelDisable=true without a roster entry"])),
+                ("no SELinux label under another user", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nSecurityLabelDisable = true\n")], Err(&["a.container: --privileged or SecurityLabelDisable=true without a roster entry"])),
+                ("privileged and listed", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nPodmanArgs=--privileged\n"), Sub(SSOT, "\"r.container\"", "\"r.container\", \"a.container\"")], Ok("3 subject")),
+                ("another option and a kept label", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nPodmanArgs=--privileged-not\nSecurityLabelDisable=false\n")], Ok("3 subject")),
                 ("no roster", &[Put(SSOT, "[security]\n")], Err(&["SSOT security.privileged_quadlets.root is missing"])),
                 ("no SSOT", &[Gone(SSOT)], Err(&["mios.toml: No such file"])),
                 ("no Quadlets", &[Gone(UNITS), Dir(UNITS)], Err(&["no subjects examined"])),
