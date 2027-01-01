@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use mios_resolver::framerate::{ppd_profile_for_tuned, Inputs, Policy, State};
+use mios_resolver::governor::{self, Governor};
 use mios_resolver::pressure::{Reading, Sampler};
 use mios_resolver::render_view::{
     self, Capabilities, PolicyId, RenderViews, Setting, Settings, Transport, ViewKey, Viewport,
@@ -970,6 +971,9 @@ struct Server {
     /// a verified modeset waiting for the operator (restored at its deadline)
     pending: Option<PendingMode>,
     pressure: Pressure,
+    /// what the per-view governor would do; reported, never applied
+    governor: Governor,
+    started: Instant,
     applied: Option<(Plan, Consumers)>,
     views: RenderViews,
     /// the last answer of the GPU timer probe (None: never answered)
@@ -1133,12 +1137,16 @@ impl LoadThread {
     }
 
     /// The latest reading with its age, None once it is older than three intervals.
-    fn fresh(&self) -> Option<Json> {
+    fn current(&self) -> Option<(Duration, Reading)> {
         let latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
         let (at, reading) = latest.as_ref()?;
         let age = at.elapsed();
-        (age <= self.every * 3)
-            .then(|| serde_json::json!({"age_ms": age.as_millis() as u64, "reading": reading}))
+        (age <= self.every * 3).then(|| (age, reading.clone()))
+    }
+
+    fn fresh(&self) -> Option<Json> {
+        self.current()
+            .map(|(age, r)| serde_json::json!({"age_ms": age.as_millis() as u64, "reading": r}))
     }
 }
 
@@ -1266,6 +1274,33 @@ fn view_line(v: &render_view::ViewState) -> String {
 impl Server {
     fn state_path(&self) -> PathBuf {
         self.cfg.policy.state_path(&runtime_dir())
+    }
+
+    /// Let the governor judge every output and log the steps it would take. Nothing is applied: its decisions stand in
+    /// the state file beside the band that is in force.
+    fn shadow(&mut self, now: Instant, status: &Json) -> bool {
+        let policy = &self.cfg.policy;
+        let Some(a) = policy.adaptive.as_ref() else {
+            return false;
+        };
+        let load = self.load.as_ref().and_then(LoadThread::current);
+        let cx = governor::Context {
+            policy: a,
+            requested_hz: self.applied.as_ref().map_or(0, |(p, _)| p.rates.desktop_hz),
+            scene: self.cfg.allow_subnative && self.applied.as_ref().is_some_and(|(_, c)| c.hypr3d),
+            load: load.as_ref().map(|(_, r)| r),
+        };
+        let at = now.saturating_duration_since(self.started).as_millis() as u64;
+        let changed = self.governor.observe(&cx, at, status, |name| {
+            Transport::of_output(name, policy.excluded(name)) == Transport::Remote
+        });
+        for (output, t) in &changed {
+            log(&format!(
+                "shadow: {output} would go from step {} to {} (GPU p95 {:.2} ms, budget {:.2} ms, frame {})",
+                t.from, t.to, t.gpu_p95_ms, t.frame_ms, t.serial
+            ));
+        }
+        !changed.is_empty()
     }
 
     /// Sample only while the adaptive policy runs, at its interval.
@@ -1747,7 +1782,7 @@ impl Server {
             && !self.cfg.policy.unlocked
         {
             s.adaptive = Some(
-                serde_json::json!({"version":1,"band":self.pressure.level,"last_window_miss_estimate_at_apply":self.pressure.sample,"requested_rates_accepted":self.applied.as_ref().is_some_and(|(ap,_)|ap==p),"requested_glass_scale":p.glass_scale,"requested_scene_scale":p.scene_scale.map(|v|v.0),"load":self.load.as_ref().and_then(LoadThread::fresh)}),
+                serde_json::json!({"version":1,"band":self.pressure.level,"last_window_miss_estimate_at_apply":self.pressure.sample,"requested_rates_accepted":self.applied.as_ref().is_some_and(|(ap,_)|ap==p),"requested_glass_scale":p.glass_scale,"requested_scene_scale":p.scene_scale.map(|v|v.0),"load":self.load.as_ref().and_then(LoadThread::fresh),"governor":self.governor.report()}),
             );
         }
         s.views = self.views.states();
@@ -1804,6 +1839,8 @@ async fn serve() -> Result<(), String> {
         set: BTreeMap::new(),
         pressure: Pressure::default(),
         views: RenderViews::default(),
+        governor: Governor::default(),
+        started: Instant::now(),
         gpu_timer: None,
         load: None,
         applied: None,
@@ -1903,12 +1940,14 @@ async fn serve() -> Result<(), String> {
             if let (Some(h), Some(a)) = (&srv.hypr, &srv.cfg.policy.adaptive) {
                 match h.json("mios-pacing status") {
                     Ok(status) => {
-                        if srv.pressure.observe(a, now, &status) {
+                        let steered = srv.pressure.observe(a, now, &status);
+                        if srv.shadow(now, &status) || steered {
                             dirty = Some(now);
                         }
                     }
                     Err(_) => {
                         srv.pressure.observe(a, now, &Json::Null);
+                        srv.shadow(now, &Json::Null);
                         srv.pressure.next =
                             Some(Instant::now() + Duration::from_secs(srv.cfg.policy.self_check_s));
                     }

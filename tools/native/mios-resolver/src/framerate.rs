@@ -233,6 +233,9 @@ pub struct Adaptive {
     /// How often GPU engine time and host stalls are read, off the render path. 0 = never.
     #[serde(default = "Adaptive::default_sample_ms")]
     pub sample_ms: u64,
+    /// The share of a frame's budget its GPU work may use and still count as healthy. The rest is kept free.
+    #[serde(default = "Adaptive::default_gpu_budget_fraction")]
+    pub gpu_budget_fraction: f64,
     pub glass_scale: [f64; 2],
     pub glass_ceiling_hz: [u32; 2],
     pub wallpaper_ceiling_hz: [u32; 2],
@@ -250,6 +253,7 @@ impl Adaptive {
             || !a.preserve_native_shell
             || a.direct_scanout != "preserve"
             || !(a.sample_ms == 0 || (100..=60000).contains(&a.sample_ms))
+            || !(0.1..=1.0).contains(&a.gpu_budget_fraction)
             || !(250..=10000).contains(&a.observation_ms)
             || !(1..=100).contains(&a.fast_degrade_windows)
             || !(a.observation_ms..=60000).contains(&a.allocation_hold_ms)
@@ -265,6 +269,9 @@ impl Adaptive {
             return Err("invalid adaptive pacing bounds or unsupported compositor policy".into());
         }
         Ok(a)
+    }
+    fn default_gpu_budget_fraction() -> f64 {
+        0.8
     }
     fn default_sample_ms() -> u64 {
         500

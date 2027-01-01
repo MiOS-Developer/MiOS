@@ -131,6 +131,7 @@ pub mod model {
 }
 pub mod edid_timing;
 pub mod framerate;
+pub mod governor;
 pub mod palette;
 pub mod ports;
 pub mod pressure;

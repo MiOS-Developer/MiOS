@@ -46,6 +46,27 @@ counters every `sample_ms` (500 by default, 0 = never). Each value is a share of
 the state file under `adaptive.load` with its age at the last apply. `null` means unknown, never idle. GPU time covers the
 clients of this account only. These readings do not steer the policy yet.
 
+### Governor in shadow
+
+While `[desktop.framerate.adaptive]` runs, the daemon also works out what a governor for each output would do. It only
+reports: `adaptive.governor` in the state file stands beside `adaptive.band`, which is the band in force, and each step
+it would take is logged with `shadow:`.
+
+- **Budget:** the time for one frame at the requested rate. A view paced at 90 on a 144 Hz display gets 11.11 ms, and the
+  display keeps 144 Hz.
+- **Evidence:** the GPU times and timeline of `hyprctl mios-pacing status`. A sample older than `observation_ms`, a
+  repeated frame or a missing one decides nothing and restarts the wait for recovery.
+- **Down:** after `fast_degrade_windows` observations in a row whose p95 GPU time exceeds the budget, or whose share of
+  GPU-late frames reaches `miss_fraction`. Each observation covers the last two seconds.
+- **Up:** after `recover_hold_ms` with p95 below `gpu_budget_fraction` (0.8 by default) of the budget. A recovery that does
+  not last doubles the next wait, up to eight times.
+- **Order:** wallpaper rate, then glass rate and resolution in two steps, then the 3D scene. The scene is a step only with
+  `scene_min_scale` and a permitted reduced scene. The shell and the display mode are never reduced.
+- **Stalled host:** late frames with cheap GPU work are reported as `host` with the most stalled resource, or `other`.
+  They never cost quality.
+- **`gpu_shares`:** live outputs keep their rate. Remote outputs and capture copies share what is left of
+  `gpu_budget_fraction`, the cheapest first. With no local output on, the remote outputs are the live ones.
+
 The record does not yet name the effect scope (off, one window or the whole canvas). ShaderGlass still owns that choice.
 
 ## Living wallpaper
