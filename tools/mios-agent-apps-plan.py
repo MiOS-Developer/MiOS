@@ -32,7 +32,13 @@ def plan(cfg, selection, arch):
     if arch not in ARCH:
         raise ValueError(f"unsupported architecture: {arch}")
     arch = ARCH[arch]
-    requested = catalog["default_apps"] if selection == "all" else selection.split(",")
+    if selection == "all":
+        requested = catalog["default_apps"]
+    elif selection == "admitted":  # every app but the quarantined ones, for this machine's architecture
+        requested = [a for a in catalog["default_apps"]
+                     if not apps[a]["status"].startswith("quarantined-") and arch in apps[a]["architectures"]]
+    else:
+        requested = selection.split(",")
     if not requested or any(not x or x not in aliases for x in requested):
         rejected = [x for x in requested if x not in aliases]
         details = [f"{x}: {catalog.get('non_native', {}).get(x, 'unknown app')}" for x in rejected]

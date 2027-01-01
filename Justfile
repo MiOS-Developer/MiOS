@@ -753,3 +753,16 @@ shaderglass-scanlines $mode="check":
     elif mode == "svg": print(xml)
     elif mode == "write": path.write_text(result)
     elif mode != "check" or result != shader: sys.exit("Run just shaderglass-scanlines write")
+
+# Build the container from the pinned vendor files (downloaded when missing) and put it in the system's image store,
+# where mios-agent-apps.service opens it to every account. Run it as the operator; sudo asks once.
+install-agent-apps selection="admitted" artifacts=(home_directory() / ".cache/mios/agent-apps/files"):
+    #!/usr/bin/env bash
+    set -euo pipefail
+    image=$(python3 tools/mios-agent-apps-build.py --config usr/share/mios/mios.toml --select {{quote(selection)}} \
+        --artifacts {{quote(artifacts)}} --fetch --apply | tee /dev/stderr | sed -n 's/^  "candidate": "\(.*\)",\?$/\1/p' | tail -1)
+    [[ -n "$image" ]]
+    podman save "$image" | sudo podman load
+    sudo podman tag "$image" "${image%%:*}:installed"
+    sudo systemctl enable mios-agent-apps.service
+    sudo systemctl restart mios-agent-apps.service

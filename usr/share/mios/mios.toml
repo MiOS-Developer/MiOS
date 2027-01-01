@@ -82,6 +82,7 @@ root = [
   "mios-k3s-init.service",
   "mios-libvirtd-setup.service",
   "mios-ha-bootstrap.service",
+  "mios-agent-apps.service",
   "mios-mok-enroll.service",
   "mios-luks-enroll.service",
   "mios-ceph-bootstrap.service",
@@ -244,6 +245,7 @@ legacy_root = [
 ]
 
 [security.privileged_units.justification]
+"mios-agent-apps.service" = "Mounts the agent apps image from the system image store read-only for every account and writes its desktop entries; mounting needs root, and the apps themselves run as the person who opens them."
 "mios-registry-config.service" = "Writes the registry mirror and pull-retry drop-ins under /etc/containers, the root-owned configuration every container engine on the host reads."
 "mios-sigpolicy-firstboot.service" = "Runs bootc switch --enforce-container-sigpolicy once on the booted image; bootc changes the deployment only as root."
 "mios-userdb-render.service" = "Writes the systemd-userdb records in /etc/userdb that the name service trusts as system accounts; any other owner of that directory could mint an account."
@@ -505,6 +507,24 @@ OnCalendar = "weekly"
 Persistent = "true"
 [units."mios-podman-gc.timer".Install]
 WantedBy = "timers.target"
+
+[units."mios-agent-apps.service".Unit]
+comment = "# AI-hint: Boot oneshot that mounts the installed graphical agent apps image read-only for every account and publishes its desktop entries, icons and Dock catalog; does nothing on a machine without the image.\n# AI-doc: usr/share/doc/mios/guides/agent-apps.md\n# AI-related: src/mios-rs/miosd/src/agent_apps/attach.rs, usr/share/mios/mios.toml [agent_cli.desktop_apps]"
+Description = "'MiOS' graphical agent apps for every account"
+After = ["local-fs.target"]
+ConditionPathExists = "/usr/bin/podman"
+
+# No ProtectSystem/PrivateTmp here: they would give the service its own view of the disk, and no account would see the mount.
+[units."mios-agent-apps.service".Service]
+Type = "oneshot"
+RemainAfterExit = "yes"
+ExecStart = "/usr/bin/miosd agent-apps attach"
+ExecStop = "/usr/bin/miosd agent-apps detach"
+NoNewPrivileges = "yes"
+RestrictRealtime = "yes"
+
+[units."mios-agent-apps.service".Install]
+WantedBy = "multi-user.target"
 
 [units."mios-storage-link.service".Unit]
 comment = "# AI-hint: Boot oneshot running `mios-probe storage`: flags a USB disk whose USB 3 link fell back to 480 Mb/s (bulk-only, USB 2.0 bus power) and fails when it carries root, swap or the journal ([hardware.storage_link]).\n# AI-related: src/mios-rs/mios-probe/src/main.rs, src/mios-rs/mios-probe/src/storage.rs, local-fs.target, swap.target"
@@ -7942,6 +7962,25 @@ auto_start = false
 distribution = "local-private-only"
 # Minimal native toolkit plugin required by the installed ChatGPT Qt shim.
 compatibility_packages = { chatgpt = ["qt6-wayland"] }
+# mios-agent-apps.service mounts <image>:<installed_tag> from the system's own image store read-only at
+# <runtime_root>/rootfs, so one copy serves every account; `just install-agent-apps` puts it there.
+installed_tag = "installed"
+runtime_root = "/run/mios-agent-apps"
+desktop_entries = "/usr/local/share/applications"
+# Folders directly in the person's home that the apps may use as well (made when missing). Nothing else of the home is
+# visible to them; each app keeps its own data in ~/.local/share/mios/agent-apps/<app>.
+share_dirs = ["Projects"]
+
+# The operator's apps are connected to the MiOS IDE ([ide]); other accounts' apps are not. They get [ide].workspaces_dir at
+# [workspace].root, so checkouts and worktrees have the same paths in both, and the IDE image's tools over ssh (host
+# `mios-ide`, command `mios-ide <command>`). The tools run in a container of their own: unlike the IDE's it has neither
+# the machine's root nor the operator's podman, and its sign-ins are kept in home_volume.
+[agent_cli.desktop_apps.ide]
+enabled = true
+container = "mios-ide-apps"
+home_volume = "mios-ide-apps-home"
+memory = "8g"
+client_packages = ["openssh-client", "netcat-openbsd"]
 
 [agent_cli.desktop_apps.apps.chatgpt]
 vendor_icon_metadata = "/usr/share/applications/chatgpt.desktop"
@@ -7955,6 +7994,7 @@ architectures = ["amd64", "arm64"]
 package = "chatgpt"
 format = "deb"
 entrypoint = "/usr/bin/chatgpt"
+window_class = "chatgpt"
 launch_flags = ["--ozone-platform=wayland"]
 vendor = "https://learn.chatgpt.com/docs/linux/linux-app"
 status = "vendor-signed-repository-pinned"
@@ -8071,6 +8111,9 @@ license = "Proprietary: authorized private local install only; redistribution no
 archive_root = "Antigravity IDE"
 debian_dependencies = ["ca-certificates", "libgtk-3-0t64", "libnss3", "libasound2t64", "libgbm1", "libsecret-1-0", "libxss1", "libxtst6", "xdg-utils"]
 entrypoint = "/opt/mios-agent-apps/antigravity-ide/Antigravity IDE/antigravity-ide"
+link_schemes = ["antigravity-ide"]
+link_flags = ["--open-url"]
+window_class = "antigravity-ide"
 launch_flags = ["--ozone-platform=wayland"]
 
 [agent_cli.desktop_apps.apps.antigravity-ide.assets.amd64]
@@ -8096,6 +8139,9 @@ architectures = ["amd64", "arm64"]
 package = "cursor"
 format = "deb"
 entrypoint = "/usr/share/cursor/cursor"
+link_entry = "/usr/share/applications/cursor-url-handler.desktop"
+link_flags = ["--open-url"]
+window_class = "cursor"
 launch_flags = ["--ozone-platform=wayland"]
 vendor = "https://docs.grok.com/build/agents-window/get-started/quickstart"
 status = "vendor-signed-repository-pinned"
@@ -8225,6 +8271,7 @@ version = "2.6.7"
 license = "MIT"
 license_source = "https://github.com/anomalyco/opencode"
 entrypoint = "/usr/bin/opencode"
+link_entry = "/usr/share/applications/ai.opencode.desktop.desktop"
 launch_flags = []
 
 [agent_cli.desktop_apps.apps.opencode.assets.amd64]
@@ -40847,6 +40894,12 @@ enable = false
 [units."mios-podman-gc.timer"]
 enable = true
 
+[units."mios-agent-apps.service"]
+enable = true
+preset_comment = '''
+# The graphical agent apps container ([agent_cli.desktop_apps]) for every account. No-op without the image.
+'''
+
 [units."mios-storage-link.service"]
 enable = true
 preset_comment = '''
@@ -41428,6 +41481,7 @@ order = [
   "mios-pgvector-optimize.timer",
   "mios-pgvector-optimize.service",
   "mios-podman-gc.timer",
+  "mios-agent-apps.service",
   "mios-storage-link.service",
   "rasdaemon.service",
   "mios-ras-check.timer",

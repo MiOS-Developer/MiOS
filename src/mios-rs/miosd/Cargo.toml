@@ -31,6 +31,9 @@ mios-service-core = { path = "../../../tools/native/mios-service-core" }
 # The daemon makes no HTTPS requests; keep zbus's optional transports off so the static musl binary has no OpenSSL/native-tls backend.
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 x11rb = "0.14.0"
+# agent-apps launch: the security-context display socket of a container app (pure Rust backend, no libwayland).
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 # Select the re-exported backend explicitly, including standalone package builds.
 crossterm = { version = "0.29", default-features = false, features = ["use-dev-tty"] }

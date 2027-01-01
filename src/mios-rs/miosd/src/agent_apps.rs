@@ -3,7 +3,10 @@
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+mod attach;
 mod broker;
+mod launch;
+mod workspace;
 use toml::Value;
 
 #[derive(clap::Subcommand, Debug)]
@@ -30,6 +33,25 @@ pub enum AgentAppsCommand {
         image_id: String,
         #[arg(long)]
         storage_config: PathBuf,
+    },
+    /// Mount the installed image for every account and publish its apps (root; mios-agent-apps.service).
+    Attach {
+        #[arg(long, default_value = "/")]
+        root: String,
+    },
+    /// Take the mount, the catalog and the desktop entries back (root).
+    Detach {
+        #[arg(long, default_value = "/")]
+        root: String,
+    },
+    /// Open one app of the installed image on this account's desktop.
+    Launch {
+        #[arg(long, default_value = "/")]
+        root: String,
+        app: String,
+        /// Links the app handles itself, for example the end of a browser sign-in.
+        #[arg(allow_hyphen_values = false)]
+        links: Vec<String>,
     },
     /// Describe the gated isolated GUI broker contract without opening a display.
     BrokerPlan {
@@ -338,8 +360,25 @@ fn broker_plan(v: &Value, app: &str, image_id: &str, arch: &str) -> Result<Json,
           "no_raw_host_display":true,"no_host_home":true,"no_credentials":true}}))
 }
 
+fn merged(root: &str) -> Result<Value, String> {
+    mios_resolver::resolve_merged(Some(Path::new(root)), false).map_err(|e| e.to_string())
+}
+
 pub fn run(action: &AgentAppsCommand) -> Result<(), String> {
     let result = match action {
+        AgentAppsCommand::Attach { root } => attach::attach(&merged(root)?)?,
+        AgentAppsCommand::Detach { root } => attach::detach(&merged(root)?)?,
+        AgentAppsCommand::Launch { root, app, links } => {
+            let done = merged(root).and_then(|cfg| launch::launch(&cfg, app, links));
+            match done {
+                Ok(0) => return Ok(()),
+                Ok(code) => return Err(format!("{app} ended with code {code}")),
+                Err(reason) => {
+                    launch::notify_failure(app, &reason);
+                    return Err(reason);
+                }
+            }
+        }
         AgentAppsCommand::Catalog { root, select, arch } => {
             let cfg = mios_resolver::resolve_merged(Some(Path::new(root)), false)
                 .map_err(|e| e.to_string())?;
