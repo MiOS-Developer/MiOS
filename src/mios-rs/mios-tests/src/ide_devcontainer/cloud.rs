@@ -455,10 +455,14 @@ fn debian_pins() -> Check {
             );
         }
     }
-    // The Codespace installs and expects that same release.
+    // The Codespace installs the release of the lock and expects it.
     has(
         text(".devcontainer/codespaces/workspace-tools.sh"),
-        &[&format!("opencode-ai@{version}\n")],
+        &[
+            &format!("lock=$PWD/{DEBIAN}/package-lock.json\n"),
+            ".packages[\"node_modules/opencode-ai\"].version' \"$lock\")\n",
+            " \"opencode-ai@$opencode\"\n",
+        ],
     )?;
     has(
         text(".devcontainer/codespaces/startup.sh"),

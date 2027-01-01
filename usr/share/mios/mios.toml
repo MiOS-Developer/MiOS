@@ -8196,7 +8196,7 @@ label = "Hermes Desktop"
 aliases = []
 architectures = ["amd64", "arm64"]
 format = "appimage"
-vendor = "https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.8"
+vendor = "https://github.com/NousResearch/hermes-agent/releases"
 status = "vendor-checksum-pinned"
 license = "Private local vendor install; bundled third-party redistribution not granted"
 version = "1.0.8"
@@ -18884,8 +18884,13 @@ poll_interval_ms = 1000
 # letter series (alpha tags) never match git_shapes.
 image_shapes = ['^\d+$', '^v\d+$', '^pg\d+$', '^\d+\.\d+$', '^v?\d+\.\d+\.\d+$']
 git_shapes   = ['^v?\d+(\.\d+)*$', '^[A-Z]\d+(\.\d+)*$']
-pinned_refs  = []   # lowercase download-URL substrings deliberately pinned to a release (read by
-                    # usr/libexec/mios/mios-version-lint); none: the Windows OpenSSH download now floats
+# Lowercase download-URL parts pinned to a release on purpose (read by usr/libexec/mios/mios-version-lint):
+# each of these installers is verified against the checksum stored beside its URL, so the two move together.
+pinned_refs  = [
+  "github.com/github/app/releases/download/",                       # [agent_cli.desktop_apps.apps.copilot.assets]
+  "github.com/anomalyco/opencode/releases/download/",               # [agent_cli.desktop_apps.apps.opencode.assets]
+  "github.com/podman-container-tools/podman/releases/download/",    # [bootstrap.prereqs].podman_cli_msi_url
+]
 # Path globs mios-version-lint never reads. .devloop/handoff holds frozen trial records (the exact
 # image a host trial ran); they ship nowhere and are evidence, like the *.md/*.json records beside them.
 exempt_globs = [".devloop/handoff/*"]
@@ -28602,6 +28607,109 @@ fixtures = "tests/fixtures/hostshim"
 # allow_orphans = deliberate degrade-open readers that supply their own default.
 [namespace_census]
 allow_orphans = [
+  # The program a script calls, by default the one on PATH.
+  "MIOS_ADB",
+  "MIOS_APKSIGNER",
+  "MIOS_CARGO",
+  "MIOS_CARGO_BIN",
+  "MIOS_CODERUN_INIT",
+  "MIOS_COSIGN",
+  "MIOS_DB_BIN",
+  "MIOS_DIRECTORY_LOOKUP_DB",
+  "MIOS_DRIFT_RUNNER",
+  "MIOS_FLATPAKS_BIN",
+  "MIOS_FORGE_EXEC",
+  "MIOS_GB_BOOTC",
+  "MIOS_MODINFO",
+  "MIOS_PIP_AUDIT_BIN",
+  "MIOS_PODMAN_BIN",
+  "MIOS_SHARED_DATA_BIN",
+  "MIOS_SKOPEO",
+  "MIOS_SSOT_LINT_BIN",
+  "MIOS_UNIT_GEN_BIN",
+  "MIOS_VERSION_CHECK_BIN",
+  # A file or directory in place of the system's, for a fixture tree or a single run.
+  "MIOS_A2A_PEERS",
+  "MIOS_AGENT_SBOM_DIR",
+  "MIOS_BASE_POLICY_OUT",
+  "MIOS_CAT_TOML",
+  "MIOS_CDI_GEN_ROOT",
+  "MIOS_CDI_GEN_TOML",
+  "MIOS_COND_GEN_DIR",
+  "MIOS_COND_GOLDEN_DIR",
+  "MIOS_CORE_UNITS_SSOT",
+  "MIOS_DB_EXPORT_FILE",
+  "MIOS_DROPIN_ROOT",
+  "MIOS_FAPOLICYD_MANIFEST",
+  "MIOS_FAPOLICYD_ROOT",
+  "MIOS_FORGE_BUILD_RECEIPT",
+  "MIOS_GB_DIFF_DIR",
+  "MIOS_GB_ETC",
+  "MIOS_GB_OVERLAYS",
+  "MIOS_GB_STATE_DIR",
+  "MIOS_GB_TOML",
+  "MIOS_HERMES_LOCK",
+  "MIOS_MOK_LOG_DIR",
+  "MIOS_NORMALIZE_ROOT",
+  "MIOS_OWUI_API_KEY_FILE",
+  "MIOS_OWUI_PASSWORD_FILE",
+  "MIOS_PCI_SYSFS",
+  "MIOS_PIN_SBOM_DIR",
+  "MIOS_PIP_AUDIT_LOCK",
+  "MIOS_PS5_VERIFY_TMP",
+  "MIOS_PS_ENV_PARITY_GLOBALS",
+  "MIOS_RENDER_QUADLETS_ROOT",
+  "MIOS_ROLE_SYSTEMS_DIR",
+  "MIOS_RUST_AUDIT_ROOT",
+  "MIOS_RUST_AUDIT_TOML",
+  "MIOS_SANDBOX_LOG",
+  "MIOS_SBOM_PY_FREEZE_FILE",
+  "MIOS_SELINUX_TOML",
+  "MIOS_SYSTEMD_PROBE",
+  "MIOS_UNIT_DEST",
+  "MIOS_VENDORED_WHEELS",
+  "MIOS_VERSION_FILE",
+  "MIOS_VHDX_MOUNT",
+  # A switch or value for one run of a build or gate script.
+  "MIOS_AGENTPIPE_COVERAGE_FLOOR",
+  "MIOS_BAKE",
+  "MIOS_BUILD_MODEL_SHA256",
+  "MIOS_NATIVE",
+  "MIOS_PACKAGES_NATIVE",
+  "MIOS_POSTCHECK_LEGACY",
+  "MIOS_RPM_GPG_ENFORCE",
+  "MIOS_SBOM_ASSERT",
+  "MIOS_SBOM_PY_ONLY",
+  "MIOS_UKI_VERIFY_ONLY",
+  "MIOS_UNIT_PORT_FLOAT_MODE",
+  "MIOS_USE_RUST_ARGVAL",
+  "MIOS_VERIFY_FUNCTIONS_ONLY",
+  "MIOS_VERSION_OVERRIDE",
+  # An override in front of the setting; unset, the reader takes the key from mios.toml.
+  "MIOS_A2A_SELF",
+  "MIOS_AGENTS_ORCHESTRATION_MANIFEST_RETRIEVAL_ENABLE",
+  "MIOS_AGENTS_ORCHESTRATION_MANIFEST_SELECT_MAX_TOKENS",
+  "MIOS_AGENTS_ORCHESTRATION_RETRIEVAL_CLASSIFY_MAX_TOKENS",
+  "MIOS_AGENT_PIPE_DCI_DELIBERATE_ENABLED",
+  "MIOS_AI_TEACHER_ENDPOINT",
+  "MIOS_PORT_HERMES",
+  "MIOS_PORT_LLM_HEAVY",
+  "MIOS_RAG_EMBED_ENDPOINT",
+  "MIOS_SECURITY_PRINCIPAL_BIND_MODE",
+  "MIOS_SECURITY_SECUREBOOT_ENFORCE_MODULE_SIGNING",
+  "MIOS_THEME_WSL_BRIDGE_DARK_COLOR_SCHEME",
+  "MIOS_THEME_WSL_BRIDGE_DARK_GTK_THEME",
+  "MIOS_THEME_WSL_BRIDGE_LIGHT_COLOR_SCHEME",
+  "MIOS_THEME_WSL_BRIDGE_LIGHT_GTK_THEME",
+  "MIOS_THEME_WSL_BRIDGE_REPROJECT_CMD",
+  # Handed over by the sandbox at run time.
+  "MIOS_CREDENTIAL_FD",
+  "MIOS_SANDBOX_PASS_FDS",
+  # Not a setting: a CI secret, two block markers of a shader, a line a script prints.
+  "MIOS_COSIGN_PASSWORD",
+  "MIOS_MASK_SVG",
+  "MIOS_SCANLINE_SVG",
+  "MIOS_QT_PRIVATE_CANARY_RPM_VERIFIED_UNSIGNED_SDR_ABI_ONLY",
 ]
 
 [docs]

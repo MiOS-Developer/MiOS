@@ -143,7 +143,10 @@ fn use_of(path: &str, line: &str, at: usize, name: &str) -> Option<bool> {
         return None;
     }
     if rust {
-        return Some(before.trim_end().ends_with(".env(\""));
+        // `.env("NAME", v)`, or `"NAME=v"` written to an environment file.
+        return Some(
+            opener.ends_with(".env(\"") || (before.ends_with('"') && after.starts_with('=')),
+        );
     }
     let value = after.strip_prefix('+').unwrap_or(after);
     let assigned = !before.ends_with('{')
@@ -160,8 +163,8 @@ fn use_of(path: &str, line: &str, at: usize, name: &str) -> Option<bool> {
     Some(assigned || yaml || quoted)
 }
 
-/// The names of `orphans` a reader outside the tests uses and nothing in the tree
-/// sets. Without a git listing every name stays.
+/// `orphans` without the names some file sets itself and the names only tests or
+/// comments mention. Without a git listing every name stays.
 fn read_and_never_set(root: &Path, ssot: &str, orphans: &[&str]) -> BTreeSet<String> {
     let all: BTreeSet<String> = orphans.iter().map(|n| n.to_string()).collect();
     let mut grep = std::process::Command::new("git");
@@ -185,7 +188,7 @@ fn read_and_never_set(root: &Path, ssot: &str, orphans: &[&str]) -> BTreeSet<Str
     }
     let dirs = read_list(ssot, "drift.var_closure", "test_dirs");
     let globs = read_list(ssot, "drift.var_closure", "test_file_globs");
-    let (mut read, mut set) = (BTreeSet::new(), BTreeSet::new());
+    let (mut named, mut read, mut set) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     // Rust keeps its unit tests at the end of the file, behind this line.
     let (mut file, mut in_tests) = (String::new(), None);
     for row in String::from_utf8_lossy(&out.stdout).lines() {
@@ -195,11 +198,8 @@ fn read_and_never_set(root: &Path, ssot: &str, orphans: &[&str]) -> BTreeSet<Str
             continue;
         };
         let (dir, base) = path.rsplit_once('/').unwrap_or(("", path));
-        if dir.split('/').any(|part| dirs.contains(part))
-            || globs.iter().any(|glob| globbed(glob, base))
-        {
-            continue;
-        }
+        let mut test = dir.split('/').any(|part| dirs.contains(part))
+            || globs.iter().any(|glob| globbed(glob, base));
         if file != path {
             file = path.to_string();
             in_tests = if path.ends_with(".rs") {
@@ -209,9 +209,7 @@ fn read_and_never_set(root: &Path, ssot: &str, orphans: &[&str]) -> BTreeSet<Str
                 None
             };
         }
-        if in_tests.is_some_and(|first| number.parse().is_ok_and(|n: usize| n > first)) {
-            continue;
-        }
+        test |= in_tests.is_some_and(|first| number.parse().is_ok_and(|n: usize| n > first));
         for (at, _) in line.match_indices("MIOS_") {
             let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
             let end = line[at..]
@@ -221,14 +219,16 @@ fn read_and_never_set(root: &Path, ssot: &str, orphans: &[&str]) -> BTreeSet<Str
             if line[..at].ends_with(word) || !all.contains(name) {
                 continue;
             }
-            match use_of(path, line, at, name) {
+            named.insert(name.to_string());
+            match use_of(path, line, at, name).filter(|_| !test) {
                 Some(true) => set.insert(name.to_string()),
                 Some(false) => read.insert(name.to_string()),
                 None => false,
             };
         }
     }
-    read.difference(&set).cloned().collect()
+    let excused = |n: &String| set.contains(n) || (named.contains(n) && !read.contains(n));
+    all.into_iter().filter(|n| !excused(n)).collect()
 }
 
 fn census_rows(root: &Path) -> Vec<(String, &'static str)> {
