@@ -1368,7 +1368,7 @@ fn bind_handoff(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::cell::Cell;
 
@@ -2218,5 +2218,177 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
         state.put("messages", Json::Null);
         save(&state, own, start(own));
         assert!(matches!(bind("w", false, true), Err(Fail::Other(_))));
+    }
+
+    /// An approved next task, inside the head's pane that worker.rs opens with its fixture DIR.
+    pub fn an_approved_task_is_bound_and_sent_once(dir: &Path) {
+        let git = |line: &str| {
+            let argv = [vec!["git", "-C", "head"], line.split(' ').collect()].concat();
+            let mut git = Command::new(argv[0]);
+            git.args(&argv[1..]).current_dir(dir);
+            assert_eq!(capture(git, None, Duration::from_secs(20)).unwrap().code, 0);
+        };
+        git("update-ref refs/remotes/origin/main HEAD");
+        git("worktree add -q --detach ../worker");
+        let commit = std::fs::read_to_string(dir.join("revision")).unwrap();
+        let ctx = headctx::head_context(true).unwrap();
+        let binding = mail::bound_head().unwrap().unwrap();
+        let ledger = headctx::ledger(None).unwrap();
+        let (id, socket) = (
+            "c".repeat(64),
+            ctx.at("ui.socket").unwrap().as_str().unwrap(),
+        );
+        let split = "split-window -d -P -F #{pane_id}|#{pane_pid} sleep 60";
+        let made = tmux(socket, &split.split(' ').collect::<Vec<_>>()).unwrap();
+        let (pane, pid) = made.split_once('|').unwrap();
+        for (tag, value) in [
+            ("@mios-workspace-worker", ctx.s("head_pane")),
+            ("@mios-worker-launch-id", &id),
+            ("@mios-mcp-owner", &id),
+        ] {
+            tmux(socket, &["set-option", "-pt", pane, tag, value]).unwrap();
+        }
+        let (pid, own) = (pid.parse::<i64>().unwrap(), i64::from(std::process::id()));
+        let start = |pid| ledger::process_identity(pid).unwrap().1;
+        let row = launch(&obj! {
+            "launch_id" => &id, "worker_id" => "w", "task_id" => "old", "execution" => "headless", "pane" => pane,
+            "resume_chat" => "chat", "worktree" => dir.join("worker").to_str(), "native_goal" => "complete",
+            "cli_pid" => pid, "cli_start" => start(pid), "handoff_capable_pid" => pid, "verified_reviewer_pid" => pid,
+            "bootstrap_pid" => pid, "bootstrap_start" => start(pid), "goal_dispatch_pid" => pid,
+            "goal_dispatch_protocol" => super::super::names::GOAL_DISPATCH_PROTOCOL,
+        });
+        // A launch belongs to one head, by all of these.
+        let head = [
+            "generation",
+            "head_id",
+            "head_pane",
+            "socket",
+            "window",
+            "session",
+            "profile",
+        ];
+        let row = row.with(&pick(&ctx, &head));
+        let item = obj! {
+            "launch_id" => &id, "worker_id" => "w", "from_task_id" => "old", "task_id" => "new", "report_id" => "r",
+        };
+        let task = |id: &str, status: &str| {
+            obj! { "id" => id, "number" => 1, "owner" => "w", "status" => status }
+        };
+        let (old, new) = (task("old", "in_progress"), task("new", "pending"));
+        let registry = arr![arr![new.clone()], obj! { "old" => old, "new" => new }];
+        let report = |id: &str| {
+            obj! { "from" => "w", "to" => ctx.s("head_id"), "message_id" => id, "status" => "received", "created" => 9 }
+        };
+        let seat = |fields: Json| obj! { "expires" => 9_000_000_000_i64 }.with(&fields);
+        let (state, sent) = (dir.join("state/state.json"), dir.join("sent"));
+        let roster = dir.join("state/peer-x-members.json");
+        let kept = std::fs::read(&state).ok();
+        let bind = |fields: &str, commit: &str, later: Option<&str>, other: bool| {
+            ledger.write(&row.clone().with(&parse(fields))).unwrap();
+            let agents = Json::Dict(vec![
+                (
+                    "w".into(),
+                    seat(obj! { "parent_agent_id" => ctx.s("head_id") }),
+                ),
+                (
+                    ctx.s("head_id").into(),
+                    seat(obj! { "runtime_pid" => own, "runtime_start" => start(own) }),
+                ),
+            ]);
+            let mail: Vec<_> = ["r"].into_iter().chain(later).map(report).collect();
+            let relay = obj! { "agents" => agents, "messages" => mail };
+            std::fs::write(&state, relay.compact(false, true)).unwrap();
+            let mut binding = binding.clone();
+            if other {
+                binding.1 = "g9".into();
+            }
+            let around = Around {
+                ledger: &ledger,
+                ctx: &ctx,
+                registry: &registry,
+                unchanged: &|| Ok(true),
+            };
+            let next = Rolling {
+                binding: &binding,
+                commit,
+                objective: "Go on",
+            };
+            bind_handoff(&around, &item, &id, false, Some(&next))
+        };
+        let unverified = "rolling_release_unverified";
+        for (fields, at, later, other, why) in [
+            (r#"{"blocker": "x"}"#, &*commit, None, false, unverified),
+            (r#"{"resume_chat": ""}"#, &commit, None, false, unverified),
+            (
+                r#"{"goal_task_id": "else"}"#,
+                &commit,
+                None,
+                false,
+                unverified,
+            ),
+            (
+                r#"{"goal_dispatch_pid": 1}"#,
+                &commit,
+                None,
+                false,
+                unverified,
+            ),
+            ("{}", &commit, None, true, unverified),
+            ("{}", &commit, Some("r2"), false, "rolling_report_changed"),
+            (
+                "{}",
+                &"0".repeat(40),
+                None,
+                false,
+                "review_revision_not_landed",
+            ),
+        ] {
+            assert_eq!(
+                code(bind(fields, at, later, other)),
+                why,
+                "{fields} {at} {later:?}"
+            );
+        }
+        for (held, why) in [("old", "peer_claim"), ("new", "peer_claim"), ("free", "")] {
+            let peer = obj! {
+                "head" => "x", "peer" => "p", "sampled" => now(), "members" => obj! { "p" => "head", "v" => held },
+            };
+            std::fs::write(&roster, peer.compact(false, true)).unwrap();
+            std::fs::set_permissions(&roster, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+                .unwrap();
+            assert!(!sent.exists(), "{held}");
+            match bind("{}", &commit, None, false) {
+                Ok(Some(done)) => {
+                    assert_eq!((why, done.s("dispatch_mode")), ("", "exact"), "{held}")
+                }
+                done => assert_eq!(code(done), why, "{held}"),
+            }
+        }
+        let bound = ledger.get(&id).unwrap().unwrap();
+        for (key, want) in [
+            ("current_task_id", "new"),
+            ("handoff_from_task_id", "old"),
+            ("handoff_report_id", "r"),
+            ("handoff_review_revision", &commit),
+        ] {
+            assert_eq!(bound.s(key), want, "{key}");
+        }
+        let sent = std::fs::read_to_string(sent).unwrap();
+        assert_eq!(sent.lines().count(), 1, "{sent}");
+        let sent = parse(&sent);
+        assert_eq!(sent.s("message"), "/goal new Go on");
+        assert_eq!(
+            (sent.s("to"), sent.get("message_id")),
+            ("w", bound.get("handoff_message_id"))
+        );
+        // Leave the fixture as it was.
+        tmux(socket, &["kill-pane", "-t", pane]).unwrap();
+        for path in [&roster, &ledger.root.join(format!("{id}.json"))] {
+            std::fs::remove_file(path).unwrap();
+        }
+        match kept {
+            Some(kept) => std::fs::write(&state, kept).unwrap(),
+            None => std::fs::remove_file(&state).unwrap(),
+        }
     }
 }
