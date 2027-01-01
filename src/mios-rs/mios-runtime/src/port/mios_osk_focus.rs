@@ -26,10 +26,15 @@ pub const TOOLS: &[crate::Tool] = &[("mios-osk-focus.py", main)];
 const ACTIVE: u32 = 1;
 const DEFUNCT: u32 = 6;
 const READ_ONLY: u32 = 43;
-/// Editable, enabled, focused and sensitive: the states a field needs, all in the first word.
-const FIELD: u32 = 1 << 7 | 1 << 8 | 1 << 12 | 1 << 24;
+const ENABLED: u32 = 8;
 const FOCUSED: u32 = 12;
+const SHOWING: u32 = 25;
+const VISIBLE: u32 = 30;
+/// Editable, focused and sensitive: the states every field needs, all in the first word.
+const FIELD: u32 = 1 << 7 | 1 << FOCUSED | 1 << 24;
 const PASSWORD: u32 = 40;
+/// Password, text, entry.
+const TEXTS: [u32; 3] = [PASSWORD, 61, 79];
 /// Dialog, frame, window.
 const FRAMES: [u32; 3] = [16, 23, 69];
 const DBUS: &str = "org.freedesktop.DBus";
@@ -41,6 +46,10 @@ const PATIENCE: Duration = Duration::from_millis(180);
 const HEARTBEAT: Duration = Duration::from_millis(300);
 /// GTK 3 tells of the focus some milliseconds before the field's states have it.
 const SETTLE: Duration = Duration::from_millis(30);
+/// How often a window without a known field is searched again.
+const SEARCH: Duration = Duration::from_secs(2);
+/// Parents between a field and its window. Web editors in a desktop shell have more than 32.
+const MOST_PARENTS: usize = 64;
 const LARGEST_MESSAGE: usize = 1 << 20;
 const MOST_EVENTS: usize = 256;
 
@@ -52,9 +61,12 @@ fn has(states: &[u32], bit: u32) -> bool {
     word.is_some_and(|word| word & 1 << (bit % 32) != 0)
 }
 
-fn editable(states: &[u32]) -> bool {
+fn editable(states: &[u32], role: u32) -> bool {
     let needed = states.first().is_some_and(|word| word & FIELD == FIELD);
-    needed && !has(states, DEFUNCT) && !has(states, READ_ONLY)
+    // GTK 4 never says that its text fields are enabled.
+    let on_screen = TEXTS.contains(&role) && has(states, SHOWING) && has(states, VISIBLE);
+    let usable = has(states, ENABLED) || on_screen;
+    needed && usable && !has(states, DEFUNCT) && !has(states, READ_ONLY)
 }
 
 /// `:1.23`, the only names that identify one connection.
@@ -285,6 +297,9 @@ struct Focus<W> {
     /// The window address, and whether the field is for a password.
     target: Option<(String, bool)>,
     generation: u64,
+    /// The active window when a field was last found or looked for, and when to look again.
+    searched: Option<(String, u32)>,
+    next_search: Instant,
     out: W,
 }
 
@@ -296,6 +311,8 @@ impl<W: Write> Focus<W> {
             current: None,
             target: None,
             generation: 0,
+            searched: None,
+            next_search: Instant::now(),
             out,
         }
     }
@@ -369,25 +386,30 @@ impl<W: Write> Focus<W> {
     fn check(&mut self, sender: &str, path: &str) -> Option<(String, bool)> {
         let until = Instant::now() + Duration::from_millis(250);
         let front = self.front()?;
-        if !self.owns(sender, front.1) || !editable(&self.settled(sender, path)?) {
+        if !self.owns(sender, front.1) {
             return None;
         }
-        let password = self.role(sender, path)? == PASSWORD;
+        let states = self.settled(sender, path)?;
+        let role = self.role(sender, path)?;
+        if !editable(&states, role) {
+            return None;
+        }
         // The process may own several windows: the field's own one has to be active.
         let mut seen = vec![path.to_owned()];
-        while seen.len() <= 32 && Instant::now() <= until {
+        while seen.len() <= MOST_PARENTS && Instant::now() <= until {
             let above = self.parent(sender, seen.last()?)?;
             if seen.contains(&above) {
                 return None;
             }
             if FRAMES.contains(&self.role(sender, &above)?) {
-                // The focus may have moved during the calls above.
+                // The focus or the field may have changed during the calls above.
                 let still = has(&self.states(sender, &above)?, ACTIVE)
                     && self.front()? == front
                     && self.owns(sender, front.1)
-                    && editable(&self.states(sender, path)?)
+                    && self.role(sender, path)? == role
+                    && editable(&self.states(sender, path)?, role)
                     && Instant::now() <= until;
-                return still.then_some((front.0, password));
+                return still.then_some((front.0, role == PASSWORD));
             }
             seen.push(above);
         }
@@ -419,6 +441,8 @@ impl<W: Write> Focus<W> {
     }
 
     fn admit(&mut self, sender: &str, path: &str, target: (String, bool)) {
+        self.searched = self.front();
+        self.next_search = Instant::now() + SEARCH;
         let field = Some((sender.into(), path.into(), target.0.clone()));
         if self.current != field {
             self.current = field;
@@ -453,12 +477,35 @@ impl<W: Write> Focus<W> {
             return;
         };
         match self.check(&sender, &path) {
-            Some(target) if target.0 == address => self.emit(Some(&target)),
+            Some(target) if target.0 == address => {
+                self.emit(Some(&target));
+                self.target = Some(target);
+            }
             _ => self.clear(),
         }
     }
 
-    /// Find the field that had the focus before this program listened. Asks each application of the
+    /// The heartbeat. Without a field it looks for one: at once in another window, which may hold a field
+    /// that got the focus long ago, and every two seconds in the same one.
+    fn reconcile(&mut self) {
+        self.heartbeat();
+        let now = Instant::now();
+        if self.current.is_some() {
+            self.next_search = now + SEARCH;
+            return;
+        }
+        let front = self.front();
+        if front != self.searched {
+            self.searched = front;
+            self.next_search = now;
+        }
+        if self.searched.is_some() && now >= self.next_search {
+            self.next_search = now + SEARCH;
+            self.search();
+        }
+    }
+
+    /// Find the field that got the focus without an event. Asks each application of the
     /// active window for at most two matches and never walks its tree; more than one match is no answer.
     fn search(&mut self) -> Option<()> {
         let until = Instant::now() + Duration::from_millis(500);
@@ -485,7 +532,7 @@ impl<W: Write> Focus<W> {
                 return None;
             }
             // All of these states, and any attributes, roles and interfaces.
-            let states = vec![FIELD as i32, 0];
+            let states = vec![(FIELD | 1 << ENABLED) as i32, 0];
             let any = HashMap::<&str, &str>::new();
             let rule = (
                 states,
@@ -528,24 +575,14 @@ impl<W: Write> Focus<W> {
     /// Report until `stop` is readable (Ok) or the bus is gone.
     fn serve(&mut self, stop: i32) -> Result<(), &'static str> {
         self.emit(None);
-        // Once more for an application that registers late.
-        let start = Instant::now();
-        let mut searches = [start, start + Duration::from_millis(750)]
-            .into_iter()
-            .peekable();
-        let mut beat = None;
+        self.search();
+        let mut beat = Instant::now() + HEARTBEAT;
         loop {
             // The last call may have read more than its reply.
             while self.bus.next().is_some() {}
-            beat = self
-                .current
-                .as_ref()
-                .and(beat.or(Some(Instant::now() + HEARTBEAT)));
-            let next = match self.bus.events.is_empty() && !self.bus.closed {
-                true => beat.into_iter().chain(searches.peek().copied()).min(),
-                false => Some(Instant::now()),
-            };
-            let [stopped, input] = ready([stop, self.bus.stream.as_raw_fd()], next);
+            let idle = self.bus.events.is_empty() && !self.bus.closed;
+            let next = if idle { beat } else { Instant::now() };
+            let [stopped, input] = ready([stop, self.bus.stream.as_raw_fd()], Some(next));
             if stopped {
                 self.clear();
                 return Ok(());
@@ -553,18 +590,14 @@ impl<W: Write> Focus<W> {
             if input {
                 self.bus.receive();
             }
-            let now = Instant::now();
-            if beat.is_some_and(|beat| beat <= now) {
-                self.heartbeat();
-                beat = None;
+            if beat <= Instant::now() {
+                self.reconcile();
+                beat = Instant::now() + HEARTBEAT;
             } else if let Some((sender, path, focused)) = self.bus.events.pop_front() {
                 self.event(&sender, &path, focused);
             } else if self.bus.closed {
                 self.clear();
                 return Err("bus-closed");
-            } else if searches.next_if(|search| *search <= now).is_some() && self.current.is_none()
-            {
-                self.search();
             }
         }
     }
@@ -652,6 +685,8 @@ mod tests {
         frame: Vec<u32>,
         role: u32,
         parent: &'static str,
+        /// Parents up to the window; 0 for a parent that is its own.
+        depth: usize,
         applications: Vec<(&'static str, &'static str)>,
         /// None: the application has no such interface.
         matches: Option<Vec<(&'static str, &'static str)>>,
@@ -702,10 +737,17 @@ mod tests {
                 reply.build(&vec![now.field[0] & !(1 << FOCUSED), now.field[1]])
             }
             "GetState" => reply.build(if field { &now.field } else { &now.frame }),
-            "GetRole" => reply.build(&if field { now.role } else { 23 }),
+            "GetRole" if path.as_str() == "/frame" => reply.build(&23u32),
+            "GetRole" => reply.build(&if field { now.role } else { 39 }),
             "Get" => {
-                let frame: OwnedObjectPath = "/frame".try_into().unwrap();
-                reply.build(&zbus::zvariant::Value::from((now.parent, frame)))
+                let above = 1 + path.trim_start_matches("/n").parse::<usize>().unwrap_or(0);
+                let above = match now.depth {
+                    0 => "/cycle".into(),
+                    depth if depth == above => "/frame".into(),
+                    _ => format!("/n{above}"),
+                };
+                let above: OwnedObjectPath = above.try_into().unwrap();
+                reply.build(&zbus::zvariant::Value::from((now.parent, above)))
             }
             "GetChildren" => reply.build(&nodes(&now.applications)),
             "GetMatches" if now.matches.is_some() => {
@@ -773,6 +815,7 @@ mod tests {
             frame: states(&[ACTIVE]),
             role: 79,
             parent: ":1.2",
+            depth: 1,
             applications: vec![(":1.2", "/app"), (":1.3", "/other"), (":1.2", "/app")],
             matches: Some(vec![(":1.2", "/entry1")]),
             trailing: vec![],
@@ -797,7 +840,7 @@ mod tests {
             "GetMatches",
         ];
         let same: Change = |_| ();
-        let cases: [(&str, Change, &str, Change, &str, &str); 27] = [
+        let cases: [(&str, Change, &str, Change, &str, &str); 33] = [
             (
                 "focus",
                 same,
@@ -807,7 +850,14 @@ mod tests {
                 "0xabc false 1;0xabc false 1",
             ),
             ("password", |d| d.role = 40, "+1", same, "", "0xabc true 1"),
-            ("late focus", |d| d.late = 1, "+1", same, "", "0xabc false 1"),
+            (
+                "late focus",
+                |d| d.late = 1,
+                "+1",
+                same,
+                "",
+                "0xabc false 1",
+            ),
             ("no focus", |d| d.late = 9, "+1", same, "", ""),
             (
                 "not editable",
@@ -817,6 +867,47 @@ mod tests {
                 "",
                 "",
             ),
+            (
+                "GTK 4 text",
+                |d| (d.field, d.role) = (states(&[7, 12, 24, 25, 30]), 61),
+                "+1",
+                same,
+                "",
+                "0xabc false 1",
+            ),
+            (
+                "not enabled, not a text",
+                |d| (d.field, d.role) = (states(&[7, 12, 24, 25, 30]), 39),
+                "+1",
+                same,
+                "",
+                "",
+            ),
+            (
+                "not enabled, not on screen",
+                |d| d.field = states(&[7, 12, 24, 30]),
+                "+1",
+                same,
+                "",
+                "",
+            ),
+            (
+                "not enabled, not visible",
+                |d| d.field = states(&[7, 12, 24, 25]),
+                "+1",
+                same,
+                "",
+                "",
+            ),
+            (
+                "turns into a password",
+                same,
+                "+1",
+                |d| d.role = 40,
+                "!",
+                "0xabc false 1;0xabc true 1",
+            ),
+            ("parent in a circle", |d| d.depth = 0, "+1", same, "", ""),
             ("read only", |d| d.field[1] = 1 << 11, "+1", same, "", ""),
             (
                 "short states",
@@ -1012,6 +1103,74 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_field_deep_in_its_window_is_found_within_the_limits() {
+        for (depth, active, found) in [
+            (33, true, true),
+            (33, false, false),
+            (64, true, true),
+            (65, true, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let frame = states(if active { &[ACTIVE] } else { &[] });
+            let shared = Arc::new(Mutex::new(Desktop {
+                depth,
+                frame,
+                ..desktop()
+            }));
+            let (mut focus, _bus) = reporter(dir.path(), &shared);
+            // A busy machine can need more than the time one check has: what counts is a check that got to its end.
+            let mut whole = (0..200).filter_map(|_| {
+                shared.lock().unwrap().called.clear();
+                let target = focus.check(":1.2", "/entry1");
+                let asked = shared
+                    .lock()
+                    .unwrap()
+                    .called
+                    .iter()
+                    .filter(|call| *call == "Get")
+                    .count();
+                (target.is_some() || asked == depth.min(MOST_PARENTS)).then_some(target)
+            });
+            let target = match found {
+                true => whole.find(Option::is_some).flatten(),
+                false => whole.next().expect("no check got to the last parent"),
+            };
+            let expected = found.then(|| ("0xabc".to_string(), false));
+            assert_eq!(target, expected, "{depth} parents, active: {active}");
+        }
+    }
+
+    /// A window that comes back tells of no focus event. Without a field the same window is asked again only after a while.
+    #[test]
+    fn a_field_is_found_again_when_its_window_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = Arc::new(Mutex::new(desktop()));
+        let (mut focus, _bus) = reporter(dir.path(), &shared);
+        focus.event(":1.2", "/entry1", true);
+        for (window, expected) in [
+            (("0xdef", 101), " false 2"),
+            (("0xabc", 100), "0xabc false 3"),
+        ] {
+            lines(&mut focus);
+            shared.lock().unwrap().fronts = vec![window];
+            focus.reconcile();
+            assert_eq!(lines(&mut focus), expected);
+        }
+        shared.lock().unwrap().matches = Some(vec![]);
+        focus.clear();
+        let mut searches = |due: Instant| {
+            focus.next_search = due;
+            shared.lock().unwrap().asked.clear();
+            focus.reconcile();
+            focus.reconcile();
+            let asked = shared.lock().unwrap().asked.len();
+            asked
+        };
+        let now = Instant::now();
+        assert_eq!([searches(now + SEARCH), searches(now)], [0, 1]);
+    }
+
     /// Events from the bus, the heartbeat, and both ways to end: each clears the field first.
     #[test]
     fn events_are_served_until_the_bus_closes_or_a_stop_is_asked() {
@@ -1036,7 +1195,6 @@ mod tests {
             let (mut focus, bus) = reporter(dir.path(), &Arc::new(Mutex::new(desktop)));
             let (stop, mut asker) = UnixStream::pair().unwrap();
             let script = std::thread::spawn(move || {
-                // Before the second search, which would find nothing but would read the bus again.
                 std::thread::sleep(HEARTBEAT * 9 / 4);
                 match close {
                     true => bus.shutdown(std::net::Shutdown::Both).unwrap(),

@@ -1,5 +1,5 @@
 // AI-hint: Tests of the magic lamp: the wobbly plugin's C++ and its settings, and the dock that tells it where icons and minimized windows are.
-// AI-related: src/mios-rs/mios-tests/src/support.rs, tests/fixtures/dock-lamp/shell.qml, usr/share/mios/quickshell/DockLamp.qml, usr/share/mios/hyprland/plugins/mios-wobbly/lamp.cpp
+// AI-related: src/mios-rs/mios-tests/src/support.rs, tests/fixtures/dock-lamp/shell.qml, tests/fixtures/dock-lamp/return.qml, usr/share/mios/quickshell/DockLamp.qml, usr/share/mios/quickshell/DockReturn.qml, usr/share/mios/hyprland/plugins/mios-wobbly/lamp.cpp
 use super::{
     found,
     live::{needs, needs_path, wait, Fallible},
@@ -8,7 +8,7 @@ use super::{
 use crate::support::*;
 use regex::Regex;
 use serde_json::{json, Value};
-use std::{fs, path::Path, process, thread::sleep, time::Duration};
+use std::{ffi::OsStr, fs, path::Path, process, thread::sleep, time::Duration};
 
 const PLUGIN: &str = "usr/share/mios/hyprland/plugins/mios-wobbly";
 const SHELL: &str = "usr/share/mios/quickshell";
@@ -20,6 +20,28 @@ fn flat(path: &str) -> String {
 }
 fn qml(name: &str) -> &'static str {
     text(&format!("{SHELL}/{name}.qml"))
+}
+
+/// Copies the shell's own modules, so that a test shell in `top` gets the same singletons as the real one.
+fn copy_shell(top: &Path) {
+    for file in files(&format!(r"^{SHELL}/[^/]+\.(qml|js|mjs)$")) {
+        write(&top.join("qs").join(&file[SHELL.len() + 1..]), text(file));
+    }
+}
+/// qmllint finds no syntax error in a QML file.
+pub(super) fn qml_parses(folder: &str, file: &str) -> Check {
+    let told = lint(&repo().join(folder), &["-I", "/usr/lib64/qt6/qml", file])?;
+    lacks(&told, &["[syntax]", "Error:"]).map_err(|e| format!("{file}: {e}").into())
+}
+fn lint(dir: &Path, args: &[&str]) -> Fallible<String> {
+    let packaged = "/usr/lib64/qt6/bin/qmllint";
+    let own = installed("qmllint");
+    if !own {
+        needs_path(packaged)?;
+    }
+    let lint = run(if own { "qmllint" } else { packaged });
+    let done = lint.args(args).dir(dir).done()?;
+    Ok(done.out + &done.err)
 }
 
 /// Minimize must ask the lamp and, without the plugin, move the window away without following it.
@@ -46,9 +68,7 @@ impl Dock {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
         let top = dir.path();
-        for file in files(&format!(r"^{SHELL}/[^/]+\.qml$")) {
-            write(&top.join("qs").join(&file[SHELL.len() + 1..]), text(file));
-        }
+        copy_shell(top);
         let shell = top.join("qs/shell.qml");
         write(&shell, text("tests/fixtures/dock-lamp/shell.qml"));
         write(&top.join("clients.json"), clients);
@@ -75,6 +95,9 @@ impl Dock {
             .env("PATH", format!("{}/bin:{path}", top.display()))
             .env("HOME", top)
             .env("QT_QPA_PLATFORM", "offscreen")
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .env("MIOS_DOCK_INVENTORY", "/dev/null")
+            .env("MIOS_DOCK_ICON_ASSETS", "/dev/null")
             .stdout(log.try_clone()?)
             .stderr(log);
         for (name, file) in [
@@ -313,25 +336,101 @@ pub const CASES: &[Case] = &[
         has(moving, &["lamp.touchReorder()"])
     }),
     ("the dock's QML files parse", || {
-        let packaged = "/usr/lib64/qt6/bin/qmllint";
-        let own = installed("qmllint");
-        if !own {
-            needs_path(packaged)?;
-        }
-        let lint = |dir: &Path, args: &[&str]| -> Fallible<String> {
-            let lint = run(if own { "qmllint" } else { packaged });
-            let done = lint.args(args).dir(dir).done()?;
-            Ok(done.out + &done.err)
-        };
-        for file in ["DockLamp.qml", "Sidebar.qml", "Config.qml"] {
-            let told = lint(&repo().join(SHELL), &["-I", "/usr/lib64/qt6/qml", file])?;
-            lacks(&told, &["[syntax]", "Error:"]).map_err(|e| format!("{file}: {e}"))?;
+        for name in [
+            "DockLamp",
+            "DockReturn",
+            "Sidebar",
+            "AppLaunch",
+            "Config",
+            "Mobile",
+        ] {
+            qml_parses(SHELL, &format!("{name}.qml"))?;
         }
         let dir = tempfile::tempdir()?;
         let broken = "import QtQuick\nItem { property var rect: [1, 2, }\n";
         write(&dir.path().join("Broken.qml"), broken);
         has(&lint(dir.path(), &["Broken.qml"])?, &["[syntax]"])
     }),
+    ("a closed window returns to its dock icon", || {
+        let close = setting(&["desktop", "hyprland", "lamp", "duration_close_ms"]);
+        assert!(
+            close
+                .as_integer()
+                .is_some_and(|ms| (0..=5000).contains(&ms)),
+            "{close}"
+        );
+        needs(&["quickshell"])?;
+        let dir = tempfile::tempdir()?;
+        let top = dir.path();
+        copy_shell(top);
+        let shell = top.join("shell.qml");
+        write(&shell, text("tests/fixtures/dock-lamp/return.qml"));
+        let mut show = run("quickshell")
+            .args([OsStr::new("--path"), shell.as_ref()])
+            .dir(top);
+        for name in [
+            "HOME",
+            "XDG_RUNTIME_DIR",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+        ] {
+            show = show.env(name, top);
+        }
+        for (name, value) in [
+            ("QT_QPA_PLATFORM", "offscreen"),
+            ("QT_QUICK_BACKEND", "software"),
+            ("WAYLAND_DISPLAY", "wayland-probe"),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+            ("MIOS_DOCK_ICON_ASSETS", "/dev/null"),
+            ("MIOS_DOCK_INVENTORY", "/dev/null"),
+            ("MIOS_TOML_GET", "/bin/false"),
+        ] {
+            show = show.env(name, value);
+        }
+        let done = show.limit(10).done()?;
+        let told = done.out + &done.err;
+        assert_eq!(done.code, 0, "{told}");
+        has(&told, &["RETURN_OK"])?;
+        lacks(&told, &["RETURN_FAILED"])?;
+        // One shader for each of the two icons, and nothing in it that names a program.
+        let icons = [
+            "vec4(0.4687500000, 0.9555555556, 0.0187500000, 0.0388888889)",
+            "vec4(0.4906250000, 0.9555555556, 0.0187500000, 0.0388888889)",
+        ];
+        for (slot, icon) in icons.into_iter().enumerate() {
+            let file = top.join(format!("mios-window-return-wayland-probe-{slot}.glsl"));
+            let shader = fs::read_to_string(&file)?;
+            has(&shader, &[icon, "// @duration 0.440"])?;
+            lacks(&shader, &["Alacritty"])?;
+            if installed("glslangValidator") {
+                let check = run("glslangValidator").args(["-S", "frag"]);
+                check.args([&file]).limit(10).ok()?;
+            }
+        }
+        assert!(!top.join("mios-window-return-wayland-probe-2.glsl").exists());
+        Ok(())
+    }),
+    (
+        "a new dock writes its places again after the old one",
+        || {
+            let dock = Dock::start(r#"{"clients": []}"#, None)?;
+            let state = dock.written()?;
+            // The shell it replaces empties the file on its way out.
+            write(
+                &dock.dir.path().join("dock.json"),
+                r#"{"version":1,"outputs":{}}"#,
+            );
+            dock.call(&["flush"]);
+            let written = |s: &Value| s["write_count"].as_u64() > state["write_count"].as_u64();
+            dock.wait("second write", written)?;
+            assert!(state["outputs"]
+                .as_object()
+                .is_some_and(|all| !all.is_empty()));
+            assert_eq!(dock.json("dock.json")["outputs"], state["outputs"]);
+            Ok(())
+        },
+    ),
     ("the dock tells the plugin where everything is", || {
         let clients = [
             window("0xdeadbeef01", "special:minimized", "PHONE"),

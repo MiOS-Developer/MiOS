@@ -34,6 +34,10 @@ impl Error for Skipped {}
 /// What CI cannot have, and why: how the reason of a skip starts. Every other skip fails there, as it names a tool that belongs in `[ci.fedora]`.
 const NEEDS_MACHINE: &[(&str, &str)] = &[
     (
+        "needs a machine with the two graphics cards named in /etc/mios/hyprland",
+        "CI has no graphics card",
+    ),
+    (
         "needs a MiOS desktop session and MIOS_LIVE_NESTED=1",
         "opens windows in a real desktop with a graphics card",
     ),

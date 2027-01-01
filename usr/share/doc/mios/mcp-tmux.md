@@ -46,7 +46,7 @@ a pane from the tree; expand with arrows, then use Ctrl+B then Z to zoom. The
 MCP bridge verifies each reserved worker and its workspace before directing
 upstream slot tools to its current window. Resizing preserves pane IDs and PIDs.
 
-The native layout follows `[mcp.tmux.workspace]` on creation and resize. Existing
+The native layout follows `[terminal.desktop.layout.workspace]` on creation and resize. Existing
 pane processes survive rotation. A zoomed or operator-modified layout is left
 alone. Clients attached to the same tmux window share its geometry; its latest
 client resize drives layout selection. A failed creation removes only the panes
