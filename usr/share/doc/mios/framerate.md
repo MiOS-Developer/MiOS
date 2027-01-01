@@ -87,6 +87,31 @@ GPU separately. `hyprctl mios-pacing status` shows frame callbacks and the compo
 Neither measures physical scanout. `MIOS_WALLPAPER_SOFTWARE_TEST=1 python3 tests/test-wallpaper-per-output.py`
 checks stills, motion and the identity of surviving wallpaper windows using Qt, Xvfb and software rendering.
 
+## GPU time per pass
+
+`hyprctl mios-pacing status` also reports where the compositor's GPU time goes. For each output, `gpu.render` covers
+its own frame and `gpu.export` the capture copies made after it for screen sharing and remote viewers.
+
+| Pass | Work |
+|---|---|
+| `compose` | the compositor's own elements, without the 3D room |
+| `convert` | color conversion, screen shader and the write to the output buffer |
+| `mirror_copy` | the extra copy of the output that a mirror or a screen share needs |
+| `export` | drawing one capture into a client's buffer |
+| `room_capture`, `dome_capture` | the 3D room's window and wallpaper snapshots |
+| `room_scene`, `room_resolve`, `room_composite` | the 3D scene, its MSAA resolve, and its reduction onto the output |
+| `glass_copy`, `glass_blur`, `glass_refract` | backdrop copies, blur, and drawing the refracting panes |
+
+- Each moment belongs to one pass, so the passes add up without double counting. A pass that was reused reports
+  `runs` 0 and no time. `frame` identifies the sampled frame; `cpu_mean_ms` is the time spent submitting the work.
+- The cost of a remote viewer is `export` plus the `mirror_copy` of the output it watches. Cursor-only captures
+  are not timed.
+- Results are read on later frames. When six frames of an output are still waiting, the next one goes untimed.
+  GPU resets, clock changes and impossible intervals are discarded and counted in `gpu.timer`.
+- A driver without `GL_EXT_disjoint_timer_query` reports `supported` false with the reason. The room's passes need
+  both plugins. Nothing steers on these times yet. `gpu_timers = false` in `[desktop.hyprland.mios-pacing.config]`
+  writes no queries.
+
 ## Power profiles
 
 Choose one in the power menu of the top bar, or in Settings > Power, which lists the first three.
