@@ -19,6 +19,7 @@ use std::{
 
 mod controller;
 mod controls;
+mod controls_views;
 mod framerate;
 mod games;
 mod inputd;
@@ -35,6 +36,7 @@ pub const CASES: &[&[Case]] = &[
     HELPERS,
     controller::CASES,
     controls::CASES,
+    controls_views::CASES,
     framerate::CASES,
     games::CASES,
     inputd::CASES,
