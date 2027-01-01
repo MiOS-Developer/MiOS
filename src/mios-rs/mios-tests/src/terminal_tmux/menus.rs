@@ -527,7 +527,7 @@ fn desktop_problems(data: &Value) -> Vec<String> {
 }
 fn the_terminal_desktop_tables_agree() -> Check {
     let mut data = Value::Table(settings().clone());
-    assert!(desktop_problems(&data).is_empty());
+    assert_eq!(desktop_problems(&data), [""; 0]);
     let desktop = &data["terminal"]["desktop"];
     let shapes = ["sysrescue", "vm", "wsl", "cloud", "windows"];
     assert_eq!(list(&desktop["environments"]), shapes);

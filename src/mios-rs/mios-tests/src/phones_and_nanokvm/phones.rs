@@ -130,6 +130,8 @@ const CASES: &[Case] = &[
             let manifest = android("main/AndroidManifest.xml");
             let categories = elements(manifest, "category");
             assert!(names(&categories).contains(&"android.intent.category.HOME"));
+            let screens = elements(manifest, "activity");
+            assert!(names(&screens).contains(&".HomeLauncherActivity"));
             let services = elements(manifest, "service");
             assert_eq!(names(&services), [".MiOSKeyboardService"]);
             let guard = "android.permission.BIND_INPUT_METHOD";
@@ -217,8 +219,9 @@ const CASES: &[Case] = &[
         || {
             let tv = android("tv/AndroidManifest.xml");
             let screens = elements(tv, "activity");
-            assert_eq!(names(&screens), [".HomeLauncherActivity"]);
-            assert_eq!(screens[0]["tools:node"], "remove");
+            let gone = [".HomeLauncherActivity", ".TerminalPortalActivity"];
+            assert_eq!(names(&screens), gone);
+            assert!(screens.iter().all(|s| s["tools:node"] == "remove"));
             assert!(elements(tv, "service").is_empty());
             let alias = &elements(tv, "activity-alias")[0];
             assert_eq!(alias["tools:node"], "replace");
