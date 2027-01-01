@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
@@ -862,6 +862,21 @@ _AGENT_PIPE_DIR = os.path.join(_ROOT, "usr", "lib", "mios", "agent-pipe")
 if _AGENT_PIPE_DIR not in sys.path:
     sys.path.insert(0, _AGENT_PIPE_DIR)
 from mios_pg_events import EventBus, AgentEvent
+
+
+class TestDatabaseWithoutAnswer(unittest.TestCase):
+    def test_it_is_not_asked_again_at_once(self):
+        """Every read of a setting asked it again, so a program took 10 s and more to start while it was down."""
+        self.addCleanup(mios_db_config.clear_cache)
+        psycopg = MagicMock()
+        psycopg.connect.side_effect = OSError("down")
+        with patch.dict(sys.modules, {"psycopg": psycopg}):
+            mios_db_config.clear_cache()
+            self.assertEqual([mios_db_config.load_db_config() for _ in range(3)], [{}] * 3)
+            self.assertEqual(psycopg.connect.call_count, 1)
+            with patch.object(mios_db_config.time, "monotonic", return_value=mios_db_config._RETRY_AT):
+                mios_db_config.load_db_config()
+            self.assertEqual(psycopg.connect.call_count, 2)
 
 
 class TestPgEvents(unittest.TestCase):
