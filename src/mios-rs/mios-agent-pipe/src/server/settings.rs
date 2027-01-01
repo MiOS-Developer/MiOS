@@ -1491,7 +1491,7 @@ impl Part for Settings {
                 .set("MIOS_CALLER_KEYS_PATH")
                 .or_else(|| filled(&security, "api_caller_keys_path"))
                 .unwrap_or_else(|| "/etc/mios/ai/v1/caller-keys.json".into()),
-            auth_gated_prefixes: &["/v1/", "/a2a"],
+            auth_gated_prefixes: &["/v1", "/a2a", "/iostest", "/skills", "/dci", "/kg"],
             auth_open_paths: &[
                 "/v1/models",
                 "/.well-known/agent-card.json",

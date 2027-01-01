@@ -98,6 +98,10 @@ impl Limits {
 
 /// Whether to sample, or why sampling cannot be used.
 fn switched_on(app: &App, limits: &Limits) -> Result<bool, String> {
+    let (warning, critical) = (limits.warning, limits.critical);
+    if !(0.0 <= warning && warning < critical && critical.is_finite()) {
+        return Err("[psi] thresholds must be finite with 0 <= warning < critical".into());
+    }
     if !(limits.cpu_busy > 0.0 && limits.cpu_busy <= 100.0) {
         return Err("[psi].cpu_busy_threshold_pct must be finite and in (0, 100]".into());
     }
@@ -332,7 +336,7 @@ struct State {
 
 /// `get_psi_monitor()` is `app.part::<PsiSampler>()`.
 /// With an unset or invalid `[psi]` it never reports pressure. `start` returns the error, unless it
-/// is only about `enable` or the range of `cpu_busy_threshold_pct`, which leave the server running.
+/// is only about `enable` or the range of a threshold, which leave the server running.
 pub struct PsiSampler {
     dir: PathBuf,
     enabled: bool,
@@ -352,14 +356,15 @@ impl Part for PsiSampler {
 impl PsiSampler {
     /// `dir` holds the pressure files, and its parent the `stat` file that goes with them.
     fn reading(app: &App, dir: PathBuf) -> Self {
-        let (limits, problem) = match Limits::read(app) {
+        let (mut limits, problem) = match Limits::read(app) {
             Ok(limits) => (limits, None),
             Err(why) => (Limits::none(), Some(why)),
         };
-        // These two turn the sampler off; only an unreadable number keeps the server from starting.
+        // These turn the sampler off; only an unreadable number keeps the server from starting.
         let enabled = problem.is_none()
             && switched_on(app, &limits).unwrap_or_else(|why| {
                 crate::warning!("Linux PSI monitor is off: {why}");
+                limits = Limits::none(); // nothing is over a limit that is refused
                 false
             });
         PsiSampler {
@@ -448,6 +453,14 @@ impl PsiSampler {
         body["available"] = self.available().into();
         body["history"] = state.history.iter().map(Sample::to_json).collect();
         body
+    }
+
+    /// Critical pressure until the next sample, whatever this host measures.
+    #[cfg(test)]
+    pub fn hold_critical(&self) {
+        let mut state = lock(&self.state);
+        self.latest(&mut state);
+        state.level = CRITICAL;
     }
 
     fn latest(&self, state: &mut State) -> Sample {
@@ -936,6 +949,8 @@ mod tests {
         let sampler = host.app.part::<PsiSampler>();
         assert_eq!(metrics(&sampler), (NO_PRESSURE_FILES.to_owned(), 1));
         let (enable, busy) = ("MIOS_PSI_ENABLE", "MIOS_PSI_CPU_BUSY_THRESHOLD_PCT");
+        let warning = "MIOS_PSI_WARNING_THRESHOLD";
+        let critical = "MIOS_PSI_CRITICAL_THRESHOLD";
         for (key, value, samples) in [
             (enable, "Off", false),
             (enable, "0", false),
@@ -946,6 +961,16 @@ mod tests {
             (busy, "inf", false),
             (busy, "nan", false),
             (busy, "100", true),
+            (warning, "0", true),
+            (warning, "69.9", true),
+            (warning, "70", false),
+            (warning, "90", false),
+            (warning, "-1", false),
+            (warning, "nan", false),
+            (warning, "-inf", false),
+            (critical, "40", false),
+            (critical, "inf", false),
+            (critical, "nan", false),
         ] {
             let host = Host::new(&[(key, value)]);
             host.set([95.0; 3]);
@@ -955,6 +980,11 @@ mod tests {
             let worst = sampler.latest_metrics().highest_resource;
             assert_eq!(worst, samples.then_some("cpu"), "{row}");
             assert_eq!(sampler.get_shed_reason().is_some(), samples, "{row}");
+            assert_eq!(
+                sampler.get_metrics_dict()["triggers"] != json!([]),
+                samples,
+                "{row}"
+            );
         }
 
         let wrong = [

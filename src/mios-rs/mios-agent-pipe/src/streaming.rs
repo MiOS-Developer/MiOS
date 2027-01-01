@@ -188,11 +188,8 @@ mod tests {
         }
 
         // A host under pressure drops it before it joins a queue.
-        let app = App::for_test(
-            &format!("{ONE_EACH}slo_shed_enable = 'on'\n[psi]\nenable = true\nsample_interval_ms = 1000\nwarning_threshold = -2.0\ncritical_threshold = -1.0\ncpu_busy_threshold_pct = 100.0\nclear_margin_pct = 0.0\n"),
-            &[],
-        );
-        app.part::<PsiSampler>().latest_metrics();
+        let app = App::for_test(&format!("{ONE_EACH}slo_shed_enable = 'on'\n"), &[]);
+        app.part::<PsiSampler>().hold_critical();
         let (server, at) = Script::new(&[good]).serve().await;
         let _busy = app.part::<PriorityGate>().acquire(100.0, None).await;
         let cfg = json!({"endpoint": at, "model": "m"});
