@@ -468,6 +468,7 @@ fn colors(palette: &Palette, glass: &Glass) -> Vec<(&'static str, u32)> {
     let fresnel = fresnel_role * glass.num("fresnel_strength") * edge;
     let chroma = glass.num("chromatic_aberration");
 
+    let text = |role: &str| at(data, &format!("colors.{role}")).and_then(hex);
     let page = if dark { bg } else { mix(bg, WHITE, 55.0) };
     let surface = if dark { panel } else { mix(page, WHITE, 35.0) };
     let primary_bg = mix(
@@ -515,10 +516,11 @@ fn colors(palette: &Palette, glass: &Glass) -> Vec<(&'static str, u32)> {
         (
             "primaryFg",
             if is_dark(primary_bg) {
-                0xFFED_E8DF
+                text("ansi_15_bright_white").or_else(|| text("fg"))
             } else {
-                0xFF36_3450
-            },
+                text("bg")
+            }
+            .unwrap_or(fg),
         ),
         (
             "ok",
@@ -1082,7 +1084,7 @@ outline_opacity_pct = 10
             accent FFF35C15 FFF35C15
             panel FF1A407F FF1A407F
             primaryBg FF3A6965 FF598877
-            primaryFg FFEDE8DF FF363450
+            primaryFg FFE7DFD3 FF282262
             ok FF3A6864 FF3E7765
             warn FF9E4435 FFF07E46
             error FFB4262B FFE28377

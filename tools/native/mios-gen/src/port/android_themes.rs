@@ -1264,8 +1264,9 @@ light = { bg = "colors.silver", fg = "colors.bg", canvas = "colors.silver" }
     #[test]
     fn refuses_a_broken_ssot() {
         let toml = |from, to| broken("mios.toml", from, to);
+        let bg = SSOT.lines().find(|l| l.starts_with("bg = ")).unwrap();
         assert_eq!(
-            toml("bg = \"#", "bg = \""),
+            toml(bg, "bg = \"#abc\""),
             "missing or invalid [colors].bg for launcher icon background"
         );
         assert_eq!(
