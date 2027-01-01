@@ -1,3 +1,4 @@
+# AI-hint: MiOS workspace peer mail with %i over authenticated SSH.
 [Unit]
 Description=MiOS workspace peer mail with %i over authenticated SSH
 After=mios-workspace-dispatch.service

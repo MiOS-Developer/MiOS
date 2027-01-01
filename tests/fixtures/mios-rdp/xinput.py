@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# AI-hint: XTEST input into a private Xvfb (where FreeRDP turns it into RDP input). usage: xinput.py :N cmd... cmds: move:X,Y click:B down:B up:B key:KEYSYM type:TEXT sleep:MS
 """XTEST input into a private Xvfb (where FreeRDP turns it into RDP input).
 usage: xinput.py :N cmd...   cmds: move:X,Y  click:B  down:B  up:B  key:KEYSYM  type:TEXT  sleep:MS"""
 import ctypes, ctypes.util, sys, time

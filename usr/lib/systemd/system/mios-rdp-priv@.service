@@ -1,3 +1,4 @@
+# AI-hint: Root helper of the native RDP server: one instance per request, for sign-in, TLS key and devices.
 [Unit]
 Description=MiOS RDP root helper (one request from the native RDP server)
 Documentation=file:///usr/libexec/mios/rdp-native

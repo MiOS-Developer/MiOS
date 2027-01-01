@@ -2,7 +2,7 @@
 source: mios-render-quadlets/tests/quadlet_snapshots.rs
 expression: "std::fs::read_to_string(u).unwrap()"
 ---
-# Fixture for the render snapshot: the one unit that carries a digest pin, so a stripped @sha256 shows as a .snap diff.
+# AI-hint: Fixture for the render snapshot: the one unit that carries a digest pin, so a stripped @sha256 shows as a .snap diff.
 [Unit]
 Description=MiOS pinned-image snapshot fixture
 

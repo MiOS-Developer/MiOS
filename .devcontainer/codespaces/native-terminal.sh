@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# AI-hint: Builds and installs the MiOS tmux backend inside the Codespace or Cloud Shell devcontainer when it is missing or older than its patch.
 set -euo pipefail
 root=/workspaces/MiOS
 [[ -f /.dockerenv && ( ${CODESPACES:-} == true || ${MIOS_CLOUD_SHELL_DEV:-} == 1 ) ]]

@@ -1,3 +1,4 @@
+// AI-hint: Fixture: stand-in polkit agent with two identities, put into PolkitPrompt.qml by the session tests.
 QtObject {
         id: agent
         property bool isActive: true

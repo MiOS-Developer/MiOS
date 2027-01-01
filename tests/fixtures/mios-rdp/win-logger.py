@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# AI-hint: Test-only input logger window (GTK4, app_id "mios-scaletest", no D-Bus, no portals): every key, pointer, scroll, touch and stylus event as one JSON line in $MIOS_LOGGER_OUT.
 """Test-only input logger window (GTK4, app_id "mios-scaletest", no D-Bus, no portals): every key,
 pointer, scroll, touch and stylus event as one JSON line in $MIOS_LOGGER_OUT."""
 import json, os, sys, time

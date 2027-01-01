@@ -1,3 +1,4 @@
+# AI-hint: RDP USB helper: holds one vhci port for one redirected device.
 [Unit]
 Description=MiOS RDP USB helper (holds one vhci port for one redirected device)
 Documentation=file:///usr/share/doc/mios/remote-usb.md

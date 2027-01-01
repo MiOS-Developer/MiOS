@@ -1,3 +1,4 @@
+<!-- AI-hint: Project notes of the unified MiOS notification system and its glass highlights. -->
 # Project: MiOS Notification System Unification & Glass Specular Highlights
 
 ## Architecture

@@ -1,3 +1,4 @@
+// AI-hint: Minimal /dev/uinput devices for remote touch (multitouch protocol B) and pen (tablet tool). Each device exists only while its RDPEI channel is open and is destroyed on drop.
 //! Minimal /dev/uinput devices for remote touch (multitouch protocol B) and pen (tablet tool).
 //! Each device exists only while its RDPEI channel is open and is destroyed on drop.
 //!

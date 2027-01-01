@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Seed the exact public npm locks without replacing any existing user file.
 """Seed the exact public npm locks without replacing any existing user file."""
 from pathlib import Path
 

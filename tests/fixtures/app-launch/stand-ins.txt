@@ -1,4 +1,4 @@
-Stand-in programs for src/mios-rs/mios-tests/src/theme_and_apps/apps.rs, in named sets.
+# AI-hint: Stand-in programs for src/mios-rs/mios-tests/src/theme_and_apps/apps.rs, in named sets.
 Each `== SET PATH` line starts a sh script. `@/` is the temporary tree and REPO this checkout.
 == broker bin/systemctl
 exec cat @/manager

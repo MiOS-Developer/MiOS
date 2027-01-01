@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Task 1777: mios_surface.py is typed, validates a pydantic record, and regenerates byte-identically.
 """Task 1777: mios_surface.py is typed, validates a pydantic record, and regenerates byte-identically."""
 import importlib.util
 import pathlib

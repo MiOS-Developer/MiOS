@@ -1,3 +1,4 @@
+<!-- AI-hint: Handoff: the two startup-ordering repairs in [units] and how they are projected. -->
 # Startup ordering repair
 
 Owns only two `[units]` sections in `usr/share/mios/mios.toml`: the Hermes

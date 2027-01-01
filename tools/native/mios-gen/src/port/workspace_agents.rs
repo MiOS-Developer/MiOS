@@ -263,6 +263,12 @@ fn source(path: &Path) -> Result<String, String> {
         .replace('\r', "\n"))
 }
 
+/// The text below the file's own header line, which describes the source and not the agent.
+fn without_hint(text: &str) -> &str {
+    let below = text.split_once('\n').filter(|(line, _)| line.starts_with("<!-- AI-hint:"));
+    below.map_or(text, |(_, rest)| rest)
+}
+
 /// A source file, or an exit status (2: not text, 1: it could not be read) and message.
 fn input(path: &Path) -> Result<String, (i32, String)> {
     source(path).map_err(|message| (1 + i32::from(fs::read(path).is_ok()), message))
@@ -309,7 +315,8 @@ fn run(root: &Path, check: bool) -> Result<String, (i32, String)> {
 
     let system = input(&root.join(SYSTEM))?;
     let routing = routing_section(&system).map_err(refuse)?;
-    let mut outputs = render(&input(&root.join(ROLE))?, routing);
+    let role = input(&root.join(ROLE))?;
+    let mut outputs = render(without_hint(&role), routing);
     let mut roles = Vec::new();
     for path in markdown_files(&root.join(ROLE_DIR)) {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -446,7 +453,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let system = "# S\n\n## MiOS workspace routing\n\nRoute.\n\n## Next\n";
         put(dir.path(), SYSTEM, system);
-        put(dir.path(), ROLE, "Body.\n");
+        put(dir.path(), ROLE, "<!-- AI-hint: Role. -->\nBody.\n");
         put(dir.path(), ".agents/agents/probe.md", PROBE);
         dir
     }

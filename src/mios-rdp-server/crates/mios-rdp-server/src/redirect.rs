@@ -1,3 +1,4 @@
+// AI-hint: Redirection channels of the RDP server: audio out and in, drives, camera, location, time zone and smart card, each behind its switch in [remote.rdp.redirect].
 //! Redirection channels for the native RDP server (rdp-native-design.md 7):
 //! Audio output (RDPSND), Audio input/Microphone (MS-RDPEAI), Drives/Storage (MS-RDPEFS over RDPDR),
 //! Camera (MS-RDPECAM), Location (MS-RDPEL over NMEA socket), Timezone, and Smartcard.

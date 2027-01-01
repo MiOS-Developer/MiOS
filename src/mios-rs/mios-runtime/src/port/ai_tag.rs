@@ -27,10 +27,10 @@ const SKIP_DIR: &str = r"(?x)(^|/)(\.git|\.venv|venv|node_modules|site-packages|
     dist|assets|\.cache|\.mypy_cache|\.pytest_cache|\.ruff_cache|target|
     base-qwen[^/]*|\.idea|\.vscode-test|finetune/venv|\.gemini|\.rustup|
     \.tmp\.driveupload|tr_clone|tr_remote|shellcheck-v[0-9.]+|
-    \.agents|\.claude/commands|\.github/agents|commands/(claude|codex|copilot|spark)|
+    \.agents|\.artifacts|\.(claude|opencode)/(agents|commands)|\.(codex|vibe|github)/agents|commands/(claude|codex|copilot|spark)|
     usr/share/mios/open-webui/system-prompts|
     usr/share/mios/(vendored|extensions|postgres/migrations)|tests/templates/golden|
-    docs/agy/w10-live-boot)(/|$)";
+    tests/(golden(\.txt)?|snapshots|cmd|cli|fixtures/cdi)|docs/agy/w10-live-boot)(/|$)";
 const SKIP_SUFFIX: &str = r"(?xi)
     \.(gguf|safetensors|bin|pt|pth|onnx|png|jpg|jpeg|gif|ico|webp|svg|woff2?|
     ttf|otf|so|o|a|zip|gz|xz|zst|tar|whl|pyc|wasm|pdf|mp4|mp3|lock)$|
@@ -516,8 +516,11 @@ fn selftest(tagger: &Tagger) -> i32 {
     ];
     let header_free = ".agents/skills/x/SKILL.md /srv/MiOS/commands/codex/goal.md .prompt.MD \
         usr/share/mios/vendored/k3s/k3s-install.sh /srv/MiOS/automation/lib/globals.sh \
-        tests/templates/golden/bash.snap";
+        tests/templates/golden/bash.snap a/tests/snapshots/x.snap a/tests/cmd/x.in/tools/x.sh \
+        a/tests/golden.txt a/tests/fixtures/cdi/x.yaml .claude/agents/worker.md .vibe/agents/x.toml \
+        .artifacts/run/x.py";
     let headed = "usr/lib/mios/agents/router.py /srv/MiOS/usr/share/mios/agents/run.sh \
+        a/tests/snapshots.rs a/tests/cmd.sh a/tests/fixtures/x.sh .claude/hooks/x.sh tests/x.py \
         automation/lib/common.sh docs/design/w10-live-boot/notes.md";
     let taggable = |path: &str| tagger.indexable(path) && !tagger.skip_dir.is_match(path);
     let passed = retagged

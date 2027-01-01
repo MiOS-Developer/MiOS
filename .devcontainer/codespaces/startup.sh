@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Codespaces source overlay: use the checked-out MiOS tree, not a MiOS image.
+# AI-hint: Codespaces source overlay: use the checked-out MiOS tree, not a MiOS image.
 set -euo pipefail
 [[ -f /.dockerenv && ( -n "${CODESPACES:-}" || "${MIOS_CLOUD_SHELL_DEV:-}" == 1 ) ]] || {
     echo 'This startup hook only runs inside a GitHub Codespace or the MiOS Cloud Shell devcontainer.' >&2

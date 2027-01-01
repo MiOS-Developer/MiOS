@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# AI-hint: RDP clipboard test: the native server in a private nested Hyprland and a FreeRDP client in Xvfb; the live clipboard is only fingerprinted.
 """C1/C2 clipboard, tier 1: the native server attached to a private nested Hyprland (its own seat and
 clipboard), FreeRDP +clipboard in Xvfb; X side via xclip.py (GTK4/X11), Wayland side via wl-copy/wl-paste
 in the nested session. The operator's live clipboard is only fingerprinted (types + SHA-256) before/after."""

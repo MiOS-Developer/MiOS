@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Task 3161: the unused GBNF compiler is retired and the decision recorded.
 """Task 3161: the unused GBNF compiler is retired and the decision recorded."""
 import pathlib
 import unittest

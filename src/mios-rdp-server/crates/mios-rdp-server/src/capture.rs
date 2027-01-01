@@ -1,3 +1,4 @@
+// AI-hint: Capture of one Hyprland output with ext-image-copy-capture-v1 into a ring of GBM dmabufs, GPU colour conversion (gpu.rs) and hand-over of the newest frame to the encoder (latest wins).
 //! Capture of one Hyprland output with ext-image-copy-capture-v1 into a ring of GBM dmabufs, GPU
 //! colour conversion (gpu.rs) and hand-over of the newest frame to the encoder (latest wins).
 //!

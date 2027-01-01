@@ -1,3 +1,4 @@
+# AI-hint: MiOS application menu exporter (GTK org.gtk.Menus + dbusmenu AppMenu registrar).
 [Unit]
 Description=MiOS application menu exporter (GTK org.gtk.Menus + dbusmenu AppMenu registrar)
 Documentation=file:///usr/share/doc/mios/manual/root.md

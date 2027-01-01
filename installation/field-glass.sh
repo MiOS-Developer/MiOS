@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# AI-hint: Populates the mounted, disposable Field image; never selects a physical disk.
 # Populate the mounted, disposable Field image. Never select a physical disk.
 set -euo pipefail
 src=$1

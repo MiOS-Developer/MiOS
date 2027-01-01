@@ -1,3 +1,4 @@
+// AI-hint: One RDP connection at a time into the live session: accept loop with the source allow-list, dead-client detection, and the life cycle of capture, encoding and input.
 //! One RDP connection at a time into the operator's live session: the IronRDP display/connection
 //! hooks, the accept loop (source allow-list before a byte is parsed, ConnectionPolicy Reject while a
 //! session is live, TCP keepalive + TCP_USER_TIMEOUT so a dead phone is dropped in ~15 s), and the

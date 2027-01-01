@@ -1,3 +1,4 @@
+// AI-hint: The MiOS native RDP server: IronRDP for the protocol, MiOS code for capture, H.264, input, clipboard and display control.
 //! mios-rdp-server: the MiOS native RDP server (rdp-native-design.md). IronRDP (default branch)
 //! for the protocol; MiOS glue for capture (ext-image-copy-capture -> GBM dmabuf -> GLES BT.709
 //! I420), Cisco OpenH264 (dlopen, slice threads), EGFX AVC420 with damage rects and frame-ack flow

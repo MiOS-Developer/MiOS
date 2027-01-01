@@ -1,3 +1,4 @@
+// AI-hint: Qt Quick test of OskPresentation, the presentation state of the on-screen keyboard.
 import QtQuick
 import QtTest
 import "../../../../../usr/share/mios/quickshell" as MiOS

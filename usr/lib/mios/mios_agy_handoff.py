@@ -1,3 +1,4 @@
+# AI-hint: Fail-closed handoff primitives for a single Antigravity ACP conversation. No tool exposes these primitives. A future native broker must source the two witnesses itself, retain the writer reservation, and own the ACP transport.
 """Fail-closed handoff primitives for a single Antigravity ACP conversation.
 
 No tool exposes these primitives. A future native broker must source the two

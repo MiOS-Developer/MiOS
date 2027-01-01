@@ -1,3 +1,4 @@
+// AI-hint: Build script: links the RDP privilege helper against the system libraries even without their development links.
 use std::path::Path;
 
 fn main() {

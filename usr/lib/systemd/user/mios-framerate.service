@@ -1,3 +1,4 @@
+# AI-hint: MiOS desktop frame-rate policy (power profile, battery, GameMode -> compositor, glass, wallpaper rates).
 [Unit]
 Description=MiOS desktop frame-rate policy (power profile, battery, GameMode -> compositor, glass, wallpaper rates)
 PartOf=mios-desktop.target

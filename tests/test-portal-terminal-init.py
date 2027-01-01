@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: The server side of the Portal terminal: its themed page, the bridge to ttyd, and the return to the same signed-in session ([portal.terminal]). The page's own script runs in the mios-tests portal table (src/mios-rs/mios-tests).
 """The server side of the Portal terminal: its themed page, the bridge to ttyd, and the return to the same signed-in
 session ([portal.terminal]). The page's own script runs in the mios-tests portal table (src/mios-rs/mios-tests)."""
 import ast

@@ -1,4 +1,5 @@
 #!/bin/bash
+# AI-hint: Assembles the private Qt HDR canary package inside a verified isolated Fedora builder; installs nothing.
 # Run only inside already verified isolated Fedora builder. No installation.
 set -euo pipefail
 stage=/receipts/qt-hdr-stage

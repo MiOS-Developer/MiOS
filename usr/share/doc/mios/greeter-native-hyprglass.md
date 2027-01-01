@@ -1,3 +1,4 @@
+<!-- AI-hint: Staged contract of the native Hyprland glass greeter; the production sign-in still uses Cage. -->
 # Native Hyprland glass greeter — staged source contract
 
 The production graphical login still uses Cage, the shared MiOS keyboard and

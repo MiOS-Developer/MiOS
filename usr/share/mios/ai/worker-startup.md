@@ -1,3 +1,4 @@
+<!-- AI-hint: Startup brief of a native workspace worker: identity, binding and the first report. -->
 # MiOS native worker startup
 
 Your task and worker identity are assigned by the existing workspace head. The

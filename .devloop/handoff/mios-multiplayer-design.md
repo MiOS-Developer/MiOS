@@ -1,3 +1,4 @@
+<!-- AI-hint: Design proposal, not deployed: MiOS-Mons multiplayer and the global account backbone. -->
 # MiOS-Mons multiplayer and the global account backbone
 
 Revision 3, 2026-11-06; research addendum 2026-11-07. Design proposal; not deployed. Baseline: worktree HEAD `fc4ad36ec`

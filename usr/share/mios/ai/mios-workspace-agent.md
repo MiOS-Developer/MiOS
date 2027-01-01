@@ -1,3 +1,4 @@
+<!-- AI-hint: Role text of the MiOS workspace agent; mios-gen renders it into the agent files of every command line tool. -->
 # MiOS Workspace agent
 
 Read the repository's AGENTS.md, canonical configuration, architecture decisions

@@ -480,9 +480,11 @@ const NAMES: &str =
 const SKIP_DIR: &str = r"(?x)(^|/)(\.git|\.venv|venv|node_modules|site-packages|__pycache__|web_dist|dist|assets|
     \.cache|\.mypy_cache|\.pytest_cache|\.ruff_cache|target|base-qwen[^/]*|\.idea|
     \.vscode-test|finetune/venv|\.gemini|\.rustup|\.tmp\.driveupload|tr_clone|tr_remote|
-    shellcheck-v[0-9.]+|\.agents|\.claude/commands|\.github/agents|commands/(claude|codex|
+    shellcheck-v[0-9.]+|\.agents|\.artifacts|
+    \.(claude|opencode)/(agents|commands)|\.(codex|vibe|github)/agents|commands/(claude|codex|
     copilot|spark)|usr/share/mios/open-webui/system-prompts|usr/share/mios/(vendored|
-    extensions|postgres/migrations)|tests/templates/golden|docs/agy/w10-live-boot)(/|$)";
+    extensions|postgres/migrations)|tests/templates/golden|
+    tests/(golden(\.txt)?|snapshots|cmd|cli|fixtures/cdi)|docs/agy/w10-live-boot)(/|$)";
 const SKIP_FILE: &str = r"(?ix)\.(gguf|safetensors|bin|pt|pth|onnx|png|jpg|jpeg|gif|ico|webp|svg|woff2?|ttf|otf|so|o|a|
     zip|gz|xz|zst|tar|whl|pyc|wasm|pdf|mp4|mp3|lock)$|\.json\.tmpl$|(^|
     /)(\.mios/system-prompt\.md|\.prompt\.md|TASKS\.md|automation/lib/globals\.(sh|ps1)|

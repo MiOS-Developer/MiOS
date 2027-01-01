@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Task 1775: audit/trace/cost records are pydantic models whose model_dump() is byte-identical to the historical ad-hoc dict JSON (golden below).
 """Task 1775: audit/trace/cost records are pydantic models whose model_dump()
 is byte-identical to the historical ad-hoc dict JSON (golden below)."""
 import json

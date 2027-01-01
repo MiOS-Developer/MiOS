@@ -1,3 +1,4 @@
+# AI-hint: MiOS PiP gravity (magnetic flank rails, HUD magnetism, springy snap).
 [Unit]
 Description=MiOS PiP gravity (magnetic flank rails, HUD magnetism, springy snap)
 PartOf=mios-desktop.target

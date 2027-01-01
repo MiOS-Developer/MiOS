@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Task 1758: no blocking subprocess call inside async def; ceph probes non-blocking.
 """Task 1758: no blocking subprocess call inside async def; ceph probes non-blocking."""
 import asyncio
 import importlib.util

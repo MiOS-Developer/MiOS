@@ -1,3 +1,4 @@
+<!-- AI-hint: Patches that give guacd a configured CA and X509Plain for the private WayVNC desktop. -->
 # Guacamole private MiOS desktop over WayVNC
 
 The stock guacd 1.6.0 VNC client cannot supply a CA to X509Plain.

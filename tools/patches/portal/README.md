@@ -1,3 +1,4 @@
+<!-- AI-hint: Compatibility patches for the installed Portal viewer on iPhone Home Screens; the build does not apply them. -->
 # B550 iPhone Home Screen viewer
 
 These are compatibility patches for the B550 Portal lineage. This recovery

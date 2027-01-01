@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# AI-hint: RDP input test in a private nested Hyprland: keyboard, Unicode text, mouse buttons and wheel arrive in a GTK logger window.
 """K1/K2/M1 tier 1: keyboard (scancodes, modifiers, editing keys), Unicode text (é 你 😀 via FreeRDP
 /kbd:unicode:on), mouse buttons and wheel from FreeRDP (XTEST in a private Xvfb) through the native server's
 virtual pointer (bound to the remote output) and virtual keyboards into a GTK logger window, all inside a

@@ -1,3 +1,4 @@
+<!-- AI-hint: The source-only native HDR integration stage, its SSOT permission and what it does not prove. -->
 # Native alpha-safe HDR integration stage
 
 This is a source-only integration stage, not an installed Qt/Quickshell patch.

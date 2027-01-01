@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: task_1639: host-tool record/replay seam (mios_hostshim_install in automation/lib/common.sh).
 """task_1639: host-tool record/replay seam (mios_hostshim_install in automation/lib/common.sh)."""
 import os, subprocess, tempfile, unittest, stat, shutil
 from pathlib import Path

@@ -1,3 +1,4 @@
+# AI-hint: Tests of mios_agy_handoff: the lock survives a restart, a wrong owner or worktree is refused, and only the exact load counts as witnessed.
 import importlib.util
 import json
 import os

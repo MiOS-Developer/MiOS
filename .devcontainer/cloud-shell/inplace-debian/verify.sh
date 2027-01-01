@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Readiness checks for this bounded development profile; no settings writes.
+# AI-hint: Readiness checks for this bounded development profile; no settings writes.
 set -euo pipefail
 bundle="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 p=/workspace/mios-inplace-dev

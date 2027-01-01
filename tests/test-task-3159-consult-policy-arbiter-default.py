@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Task 3159: the shipped default consults the local policy arbiter; an unreachable arbiter refuses (fail closed).
 """Task 3159: the shipped default consults the local policy arbiter; an
 unreachable arbiter refuses (fail closed)."""
 import asyncio, contextvars, http.server, json, os, sys, threading, tomllib, types, unittest

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: task_1759: planner/compute-judge calls ride the pooled httpx client.
 """task_1759: planner/compute-judge calls ride the pooled httpx client."""
 import asyncio, os, sys, unittest
 

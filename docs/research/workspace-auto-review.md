@@ -1,3 +1,4 @@
+<!-- AI-hint: Research note: automatic approval review for supervised workspace workers, and how to check a live worker. -->
 # Automatic review for supervised MiOS workers
 
 The workspace head and each headless worker own separate Codex servers. Changing the head's profile leaves the worker processes unchanged.

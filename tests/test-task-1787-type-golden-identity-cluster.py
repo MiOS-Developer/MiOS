@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: task 1787: typed errors, models, fail-closed gate and golden vectors for identity/.
 """task 1787: typed errors, models, fail-closed gate and golden vectors for identity/."""
 import base64, os, subprocess, sys, tempfile, unittest
 from pathlib import Path

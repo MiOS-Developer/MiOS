@@ -1,3 +1,4 @@
+# AI-hint: Builds the native HDR host of the living wallpaper (Qt 6.12, Wayland).
 cmake_minimum_required(VERSION 3.21)
 project(MiOSWallpaperHdrHost LANGUAGES C CXX)
 find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Qml Quick)

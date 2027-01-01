@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# AI-hint: Debug aid for the RDP clipboard test: runs the nested session and prints what each clipboard step offers.
 import json, os, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Task 3415: the llama-swap trace plan lives in the SSOT and makes no unmeasured claim.
 """Task 3415: the llama-swap trace plan lives in the SSOT and makes no unmeasured claim."""
 import re
 import tomllib

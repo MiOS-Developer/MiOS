@@ -151,6 +151,16 @@ pub const FAULTS: &[Fault] = &[
                 ],
             ),
             (
+                "a new file beside expected test output",
+                &[
+                    Write("a/tests/snapshots/x.snap", "true\n"),
+                    Write(".claude/agents/worker.md", "Work.\n"),
+                    Write("a/tests/run.sh", UNTAGGED),
+                    Write(".claude/hooks/x.sh", UNTAGGED),
+                ],
+                &["3 untagged > [ai_tag].max_untagged 1", "a/tests/run.sh:1:", ".claude/hooks/x.sh:1:"],
+            ),
+            (
                 "a lowered ceiling",
                 &[Swap(SSOT, "\nmax_untagged = 1\n", "\nmax_untagged = 0\n")],
                 &["1 untagged > [ai_tag].max_untagged 0", "automation/a.sh:1: taggable file has no AI-hint header"],

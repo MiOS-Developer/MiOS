@@ -1,3 +1,4 @@
+# AI-hint: MiOS desktop shell watchdog (restart a hung Quickshell).
 [Unit]
 Description=MiOS desktop shell watchdog (restart a hung Quickshell)
 PartOf=mios-desktop.target

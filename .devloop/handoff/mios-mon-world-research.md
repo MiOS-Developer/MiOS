@@ -1,3 +1,4 @@
+<!-- AI-hint: Handoff: cited research findings and design proposals for the Mon-World room layer. -->
 # Mon-World design research (deep-research run wf_0aea4bcf-f5c, 2026-11-07)
 
 This was a cited, adversarially verified research run: 5 angles, 25 sources, 125 claims extracted, 25 verified by 3-vote refutation (20 confirmed, 5 refuted).

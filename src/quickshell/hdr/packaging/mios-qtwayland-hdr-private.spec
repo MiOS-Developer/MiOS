@@ -1,3 +1,4 @@
+# AI-hint: RPM spec of the private Qt Wayland HDR canary files; never a normal provider of the Qt libraries.
 Name: mios-qtwayland-hdr-private
 Version: 6.12.1
 Release: 1.mioshdr1%{?dist}

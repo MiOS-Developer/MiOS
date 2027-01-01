@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Task 2278: the bake-plan registry proof resolves digests, records them, and never skips silently.
 """Task 2278: the bake-plan registry proof resolves digests, records them, and never skips silently."""
 import os, subprocess, sys, tempfile, unittest, tomllib
 

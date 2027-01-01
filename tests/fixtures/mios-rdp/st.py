@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# AI-hint: Keeps the test output HEADLESS-MIOS-SCALETEST alive through the display service while a command runs.
 """SCALETEST harness: keep HEADLESS-MIOS-SCALETEST alive (display service) while a command runs.
 usage: st.py [--window motion|text|none] [--seconds N] -- cmd args...   (cmd gets $ST_OUTPUT)"""
 import json, os, subprocess, sys, time, glob, signal

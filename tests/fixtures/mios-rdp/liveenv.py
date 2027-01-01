@@ -1,3 +1,4 @@
+# AI-hint: Prints the exports that point the live-session RDP tests at the running Hyprland instance.
 import glob, os
 RT = "/run/user/1000"
 best, bt = None, -1

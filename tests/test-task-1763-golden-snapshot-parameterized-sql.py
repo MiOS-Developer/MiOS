@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Task 1763: golden snapshots of the pure SQL builders in memory/pg.py, plus randomized round-trip properties and identifier-injection negatives. No DB.
 """Task 1763: golden snapshots of the pure SQL builders in memory/pg.py, plus
 randomized round-trip properties and identifier-injection negatives. No DB."""
 import json

@@ -1,3 +1,4 @@
+# AI-hint: Arms the small-model swarm pack at first boot when gpu_profile is swarm.
 [Unit]
 Description='MiOS' swarm small-model pack arming (gpu_profile=swarm only)
 After=network-online.target mios-cdi-detect.service mios-ai-firstboot.service

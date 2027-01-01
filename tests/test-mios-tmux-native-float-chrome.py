@@ -1,3 +1,4 @@
+# AI-hint: Exercise actual tmux output over a PTY using a second tmux as the reader.
 """Exercise actual tmux output over a PTY using a second tmux as the reader."""
 import os
 from pathlib import Path

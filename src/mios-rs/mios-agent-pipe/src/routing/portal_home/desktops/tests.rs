@@ -1,3 +1,4 @@
+// AI-hint: Tests of the Portal desktops: which desktops a home page lists and how they open.
 use super::super::tests::{set, table};
 use super::*;
 use std::os::unix::fs::PermissionsExt;

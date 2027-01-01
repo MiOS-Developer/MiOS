@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: mios-metal-vfio-gen --driverctl resolves [metal.gpu] classes to PCI devices and fails loudly. Nothing but this test uses that mode.
 """mios-metal-vfio-gen --driverctl resolves [metal.gpu] classes to PCI devices and fails loudly. Nothing but this test uses that mode."""
 import os, subprocess, tempfile, unittest
 
