@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: task_3273 cross-surface literal scanner: loads the resolved MIOS_* environment (reference/env-baseline.txt or --snapshot), keeps the values that identify one SSOT fact (image refs, version pins, palette colors; allocated ports only with --classes port), and reports every hand-written surface line that re-types one instead of projecting it. Token-boundary matching, TSV or text output, exit 0 clean / 1 findings / 2 no data.
-# AI-related: usr/share/mios/reference/env-baseline.txt, usr/share/mios/mios.toml, tools/mios-dup-report, automation/98-drift-checks.sh, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs
+# AI-related: usr/share/mios/reference/env-baseline.txt, usr/share/mios/mios.toml, src/mios-rs/mios-gate/src/port/dup_report.rs, automation/98-drift-checks.sh, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs
 # AI-functions: main, classify, load_literals, build_pattern, iter_files, scan_file, scan
 """mios-cross-surface-scan -- flag SSOT literals re-typed in non-SSOT surfaces.
 

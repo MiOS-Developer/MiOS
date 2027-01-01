@@ -4419,11 +4419,8 @@ check_resolver_shell_equivalence() {
 # --- comment lexing preserves semantic intent across documentation generators ---
 check_comment_lex_equivalence() {
     echo "[98-drift-checks] comment lexing preserves semantic intent across documentation generators"
-    local out bin; bin="$(native_bin mios-comment-lex "${MIOS_COMMENT_LEX_BIN:-}")" || bin=""
-    if ! out=$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" MIOS_COMMENT_LEX_BIN="$bin" python3 tools/check-docs.py comment-lex 2>&1); then
-        printf '%s\n' "$out" | tail -n 12 >&2
-        _violation "comment lexer equivalence check failed"
-    fi
+    local out; out="$(_native_check mios-gate comment-lex-equivalence)" || { _violations_from "check_comment_lex_equivalence: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
 }
 
 # --- the PowerShell half of the resolver twin exists; its CONTENT is check_globals_generated's job ---

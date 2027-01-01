@@ -1,5 +1,5 @@
 // AI-hint: Tests of the AI header catalog (what counts as a header, and what is refused), the decision records, the roadmap's unit count and the produced manual.
-// AI-related: tools/native/mios-gen/src/ai_metadata.rs, usr/lib/mios/mios_comments.py, usr/share/doc/mios/adr/, ROADMAP.md
+// AI-related: tools/native/mios-gen/src/ai_metadata.rs, usr/share/doc/mios/adr/, ROADMAP.md
 use crate::support::*;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -164,22 +164,15 @@ const HEADERS: &[Case] = &[
     ("only tracked sources count, and a link never does", || {
         let (dir, _) = indexed()?;
         let root = dir.path();
-        let sources = || {
-            let list = "import sys; sys.path.insert(0, 'usr/lib/mios'); import mios_comments as c; print(*(p for p, _ in c.iter_source_files(sys.argv[1])))";
-            let python = run("python3").env("PYTHONDONTWRITEBYTECODE", "1");
-            python.args([Path::new("-c"), Path::new(list), root]).ok()
-        };
         let before = catalog(root)?;
         has(&before, &[r#""total_files_scanned": 2,"#])?;
         assert_eq!(paths(&before), ["real.conf"]);
-        assert_eq!(sources()?.trim(), "real.conf");
         write(&root.join("untracked.conf"), "# AI-hint: Private.\n");
         assert_eq!(catalog(root)?, before);
         // A checkout with real links gives the same catalog.
         fs::remove_file(root.join("alias.conf"))?;
         symlink("real.conf", root.join("alias.conf"))?;
         assert_eq!(catalog(root)?, before);
-        assert_eq!(sources()?.trim(), "real.conf");
         Ok(())
     }),
     ("an index that cannot be read is refused", || {

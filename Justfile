@@ -278,8 +278,6 @@ drift-gate: agent-pipe-check
     cd src/mios-rs && cargo test -p mios-tests
     @echo "[drift-gate] tests/test-sandbox-seccomp.sh"
     bash ./tests/test-sandbox-seccomp.sh
-    @echo "[drift-gate] usr/lib/mios/test_mios_comments.py"
-    python3 ./usr/lib/mios/test_mios_comments.py
     @echo "[drift-gate] automation/lint-python.sh"
     bash ./automation/lint-python.sh
     @echo "[drift-gate] tests/test-theme-merge.py"

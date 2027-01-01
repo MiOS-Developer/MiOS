@@ -517,8 +517,7 @@ awk: cannot open "<ROOT>/usr/share/mios/mios.toml" (No such file or directory)
 [98-drift-checks] VIOLATION: check_codemode_no_dynamic_exec: ModuleNotFoundError: No module named 'mios_pipe'
 [98-drift-checks] VIOLATION: check_unit_sandbox_floor: mios-unit-sandbox-lint: usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_docs_ratchet_monotone:     [ratchet-monotone] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
-python3: can't open file '<ROOT>/tools/check-docs.py': [Errno 2] No such file or directory
-[98-drift-checks] VIOLATION: check_comment_lex_equivalence: comment lexer equivalence check failed
+[98-drift-checks] VIOLATION: check_comment_lex_equivalence:     [comment-lex-equivalence] no source file was compared, so equivalence is unproven
 [98-drift-checks] VIOLATION: check_no_generated_prose_in_resolvers:     [no-generated-prose] <ROOT>/automation/lib/globals.sh: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_manual_generated: bash: tools/lib/miosd.sh: No such file or directory
 [98-drift-checks] VIOLATION: check_manual_ledger: bash: tools/lib/miosd.sh: No such file or directory

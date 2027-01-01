@@ -30451,7 +30451,6 @@ unit = [
     "tests/test-task-2190-shared-golden-output-normalizer.py",
     "tests/test-task-2265-implement-blade-workload-mobility.py",
     "tests/test-task-2278-prove-bake-plan-against.py",
-    "tests/test-task-2279-audit-drift-gate-runtime.py",
     "tests/test-task-240-task-model-embedding-mios.py",
     "tests/test-task-2494-agent-pipe-server-has.py",
     "tests/test-task-281-bypass-live.py",
@@ -30527,7 +30526,6 @@ tier = "unit"
 "usr/lib/mios/agent-pipe/test_lora_endpoints.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/agent-pipe/test_server_import.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/test_mios_callers.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"usr/lib/mios/test_mios_comments.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/libexec/mios/test_reconcile-blade.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/libexec/mios/test_seed_db_config.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/share/mios/tests/test-a2a-loopback.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
@@ -31426,7 +31424,6 @@ replaces = []
 scope = [
   "tools/drift-checks.py", "tools/check-*.py", "tools/check-*.sh",
   "automation/97-*.sh", "automation/98-*.sh", "automation/99-*.sh",
-  "usr/lib/mios/mios_comments.py",
   "automation/lib/mios_var_closure.py",
   "automation/verify-ps-signatures.ps1",
   "tools/mios_tracked.py", "tools/pipe-parity-check.py",
@@ -40840,7 +40837,6 @@ files = [
   "usr/lib/mios/mios_access.py",
   "usr/lib/mios/mios_build_activity.py",
   "usr/lib/mios/mios_callers.py",
-  "usr/lib/mios/mios_comments.py",
   "usr/lib/mios/mios_credentials.py",
   "usr/lib/mios/mios_db_config.py",
   "usr/lib/mios/mios_db_login.py",
@@ -40851,7 +40847,6 @@ files = [
   "usr/lib/mios/paths.sh",
   "usr/lib/mios/selinux-rdp.sh",
   "usr/lib/mios/test_mios_callers.py",
-  "usr/lib/mios/test_mios_comments.py",
   "usr/lib/mios/userenv.sh",
 ]
 
