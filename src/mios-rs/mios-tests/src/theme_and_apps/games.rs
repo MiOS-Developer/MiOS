@@ -4,9 +4,14 @@ use super::{rows, Tree};
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{
+    ffi::{OsStr, OsString},
     fs,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::{symlink, MetadataExt, PermissionsExt},
+    os::unix::{
+        ffi::OsStringExt,
+        fs::{symlink, MetadataExt, PermissionsExt},
+    },
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
@@ -203,7 +208,84 @@ impl Player {
 }
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
+/// `mios-game-catalogue --steam-input-launch` with these arguments, for a person whose home is `home`.
+fn steam<S: AsRef<OsStr>>(home: &Path, args: &[S]) -> Run {
+    miosd("mios-game-catalogue")
+        .args(["--steam-input-launch"])
+        .args(args)
+        .env("HOME", home)
+}
+
 pub(super) const CASES: &[Case] = &[
+    ("a Steam shortcut starts RetroArch and nothing else", || {
+        let tree = Tree::new();
+        let steam_dir = tree.at(".local/share/Steam/steamrt64");
+        stand_in(
+            &steam_dir,
+            "steam-launch-wrapper",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" \"$SteamAppId\" > \"$HOME/started\"\nexit 7\n",
+        );
+        let steam_dir = steam_dir.display().to_string();
+        let line = |text: &str| -> Vec<OsString> {
+            let text = text.replace("STEAM", &steam_dir);
+            text.split(' ').map(OsString::from).collect()
+        };
+        // Steam's helpers and the game go on as given, also when its name is not UTF-8.
+        let wrapped = "STEAM/steam-launch-wrapper -- STEAM/reaper SteamLaunch AppId=4021 --";
+        for start in ["/usr/bin/retroarch", "/usr/bin/retroarch -f"] {
+            let mut args = line(&format!("-- {wrapped} {start} -L /cores/a.so"));
+            args.push(OsString::from_vec(b"/roms/a b\xff.chd".into()));
+            let done = steam(tree.0.path(), &args)
+                .env("SteamAppId", "4021")
+                .done()?;
+            assert_eq!(done.code, 7, "{}", done.err);
+            args.push("4021".into());
+            let want = args[2..].join(OsStr::new("\n"));
+            let started = fs::read(tree.at("started"))?;
+            assert_eq!(started.trim_ascii_end(), want.as_encoded_bytes());
+            fs::remove_file(tree.at("started"))?;
+        }
+        // Without them RetroArch itself is started.
+        if !Path::new("/usr/bin/retroarch").exists() {
+            steam(
+                tree.0.path(),
+                &line("-- /usr/bin/retroarch -L /a.so /a.chd"),
+            )
+            .refused("MiOS Steam launch unavailable: No such file")?;
+        }
+        let usage = "expected --steam-input-launch -- %command%";
+        for bad in ["--", "x", "/usr/bin/retroarch -L /a.so /a.chd"] {
+            steam(tree.0.path(), &line(bad)).refused(usage)?;
+        }
+        steam(tree.0.path(), &[""; 0]).refused(usage)?;
+        let game = "/usr/bin/retroarch -L /a.so /a.chd";
+        for bad in [
+            "/bin/sh -L /a.so /a.chd",
+            "retroarch -L /a.so /a.chd",
+            "/usr/bin/retroarch /a.so /a.chd",
+            "/usr/bin/retroarch --libretro /a.so /a.chd",
+            "/usr/bin/retroarch -L -v /a.chd",
+            "/usr/bin/retroarch -L /a.so --appendconfig",
+            "/usr/bin/retroarch -L /a.so ",
+            "/usr/bin/retroarch -v -L /a.so /a.chd",
+            "/usr/bin/retroarch -f -L /a.so /a.chd /b",
+            &wrapped.replace("4021", ""),
+            &format!("{} {game}", wrapped.replace("4021", "")),
+            &format!("{} {game}", wrapped.replace("4021", "40x")),
+            &format!("{} {game}", wrapped.replace("4021", "12345678901")),
+            &format!("{} {game}", wrapped.replace("STEAM/reaper", "/bin/reaper")),
+            &format!("{} {game}", wrapped.replace("STEAM/steam", "/tmp/steam")),
+            &format!("{} {game}", wrapped.replace("SteamLaunch", "Other")),
+            &format!("{wrapped} /bin/sh -L /a.so /a.chd"),
+            &format!("{wrapped} {wrapped} {game}"),
+        ] {
+            steam(tree.0.path(), &line(&format!("-- {bad}")))
+                .refused("expected the managed RetroArch command")
+                .map_err(|e| format!("{bad}: {e}"))?;
+        }
+        assert!(!tree.at("started").exists());
+        Ok(())
+    }),
     (
         "a game is one entry, whatever its discs and records",
         || {
