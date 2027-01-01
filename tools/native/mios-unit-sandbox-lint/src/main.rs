@@ -49,14 +49,16 @@ fn truthy(v: &str) -> bool {
     matches!(v.to_ascii_lowercase().as_str(), "true" | "yes" | "1" | "on")
 }
 
-/// Floor rules are `Key=value`; `CapabilityBoundingSet=bounded` means set and not ~-negated-empty.
+/// Floor rules are `Key=value`; `CapabilityBoundingSet=bounded` means set and not ~-negated-empty. An
+/// empty value is the tightest bound: systemd then keeps no capability at all.
 fn missing(d: &BTreeMap<String, Vec<String>>, rules: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for rule in rules {
         let Some((k, want)) = rule.split_once('=') else { continue };
-        let got = effective(d, k);
+        let none = want == "bounded" && d.get(k).is_some_and(|v| v.last().is_some_and(String::is_empty));
+        let got = effective(d, k).filter(|_| !none);
         let ok = match (want, got) {
-            (_, None) => false,
+            (_, None) => none,
             ("true", Some(g)) => truthy(g),
             ("bounded", Some(g)) => g != "~" && !g.eq_ignore_ascii_case("all"),
             (w, Some(g)) => g.split_whitespace().any(|t| t == w),
@@ -171,10 +173,13 @@ mod tests {
     fn a_service_misses_exactly_these_rules_of_the_floor() {
         let floor = ["NoNewPrivileges=true", "ProtectSystem=strict", "CapabilityBoundingSet=bounded"].map(String::from);
         let good = "[Service]\nNoNewPrivileges=yes\nProtectSystem=strict\nCapabilityBoundingSet=CAP_KILL\n";
-        let rows: [(&str, String, &[&str]); 6] = [
+        let rows: [(&str, String, &[&str]); 9] = [
             ("a unit on the floor", good.into(), &[]),
             ("a bare unit", "[Service]\nExecStart=/bin/true\n".into(), &["NoNewPrivileges=true", "ProtectSystem=strict", "CapabilityBoundingSet=bounded"]),
             ("a rule switched off again", format!("{good}NoNewPrivileges=no\n"), &["NoNewPrivileges=true"]),
+            ("no capability", good.replace("CAP_KILL", ""), &[]),
+            ("capabilities taken away last", format!("{good}CapabilityBoundingSet=\n"), &[]),
+            ("every capability after none", format!("{good}CapabilityBoundingSet=\nCapabilityBoundingSet=~\n"), &["CapabilityBoundingSet=bounded"]),
             ("every capability", good.replace("CAP_KILL", "~"), &["CapabilityBoundingSet=bounded"]),
             ("a comment and another section do not count", good.replace("NoNew", "#NoNew") + "[Unit]\nNoNewPrivileges=true\n", &["NoNewPrivileges=true"]),
             ("an empty value resets nothing", format!("{good}ProtectSystem=\n"), &[]),
