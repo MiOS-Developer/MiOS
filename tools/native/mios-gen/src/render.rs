@@ -12132,6 +12132,9 @@ pub mod hyprglass_build {
                 }
             }
         };
+        // Reviewed MiOS patches from the tree, applied in SSOT order; any drift fails the build.
+        apply_patches(root, &repo, p, plugin, &revision)?;
+        // After the patches: they are made against the plain upstream file, and this edit sits inside one of their hunks.
         if plugin == "hyprglass" {
             let layer_source = repo.join("src/GlassLayerSurface.cpp");
             let patched = layer_geometry_source(
@@ -12140,8 +12143,6 @@ pub mod hyprglass_build {
             .map_err(|e| format!("hyprglass at {revision}: {e}"))?;
             fs::write(&layer_source, patched).map_err(|e| e.to_string())?;
         }
-        // Reviewed MiOS patches from the tree, applied in SSOT order; any drift fails the build.
-        apply_patches(root, &repo, p, plugin, &revision)?;
         let build = match p.get("source_subdir").and_then(Value::as_str) {
             Some(sub) if !sub.is_empty() => {
                 if Path::new(sub)
