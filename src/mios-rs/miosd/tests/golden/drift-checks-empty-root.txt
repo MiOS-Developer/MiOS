@@ -248,6 +248,7 @@
 [98-drift-checks] deployment artifact target formats comply with bootc/BIB spec
 [98-drift-checks] container image verification signatures and digests are valid
 [98-drift-checks] test suite cleans up all temporary fixtures and directories
+[98-drift-checks] a test that fails removes its temporary directories too
 [98-drift-checks] Rust quality: cargo fmt --check, clippy -D warnings, cargo test (both workspaces)
 [98-drift-checks] every tools/check-* is called and every check_ function is dispatched
 [98-drift-checks] every tracked file is present and readable, so no corpus-scanning gate drops one in silence
@@ -664,7 +665,8 @@ Error: generate-render-globals: render-globals: <ROOT>/usr/share/mios/mios.toml 
 [98-drift-checks] VIOLATION: check_variant_registry:     [variant-registry] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_deploy_formats:     [deploy-formats] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_verify_images:     [verify-images] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
-[98-drift-checks] VIOLATION: check_temp_fixture_cleanup: python3: can't open file '<ROOT>/tools/check-testhygiene.py': [Errno 2] No such file or directory
+[98-drift-checks] VIOLATION: check_temp_fixture_cleanup: python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file or directory
+[98-drift-checks] VIOLATION: check_failure_path_cleanup: python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file or directory
 [98-drift-checks] VIOLATION: check_rust_quality: [drift.rust_quality] unreadable in mios.toml: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_registrations:     [check-registrations] cannot read [tests.registration] from usr/share/mios/mios.toml: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_tracked_readable:     [tracked-readable] tracked node root is not a Git checkout
@@ -695,12 +697,11 @@ Error: generate-render-globals: render-globals: <ROOT>/usr/share/mios/mios.toml 
 FAIL: cannot read <ROOT>/llms.txt: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_llms_txt: mios-template-conform --llms-txt exited 1 without a result line, so llms.txt was not validated (output above; a binary older than --llms-txt needs a rebuild: cd tools/native && cargo build -p mios-template-conform)
 [98-drift-checks] VIOLATION: check_units_generated: IO error: No such file or directory (os error 2)
-[98-drift-checks] VIOLATION: check_units_generated: tools/check-unit-duplicates.sh is missing or not executable
 [98-drift-checks] VIOLATION: check_no_new_task_tests: [tests].max_task_test_files is missing or not a non-negative integer in mios.toml, so nothing bounds tests/test-task-* files
 [98-drift-checks] SKIPPED: 4 check(s) did not run:
 [98-drift-checks]   skipped: check_ps_env_parity (pwsh absent)
 [98-drift-checks]   skipped: check_resolver_differential_proptest (cargo missing)
 [98-drift-checks]   skipped: check_bake_ref_defaults (no git repository)
 [98-drift-checks]   skipped: check_target_languages (no git repository)
-[98-drift-checks] FAIL: 339 drift violation above
+[98-drift-checks] FAIL: 341 drift violation above
 ---- exit 1 ----
