@@ -17,10 +17,12 @@ pub mod plan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use mios_resolver::framerate::{ppd_profile_for_tuned, Inputs, Policy, State};
+use mios_resolver::pressure::{Reading, Sampler};
 use mios_resolver::render_view::{
     self, Capabilities, PolicyId, RenderViews, Setting, Settings, Transport, ViewKey, Viewport,
 };
@@ -960,6 +962,7 @@ struct Server {
     pressure: Pressure,
     applied: Option<(Plan, Consumers)>,
     views: RenderViews,
+    load: Option<LoadThread>,
     seq: u64,
     wake: Option<Instant>,
 }
@@ -1083,6 +1086,50 @@ impl Pressure {
     }
 }
 
+type Measured = Arc<Mutex<Option<(Instant, Reading)>>>;
+
+/// The load sampler on its own thread, so a slow /proc read never delays a tier change. Dropping it ends the thread.
+struct LoadThread {
+    every: Duration,
+    latest: Measured,
+    _stop: std::sync::mpsc::Sender<()>,
+}
+
+impl LoadThread {
+    fn start(proc_root: &Path, every: Duration) -> LoadThread {
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let latest = Measured::default();
+        let out = latest.clone();
+        let mut sampler = Sampler::new(proc_root);
+        std::thread::spawn(move || {
+            let mut last = Instant::now();
+            loop {
+                let now = Instant::now();
+                let reading = sampler.sample(now - last);
+                last = now;
+                *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, reading));
+                if stopped.recv_timeout(every) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    return;
+                }
+            }
+        });
+        LoadThread {
+            every,
+            latest,
+            _stop: stop,
+        }
+    }
+
+    /// The latest reading with its age, None once it is older than three intervals.
+    fn fresh(&self) -> Option<Json> {
+        let latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, reading) = latest.as_ref()?;
+        let age = at.elapsed();
+        (age <= self.every * 3)
+            .then(|| serde_json::json!({"age_ms": age.as_millis() as u64, "reading": reading}))
+    }
+}
+
 /// Stage what the plan asks of every enabled output, keyed by account, compositor instance, output and geometry. Views
 /// of unplugged outputs are dropped.
 fn stage_views(
@@ -1191,6 +1238,20 @@ impl Server {
         self.cfg.policy.state_path(&runtime_dir())
     }
 
+    /// Sample only while the adaptive policy runs, at its interval.
+    fn sample_load(&mut self) {
+        let want = self
+            .cfg
+            .policy
+            .adaptive
+            .as_ref()
+            .filter(|a| a.automatic() && a.sample_ms > 0 && !self.cfg.policy.unlocked)
+            .map(|a| Duration::from_millis(a.sample_ms));
+        if self.load.as_ref().map(|l| l.every) != want {
+            self.load = want.map(|every| LoadThread::start(Path::new("/proc"), every));
+        }
+    }
+
     fn connect_hypr(&mut self) {
         match Hypr::connect() {
             Ok(h) => {
@@ -1227,6 +1288,7 @@ impl Server {
     /// Read every input, plan, and apply what changed (or everything when `force`).
     async fn evaluate(&mut self, force: bool) {
         self.wake = None;
+        self.sample_load();
         if self.hypr.is_none() {
             self.connect_hypr();
         }
@@ -1640,7 +1702,7 @@ impl Server {
             && !self.cfg.policy.unlocked
         {
             s.adaptive = Some(
-                serde_json::json!({"version":1,"band":self.pressure.level,"last_window_miss_estimate_at_apply":self.pressure.sample,"requested_rates_accepted":self.applied.as_ref().is_some_and(|(ap,_)|ap==p),"requested_glass_scale":p.glass_scale,"requested_scene_scale":p.scene_scale.map(|v|v.0)}),
+                serde_json::json!({"version":1,"band":self.pressure.level,"last_window_miss_estimate_at_apply":self.pressure.sample,"requested_rates_accepted":self.applied.as_ref().is_some_and(|(ap,_)|ap==p),"requested_glass_scale":p.glass_scale,"requested_scene_scale":p.scene_scale.map(|v|v.0),"load":self.load.as_ref().and_then(LoadThread::fresh)}),
             );
         }
         s.views = self.views.states();
@@ -1697,6 +1759,7 @@ async fn serve() -> Result<(), String> {
         set: BTreeMap::new(),
         pressure: Pressure::default(),
         views: RenderViews::default(),
+        load: None,
         applied: None,
         seq: 0,
         wake: None,
@@ -2327,6 +2390,27 @@ direct_scanout = "preserve"
         let bad = Config::from_ssot(&doc).unwrap().unwrap().scene_base;
         assert_eq!(bad.effective, 1.0);
         assert!(bad.reason.unwrap().contains("render.scale"));
+    }
+
+    #[test]
+    fn load_is_sampled_on_its_own_thread_until_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = LoadThread::start(dir.path(), Duration::from_millis(20));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let got = loop {
+            if let Some(v) = t.fresh() {
+                break v;
+            }
+            assert!(Instant::now() < deadline, "no sample");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(got["reading"]["io"].is_null() && got["reading"]["gpu"].is_null());
+        let latest = t.latest.clone();
+        drop(t);
+        while Arc::strong_count(&latest) > 1 {
+            assert!(Instant::now() < deadline, "the thread outlived its owner");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

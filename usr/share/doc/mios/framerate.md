@@ -38,6 +38,11 @@ A new size, rotation, format or transport starts a new generation, and an update
 - **Capabilities:** an unmeasured field is left out. Reconstruction needs the format, GPU timer, memory limit and shader
   probes, so a view without them renders at native resolution.
 
+While `[desktop.framerate.adaptive]` runs, a separate thread also reads GPU engine time and the CPU, memory and disk stall
+counters every `sample_ms` (500 by default, 0 = never). Each value is a share of that interval. The latest reading is in
+the state file under `adaptive.load` with its age at the last apply. `null` means unknown, never idle. GPU time covers the
+clients of this account only. These readings do not steer the policy yet.
+
 The record does not yet name the effect scope (off, one window or the whole canvas). ShaderGlass still owns that choice.
 
 ## Living wallpaper

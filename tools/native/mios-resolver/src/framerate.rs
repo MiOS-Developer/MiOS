@@ -230,6 +230,9 @@ pub struct Adaptive {
     pub recover_fraction: f64,
     #[serde(default)]
     pub scene_min_scale: Option<f64>,
+    /// How often GPU engine time and host stalls are read, off the render path. 0 = never.
+    #[serde(default = "Adaptive::default_sample_ms")]
+    pub sample_ms: u64,
     pub glass_scale: [f64; 2],
     pub glass_ceiling_hz: [u32; 2],
     pub wallpaper_ceiling_hz: [u32; 2],
@@ -246,6 +249,7 @@ impl Adaptive {
             || a.scene_min_scale.is_some_and(|s| !(0.5..=1.0).contains(&s))
             || !a.preserve_native_shell
             || a.direct_scanout != "preserve"
+            || !(a.sample_ms == 0 || (100..=60000).contains(&a.sample_ms))
             || !(250..=10000).contains(&a.observation_ms)
             || !(1..=100).contains(&a.fast_degrade_windows)
             || !(a.observation_ms..=60000).contains(&a.allocation_hold_ms)
@@ -261,6 +265,9 @@ impl Adaptive {
             return Err("invalid adaptive pacing bounds or unsupported compositor policy".into());
         }
         Ok(a)
+    }
+    fn default_sample_ms() -> u64 {
+        500
     }
     pub fn automatic(&self) -> bool {
         self.enabled && self.mode == "auto"

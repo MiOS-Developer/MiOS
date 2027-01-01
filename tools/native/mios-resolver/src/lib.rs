@@ -133,6 +133,7 @@ pub mod edid_timing;
 pub mod framerate;
 pub mod palette;
 pub mod ports;
+pub mod pressure;
 pub mod quadlets;
 pub mod render_view;
 pub mod sigstore;
