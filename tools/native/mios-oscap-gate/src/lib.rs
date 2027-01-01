@@ -7,8 +7,7 @@ extern crate self as mios_oscap_gate;
 #[path = "main.rs"]
 pub mod cli;
 
-use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader;
+use roxmltree::{Attribute, Document, Node, ParsingOptions};
 use std::collections::HashMap;
 
 /// Outcome of scanning one results document.
@@ -20,11 +19,12 @@ pub struct Verdict {
     pub total_fails: usize,
 }
 
-fn rank(sev: &str) -> u8 {
-    match sev {
+/// How grave a severity is; 0 for one that is unknown or not named.
+pub fn rank(severity: &str) -> u8 {
+    match severity {
         "low" => 1,
         "medium" => 2,
-        "high" => 3,
+        "high" | "critical" => 3,
         _ => 0,
     }
 }
@@ -36,41 +36,6 @@ pub fn normalize_gate(arg: Option<&str>) -> String {
         "low" | "medium" | "high" | "any" => g,
         _ => "high".to_string(),
     }
-}
-
-fn attr(e: &BytesStart, name: &str) -> Result<Option<String>, String> {
-    for a in e.attributes() {
-        let a = a.map_err(|x| x.to_string())?;
-        if a.key.local_name().as_ref() == name.as_bytes() {
-            let v = a
-                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .map_err(|x| x.to_string())?;
-            return Ok(Some(v.into_owned()));
-        }
-    }
-    Ok(None)
-}
-
-fn norm(s: Option<String>) -> String {
-    s.unwrap_or_default().trim().to_lowercase()
-}
-
-fn note_rule(e: &BytesStart, map: &mut HashMap<String, String>) -> Result<(), String> {
-    if let Some(id) = attr(e, "id")? {
-        let id = id.trim();
-        if !id.is_empty() {
-            map.insert(id.to_string(), norm(attr(e, "severity")?));
-        }
-    }
-    Ok(())
-}
-
-/// A document has one root element: a second one may be a report appended to another.
-fn one_root(depth: usize, seen: bool) -> Result<(), String> {
-    if depth == 0 && seen {
-        return Err("more than one root element".to_string());
-    }
-    Ok(())
 }
 
 /// A rule that failed.
@@ -91,122 +56,45 @@ pub fn evaluate(xml: &str, gate: &str) -> Result<Verdict, String> {
     })
 }
 
-/// Every failed rule in the report, or an error string for unparseable input.
+/// Every failed rule in the report, or an error string for input that is not well-formed XML.
 pub fn failures(xml: &str) -> Result<Vec<Failure>, String> {
-    let mut reader = Reader::from_str(xml);
-    let mut rule_sev: HashMap<String, String> = HashMap::new();
-    let mut fails: Vec<(String, String)> = Vec::new();
-    // Open rule-result: (idref, own severity, depth, result text, collecting)
-    struct Rr {
-        idref: String,
-        sev: String,
-        depth: usize,
-        text: String,
-        in_result: Option<usize>,
-        result_done: bool,
-    }
-    let mut cur: Option<Rr> = None;
-    let mut depth = 0usize;
-    let mut saw_root = false;
-    loop {
-        let ev = reader.read_event().map_err(|e| e.to_string())?;
-        match ev {
-            Event::Empty(e) => {
-                one_root(depth, saw_root)?;
-                saw_root = true;
-                // A self-closed element has no children or text: only a Rule matters.
-                if e.local_name().as_ref() == b"Rule" {
-                    note_rule(&e, &mut rule_sev)?;
-                }
-            }
-            Event::Start(e) => {
-                one_root(depth, saw_root)?;
-                saw_root = true;
-                depth += 1;
-                let name = e.local_name();
-                let ln = name.as_ref();
-                if ln == b"Rule" {
-                    note_rule(&e, &mut rule_sev)?;
-                }
-                if ln == b"rule-result" {
-                    cur = Some(Rr {
-                        idref: attr(&e, "idref")?.unwrap_or_default().trim().to_string(),
-                        sev: norm(attr(&e, "severity")?),
-                        depth,
-                        text: String::new(),
-                        in_result: None,
-                        result_done: false,
-                    });
-                } else if let Some(rr) = cur.as_mut() {
-                    if depth == rr.depth + 1 && ln == b"result" && !rr.result_done {
-                        rr.in_result = Some(depth);
-                    }
-                }
-            }
-            Event::End(_) => {
-                if let Some(rr) = cur.as_mut() {
-                    if rr.in_result == Some(depth) {
-                        rr.in_result = None;
-                        rr.result_done = true;
-                    }
-                    if depth == rr.depth {
-                        let rr = cur.take().expect("open rule-result");
-                        if rr.text.trim().to_lowercase() == "fail" {
-                            fails.push((rr.idref, rr.sev));
-                        }
-                    }
-                }
-                depth = depth.saturating_sub(1);
-            }
-            Event::Text(t) => {
-                if depth == 0 && !t.decode().map_err(|e| e.to_string())?.trim().is_empty() {
-                    return Err("text outside the root element".to_string());
-                }
-                if let Some(rr) = cur.as_mut() {
-                    if rr.in_result == Some(depth) {
-                        rr.text.push_str(&t.decode().map_err(|e| e.to_string())?);
-                    }
-                }
-            }
-            Event::CData(t) => {
-                if let Some(rr) = cur.as_mut() {
-                    if rr.in_result == Some(depth) {
-                        rr.text.push_str(&t.decode().map_err(|e| e.to_string())?);
-                    }
-                }
-            }
-            Event::GeneralRef(r) => {
-                if let Some(rr) = cur.as_mut() {
-                    if rr.in_result == Some(depth) {
-                        if let Some(c) = r.resolve_char_ref().map_err(|e| e.to_string())? {
-                            rr.text.push(c);
-                        } else {
-                            match r.decode().map_err(|e| e.to_string())?.as_ref() {
-                                "lt" => rr.text.push('<'),
-                                "gt" => rr.text.push('>'),
-                                "amp" => rr.text.push('&'),
-                                "quot" => rr.text.push('"'),
-                                "apos" => rr.text.push('\''),
-                                o => return Err(format!("undefined entity &{o};")),
-                            }
-                        }
-                    }
-                }
-            }
-            Event::Eof => break,
-            _ => {}
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let report = Document::parse_with_options(xml, options).map_err(|e| e.to_string())?;
+    let named = |name: &'static str| {
+        let all = report.descendants();
+        all.filter(move |node| node.tag_name().name() == name)
+    };
+    // Only the attribute without a prefix is meant.
+    let word = |node: Node, name: &str| {
+        let plain = |part: &Attribute| part.namespace().is_none() && part.name() == name;
+        let found = node.attributes().find(plain);
+        found.map_or("", |found| found.value()).trim().to_owned()
+    };
+    let severity = |node: Node| word(node, "severity").to_lowercase();
+    let rules: HashMap<String, String> = named("Rule")
+        .map(|rule| (word(rule, "id"), severity(rule)))
+        .collect();
+    let failed = |result: &Node| {
+        let mut parts = result.children();
+        let said = parts.find(|part| part.tag_name().name() == "result");
+        said.is_some_and(|said| text(said).trim().to_lowercase() == "fail")
+    };
+    let failure = |result: Node| {
+        let (rule, mut severity) = (word(result, "idref"), severity(result));
+        if severity.is_empty() {
+            severity = rules.get(&rule).cloned().unwrap_or_default();
         }
-    }
-    if !saw_root || depth != 0 {
-        return Err("no well-formed root element".to_string());
-    }
-    let named = |(rule, own): (String, String)| {
-        let severity = if own.is_empty() {
-            rule_sev.get(&rule).cloned().unwrap_or_default()
-        } else {
-            own
-        };
         Failure { rule, severity }
     };
-    Ok(fails.into_iter().map(named).collect())
+    Ok(named("rule-result").filter(failed).map(failure).collect())
+}
+
+/// The text before the first element in `node`.
+fn text(node: Node) -> String {
+    let before = node.children().take_while(|part| !part.is_element());
+    let texts = before.filter(Node::is_text);
+    texts.filter_map(|part| part.text()).collect()
 }
