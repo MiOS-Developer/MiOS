@@ -635,7 +635,7 @@ port_key = "open_webui"
                     fs::create_dir(folder.join("target")).unwrap();
                     fs::write(folder.join("target/b.json"), "{}").unwrap();
                     fs::write(folder.join("notes.txt"), "").unwrap();
-                    symlink("/nonexistent", folder.join("a.yml")).unwrap();
+                    symlink("/no-such-file", folder.join("a.yml")).unwrap();
                 },
                 &[
                     "usr/share/mios/k3s-manifests/generated/tailscale/a.yml is not rendered from [k3s.tailscale_operator]: k3s would apply it",

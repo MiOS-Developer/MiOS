@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: MiOS-Field USB hybrid GPT/MBR partition formatter with FAT32 EFI + exFAT Data
-# AI-related: tests/test-usb-format.py, usr/share/mios/mios.toml, https://github.com/mios-dev/mios-bootstrap/blob/main/field/MiOS-Field.sh
+# AI-related: src/mios-rs/mios-tests/src/windows_and_installer/disks_and_media.rs, usr/share/mios/mios.toml, https://github.com/mios-dev/mios-bootstrap/blob/main/field/MiOS-Field.sh
 # AI-functions: UsbFormatEngine, PartitionInfo, DeviceSafetyCheck, format_usb_media
 """
 MiOS-Field Removable USB Media Partition Formatter.

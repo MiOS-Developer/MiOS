@@ -1138,71 +1138,7 @@ check_quadlet_privilege() {
     _run_native_check check_quadlet_privilege "miosd check_quadlet_privilege"
 }
 
-check_var_closure() {
-    local tool="$ROOT/automation/lib/mios_var_closure.py"
-    local ledger="$ROOT/usr/share/mios/reference/var-closure-baseline.tsv"
-    _need_python || return 0
-    if [[ ! -f "$tool" ]]; then
-        _violation "mios_var_closure.py absent -- a tracked deliverable is missing, so this check cannot run"
-        return
-    fi
-    if [[ ! -f "$ledger" ]]; then
-        _violation "var-closure-baseline.tsv absent -- a gate with no ledger must never report green (task_989)"
-        return
-    fi
-    local _vc_rc=0
-    MIOS_ROOT="$ROOT" python3 "$tool" >"$ROOT/.varclosure.out" 2>"$ROOT/.varclosure.err" || _vc_rc=$?
-    # Exit 1 names the findings. Anything else is a scan that gave no answer: 2 is a partial or
-    # broken resolver, and a crash names nothing. Reporting that as a closure breach sends the
-    # reader to the wrong file, and reading it as "no findings" would pass.
-    if (( _vc_rc > 1 )) || { (( _vc_rc == 1 )) && ! grep -qE '^  MIOS_[A-Z0-9_]*  ' "$ROOT/.varclosure.err"; }; then
-        sed 's/^/    /' "$ROOT/.varclosure.err" >&2 2>/dev/null || true
-        rm -f "$ROOT/.varclosure.out" "$ROOT/.varclosure.err" 2>/dev/null || true
-        _violation "var-closure could not build a complete emitted set (the SSOT resolver is broken or partial) -- run python automation/lib/mios_var_closure.py"
-        return
-    fi
-
-    local found ceiling n_found n_ledger
-    found="$(sed -n 's/^  \(MIOS_[A-Z0-9_]*\)  .*/\1/p' "$ROOT/.varclosure.err" | sort -u)"
-    rm -f "$ROOT/.varclosure.out" "$ROOT/.varclosure.err" 2>/dev/null || true
-    ceiling="$(sed -n 's/^#!ceiling \([0-9]*\).*/\1/p' "$ledger" | head -1)"
-    if [[ -z "$ceiling" ]]; then
-        _violation "var-closure-baseline.tsv carries no #!ceiling -- an unbounded ledger is not a ratchet"
-        return
-    fi
-    n_found="$(printf '%s\n' "$found" | grep -c '^MIOS_' || true)"
-    n_ledger="$(grep -c '^MIOS_' "$ledger" || true)"
-
-    # The ledger anchors the SCAN, not just the verdict. This gate's previous
-    # version passed because its scan reached no consumer at all; a named ledger
-    # makes that failure mode loud -- the names would simply vanish.
-    local nleft nright
-    nleft="$(comm -23 <(printf '%s\n' "$found" | grep '^MIOS_' | sort -u) <(grep '^MIOS_' "$ledger" | cut -f1 | sort -u) | head -20)"
-    nright="$(comm -13 <(printf '%s\n' "$found" | grep '^MIOS_' | sort -u) <(grep '^MIOS_' "$ledger" | cut -f1 | sort -u) | head -20)"
-    local bad=0
-    if [[ -n "$nleft" ]]; then
-        bad=1
-        while IFS= read -r v; do
-            [[ -n "$v" ]] && _violation "var-closure: '$v' is referenced but NOT emitted and is not on the ledger -- emit it from the SSOT cascade or stop referencing it"
-        done <<< "$nleft"
-    fi
-    if [[ -n "$nright" ]]; then
-        bad=1
-        while IFS= read -r v; do
-            [[ -n "$v" ]] && _violation "var-closure: '$v' is on the ledger but no longer found -- tighten the ledger and the ceiling in the same commit"
-        done <<< "$nright"
-    fi
-    if [[ "$n_ledger" != "$ceiling" ]]; then
-        bad=1
-        _violation "var-closure: the ledger holds $n_ledger name(s) but declares a ceiling of $ceiling"
-    fi
-    if [[ "$n_found" != "$ceiling" ]]; then
-        bad=1
-        _violation "var-closure: $n_found referenced-but-unemitted name(s) against a ceiling of $ceiling -- this ratchet is EXACT in both directions"
-    fi
-    (( bad == 0 )) && echo "[98-drift-checks]   MIOS_* closure: $n_found referenced-but-unemitted name(s), all on the ledger (ceiling $ceiling)"
-    return 0
-}
+check_var_closure() { _run_native_check check_var_closure "miosd check_var_closure"; }
 
 check_lint_is_final() {
     if _native_check miosd check_lint_is_final
@@ -1358,7 +1294,7 @@ check_resolver_twin_equivalence() {
     _need_python || return 0
     local mismatches
     # MIOS_VERSION_MANIFEST (and other build-time MIOS_* vars) into this gate's env, and
-    if ! mismatches=$(env -i PATH="$PATH" MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/check-runtime.py" resolver-twin 2>&1); then
+    if ! mismatches=$(env -i PATH="$PATH" MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/drift-checks.py" resolver-twin-equivalence 2>&1); then
         printf '%s\n' "$mismatches" >&2
         _violation "resolver twin equivalence check failed -- userenv.sh and mios_toml.py have drifted"
     else
@@ -2594,15 +2530,6 @@ check_test_hermeticity() {
     fi
 }
 
-check_negative_test_coverage() {
-    if _native_check miosd check_negative_test_coverage
-    then
-        echo "[98-drift-checks]   negative test coverage ratchet verified"
-    else
-        _violation "negative test coverage drift detected (/)"
-    fi
-}
-
 check_soft_mode_not_committed() {
     local hits="" f
     for f in "$ROOT"/.github/workflows/*.yml "$ROOT"/.forgejo/workflows/*.yml "$ROOT"/automation/build.sh "$ROOT"/Justfile; do
@@ -3032,9 +2959,9 @@ check_negative_coverage() {
         return
     fi
     if "$bin" negative-coverage --root "$ROOT"; then
-        echo "[98-drift-checks]   negative test coverage gate: all dispatched checks are covered or exempt"
+        echo "[98-drift-checks]   every check is turned red by a planted fault or exempt"
     else
-        _violation "drift checks lacking negative test coverage"
+        _violation "a check has no planted fault that turns it red, or the table of faults or the register of exemptions is out of step"
     fi
 }
 
@@ -3113,7 +3040,7 @@ check_pipe_extraction_parity() {
     _need_python || return 0
 
     local out
-    if out="$(MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/pipe-parity-check.py" 2>&1)"; then
+    if out="$(MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/drift-checks.py" pipe-extraction-parity 2>&1)"; then
         echo "[98-drift-checks]   extraction surface parity + one-way imports clean"
     else
         printf '%s\n' "$out" >&2
@@ -3582,7 +3509,7 @@ check_pipeline_numbering() {
 check_alias_derivation_parity() {
     echo "[98-drift-checks] mios_toml.get_aliases and names.generated.txt emit the same alias set for every SSOT path"
     _need_python || return 0
-    local out; out="$(python3 "$ROOT/tools/check-alias-parity.py" "$ROOT" 2>&1)" || { _violations_from "check_alias_derivation_parity: " "$out"; return; }
+    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py alias-derivation-parity 2>&1)" || { _violations_from "check_alias_derivation_parity: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
@@ -3814,41 +3741,6 @@ check_no_silent_tool_skips() {
         fi
     else
         echo "[98-drift-checks]   no silent tool skips found (MIOS_DRIFT_REQUIRE_TOOLS compliance clean)"
-    fi
-}
-
-check_negatives_are_effective() {
-    echo "[98-drift-checks]   negative-test effectiveness check"
-    local neg_file="${ROOT}/tests/drift-gate-negatives.sh"
-    # The header above already printed, so a bare `return 0` here read as a
-    # check that ran and found nothing.
-    if [[ ! -f "$neg_file" ]]; then
-        _violation "tests/drift-gate-negatives.sh absent -- a tracked deliverable is missing, so this check cannot run"
-        return
-    fi
-
-    if _native_check mios-gate negatives-are-effective
-    then
-        echo "[98-drift-checks]   all negative tests pass structural effectiveness contract"
-    else
-        _violation "ineffective negative tests found in tests/drift-gate-negatives.sh"
-    fi
-}
-
-check_pipefail_grep_lint() {
-    echo "[98-drift-checks]   pipefail grep lint check"
-    local neg_file="${ROOT}/tests/drift-gate-negatives.sh"
-    # Same silent-skip shape as check_negatives_are_effective above.
-    if [[ ! -f "$neg_file" ]]; then
-        _violation "tests/drift-gate-negatives.sh absent -- a tracked deliverable is missing, so this check cannot run"
-        return
-    fi
-
-    if _native_check mios-gate pipefail-grep-lint
-    then
-        echo "[98-drift-checks]   no piped greps reading from non-echo/printf commands in negatives harness"
-    else
-        _violation "piped grep from non-echo/printf found in tests/drift-gate-negatives.sh"
     fi
 }
 
@@ -4157,7 +4049,6 @@ main() {
     _run_check check_agentpipe_coverage
     _run_check check_agentpipe_ruff
     _run_check check_test_hermeticity
-    _run_check check_negative_test_coverage
     _run_check check_soft_mode_not_committed
     _run_check check_ssot_lint_equivalence
     _run_check check_gate_index
@@ -4315,8 +4206,6 @@ main() {
     _run_check check_phase_apply_class
     _run_check check_drift_stubs
     _run_check check_unwired_tools
-    _run_check check_negatives_are_effective
-    _run_check check_pipefail_grep_lint
     _run_check check_skip_list_covered
     _run_check check_ai_manifests_fresh
     _run_check check_ai_metadata_fresh
@@ -4333,7 +4222,7 @@ main() {
     _run_check check_deploy_formats
     _run_check check_verify_images
     _run_check check_temp_fixture_cleanup
-    _run_check check_negatives_registered
+    _run_check check_failure_path_cleanup
     _run_check check_rust_quality
     _run_check check_registrations
     _run_check check_tracked_readable
@@ -4458,7 +4347,7 @@ check_resolver_shell_equivalence() {
     local out
     if ! out=$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" \
                  MIOS_VENDOR_TOML="$ROOT/usr/share/mios/mios.toml" \
-                 "$PYTHON" tools/check-runtime.py resolver-twin 2>&1); then
+                 "$PYTHON" tools/drift-checks.py resolver-twin-equivalence 2>&1); then
         printf '%s\n' "$out" | tail -n 12 >&2
         _violation "resolver shell equivalence check failed"
     fi
@@ -4467,11 +4356,8 @@ check_resolver_shell_equivalence() {
 # --- comment lexing preserves semantic intent across documentation generators ---
 check_comment_lex_equivalence() {
     echo "[98-drift-checks] comment lexing preserves semantic intent across documentation generators"
-    local out bin; bin="$(native_bin mios-comment-lex "${MIOS_COMMENT_LEX_BIN:-}")" || bin=""
-    if ! out=$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" MIOS_COMMENT_LEX_BIN="$bin" python3 tools/check-docs.py comment-lex 2>&1); then
-        printf '%s\n' "$out" | tail -n 12 >&2
-        _violation "comment lexer equivalence check failed"
-    fi
+    local out; out="$(_native_check mios-gate comment-lex-equivalence)" || { _violations_from "check_comment_lex_equivalence: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
 }
 
 # --- the PowerShell half of the resolver twin exists; its CONTENT is check_globals_generated's job ---
@@ -4863,12 +4749,7 @@ check_units_generated() {
     else
         _violations_from "check_units_generated: " "$out"
     fi
-    local dup_out
-    if [[ ! -x "$ROOT/tools/check-unit-duplicates.sh" ]]; then
-        _violation "check_units_generated: tools/check-unit-duplicates.sh is missing or not executable"
-    elif ! dup_out="$(MIOS_DRIFT_ROOT="$ROOT" bash "$ROOT/tools/check-unit-duplicates.sh" 2>&1)"; then
-        _violations_from "check_units_generated: " "$dup_out"
-    fi
+    out="$(_native_check mios-gate unit-copies)" || _violations_from "check_units_generated: " "$out"
 }
 
 # --- llms.txt follows the llms.txt format (llmstxt.org) ---
@@ -4946,13 +4827,6 @@ check_task_schema() {
     echo "[98-drift-checks]   every AGY task carries Verify/Do-NOT and resolvable deps"
 }
 
-# --- every drift check has a corresponding negative test registered ---
-check_negatives_registered() {
-    echo "[98-drift-checks] every drift check has a corresponding negative test registered"
-    local out; out="$(_native_check mios-gate negatives-registered)" || { _violations_from "check_negatives_registered: " "$out"; return; }
-    echo "[98-drift-checks]   no orphaned negative tests, and the untested-check count is within its ratchet"
-}
-
 # --- a concurrent rewrite must not silently drop a gate registration ---
 check_registrations() {
     echo "[98-drift-checks] every tools/check-* is called and every check_ function is dispatched"
@@ -4964,8 +4838,16 @@ check_registrations() {
 check_temp_fixture_cleanup() {
     echo "[98-drift-checks] test suite cleans up all temporary fixtures and directories"
     _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-testhygiene.py temp-fixture-cleanup 2>&1)" || { _violations_from "check_temp_fixture_cleanup: " "$out"; return; }
+    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py temp-fixture-cleanup 2>&1)" || { _violations_from "check_temp_fixture_cleanup: " "$out"; return; }
     echo "[98-drift-checks]   every temp-dir fixture is removed by the test that made it"
+}
+
+# --- a test that fails removes its temporary directories too ---
+check_failure_path_cleanup() {
+    echo "[98-drift-checks] a test that fails removes its temporary directories too"
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py failure-path-cleanup 2>&1)" || { _violations_from "check_failure_path_cleanup: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
 }
 
 # --- every [variants] entry declares its required fields and names a table, edition, archetype, artifact and doc that exist ---
@@ -5388,7 +5270,9 @@ check_cat_ssot() {
         _violations_from "check_cat_ssot: " "${out//    \[cat-ssot\] /}"; return; }
     echo "[98-drift-checks]   ${out#*\] }"
 }
-check_no_blocking_in_async() { _run_py_check check_no_blocking_in_async "tools/check-no-blocking-in-async.py"; }
+check_no_blocking_in_async() {
+    _run_py_check check_no_blocking_in_async "tools/drift-checks.py no-blocking-in-async"
+}
 
 check_header_integrity() {
     echo "[98-drift-checks] no AI-hint tagger has absorbed a shebang or a MIOS_* build directive from line 1"
@@ -5403,7 +5287,7 @@ check_header_integrity() {
 # MIOS_COND_GOLDEN_DIR / MIOS_COND_GEN_DIR point the check at fixture trees.
 check_condition_fidelity() {
     echo "[98-drift-checks] Condition*/Assert* gating round-trips from the shipped units into the generated units"
-    local out; out="$(_gate_check condition-fidelity "${MIOS_COND_GOLDEN_DIR:-$ROOT/usr/lib/systemd/system}" ${MIOS_COND_GEN_DIR:+"$MIOS_COND_GEN_DIR"})" \
+    local out; out="$(_gate_check condition-fidelity "${MIOS_COND_GOLDEN_DIR:-$ROOT/usr/lib/systemd/system}" ${MIOS_COND_GEN_DIR:+"${MIOS_COND_GEN_DIR:-}"})" \
         || { _violations_from "check_condition_fidelity: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }

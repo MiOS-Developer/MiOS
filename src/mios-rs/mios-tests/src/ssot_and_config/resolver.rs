@@ -650,8 +650,8 @@ fn name_registry() -> Check {
     fs::create_dir_all(root.join("usr/lib"))?;
     std::os::unix::fs::symlink(library().canonicalize()?, root.join("usr/lib/mios"))?;
     let check = || {
-        let check = run("python3").args(["-B", "tools/check-alias-parity.py"]);
-        check.args([root])
+        let check = run("python3").args(["-B", "tools/drift-checks.py", "alias-derivation-parity"]);
+        check.env("MIOS_DRIFT_ROOT", root)
     };
     check().ok()?;
     let fresh = fs::read_to_string(&registry)?;

@@ -4,8 +4,8 @@ use super::*;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-const HOST: &str = "[terminal.desktop.layout.workspace]\nresource_command = \"exec sleep 3600\"\n";
-/// Agents on one page; the shipped policy fits as many as the window holds.
+const HOST: &str = "[terminal.desktop.layout.workspace]\nresource_command = \"exec sleep 3600\"\nvisible_workers = 12\n";
+/// Agents on one page, as HOST sets it; without a limit the grid makes its tiles smaller for every further agent.
 const MOST: usize = 12;
 fn workspace_setting(key: &str) -> i64 {
     workspace_policy()[key].as_integer().unwrap()

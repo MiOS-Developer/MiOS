@@ -1,5 +1,6 @@
 // AI-hint: Tests of the monitor and client chooser: the real program runs in a private tmux with stand-ins for every program it calls.
-// AI-related: usr/libexec/mios/mios-mon.py, usr/lib/mios/mios_agent_tui.py, src/mios-rs/mios-tests/src/support.rs
+// AI-related: tools/native/mios-mon/src/lib.rs, src/mios-rs/mios-tests/src/terminal_tmux.rs, src/mios-rs/mios-tests/src/support.rs
+use super::{NO_NAMESPACE, OWN_PROGRAMS, SPACE};
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{
@@ -14,6 +15,7 @@ use std::{
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 const CLIENTS: [&str; 7] = ["one", "two", "three", "four", "five", "six", "seven"];
+const PROGRAM: &str = "usr/libexec/mios/mios-mon.py";
 const OFFLINE: &str = "Relay unavailable";
 
 /// One run of the monitor in a terminal of its own. Every stand-in writes its arguments to NAME.log
@@ -24,29 +26,26 @@ struct Tui {
 }
 
 impl Tui {
-    /// The program with its fixed paths pointed at the stand-ins, and settings as shipped plus CHANGES.
+    /// The program between stand-ins at the fixed paths it calls, and settings as shipped plus CHANGES.
     fn new(changes: &str) -> Res<Tui> {
-        static READY: OnceLock<bool> = OnceLock::new();
-        let ready = READY.get_or_init(|| {
-            let python = run("python3").args(["-c", "import rich, textual, psutil"]);
-            installed("tmux") && python.ok().is_ok()
-        });
-        if !ready {
-            skip("needs tmux and python3 with rich, textual and psutil")?;
+        static SPACES: OnceLock<bool> = OnceLock::new();
+        if !installed("tmux") {
+            skip("needs tmux")?;
+        }
+        let spaces = || run("unshare").args(SPACE).args(["true"]).ok().is_ok();
+        if !SPACES.get_or_init(spaces) {
+            skip(NO_NAMESPACE)?;
         }
         let dir = tempfile::tempdir()?;
         let d = dir.path().canonicalize()?;
         fs::set_permissions(&d, fs::Permissions::from_mode(0o700))?;
         let tui = Tui { d, _dir: dir };
         let d = tui.d.display();
-        let source = text("usr/libexec/mios/mios-mon.py");
-        has(source, &["\"/usr/bin/mios", "\"/usr/libexec/mios/"])?;
-        let source = source
-            .replace("\"/usr/bin/mios", &format!("\"{d}/bin/mios"))
-            .replace("\"/usr/libexec/mios/", &format!("\"{d}/bin/"));
-        tui.put("usr/libexec/mios/mios-mon.py", &source);
-        fs::create_dir_all(tui.d.join("usr/lib"))?;
-        std::os::unix::fs::symlink(repo().join("usr/lib/mios"), tui.d.join("usr/lib/mios"))?;
+        let program = format!(
+            "#!/bin/sh\nexec bash {}/tools/lib/native.sh miosd run mios-mon.py \"$@\"\n",
+            repo().canonicalize()?.display()
+        );
+        stand_in(&tui.d, PROGRAM, &program);
         for (name, body) in [
             ("relay", "cat receipt"),
             ("observer", "echo $$ > observer.pid; while cat frame; do sleep 1; done"),
@@ -57,14 +56,18 @@ impl Tui {
             ("mios", "echo \"CLIENT $MIOS_AGENT_ROLE $*\"; while [ -e hold-client ]; do sleep .05; done"),
             ("mios-task", "cat tasks"),
             ("mios-mcp-server", "cat server-reply"),
-            ("mios-controls", "head -n 1 > first-frame"),
             // The program reads its request from a pipe and then /dev/tty, so that is the terminal it compares.
             ("desktop-tmux", "tmux \"$@\" | sed -e 's#/dev/pts/[0-9]*#/dev/tty#' -f forge"),
         ] {
             let script = format!(
                 "#!/bin/sh\ncd {d}\necho \"$*\" >> {name}.log\nwhile [ -e hold-{name} ]; do sleep .05; done\n{body}\n"
             );
-            stand_in(&tui.d.join("bin"), name, &script);
+            let place = match name {
+                "mios" | "mios-task" => "usr/bin",
+                "mios-mcp-server" => "usr/libexec/mios",
+                _ => "bin",
+            };
+            stand_in(&tui.d.join(place), name, &script);
         }
         let keep = [
             "colors",
@@ -133,9 +136,12 @@ impl Tui {
                 "config": {"binary": self.d.join("bin/relay"), "max_state_bytes": 1 << 20}}})
     }
     fn tmux(&self, args: &[&str]) -> Res<String> {
+        self.run(run("tmux"), args)
+            .map_err(|e| format!("tmux {args:?}: {e}").into())
+    }
+    fn run(&self, tmux: Run, args: &[&str]) -> Res<String> {
         let path = format!("{}/bin:{}", self.d.display(), std::env::var("PATH")?);
-        run("tmux")
-            .args(["-f", "tmux.conf", "-S"])
+        tmux.args(["-f", "tmux.conf", "-S"])
             .args([self.d.join("socket")])
             .args(args)
             .dir(&self.d)
@@ -144,9 +150,8 @@ impl Tui {
             .env("XDG_RUNTIME_DIR", self.d.join("run"))
             .env("MIOS_VENDOR_TOML", self.d.join("vendor.toml"))
             .env("MIOS_HOST_TOML", self.d.join("none"))
-            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("D", &self.d)
             .ok()
-            .map_err(|e| format!("tmux {args:?}: {e}").into())
     }
     /// Starts the program with this request on stdin, or without one. IN_PANE leaves it the tmux environment.
     fn open(&self, size: (u16, u16), args: &str, request: Option<Value>, in_pane: bool) -> Check {
@@ -163,12 +168,15 @@ impl Tui {
             None => "",
         };
         // The pane's own process must be the monitor: the desktop check compares process numbers.
-        let line = format!("exec {clean} python3 usr/libexec/mios/mios-mon.py {args} {piped}");
+        let line = format!("exec {clean} /{PROGRAM} {args} {piped}");
         let (w, h) = (size.0.to_string(), size.1.to_string());
         let options = ["status off", "remain-on-exit on", "allow-set-title off"];
         let options: String = options.iter().map(|o| format!("set -g {o}\n")).collect();
         self.put("tmux.conf", &options);
-        self.tmux(&["new-session", "-d", "-x", &w, "-y", &h, &line])?;
+        // The server and its panes stay in the namespace it starts in.
+        let script = format!("set -e\n{OWN_PROGRAMS}\nexec tmux \"$@\"");
+        let tmux = run("unshare").args(SPACE).args(["sh", "-c", &script, "sh"]);
+        self.run(tmux, &["new-session", "-d", "-x", &w, "-y", &h, &line])?;
         // Not in the settings file: with it, tmux 3.4 crashes as it makes its first session.
         self.tmux(&["set", "-g", "window-size", "manual"])?;
         self.tmux(&["set", "-p", "@mios-desktop-panel", "1"])?;
@@ -225,7 +233,10 @@ impl Tui {
         let turn = format!("\x1b[<{button};{x};{y}M");
         (0..times)
             .step_by(20)
-            .try_for_each(|done| self.raw(&turn.repeat(20.min(times - done))))
+            .try_for_each(|done| self.raw(&turn.repeat(20.min(times - done))))?;
+        // The reports arrive one by one, and each may be drawn.
+        sleep(Duration::from_millis(300));
+        Ok(())
     }
     /// Clicks the first place on the screen that shows this text.
     fn click(&self, label: &str) -> Check {
@@ -463,6 +474,33 @@ fn chooser(lean: bool) -> Check {
 const CASES: &[Case] = &[
     ("the lean chooser", || chooser(true)),
     ("the chooser inside the monitor", || chooser(false)),
+    (
+        "a client that fails is told, tried again on request, and left for the chooser",
+        || {
+            let t = Tui::new("")?;
+            let body = format!(
+                "#!/bin/sh\ncd {}\necho \"$*\" >> mios.log\nexit 69\n",
+                t.d.display()
+            );
+            stand_in(&t.d.join("usr/bin"), "mios", &body);
+            t.open((60, 24), "--client-chooser", Some(t.request()), false)?;
+            t.shows(&["Client number"], &[])?;
+            t.listens()?;
+            t.keys(&["-l", "one"])?;
+            t.keys(&["Enter"])?;
+            let question = ["one exited with status 69.", "R then Enter to retry"];
+            t.shows(&question, &[])?;
+            t.keys(&["r", "Enter"])?;
+            t.until("a second start", |s| {
+                t.calls("mios") == 2 && s.matches(question[1]).count() == 2
+            })?;
+            // Ctrl-C leaves the question, not the program.
+            t.keys(&["r", "C-c"])?;
+            t.shows(&["Client number"], &[question[1]])?;
+            assert_eq!(t.read("mios.log"), "agent one\nagent one\n");
+            Ok(())
+        },
+    ),
     ("one program shows every view at every size", || {
         let t = Tui::new("")?;
         let mut agents = rows(1);
@@ -707,7 +745,8 @@ const CASES: &[Case] = &[
                 &[
                     "Coverage partial",
                     "relay 1 online / 2",
-                    "1 queued / 1 read",
+                    "1 mail queued",
+                    "Per-agent mail: Q queued / R received / ? unknown",
                     "●miosd",
                     "×AI",
                 ],
@@ -726,7 +765,11 @@ const CASES: &[Case] = &[
             }
             // Panes belong to the sessions.
             t.click("Sessions   ")?;
-            t.shows(&["W1 %1", "W2 %2"], &["Live one"]).map(drop)
+            t.shows(&["W1 %1", "W2 %2"], &["Live one"])?;
+            // One click on a row that is not selected opens it.
+            t.click("W2 %2")?;
+            t.shows(&["Close (Esc)", "/private%2", "Exited"], &[])
+                .map(drop)
         },
     ),
     (
@@ -764,7 +807,14 @@ const CASES: &[Case] = &[
                 let old = format!("Q:{}", 100 + i);
                 let screen = t
                     .shows(
-                        &[OFFLINE, "Row 000", "Row 001", &old, "1 queued", "relay ?/2"],
+                        &[
+                            OFFLINE,
+                            "Row 000",
+                            "Row 001",
+                            &old,
+                            "1 mail queued",
+                            "relay ?/2",
+                        ],
                         &["Online"],
                     )
                     .map_err(|e| format!("{receipt}: {e}"))?;
@@ -798,7 +848,7 @@ const CASES: &[Case] = &[
         Ok(())
     }),
     (
-        "the native monitor gets services and listeners as they are",
+        "the monitor shows services and listeners as they are",
         || {
             let (udp, tcp) = (
                 UdpSocket::bind("0.0.0.0:0")?,
@@ -815,26 +865,23 @@ const CASES: &[Case] = &[
             t.put("units", "Id=miosd.service\nActiveState=inactive\nUnitFileState=disabled\nUnitFilePreset=disabled\n\n\
             Id=mios-agent-pipe.service\nActiveState=inactive\nUnitFileState=disabled\nUnitFilePreset=enabled\n\n\
             Id=mios-ai-pod.service\nActiveState=failed\nUnitFileState=disabled\nUnitFilePreset=disabled\n");
-            t.open((80, 24), "", Some(t.request()), true)?;
-            t.until("a frame", |_| t.read("first-frame").ends_with('\n'))?;
-            let frame: Value = serde_json::from_str(&t.read("first-frame"))?;
+            t.open((100, 60), "", Some(t.request()), true)?;
             // The user's service manager did not answer, so its unit is unknown.
-            assert_eq!(
-                frame["services"],
-                json!({"miosd (preset)": "disabled", "Pipe": "disabled", "AI": "failed",
-            "Daemon": "unknown", "Dispatch": "unknown"})
-            );
-            has(&t.read("systemctl.log"), &["--user show"])?;
-            let lines = frame["listeners"].to_string();
-            has(
-                &lines,
+            t.shows(
                 &[
+                    "miosd (preset)  disabled",
+                    "Pipe  disabled",
+                    "AI  failed",
+                    "Daemon  unknown",
+                    "Dispatch  unknown",
                     &format!("● node  {node}  UDP bound"),
                     &format!("● open  {open}  TCP listen"),
                     &format!("○ other  {closed}  no local TCP"),
                     &format!("○ web_internal  {node}  container port"),
                 ],
-            )
+                &[],
+            )?;
+            has(&t.read("systemctl.log"), &["--user show"])
         },
     ),
     (

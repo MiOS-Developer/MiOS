@@ -1,6 +1,6 @@
 // AI-hint: Project the MiOS MCP server, skills and command wrappers into every agent CLI's own configuration.
 // AI-related: usr/libexec/mios/mios-mcp-server
-use super::{common::*, install};
+use super::{agy, common::*, install};
 use crate::{arr, obj};
 use mios_runtime::support::{Finished, Json};
 use regex::{Captures, Regex};
@@ -16,11 +16,22 @@ use std::{
 };
 
 const SERVER: &str = "/usr/libexec/mios/mios-mcp-server";
+/// The settings files of the AGY client.
+pub(super) const AGY_SETTINGS: [&str; 2] = [
+    ".gemini/config/mcp_config.json",
+    ".gemini/antigravity-cli/mcp_config.json",
+];
 const OWNED: &str = "mios-control";
 const MCP_ENV_VARS: &str = r#"env_vars = ["MIOS_TMUX_UI_SOCKET", "MIOS_TMUX_UI_PANE", "TMUX", "TMUX_PANE", "MIOS_AGENT_RELAY_STATE", "MIOS_WORKER_LAUNCH_ID", "MIOS_AGENT_ROLE", "MIOS_AI_ENDPOINT", "MIOS_AI_MODEL"]"#;
 
-/// Refresh only our server entry in the caller's client files, without credentials.
-pub fn project_agent_clients(home: Option<&Path>) -> Res<()> {
+/// How every client starts our server: (command, its one argument).
+pub(super) fn installed_server() -> (String, &'static str) {
+    (server_command().0, SERVER)
+}
+
+/// Refresh only our server entry in the caller's client files, without credentials. AGY_HEAD: an
+/// AGY head starts next, so its client also declares the head's tools.
+pub fn project_agent_clients(home: Option<&Path>, agy_head: bool) -> Res<()> {
     let home = home.map_or_else(self::home, Path::to_path_buf);
     let cli = agent_cli_config()?;
     let exports = exports()?;
@@ -36,6 +47,7 @@ pub fn project_agent_clients(home: Option<&Path>) -> Res<()> {
         &named("MIOS_AI_GATEWAY_MODEL", "MIOS_AI_AGENT_MODEL")?,
         &native_helper("/usr/libexec/mios/mios-gen"),
         &native_helper(AI_CONFIG),
+        agy_head,
     )?;
     // Skills are an aid; never block the agent's launch.
     if let Err(error) = project_agent_skills(&home, cli.get("skills"), &exports) {
@@ -51,6 +63,7 @@ fn project_clients(
     model: &str,
     generator: &Path,
     ai_config: &Path,
+    agy_head: bool,
 ) -> Res<()> {
     let interaction = || {
         let mut cmd = Command::new(generator);
@@ -63,27 +76,31 @@ fn project_clients(
     // run makes declared server policy survive their refresh.
     interaction()?;
     // All panes share this user config, so nothing worker-only is written here.
-    let (command, _) = server_command();
+    let (command, _) = installed_server();
     let entry = obj! { "command" => command, "args" => arr![SERVER] };
 
     for relative in [
         ".claude.json",
         ".gemini/settings.json",
-        ".gemini/config/mcp_config.json",
-        ".gemini/antigravity-cli/mcp_config.json",
+        AGY_SETTINGS[0],
+        AGY_SETTINGS[1],
         ".cursor/mcp.json",
         ".copilot/mcp-config.json",
     ] {
         let path = home.join(relative);
         let prior = read_text(&path)?;
         let mut data = parse_or_fresh(&path, prior.as_deref())?;
+        let servers = section(&mut data, "mcpServers", &path)?;
         let row = match relative {
+            _ if AGY_SETTINGS.contains(&relative) => {
+                agy::mcp_entry(&command, SERVER, servers.get(OWNED), agy_head)?
+            }
             ".copilot/mcp-config.json" => entry
                 .clone()
                 .with(&obj! { "type" => "local", "tools" => arr!["*"] }),
             _ => entry.clone(),
         };
-        section(&mut data, "mcpServers", &path)?.put(OWNED, row);
+        servers.put(OWNED, row);
         if relative == ".claude.json" {
             let env = section(&mut data, "env", &path)?;
             env.put("OPENAI_BASE_URL", endpoint);
@@ -619,6 +636,7 @@ mod tests {
             "m",
             Path::new(generator),
             Path::new(ai_config),
+            false,
         )
     }
 

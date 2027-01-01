@@ -14,4 +14,5 @@ pub mod mios_owui_accounts;
 pub mod mios_people;
 pub mod mios_public_web;
 pub mod mios_sign_in;
+pub mod psi;
 pub mod sqlite;

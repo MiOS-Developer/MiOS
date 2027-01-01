@@ -54,8 +54,11 @@ pub fn monitor_ui_request() -> Res<Json> {
         .map(|row| row.clone().with(&obj! { "installed" => installed(row) }))
         .collect();
     let (python, server) = server_command();
+    let workspace = need(&data, "mcp.tmux.workspace")?.clone();
+    let layout = data.at("terminal.desktop.layout.workspace");
+    let workspace = layout.map_or(workspace.clone(), |layout| workspace.with(layout));
     Ok(obj! {
-        "workspace" => workspace_table(&data)?,
+        "workspace" => workspace,
         "colors" => colors()?,
         "observation_request" => relay::agent_observation_request()?,
         "state" => relay::agent_relay_directory()?.to_string_lossy().as_ref(),
@@ -98,14 +101,7 @@ pub fn run_agent_cli(argv: Vec<String>, tagged: Option<&Json>) -> Res<i32> {
 
 pub fn run_monitor_ui(mode: &str, chooser_only: bool, on_success: Option<&[&str]>) -> Res<i32> {
     let request = monitor_ui_request()?;
-    let python = request
-        .get("workspace")
-        .map_or("", |table| table.s("tui_python"));
-    if which(python).is_none() {
-        return fail("[mcp.tmux.workspace].tui_python is unavailable");
-    }
     let mut command = vec![
-        python,
         "/usr/libexec/mios/mios-mon.py",
         "--ui-mode",
         mode,
@@ -116,7 +112,7 @@ pub fn run_monitor_ui(mode: &str, chooser_only: bool, on_success: Option<&[&str]
     }
     let input = request.dumps(false, true);
     boot::hold(&obj! { "argv" => command, "input" => input, "on_success" => on_success })?;
-    call(Command::new(python).args(&command[1..]), Some(&input))
+    call(Command::new(command[0]).args(&command[1..]), Some(&input))
 }
 
 fn openssl(args: &[&str], files: &[&Path]) -> Res<support::Finished> {
@@ -262,7 +258,7 @@ fn agent_card(agent: &str) -> Res<Json> {
     };
     let mut card = card_body(
         row,
-        &catalog::agent_pipe_url()?,
+        &catalog::agent_pipe_url(),
         setting("meta.mios_version")?,
         setting("a2a.protocol_version")?,
     );

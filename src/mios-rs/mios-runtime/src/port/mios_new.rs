@@ -194,7 +194,7 @@ pub(crate) fn scaffold(
                 within.as_deref().unwrap_or(path).display().to_string(),
             ));
         }
-        let mut tokens = tokens(kind, name, description, dest);
+        let mut tokens = tokens(kind, name, description, dest, entry);
         tokens.splice(2..2, own); // after name and PascalName
         fill(text, &tokens, declared, kind)
     };
@@ -308,21 +308,17 @@ fn destination(name: &str, entry: &Value, root: &Path) -> Option<PathBuf> {
     Some(dir.join(name))
 }
 
-/// The lowest number no `width`-digit entry of `dir` uses; an unreadable `dir` uses none.
+/// One more than the highest number of a `width`-digit entry of `dir`; an unreadable `dir` has none.
 fn next_ordinal(dir: &Path, width: usize) -> u64 {
-    let used: BTreeSet<u64> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            ordinal(&name)
-                .filter(|digits| digits.len() == width)?
-                .parse()
-                .ok()
-        })
-        .collect();
-    (1..).find(|n| !used.contains(n)).unwrap_or(1)
+    let used = fs::read_dir(dir).into_iter().flatten().flatten();
+    let used = used.filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        ordinal(&name)
+            .filter(|digits| digits.len() == width)?
+            .parse::<u64>()
+            .ok()
+    });
+    used.max().unwrap_or(0) + 1
 }
 
 /// First letter upper, the rest lower.
@@ -341,7 +337,12 @@ fn tokens(
     name: &str,
     description: Option<&str>,
     dest: Option<&Path>,
+    entry: Option<&Value>,
 ) -> Vec<(&'static str, String)> {
+    let default = |key: &'static str, unset: &str| {
+        let set = entry.and_then(|entry| entry.get("defaults")?.get(key));
+        (key, set.map_or_else(|| unset.to_owned(), shown))
+    };
     let mut tokens = vec![
         ("name", name.to_owned()),
         (
@@ -366,11 +367,11 @@ fn tokens(
             tokens.extend([
                 ("id", id.to_owned()),
                 ("title", capitalize(&title)),
-                ("status", "accepted".into()),
+                default("status", "accepted"),
             ]);
         }
         "drift-check" => {
-            tokens.push(("id", "99".into()));
+            tokens.push(default("id", "99"));
             description.get_or_insert_with(|| format!("static check for {name}"));
         }
         "quadlet" => tokens.extend([
@@ -382,11 +383,11 @@ fn tokens(
             tokens.extend([
                 ("id", name.to_uppercase()),
                 ("title", capitalize(&name.replace('-', " "))),
-                ("theme", "OS-Image & Build".into()),
-                ("status", "proposed".into()),
-                ("priority", "P2".into()),
+                default("theme", "OS-Image & Build"),
+                default("status", "proposed"),
+                default("priority", "P2"),
                 ("task_title", format!("Task 1 for {name}")),
-                ("task_id", "999".into()),
+                default("task_id", "999"),
             ]);
             description.get_or_insert_with(|| format!("Description of {name}"));
         }
@@ -394,6 +395,16 @@ fn tokens(
     }
     tokens.extend(description.map(|text| ("description", text)));
     tokens
+}
+
+/// A setting as Python prints it.
+fn shown(value: &Value) -> String {
+    match value {
+        Value::String(value) => value.clone(),
+        Value::Boolean(value) => if *value { "True" } else { "False" }.into(),
+        Value::Float(value) => support::float_repr(*value),
+        value => value.to_string(),
+    }
 }
 
 /// Put `tokens` in, then each still-open token's declared default; an undeclared token is refused.
@@ -410,10 +421,7 @@ fn fill(
     let mut unknown = BTreeSet::new();
     let filled = open.replace_all(&text, |found: &regex::Captures| {
         match declared.and_then(|declared| declared.get(&found[1])) {
-            Some(Value::String(value)) => value.clone(),
-            Some(Value::Boolean(value)) => if *value { "True" } else { "False" }.into(),
-            Some(Value::Float(value)) => support::float_repr(*value),
-            Some(value) => value.to_string(),
+            Some(value) => shown(value),
             None => {
                 unknown.insert(found[0].to_owned());
                 String::new()
@@ -456,6 +464,7 @@ name_prefix = "mios-"
 name_suffix = ".py"
 [templates.drift-check]
 emit = "stdout"
+defaults = { id = 7 }
 [templates.rust-crate]
 dest_dir = "native"
 emit = "directory"
@@ -501,7 +510,7 @@ emit = "directory"
                 "adr",
                 "{{id}}|{{title}}|{{status}}|{{date}}|{{path}}|{{uid}}\r\n",
             ),
-            ("drift-check", "{{date}} {{description}} {{on}}"),
+            ("drift-check", "{{id}} {{date}} {{description}} {{on}}"),
             ("python-tool", "#!/x\n"),
             ("automation-step", "{{PascalName}}"),
             ("rust-crate/Cargo.toml", "{{name}}"),
@@ -511,7 +520,7 @@ emit = "directory"
         }
         let [plain, taken] =
             ["d", "x/../adr/0002-taken.md"].map(|name| root.join(name).display().to_string());
-        // In order: an unnumbered adr takes the first number the rows above it left free.
+        // In order: an unnumbered adr takes the number after the highest the rows above it made.
         for (args, file, want) in [
             (
                 &["adr", "0002-taken"][..],
@@ -520,13 +529,13 @@ emit = "directory"
             ),
             (
                 &["adr", "My_New-thing"],
-                "adr/0001-My_New-thing.md",
-                "0001|My new thing|accepted|2026-01-02|/adr/0001-My_New-thing.md|1000\n",
+                "adr/0003-My_New-thing.md",
+                "0003|My new thing|accepted|2026-01-02|/adr/0003-My_New-thing.md|1000\n",
             ),
             (
                 &["adr", "--desc=q", "-z", "--", "-y"],
-                "adr/0003--y.md",
-                "0003|Y|accepted|2026-01-02|/adr/0003--y.md|1000\n",
+                "adr/0004--y.md",
+                "0004|Y|accepted|2026-01-02|/adr/0004--y.md|1000\n",
             ),
             // --out may replace a file.
             (
@@ -538,7 +547,7 @@ emit = "directory"
             (
                 &["drift-check", "x", "-d", "{{date}}", "-o", &plain],
                 "d",
-                "2026-01-02 mock True",
+                "7 2026-01-02 mock True",
             ),
             (&["python-tool", "w"], "bin/mios-w.py", "#!/x\n"),
             (
@@ -562,12 +571,37 @@ emit = "directory"
     }
 
     #[test]
+    fn a_kind_takes_its_defaults_from_the_settings() {
+        let set: Value = toml::from_str(
+            r#"defaults = { id = 7, status = "draft", theme = "T", priority = true, task_id = 1.5 }"#,
+        )
+        .unwrap();
+        for (kind, keys, unset, wanted) in [
+            ("adr", "status", "accepted", "draft"),
+            ("drift-check", "id", "99", "7"),
+            (
+                "roadmap-ws",
+                "theme status priority task_id",
+                "OS-Image & Build|proposed|P2|999",
+                "T|draft|True|1.5",
+            ),
+        ] {
+            for (entry, wanted) in [(None, unset), (Some(&set), wanted)] {
+                let all = tokens(kind, "x", None, None, entry);
+                let value = |key| all.iter().find(|(name, _)| *name == key).unwrap().1.clone();
+                let values: Vec<String> = keys.split(' ').map(value).collect();
+                assert_eq!(values.join("|"), wanted, "{kind}");
+            }
+        }
+    }
+
+    #[test]
     fn the_tree_and_the_next_number_are_found() {
         let dir = tempfile::tempdir().unwrap();
         for (label, listing, width, want) in [
             ("empty", &[][..], 4, 1),
             ("no gap", &["0001-a.md", "0002-b.md", "0003-c.md"], 4, 4),
-            ("a gap", &["0001-a.md", "0003-c.md"], 4, 2),
+            ("a gap", &["0001-a.md", "0003-c.md"], 4, 4),
             ("no number", &["README.md", "0001-a.md"], 4, 2),
             ("another width", &["0001-a.md"], 2, 1),
         ] {

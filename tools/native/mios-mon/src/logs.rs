@@ -3,7 +3,7 @@
 //! Where the lines of a log box come from. A source collects from `start` until its `Logs` is dropped.
 use crate::{
     at,
-    feed::{clean, Collector, Guard, Milestones},
+    feed::{clean, variable, Collector, Guard, Milestones},
     logview::{Entry, LogView},
     sys::{self, stop_signal, Halt},
     theme::Role,
@@ -238,7 +238,7 @@ const LONGEST: usize = 16 << 20;
 fn journal(halt: &Halt, command: &mut Command, name: &str, out: &Out) {
     let lead = format!("[Linux:{name}] ");
     let mut empty = true;
-    let ended = halt.follow(command, LONGEST, |line| {
+    let ended = halt.follow(command, true, LONGEST, |line| {
         let line = String::from_utf8_lossy(line);
         let line = line.trim();
         line.is_empty() || {
@@ -370,7 +370,7 @@ pub fn windows_events(xml: &str) -> Vec<WindowsEvent> {
         };
         let attribute = |name, key: &str| {
             let (attributes, _) = elements(system, name).next()?;
-            let (_, rest) = attributes.split_once(&format!("{key}="))?;
+            let (_, rest) = attributes.split_once(&format!(" {key}="))?;
             let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
             Some(plain(rest[1..].split_once(quote)?.0))
         };
@@ -524,7 +524,7 @@ impl Tail {
         };
         self.offset += whole as u64;
         let open = bytes.split_off(whole);
-        let fresh = open != self.open && !open.is_empty();
+        let fresh = open != self.open;
         self.open = open;
         let mut lines = split(&bytes);
         // What follows the last end, or the only text of an empty piece, is no line.
@@ -534,7 +534,10 @@ impl Tail {
         Ok(Piece {
             reset,
             lines,
-            open: fresh.then(|| split(&self.open).pop()).flatten(),
+            // A progress line may end in \r until its next state comes.
+            open: split(&self.open)
+                .into_iter()
+                .rfind(|l| fresh && !l.is_empty()),
             more,
             changed: meta.modified().ok(),
         })
@@ -568,9 +571,9 @@ fn current_build(files: &Collector, picked: Option<&str>) -> Option<Log> {
         return listed(files.build_logs(), picked).map(Log::File);
     }
     let own = ["MIOS_BUILD_LOG", "MIOS_UNIFIED_LOG"]
-        .iter()
-        .find_map(std::env::var_os);
-    if let Some(own) = own.filter(|v| !v.is_empty()) {
+        .into_iter()
+        .find_map(variable);
+    if let Some(own) = own {
         return Some(Log::File(own.into()));
     }
     match files.active_build() {
@@ -747,6 +750,10 @@ fn flash(
             look = Instant::now() + Duration::from_secs(if tail.is_some() { 2 } else { 1 });
         }
         if let Some(piece) = tail.as_mut().and_then(|t| t.read().ok()) {
+            // Only a log at rest gives way to a newer one, or two busy ones would alternate.
+            if piece.open.is_some() || !piece.lines.is_empty() {
+                look = Instant::now() + Duration::from_secs(2);
+            }
             for line in lines(&piece) {
                 last = Some(Instant::now());
                 out.send(line)?;
@@ -895,6 +902,8 @@ mod tests {
         check(&[], None, false);
         append(b"ee\n\xff\0 10%\r20%");
         check(&["three"], Some("20%"), false);
+        append(b"\r");
+        check(&[], Some("20%"), false);
         append(b"\n");
         check(&["\u{fffd} 10%", "20%"], None, false);
         fs::write(&path, "new\n").unwrap();
@@ -953,8 +962,9 @@ mod tests {
         // What the box and the line above it show once LAST is in one of them.
         let until = |events: &Receiver<Event>, last: &str| {
             let (mut shown, mut state) = (Vec::new(), String::new());
+            let end = Instant::now() + Duration::from_secs(20);
             loop {
-                let event = events.recv_timeout(Duration::from_secs(20));
+                let event = events.recv_timeout(end.saturating_duration_since(Instant::now()));
                 match event.unwrap_or_else(|e| panic!("{e}: {last} not in {shown:?} {state}")) {
                     Event::Clear => shown.clear(),
                     Event::Line(e) | Event::Open(e) => shown.push(e.text().to_owned()),
@@ -1032,6 +1042,23 @@ mod tests {
             until(&logs.events, "next"),
             ["Streaming flash log: mios-field-install.log", "next"]
         );
+        // A busy log stays although another one is newer, and gives way at rest.
+        let dated = |time| {
+            let other = File::options()
+                .write(true)
+                .open(dir.join("tmp/mios-cat-install.log"));
+            other.unwrap().set_modified(time).unwrap()
+        };
+        dated(SystemTime::now() + Duration::from_secs(99));
+        for _ in 0..25 {
+            append("tmp/mios-field-install.log", "busy\n");
+            thread::sleep(Duration::from_millis(100));
+        }
+        append("tmp/mios-field-install.log", "end\n");
+        let text = until(&logs.events, "end");
+        assert_eq!(text.iter().find(|l| *l != "busy").unwrap(), "end");
+        until(&logs.events, "Streaming flash log: mios-cat-install.log");
+        dated(UNIX_EPOCH);
         drop(logs);
 
         // The system stream carries the new flash lines too.
@@ -1052,6 +1079,12 @@ mod tests {
             until(&logs.events, "flash now");
             done.send(()).unwrap();
         });
+        // Here only a whole line is shown.
+        append("tmp/mios-field-install.log", "par");
+        thread::sleep(Duration::from_millis(500));
+        append("tmp/mios-field-install.log", "t\n");
+        let text = until(&logs.events, "flash part");
+        assert!(!text.contains(&"flash par".into()), "{text:?}");
         drop(logs);
 
         let (stop, halt) = stop_signal().unwrap();
@@ -1120,7 +1153,7 @@ mod tests {
         let event = |id: u8| {
             format!("<Event a=\"\"><System><Provider Name=\"P\"/><EventID>{id}</EventID><EventRecordID>{id}</EventRecordID></System></Event>")
         };
-        let follow = format!("echo $$ >> {d}/pids; echo ' a b '; exec sleep 60");
+        let follow = format!("echo $$ >> {d}/pids; echo ' a b ' >&2; exec sleep 60");
         for (name, body) in [
             ("systemctl", format!("case \"$*\" in *list*) echo mios-ps5-abcdef1-1797456833.service x;; *) cat {d}/status;; esac")),
             ("journalctl", format!("case \"$*\" in '-f -n 7 --no-pager -o short-iso') {follow};;

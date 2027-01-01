@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 
 pub mod chooser;
+pub mod events;
 pub mod feed;
 pub mod inventory;
 pub mod logs;

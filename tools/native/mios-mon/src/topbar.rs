@@ -2,7 +2,7 @@
 // AI-related: tools/native/mios-mon/src/inventory.rs, tools/native/mios-mon/src/theme.rs, tools/native/mios-mon/src/feed.rs
 //! The top bar of the agents view. Whatever is old, missing or odd reads as unknown, never as healthy.
 use crate::{
-    feed::{first, rows, truthy},
+    feed::{is_stale, rows, truthy},
     theme::{clip, width, GlyphMode},
 };
 use ratatui::prelude::*;
@@ -57,36 +57,38 @@ const ASCII: Marks = Marks {
     dash: "-",
 };
 
-/// Turns by what is verified: a turn runs only in a live registration that nothing marks as old.
+/// Turns by what is verified: a turn runs only when a live registration itself says so and nothing speaks against it.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Tally {
-    running: usize,
+pub struct Tally {
+    pub running: usize,
     waiting: usize,
     blocked: usize,
     stale: usize,
     review: usize,
 }
-fn tally(inventory: &Value, stale: bool) -> Tally {
+pub fn tally(inventory: &Value, stale: bool) -> Tally {
     let mut sum = Tally::default();
     for row in rows(&inventory["agents"]) {
         let label = row["agent_id"]
             .as_str()
             .map(|id| &inventory["labels"][id]["state"]);
-        let turn = first(row, &["turn"]).or(label.and_then(Value::as_str).map(str::to_owned));
-        let mut turn = turn.unwrap_or_default().trim().to_lowercase();
+        let own = row.get("turn");
+        let turn = own.or(label).and_then(Value::as_str).unwrap_or("");
+        let mut turn = turn.trim().to_lowercase();
         // Workspace receipts never tell the turn of a head, so there is nothing to miss.
         if turn == "unknown" && row["workspace_role"] == "head" {
             turn.clear();
         }
-        let old = stale || truthy(&row["stale"]);
+        let old = stale || is_stale(row);
         if old || row["online"] != true {
             sum.stale += usize::from(old || !turn.is_empty());
             continue;
         }
-        let unproven = row["verified"] == false || row["turn_verified"] == false;
+        let checked = |key| row.get(key).is_none_or(|v| *v == true);
+        let proven = own.is_some() && checked("verified") && checked("turn_verified");
         let finished = matches!(&*turn, "completed" | "review" | "ready_for_review");
         match &*turn {
-            "running" if !unproven => sum.running += 1,
+            "running" if proven => sum.running += 1,
             "waiting" | "paused" => sum.waiting += 1,
             "blocked" | "failed" => sum.blocked += 1,
             "running" | "stale" | "unknown" => sum.stale += 1,
@@ -117,7 +119,7 @@ pub fn line(frame: &Value, columns: usize, now: f64, mode: GlyphMode) -> Line<'s
     let sampled = inventory["at"].as_f64().map(|at| now - at);
     let relay_stale = inventory.is_null()
         || truthy(&frame["stale"])
-        || truthy(&inventory["stale"])
+        || is_stale(inventory)
         || sampled.is_some_and(|a| !(-2.0..=STALE_AFTER).contains(&a));
     let fresh = host_fresh && !relay_stale;
     let (uhd, portrait) = (columns >= 160, (56..96).contains(&columns));
@@ -148,7 +150,7 @@ pub fn line(frame: &Value, columns: usize, now: f64, mode: GlyphMode) -> Line<'s
     };
 
     let total = rows(&inventory["agents"]).count();
-    let live = |r: &&Value| r["online"] == true && !truthy(&r["stale"]);
+    let live = |r: &&Value| r["online"] == true && !is_stale(r);
     let online = rows(&inventory["agents"]).filter(live).count();
     let relay = match (relay_stale, portrait, columns >= 40) {
         (true, true, _) => format!("relay ?/{total}"),
@@ -388,6 +390,29 @@ mod tests {
         assert_eq!((counts.running, counts.stale, counts.review), (1, 2, 1));
         let labels = json!({"agents": [{"agent_id": "w", "online": true}], "labels": {"w": {"state": "Waiting"}}});
         assert_eq!(tally(&labels, false).waiting, 1);
+        for (row, label, running, stale) in [
+            (json!({"turn": "running"}), "waiting", 1, 0),
+            (
+                json!({"turn": "running", "stale": false, "verified": true, "turn_verified": true}),
+                "",
+                1,
+                0,
+            ),
+            (json!({}), "running", 0, 1),
+            (json!({"turn": null}), "running", 0, 0),
+            (json!({"turn": "running", "verified": null}), "", 0, 1),
+            (json!({"turn": "running", "turn_verified": "yes"}), "", 0, 1),
+            (json!({"turn": "running", "stale": null}), "", 0, 1),
+            (json!({"turn": "running", "stale": 0}), "", 0, 1),
+        ] {
+            let mut agent = row.clone();
+            (agent["agent_id"], agent["online"]) = ("w".into(), true.into());
+            let sum = tally(
+                &json!({"agents": [agent], "labels": {"w": {"state": label}}}),
+                false,
+            );
+            assert_eq!((sum.running, sum.stale), (running, stale), "{row} {label}");
+        }
         for (role, stale) in [("head", 0), ("worker", 1)] {
             let row =
                 json!({"agent_id": "h", "online": true, "turn": "unknown", "workspace_role": role});

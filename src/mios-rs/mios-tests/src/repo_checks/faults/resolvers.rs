@@ -3,6 +3,7 @@
 use super::*;
 
 const SSOT: &str = "usr/share/mios/mios.toml";
+const TRACKED: &str = "tools/mios_tracked.py";
 const USERENV: &str = "usr/lib/mios/userenv.sh";
 const PYTHON: &str = "usr/lib/mios/mios_toml.py";
 const PORT_NAMES: &str = "usr/share/mios/reference/alias-derivation.tsv";
@@ -15,7 +16,8 @@ const CLOSURE: &str = "usr/share/mios/reference/var-closure-baseline.tsv";
 const NO_RESOLVER: Do = Env("MIOS_NATIVE_BIN_DIR", "<root>/nowhere");
 const RESOLVER_MISSING: &str = "configured resolver is missing or not executable: <root>/nowhere";
 const READS_PROBE: &str = "#!/usr/bin/env bash\necho \"${MIOS_NEVER_EMITTED_PROBE}\"\n";
-const NOT_EMITTED: &str = "var-closure: 'MIOS_NEVER_EMITTED_PROBE' is referenced but NOT emitted and is not on the ledger";
+const NOT_EMITTED: &str =
+    "probe.sh:2: MIOS_NEVER_EMITTED_PROBE referenced but not emitted or on closure ledger";
 const AGENT_PIPE: &str = "usr/lib/mios/agent-pipe/ok.py";
 const PIPE_PROBE: &str = "usr/lib/mios/agent-pipe/mios_probe.py";
 const RAW_OPEN: &str = "fh = open(\"/usr/share/mios/mios.toml\", \"rb\")\n";
@@ -23,7 +25,7 @@ const RAW_OPEN: &str = "fh = open(\"/usr/share/mios/mios.toml\", \"rb\")\n";
 pub const FAULTS: &[Fault] = &[
     Fault {
         check: "check_resolver_twin_equivalence",
-        base: Files(&["tools/check-runtime.py", USERENV, PYTHON, PORT_NAMES, SSOT]),
+        base: Files(&["tools/drift-checks.py", TRACKED, USERENV, PYTHON, PORT_NAMES, SSOT]),
         setup: &[],
         rows: &[(
             "a name only userenv.sh exports",
@@ -33,7 +35,7 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_resolver_differential_parity",
-        base: Files(&["tools/drift-checks.py", PYTHON, PORT_NAMES, SSOT]),
+        base: Files(&["tools/drift-checks.py", TRACKED, PYTHON, PORT_NAMES, SSOT]),
         setup: &[Env("MIOS_DRIFT_REQUIRE_TOOLS", "1")],
         rows: &[
             ("no resolver where one is configured", &[NO_RESOLVER], &[RESOLVER_MISSING]),
@@ -104,7 +106,7 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_var_closure",
-        base: Files(&["automation/lib/mios_var_closure.py"]),
+        base: Files(&[USERENV]),
         setup: &[
             Write(SSOT, "[a]\nv = 1\n"),
             Write("tools/known.sh", "echo \"${MIOS_LISTED_PROBE}\"\n"),
@@ -117,19 +119,19 @@ pub const FAULTS: &[Fault] = &[
             (
                 "a name taken off the ledger",
                 &[Swap(CLOSURE, "MIOS_LISTED_PROBE\ttools/known.sh:1\n", "")],
-                &["var-closure: 'MIOS_LISTED_PROBE' is referenced but NOT emitted and is not on the ledger"],
+                &["tools/known.sh:1: MIOS_LISTED_PROBE referenced but not emitted or on closure ledger"],
             ),
             (
                 "a listed name nothing reads",
                 &[Append(CLOSURE, "MIOS_GHOST_NAME\tnowhere\n")],
-                &["var-closure: 'MIOS_GHOST_NAME' is on the ledger but no longer found"],
+                &["MIOS_GHOST_NAME is no longer found"],
             ),
             (
                 "a ledger without a ceiling",
                 &[Swap(CLOSURE, "#!ceiling 1\n", "")],
-                &["var-closure-baseline.tsv carries no #!ceiling"],
+                &["var-closure-baseline.tsv: carries no #!ceiling"],
             ),
-            ("no ledger", &[Gone(CLOSURE)], &["var-closure-baseline.tsv absent"]),
+            ("no ledger", &[Gone(CLOSURE)], &["var-closure-baseline.tsv: No such file"]),
         ],
     },
     Fault {
@@ -291,24 +293,37 @@ pub const CASES: &[Case] = &[
         )
     }),
     (
-        "check_resolved_env_lossless: a name the resolver no longer emits",
+        "check_resolved_env_lossless: a name the resolver no longer emits, and a changed value",
         || {
-            let tree = Tree::new(&Files(&[SNAPSHOT, SSOT]), &[])?;
-            let snapshot = run("bash").args([tree.root().join(SNAPSHOT)]);
+            const MORE: &str = "usr/lib/mios/mios.d/99-probe.toml";
+            let files = || Tree::new(&Files(&[SNAPSHOT, SSOT]), &[&[Write(MORE, "[finetune]\n")]]);
+            // The baseline comes from another folder: no path of the checkout may be in it.
+            let (tree, other) = (files()?, files()?);
+            let snapshot = run("bash").args([other.root().join(SNAPSHOT)]);
             let env = snapshot.env("MIOS_NATIVE_BIN_DIR", programs()).ok()?;
             let baseline = "usr/share/mios/reference/env-baseline.txt";
             tree.put(baseline, &env)?;
             broken(
                 &tree,
                 "check_resolved_env_lossless",
-                &[(
-                    baseline,
-                    |text| text + "MIOS_INJECTED_DUMMY_KEY=injected_val\n",
-                    &[
-                        "\n-MIOS_INJECTED_DUMMY_KEY=injected_val\n",
-                        "resolved environment drifted from",
-                    ],
-                )],
+                &[
+                    (
+                        baseline,
+                        |text| text + "MIOS_INJECTED_DUMMY_KEY=injected_val\n",
+                        &[
+                            "\n-MIOS_INJECTED_DUMMY_KEY=injected_val\n",
+                            "resolved environment drifted from",
+                        ],
+                    ),
+                    (
+                        MORE,
+                        |text| text + "output_tag = \"probe-drift\"\n",
+                        &[
+                            "[lossless-env-drift]",
+                            "\n+MIOS_FINETUNE_OUTPUT_TAG=probe-drift\n",
+                        ],
+                    ),
+                ],
             )
         },
     ),

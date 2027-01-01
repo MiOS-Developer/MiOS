@@ -1,6 +1,6 @@
 // AI-hint: The mios-mon entry: picks the workspace view its arguments ask for and runs the agent client chooser.
-// AI-related: usr/libexec/mios/mios-mon.py, usr/lib/mios/mios_agent_tui.py, tools/native/mios-mon/src/feed.rs, tools/native/mios-mon/src/sys/mod.rs
-use crate::{config, feed, selector, snapshot, sys, workspace};
+// AI-related: usr/libexec/mios/mios-mon.py, tools/native/mios-mon/src/feed.rs, tools/native/mios-mon/src/sys/mod.rs
+use crate::{config, feed, panel, selector, snapshot, sys, theme::GlyphMode, workspace};
 use crossterm::{
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -67,12 +67,32 @@ enum View {
     /// The chooser; true when it offers no way to the monitor views.
     Clients(bool),
     Monitor(&'static str),
+    /// The panel of the terminal desktop.
+    Panel,
     /// Printed once; true for the whole dashboard, false for the compact one.
     Static(bool),
     Help,
 }
-/// The view ARGS and the environment's display mode ask for, and whether the request is on stdin.
-fn parse(args: &[String], env: impl Fn(&str) -> bool) -> Result<(View, bool), (u8, String)> {
+/// What a command line asks for.
+#[derive(Debug, PartialEq)]
+struct Call {
+    view: View,
+    /// The request is on stdin.
+    piped: bool,
+    /// The system root whose tasks the panel lists.
+    root: Option<String>,
+}
+impl From<View> for Call {
+    fn from(view: View) -> Self {
+        Call {
+            view,
+            piped: false,
+            root: None,
+        }
+    }
+}
+/// What ARGS and the environment's display mode ask for.
+fn parse(args: &[String], env: impl Fn(&str) -> bool) -> Result<Call, (u8, String)> {
     let usage = |text: String| (2, format!("{USAGE}\nmios-mon.py: error: {text}"));
     let mut set: HashMap<&str, &str> = HashMap::new();
     let mut words = Vec::new();
@@ -132,7 +152,7 @@ fn parse(args: &[String], env: impl Fn(&str) -> bool) -> Result<(View, bool), (u
             )));
         }
         if option == "--help" {
-            return Ok((View::Help, false));
+            return Ok(View::Help.into());
         }
         set.insert(option, value);
     }
@@ -152,18 +172,15 @@ fn parse(args: &[String], env: impl Fn(&str) -> bool) -> Result<(View, bool), (u
         || env("MIOS_COMPACT");
     let dash = modes && !mini && (has("--dash") || word("-dash") || env("MIOS_DASH_SERVICES"));
     if dash || modes && mini || has("--once") {
-        return Ok((View::Static(dash), false));
+        return Ok(View::Static(dash).into());
     }
-    let refused = [
-        ("--desktop-panel", has("--desktop-panel")),
-        ("--ai", !lean && (has("--ai") || word("ai"))),
-        ("--tab ai", !lean && is("--tab", "ai")),
-    ];
-    if let Some((option, _)) = refused.iter().find(|(_, on)| *on) {
-        return Err((64, format!("mios-mon: {option} is not supported here")));
-    }
+    let ai = has("--ai") || word("ai") || is("--tab", "ai");
     let view = if lean {
         View::Clients(true)
+    } else if has("--desktop-panel") {
+        View::Panel
+    } else if ai && !has("--ui-mode") {
+        View::Monitor("ai")
     } else if has("--pipeline") || is("--tab", "build") {
         View::Monitor("build")
     } else {
@@ -174,7 +191,11 @@ fn parse(args: &[String], env: impl Fn(&str) -> bool) -> Result<(View, bool), (u
             None => View::Monitor("system"),
         }
     };
-    Ok((view, has("--ui-request-stdin")))
+    Ok(Call {
+        view,
+        piped: has("--ui-request-stdin"),
+        root: set.get("--root").map(|root| (*root).to_owned()),
+    })
 }
 
 pub fn main(args: &[String]) -> u8 {
@@ -182,38 +203,37 @@ pub fn main(args: &[String]) -> u8 {
         return selector::main(args);
     }
     let on = |name: &str| std::env::var(name).is_ok_and(|v| v == "1");
-    let (view, piped) = match parse(args, on) {
-        Ok((View::Help, _)) => {
-            println!("{USAGE}");
-            return 0;
-        }
-        Ok((View::Static(dash), _)) => {
-            return match snapshot::show(dash) {
-                Ok(()) => 0,
-                Err(e) => {
-                    eprintln!("mios-mon: {e}");
-                    1
-                }
-            };
-        }
-        Ok(parsed) => parsed,
+    let call = match parse(args, on) {
+        Ok(call) => call,
         Err((code, text)) => {
             eprintln!("{text}");
             return code;
         }
     };
-    if matches!(view, View::Clients(_)) {
-        sys::hold_interrupt(args);
-    }
-    let shown = request(piped).and_then(|request| {
-        if !io::stdout().is_terminal() {
-            return Err(io::Error::other("this view needs a terminal"));
+    let pane = std::env::var_os("TMUX_PANE").is_some();
+    let shown = match call.view {
+        View::Help => {
+            println!("{USAGE}");
+            Ok(())
         }
-        match view {
-            View::Monitor(start) => monitor(&request, start, None),
-            _ => choose(&request, view == View::Clients(true)),
+        View::Static(dash) => snapshot::show(dash),
+        view => {
+            // Outside tmux the monitor leads to the chooser, which starts clients.
+            if matches!(view, View::Clients(_)) || !pane && matches!(view, View::Monitor(_)) {
+                sys::hold_interrupt(args);
+            }
+            request(call.piped).and_then(|request| {
+                if !io::stdout().is_terminal() {
+                    return Err(io::Error::other("this view needs a terminal"));
+                }
+                match view {
+                    View::Panel => panel::show(&request, call.root),
+                    View::Monitor(page) => choose(&request, false, Some(page)),
+                    view => choose(&request, view == View::Clients(true), None),
+                }
+            })
         }
-    });
+    };
     match shown {
         Ok(()) => 0,
         Err(e) => {
@@ -224,7 +244,8 @@ pub fn main(args: &[String]) -> u8 {
 }
 
 fn request(piped: bool) -> io::Result<Value> {
-    if piped {
+    let config = config();
+    let mut request = if piped {
         let mut request: Value = serde_json::from_reader(io::stdin().lock())
             .map_err(|e| io::Error::other(format!("the request on stdin is not JSON: {e}")))?;
         if request.is_null() {
@@ -236,12 +257,16 @@ fn request(piped: bool) -> io::Result<Value> {
             ));
         }
         sys::terminal_stdin()?;
-        return Ok(request);
-    }
-    Ok(probe().unwrap_or_else(|_| {
-        let data = serde_json::to_value(config()).ok();
-        data.as_ref().and_then(offline).unwrap_or_else(|| json!({}))
-    }))
+        request
+    } else {
+        probe().unwrap_or_else(|_| {
+            let data = serde_json::to_value(&config).ok();
+            data.as_ref().and_then(offline).unwrap_or_else(|| json!({}))
+        })
+    };
+    // What the request leaves out, the settings say.
+    request["colors"] = feed::colors(&request, &config);
+    Ok(request)
 }
 /// The request the configuration alone gives; None when its client list is malformed.
 fn offline(data: &Value) -> Option<Value> {
@@ -252,37 +277,37 @@ fn offline(data: &Value) -> Option<Value> {
     for row in &mut agents {
         row.as_object_mut()?.insert("installed".into(), true.into());
     }
-    let mut colors = data["colors"].clone();
-    if let Some(colors) = colors.as_object_mut() {
-        // The views use the success colour where a request names no surface.
-        colors.remove("primary_surface");
-    }
-    Some(json!({"workspace": data["mcp"]["tmux"]["workspace"], "colors": colors, "agents": agents}))
+    Some(json!({ "agents": agents }))
 }
 /// The server's executable checks, read without starting a CLI or an observation stream.
 fn probe() -> io::Result<Value> {
-    let config = config();
-    let python = config.get("mcp").and_then(|m| m.get("python"));
-    let python = python.and_then(toml::Value::as_str).unwrap_or("python3");
     let (_stop, halt) = sys::stop_signal()?;
-    match halt.output(
-        &mut sys::monitor_request(python)?,
-        "",
-        Duration::from_secs(15),
-    ) {
+    match halt.output(&mut sys::monitor_request()?, "", Duration::from_secs(15)) {
         Some((0, text)) => Ok(serde_json::from_str(&text)?),
         _ => Err(io::Error::other("the monitor request failed")),
     }
 }
 
-/// One monitor view, until the operator leaves it. The previous SCREEN stays up until this one can draw.
-fn monitor(request: &Value, start: &'static str, screen: Option<Screen>) -> io::Result<()> {
-    let feed = feed::start(request, start == "system")?;
+/// One monitor view, until the operator leaves it; true when the chooser is next, which FROM a chooser and outside
+/// tmux is the clients page. The previous SCREEN stays up until this one can draw.
+fn monitor(
+    request: &Value,
+    page: &'static str,
+    from: bool,
+    screen: Option<Screen>,
+) -> io::Result<bool> {
+    let pane = std::env::var_os("TMUX_PANE").is_some();
+    let ai = page == "ai";
+    let workers = request["observation_command"].is_array();
+    let opening = workspace::Opening {
+        page: if ai { "agents" } else { page },
+        inventory: ai || !pane || !workers,
+        chooser: from || !pane,
+        pane,
+    };
+    let feed = feed::start(request, opening.number())?;
     drop(screen);
-    match workspace::show(feed.frames, start, &feed.logs)? {
-        0 => Ok(()),
-        code => Err(io::Error::other(format!("the monitor exited ({code})"))),
-    }
+    workspace::show(feed.frames, &feed.colors, opening, &feed.logs, &feed.wish)
 }
 
 #[derive(Debug, PartialEq)]
@@ -365,7 +390,6 @@ impl Chooser {
     }
     /// Recheck only when asked. The chooser's names and their numbers stay as they are.
     fn refresh(&mut self, probe: impl FnOnce() -> io::Result<Value> + Send + 'static) {
-        self.table = self.table && !self.lean;
         if self.probing.is_none() {
             let (tx, rx) = mpsc::channel();
             thread::spawn(move || tx.send(probe()));
@@ -615,9 +639,10 @@ impl Chooser {
     }
 }
 
-struct Screen;
+/// The terminal as a view needs it; dropping it gives the terminal back.
+pub struct Screen;
 impl Screen {
-    fn enter() -> io::Result<Self> {
+    pub fn enter() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
         let screen = Screen;
         execute!(
@@ -650,7 +675,13 @@ fn translucent(config: &toml::Value) -> bool {
             .and_then(toml::Value::as_integer)
             .is_some_and(|o| o < 100)
 }
-fn choose(request: &Value, lean: bool) -> io::Result<()> {
+/// The chooser, or the monitor's PAGE first, until the operator leaves.
+fn choose(request: &Value, lean: bool, page: Option<&'static str>) -> io::Result<()> {
+    if let Some(page) = page {
+        if !monitor(request, page, false, None)? {
+            return Ok(());
+        }
+    }
     let clear = translucent(&config());
     let new = || {
         let mut chooser = Chooser::new(request, lean);
@@ -660,6 +691,9 @@ fn choose(request: &Value, lean: bool) -> io::Result<()> {
         chooser
     };
     let mut chooser = new();
+    if page.is_some() {
+        chooser.refresh(probe);
+    }
     loop {
         let screen = Screen::enter()?;
         match pick(&mut chooser)? {
@@ -668,12 +702,14 @@ fn choose(request: &Value, lean: bool) -> io::Result<()> {
                 launch(&client, sys::AGENTS);
                 chooser = new();
             }
-            Step::Monitor(start) => {
-                if let Err(e) = monitor(request, start, Some(screen)) {
+            Step::Monitor(page) => match monitor(request, page, true, Some(screen)) {
+                Ok(true) => chooser.refresh(probe),
+                Ok(false) => return Ok(()),
+                Err(e) => {
                     eprintln!("mios-mon: {e}");
                     chooser.status = "Monitor unavailable";
                 }
-            }
+            },
             _ => return Ok(()),
         }
     }
@@ -681,12 +717,17 @@ fn choose(request: &Value, lean: bool) -> io::Result<()> {
 /// Shows the chooser until it asks for something this screen does not do itself.
 fn pick(chooser: &mut Chooser) -> io::Result<Step> {
     let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    let glyphs = GlyphMode::detect();
+    let draw = |f: &mut Frame, chooser: &mut Chooser| {
+        chooser.draw(f);
+        glyphs.plain(f.buffer_mut());
+    };
     loop {
-        term.draw(|f| chooser.draw(f))?;
+        term.draw(|f| draw(f, chooser))?;
         // Only a running recheck needs a timeout: nothing else changes without an event.
         while chooser.probing.is_some() && !event::poll(Duration::from_millis(100))? {
             if chooser.refreshed() {
-                term.draw(|f| chooser.draw(f))?;
+                term.draw(|f| draw(f, chooser))?;
             }
         }
         let step = match event::read()? {
@@ -840,13 +881,15 @@ mod tests {
             ("--client-chooser --dash --once", View::Static(false), false),
             ("--desktop-panel --once", View::Static(false), false),
             ("--root -1 -- --mini", mon("system"), false),
+            ("--desktop-panel --mini --ai", View::Panel, false),
+            ("--tab ai", mon("ai"), false),
+            ("AI --pipeline", mon("ai"), false),
+            ("--ai --ui-mode clients", View::Clients(false), false),
         ] {
-            assert_eq!(parse(&args(line), none), Ok((view, piped)), "{line}");
+            let call = parse(&args(line), none).unwrap();
+            assert_eq!((call.view, call.piped), (view, piped), "{line}");
         }
         for (line, code, end) in [
-            ("--desktop-panel --mini", 64, "--desktop-panel is not supported here"),
-            ("--tab ai", 64, "--tab ai is not supported here"),
-            ("AI", 64, "--ai is not supported here"),
             ("--tab", 2, "error: argument --tab: expected one argument"),
             (
                 "--tab logs",
@@ -869,12 +912,19 @@ mod tests {
             assert_eq!(got, code, "{line}");
             assert!(text.ends_with(end), "{line}: {text}");
         }
+        for (line, root) in [
+            ("--desktop-panel --root /x", Some("/x")),
+            ("--desktop-panel", None),
+        ] {
+            assert_eq!(parse(&args(line), none).unwrap().root.as_deref(), root);
+        }
         for (set, line, view) in [
             ("MIOS_COMPACT", "--dash", View::Static(false)),
             ("MIOS_DASH_SERVICES", "", View::Static(true)),
             ("MIOS_COMPACT", "--client-chooser", View::Clients(true)),
         ] {
-            assert_eq!(parse(&args(line), |name| name == set), Ok((view, false)));
+            let call = parse(&args(line), |name| name == set);
+            assert_eq!(call, Ok(view.into()));
         }
         for (line, code) in [
             ("mios-controls uses run", None),
@@ -885,9 +935,6 @@ mod tests {
         ] {
             assert_eq!(dispatch(&args(line)), code, "{line}");
         }
-        let data = json!({"colors": {"success": "#1", "primary_surface": "#2"}});
-        assert_eq!(offline(&data).unwrap()["colors"], json!({"success": "#1"}));
-
         for (config, agents) in [
             (
                 json!({"tools": [{"name": "codex"}]}),

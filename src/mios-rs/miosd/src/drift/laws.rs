@@ -202,6 +202,8 @@ impl Check for QuadletPrivilegeCheck {
             if ctx.root.join("etc/containers/systemd").exists() {
                 paths.extend(files(&ctx.root, "etc/containers/systemd")?);
             }
+            let privileged_flag = regex::Regex::new(r"(?m)^\s*PodmanArgs=.*--privileged(\s|$)")
+                .map_err(|e| e.to_string())?;
             let mut errors = Vec::new();
             let mut count = 0;
             for path in paths.iter().filter(|p| p.ends_with(".container")) {
@@ -215,6 +217,14 @@ impl Check for QuadletPrivilegeCheck {
                 if is_root && !root.iter().any(|s| s == name) {
                     errors.push(format!(
                         "{path}: User={user} runs as root without a roster entry"
+                    ));
+                }
+                let label = ini(&body, "Container", "SecurityLabelDisable");
+                let privileged =
+                    privileged_flag.is_match(&body) || label.as_deref() == Some("true");
+                if !is_root && privileged && !root.iter().any(|s| s == name) {
+                    errors.push(format!(
+                        "{path}: --privileged or SecurityLabelDisable=true without a roster entry"
                     ));
                 }
                 if !exempt.iter().any(|s| s == name) {
@@ -997,7 +1007,7 @@ fn closure_ratchet(
     stale.sort();
     for name in stale {
         errors.push(format!(
-            "{name}: stale closure ledger entry; remove it and lower ceiling in {CLOSURE_LEDGER}"
+            "{name} is no longer found; remove it from {CLOSURE_LEDGER} and lower its ceiling"
         ));
     }
     if rows.len() != ceiling {
@@ -1247,6 +1257,10 @@ mod tests {
                 ("no Group=", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "")], Err(&["a.container: non-root User requires Group="])),
                 ("empty Group=", &[Sub("usr/share/containers/systemd/a.container", "Group=9", "Group=")], Err(&["a.container: non-root User requires Group="])),
                 ("Delegate=no", &[Sub("usr/share/containers/systemd/a.container", "=yes", "=no")], Err(&["a.container: missing Delegate=yes"])),
+                ("--privileged under another user", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nPodmanArgs=--pull=never --privileged\n")], Err(&["a.container: --privileged or SecurityLabelDisable=true without a roster entry"])),
+                ("no SELinux label under another user", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nSecurityLabelDisable = true\n")], Err(&["a.container: --privileged or SecurityLabelDisable=true without a roster entry"])),
+                ("privileged and listed", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nPodmanArgs=--privileged\n"), Sub(SSOT, "\"r.container\"", "\"r.container\", \"a.container\"")], Ok("3 subject")),
+                ("another option and a kept label", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "Group=9\nPodmanArgs=--privileged-not\nSecurityLabelDisable=false\n")], Ok("3 subject")),
                 ("no roster", &[Put(SSOT, "[security]\n")], Err(&["SSOT security.privileged_quadlets.root is missing"])),
                 ("no SSOT", &[Gone(SSOT)], Err(&["mios.toml: No such file"])),
                 ("no Quadlets", &[Gone(UNITS), Dir(UNITS)], Err(&["no subjects examined"])),
@@ -1408,13 +1422,13 @@ mod tests {
                 Put(".git/y.sh", "echo $MIOS_THROUGH_FILE_LINK\n"),
                 Link("linked", ".git"),
                 Link("automation/linked.sh", "../.git/y.sh"),
-                Link("automation/dangling.sh", "/nonexistent/zz.sh"),
+                Link("automation/dangling.sh", "gone/zz.sh"),
             ], Err(&["automation/linked.sh:1: MIOS_THROUGH_FILE_LINK ", "found 1"])),
             ("a link that never ends", &[Link("automation/loop.sh", "loop.sh")], Err(&["automation/loop.sh: "])),
             ("a file that cannot be read", &[Link("automation/mem.sh", "/proc/self/mem")], Err(&["automation/mem.sh: "])),
             ("exact ledger", &[probe, ledger("#!ceiling 2\nMIOS_A\tx:1\nMIOS_B\tx:2\n")], Ok("2 referenced-but-unemitted name(s), all on the ledger (ceiling 2)")),
             ("name dropped from the ledger", &[probe, ledger("#!ceiling 1\nMIOS_B\tx:2\n")], Err(&["automation/x.sh:1: MIOS_A referenced but not emitted", "found 2 referenced-but-unemitted name(s) against #!ceiling 1"])),
-            ("stale ledger entry", &[probe, ledger("#!ceiling 3\nMIOS_A\tx:1\nMIOS_B\tx:2\nMIOS_GONE\tx:3\n")], Err(&["MIOS_GONE: stale closure ledger entry", "found 2"])),
+            ("stale ledger entry", &[probe, ledger("#!ceiling 3\nMIOS_A\tx:1\nMIOS_B\tx:2\nMIOS_GONE\tx:3\n")], Err(&["MIOS_GONE is no longer found", "found 2"])),
             ("ceiling above the ledger", &[probe, ledger("#!ceiling 3\nMIOS_A\tx:1\nMIOS_B\tx:2\n")], Err(&["holds 2 name row(s) but declares #!ceiling 3", "found 2"])),
             ("doubled ledger entry", &[probe, ledger("#!ceiling 2\nMIOS_A\tx:1\nMIOS_A\tx:1\nMIOS_B\tx:2\n")], Err(&["holds 3 name row(s) but declares #!ceiling 2"])),
             ("ceiling that is no number", &[ledger("#!ceiling none\n")], Err(&["carries no #!ceiling <n>"])),

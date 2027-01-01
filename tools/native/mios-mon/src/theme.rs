@@ -2,8 +2,9 @@
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-resolver/src/palette.rs, tools/native/mios-mon/src/feed.rs
 //! What a view may draw with: which glyphs the font has, which colours the settings name and how many the terminal shows.
 use mios_resolver::palette;
-use ratatui::{style::Color, text::Span};
+use ratatui::{buffer::Buffer, layout::Rect, style::Color, text::Span, widgets::Clear, Frame};
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlyphMode {
@@ -88,15 +89,65 @@ impl GlyphMode {
     }
 }
 
+/// Signs of the views and what stands for each on a terminal that has ASCII only.
+const PLAIN: [(&str, &str); 6] = [
+    ("╭╮╰╯│┃▏─━┄–—", "++++||'-=---"),
+    ("●○◐◌◇◆◈◉◎×✓", "*o~.o+#@@x+"),
+    ("▶Ⅱ▸★⌕⚠⊘↻↯", ">=>*?!!r!"),
+    ("↑↓←→↳▣▤·›…", "^v<>`##.>~"),
+    ("▁▂▃▄▅▆▇█", "_.:-=+*#"),
+    ("⇅", "%"),
+];
+impl GlyphMode {
+    /// Takes the signs back out of a drawn screen where the terminal cannot show them.
+    pub fn plain(self, drawn: &mut Buffer) {
+        if self != Self::Ascii {
+            return;
+        }
+        let pairs = PLAIN.iter();
+        let pairs = pairs.flat_map(|(from, to)| from.chars().zip(to.chars()));
+        let pairs: HashMap<char, char> = pairs.collect();
+        for cell in &mut drawn.content {
+            let sign = cell.symbol().chars().next();
+            if let Some(ascii) = sign.and_then(|sign| pairs.get(&sign)) {
+                cell.set_char(*ascii);
+            }
+        }
+    }
+}
+
+/// Empties AREA for a window, and the wide sign that reaches into it from the left.
+pub fn clear(f: &mut Frame, area: Rect) {
+    f.render_widget(Clear, area);
+    let left = area.x.checked_sub(1);
+    for at in left
+        .into_iter()
+        .flat_map(|x| area.rows().map(move |row| (x, row.y)))
+    {
+        if let Some(cell) = f
+            .buffer_mut()
+            .cell_mut(at)
+            .filter(|c| width(c.symbol()) > 1)
+        {
+            cell.set_symbol(" ");
+        }
+    }
+}
 /// Terminal columns TEXT takes.
 pub fn width(text: &str) -> usize {
     Span::raw(text).width()
 }
-/// TEXT in at most COLUMNS, ending in ELLIPSIS when it was cut.
+/// TEXT without control characters in at most COLUMNS, ending in ELLIPSIS when it was cut and that has room.
 pub fn clip(text: &str, columns: usize, ellipsis: &str) -> String {
-    if width(text) <= columns {
-        return text.into();
+    let text = text.replace(char::is_control, "");
+    if width(&text) <= columns {
+        return text;
     }
+    let ellipsis = if width(ellipsis) > columns {
+        ""
+    } else {
+        ellipsis
+    };
     let room = columns.saturating_sub(width(ellipsis));
     let fits = |end: &usize| width(&text[..*end]) <= room;
     let ends = text.char_indices().map(|(at, c)| at + c.len_utf8());
@@ -284,6 +335,31 @@ impl Theme {
         colors.into()
     }
 }
+/// The colours of a view's frames, and the light ones once key d asked for them.
+pub struct Inks {
+    given: Value,
+    light: Option<Value>,
+    on: bool,
+}
+impl Inks {
+    pub fn new(given: Value) -> Self {
+        Inks {
+            given,
+            light: None,
+            on: false,
+        }
+    }
+    pub fn toggle(&mut self) {
+        self.on = !self.on;
+        if self.light.is_none() {
+            self.light = Some(Theme::resolve(&crate::config(), true).colors());
+        }
+    }
+    pub fn now(&self) -> &Value {
+        let light = self.light.as_ref().filter(|_| self.on);
+        light.unwrap_or(&self.given)
+    }
+}
 /// The nearest of the 240 fixed colours: the gray ramp for a colour with little saturation, else the cube.
 fn indexed((r, g, b): (u8, u8, u8)) -> u8 {
     let [r, g, b] = [r, g, b].map(f64::from);
@@ -324,6 +400,21 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_terminal_gets_ascii() {
+        for (signs, ascii) in PLAIN {
+            assert_eq!(signs.chars().count(), ascii.len(), "{signs}");
+        }
+        for (mode, text) in [
+            (GlyphMode::Unicode, "╭ ● é ▂ ⇅ …"),
+            (GlyphMode::Ascii, "+ * é . % ~"),
+        ] {
+            let mut drawn = Buffer::with_lines(["╭ ● é ▂ ⇅ …"]);
+            mode.plain(&mut drawn);
+            assert_eq!(drawn, Buffer::with_lines([text]));
+        }
+    }
+
+    #[test]
     fn the_environment_picks_glyphs_and_depth() {
         use GlyphMode::{Ascii, Nerd, Unicode};
         for (vars, mode) in [
@@ -359,7 +450,8 @@ mod tests {
             ("abcd", 3, "ab…"),
             ("日本語", 4, "日…"),
             ("e\u{301}e\u{301}e", 2, "e\u{301}…"),
-            ("abc", 0, "…"),
+            ("abc", 0, ""),
+            ("a\u{1b}b\tc", 3, "abc"),
         ] {
             assert_eq!(clip(text, columns, Unicode.glyphs().ellipsis), cut);
         }
@@ -430,5 +522,30 @@ mod tests {
         assert_eq!(low.quiet(), Role::Subtle);
         low.0[Role::Subtle as usize] = (0x36, 0x34, 0x50);
         assert_eq!(low.quiet(), Role::Fg);
+    }
+
+    #[test]
+    fn a_window_cuts_the_wide_signs_at_its_edge() {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(8, 1)).unwrap();
+        for (x, shown) in [
+            (0, "|   日日"),
+            (1, " |  日日"),
+            (3, "日 |  日"),
+            (4, "日日|   "),
+        ] {
+            let draw = |f: &mut Frame| {
+                f.render_widget("日日日日", f.area());
+                clear(f, Rect::new(x, 0, 3, 1));
+                f.render_widget("|", Rect::new(x, 0, 1, 1));
+            };
+            term.draw(draw).unwrap();
+            let (mut line, mut at) = (String::new(), 0);
+            while at < 8 {
+                let sign = term.backend().buffer()[(at, 0)].symbol();
+                line += sign;
+                at += width(sign) as u16;
+            }
+            assert_eq!(line, shown, "{x}");
+        }
     }
 }

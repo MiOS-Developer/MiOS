@@ -73,18 +73,10 @@ DATA_LABEL="$(mios_ssot_value 'field.data_partition' 'label')"
 [[ -n "$DATA_LABEL" ]] || die "mios.toml [field.data_partition].label is not set"
 AR_SOURCE_LABEL="$(mios_ssot_value 'field.sysrescue' 'ar_source_label' 'MiOS-Field')"
 
-IMAGE_ARCHIVE_REL="images/mios-latest.tar"
-if [[ -f "$SSOT" ]] && command -v python3 >/dev/null 2>&1; then
-    _img_arch="$(python3 - "$SSOT" <<'PY' 2>/dev/null || true
-import sys, tomllib
-with open(sys.argv[1], "rb") as fh:
-    val = tomllib.load(fh).get("field", {}).get("data_partition", {}).get("image_archive", "")
-if isinstance(val, str) and val.strip():
-    print(val.strip())
-PY
-)"
-    [[ -n "$_img_arch" ]] && IMAGE_ARCHIVE_REL="${_img_arch#/}"
-fi
+# Only from the mios.toml that goes onto the stick: tools/install.sh looks the archive up there.
+IMAGE_ARCHIVE_REL="$(mios_ssot_layers() { printf '%s\n' "$SSOT"; }
+    mios_ssot_value 'field.data_partition' 'image_archive' 'images/mios-latest.tar')"
+IMAGE_ARCHIVE_REL="${IMAGE_ARCHIVE_REL#/}"
 [[ -n "$IMAGE_ARCHIVE_REL" && "/$IMAGE_ARCHIVE_REL/" != */../* ]] \
     || die "mios.toml [field.data_partition].image_archive is invalid: $IMAGE_ARCHIVE_REL"
 
@@ -136,21 +128,9 @@ write_stage_manifest() {
         sha="$(sha256sum "$archive_path" | awk '{print $1}')"
     fi
     mkdir -p "$(dirname "$manifest_path")"
-    if command -v python3 >/dev/null 2>&1; then
-        python3 - "$manifest_path" "$rel_path" "$sha" <<'PY'
-import json, sys
-manifest_path, rel_path, sha = sys.argv[1:4]
-doc = {
-    "gate_passed": True,
-    "oci_archive": {
-        "path": rel_path,
-        "sha256": sha,
-    },
-}
-with open(manifest_path, "w", encoding="utf-8") as fh:
-    json.dump(doc, fh, indent=2)
-    fh.write("\n")
-PY
+    if command -v jq >/dev/null 2>&1; then
+        jq -n --arg path "$rel_path" --arg sha "$sha" \
+            '{gate_passed: true, oci_archive: {path: $path, sha256: $sha}}' > "$manifest_path"
     else
         printf '{"gate_passed": true, "oci_archive": {"path": "%s", "sha256": "%s"}}\n' \
             "$rel_path" "$sha" > "$manifest_path"

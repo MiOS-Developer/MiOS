@@ -1,5 +1,5 @@
 // AI-hint: Asserts every top-level mios.toml table has an access-shaped consumer or sits in the shrink-only [ssot_tables] register; subscript evidence requires the subscripted value to BE the parsed SSOT.
-// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh
+// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh
 
 use crate::Report;
 use regex::Regex;
@@ -1200,7 +1200,7 @@ mod tests {
         );
         for (name, src, want) in [
             ("a local dict", "# reads usr/share/mios/mios.toml elsewhere\np = _offline_posture()\nif p[\"offline\"]:\n    pass\n", &[] as &[&str]),
-            ("the parse itself", "ceiling = tomllib.load(fh)[\"tests\"][\"max_checks_without_negative\"]\n", &["tests"]),
+            ("the parse itself", "ceiling = tomllib.load(fh)[\"tests\"][\"max_leaked_fixtures\"]\n", &["tests"]),
             ("a name bound from the parse", "with open(p, \"rb\") as f:\n    data = tomllib.load(f)\ncfg = data.get(\"cockpit\", {})\n", &["cockpit"]),
             ("the native root accessor", "let doc: toml::Value = toml::from_str(ssot)?;\nlet config = config_value(&doc, \"root\", \"cockpit\")?;\n", &["cockpit"]),
             ("the native accessor on another value", "let doc = unrelated_config();\nlet config = config_value(&doc, \"root\", \"cockpit\")?;\n", &[]),

@@ -811,16 +811,16 @@ pub(super) const CASES: &[Case] = &[
         Ok(())
     }),
     ("an unready CephFS setup changes nothing", || {
-        let mut m = Machine::new(&[("storage.cephfs.osd_volume", "fedora/mios-osd".into())]);
+        let mut m = Machine::new(&[]);
         m.bash(&[BOOTSTRAP]).ok()?;
-        assert_eq!(m.calls(), "", "it is switched off");
-        assert!(!m.at("var/.bootstrapped").exists());
+        assert!(!m.at("var/.bootstrapped").exists(), "it is off as shipped");
         m.set(&[
             ("storage.cephfs.enable", true.into()),
+            ("storage.cephfs.osd_device", "".into()),
             ("storage.cephfs.osd_volume", "".into()),
         ]);
         m.bash(&[BOOTSTRAP]).refused("osd_volume is empty")?;
-        assert_eq!(m.calls(), "", "no volume is named");
+        assert_eq!(m.calls(), "");
         m.set(&[
             ("storage.cephfs.osd_volume", "fedora/mios-osd".into()),
             ("storage.cephfs.monitors", vec!["192.0.2.10"].into()),
@@ -828,6 +828,10 @@ pub(super) const CASES: &[Case] = &[
         m.write("meminfo", "MemAvailable: 1048576 kB\n");
         m.bash(&[BOOTSTRAP]).refused("nothing was changed")?;
         assert_eq!(m.calls(), "");
+        m.decides(
+            "osd_device_state /dev/null mios-osd/osd0 100",
+            Err("not a block device"),
+        )?;
 
         // A volume of another cluster is never called empty.
         m.remove("lvs.rc");
@@ -841,8 +845,9 @@ pub(super) const CASES: &[Case] = &[
         Ok(())
     }),
     ("a whole CephFS setup", || {
-        let mut m = Machine::new(&[
+        let m = Machine::new(&[
             ("storage.cephfs.enable", true.into()),
+            ("storage.cephfs.osd_device", "".into()),
             ("storage.cephfs.osd_volume", "fedora/mios-osd".into()),
             ("storage.cephfs.monitors", vec!["192.0.2.10"].into()),
         ]);
@@ -870,11 +875,6 @@ esac"#,
     *--list-rich-rules*) for s in ceph ssh; do echo "rule family=\"ipv4\" source address=\"192.0.2.99\" service name=\"$s\" accept"; done ;;
 esac"#,
         );
-        // A disk set for Ceph must be one.
-        m.set(&[("storage.cephfs.osd_device", "/dev/null".into())]);
-        let said = m.bash(&[BOOTSTRAP]).refused("nothing was changed")?;
-        has(&said, &["OSD device is not a block device: /dev/null"])?;
-        m.set(&[("storage.cephfs.osd_device", "".into())]);
         let done = m.bash(&[BOOTSTRAP]).done()?;
         assert_eq!(done.code, 0, "{}", done.err);
         assert!(m.at("var/.bootstrapped").exists());

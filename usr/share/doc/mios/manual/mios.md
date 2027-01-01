@@ -7740,7 +7740,7 @@ COMPAT-ALIAS: the one declaration of every legacy MIOS_* spelling a dotted SSOT
 path still answers to (ADR-0015). get_aliases() below only interprets it, and
 userenv.sh carries no alias rule of its own: its Python tier prints this module's
 exports and its native tier is the names.rs twin (Law 13), which
-`tools/check-runtime.py resolver-twin` holds equal to this table.
+`tools/drift-checks.py resolver-twin-equivalence` holds equal to this table.
 
 An exact path wins outright. Otherwise the FIRST rule whose prefix matches
 decides and later rules are never consulted. Within a rule the text after the

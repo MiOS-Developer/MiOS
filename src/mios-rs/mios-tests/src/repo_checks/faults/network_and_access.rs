@@ -308,34 +308,6 @@ pub const FAULTS: &[Fault] = &[
     },
 ];
 
-/// Like a [`Fault`], on a tree whose generated files are rendered first: the committed ones may be older than mios.toml.
-fn after_render(
-    check: &str,
-    files: &'static [&'static str],
-    render: fn(&Tree) -> Check,
-    rows: &[Row],
-) -> Check {
-    let tree = || -> Result<Tree, Box<dyn Error>> {
-        let tree = Tree::new(&Files(files), &[])?;
-        render(&tree)?;
-        Ok(tree)
-    };
-    let clean = tree()?.gate(check)?;
-    if clean.code != 0 {
-        return Err(format!("red on a freshly rendered tree:\n{}", clean.out).into());
-    }
-    for (name, changes, says) in rows {
-        let mut tree = tree()?;
-        for change in *changes {
-            tree.make(change, false)?;
-        }
-        if let Some(why) = judge(&tree.gate(check)?, &lines(&clean.out), 0, says) {
-            return Err(format!("[{name}] {why}").into());
-        }
-    }
-    Ok(())
-}
-
 const EDGE_FILES: &[&str] = &[
     SSOT,
     HYPRLAND,

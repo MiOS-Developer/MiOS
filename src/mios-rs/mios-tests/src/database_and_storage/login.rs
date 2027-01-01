@@ -1037,6 +1037,14 @@ impl<'a> Machine<'a> {
             self.top.display()
         )))
     }
+    /// The same with less memory than a large dump has.
+    fn copy_limited(&self, line: &str) -> (i32, String) {
+        said(self.run(&format!(
+            "prlimit --data={} -- {}/miosd run mios-pgvector-copy.py {line}",
+            32 << 20,
+            self.top.display()
+        )))
+    }
 
     fn sql(&self, sql: &str) -> String {
         let (dir, port) = (self.dir.display(), self.port);
@@ -1389,11 +1397,114 @@ fn copies() -> Check {
     );
     has(&listed, &["200000 bytes"])?;
 
+    // A server that takes no changes gets no copy, but is still read.
+    let refuse = "ALTER DATABASE login SET default_transaction_read_only = on";
+    assert_eq!(a.sql(refuse), "");
+    let (code, why) = b.copy("store");
+    assert!(code != 0 && why.contains("No eligible"), "{why}");
+    assert_eq!(b.copy("list"), (0, listed));
+    let accept = "SET transaction_read_only = off; ALTER DATABASE login RESET ALL";
+    assert_eq!(a.sql(accept), "");
+
+    large_copies(&a, &b, &backups("a"))?;
+    assert_eq!([of("a"), of("b")], ["2", "1"]);
+
     // Without shared machines nothing happens.
     night("a", "20261205T003000Z")?;
     write(&a.at("host.toml"), &own("a"));
     store(&a, "is empty");
     assert_eq!(of("a"), "2");
+    Ok(())
+}
+
+/// A copy travels and is kept in pieces, and counts only whole.
+fn large_copies(a: &Machine, b: &Machine, backups: &Path) -> Check {
+    let migration = a.at("machines.sql");
+    let (server, port) = (a.at("server"), a.port);
+    let again = format!(
+        "psql -h {} -p {port} -U postgres -d login -Xqv ON_ERROR_STOP=1 -f {}",
+        server.display(),
+        migration.display()
+    );
+    a.run(&again).ok()?;
+    let count = "SELECT count(*) FROM machine_copy";
+    assert_eq!(a.sql(count), "3", "the migration keeps what is there");
+
+    // One from before the pieces, whole in its row. Random bytes do not compress.
+    let bytes = "SELECT string_agg(decode(md5(n::text), 'hex'), '' ORDER BY n) FROM generate_series(1, 150000) n";
+    let old = "'a', '2026-11-01 UTC'";
+    let add = format!("INSERT INTO machine_copy (machine, taken, dump) VALUES ({old}, ({bytes}))");
+    assert_eq!(a.sql(&add), "");
+    assert_eq!(b.copy("restore a 20261101T000000Z legacy").0, 0);
+    let sum = run("md5sum").args([b.at("legacy")]).ok()?;
+    let wanted = a.sql("SELECT md5(dump) FROM machine_copy WHERE copy_version = 1");
+    assert_eq!(sum.split(' ').next(), Some(&*wanted));
+    a.sql("DELETE FROM machine_copy WHERE copy_version = 1");
+
+    let source = backups.join("mios-pgvector-20261206T003000Z.sql.gz");
+    let mut random = fs::File::open("/dev/urandom")?.take((48 << 20) + 10);
+    std::io::copy(&mut random, &mut fs::File::create(&source)?)?;
+    let of = "machine = 'a' AND taken = '2026-12-06 00:30 UTC'";
+    let pieces = |of: &str| {
+        a.sql(&format!(
+            "SELECT count(*) FROM machine_copy_chunk WHERE {of}"
+        ))
+    };
+    let interrupt = "CREATE FUNCTION interrupt_copy() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN RAISE EXCEPTION 'interrupted'; END $$;
+        CREATE TRIGGER interrupt_copy BEFORE INSERT ON machine_copy_chunk FOR EACH ROW
+            WHEN (NEW.ordinal = 2) EXECUTE FUNCTION interrupt_copy()";
+    assert_eq!(a.sql(interrupt), "");
+    let (code, why) = a.copy_limited("store");
+    assert!(code != 0 && why.contains("interrupted"), "{why}");
+    assert_eq!(a.sql(count), "3", "what was there stays");
+    assert_eq!(pieces(of), "0", "nothing of a broken one stays");
+    a.sql("DROP TRIGGER interrupt_copy ON machine_copy_chunk; DROP FUNCTION interrupt_copy()");
+
+    let both = std::thread::scope(|threads| {
+        let jobs = [(); 2].map(|()| threads.spawn(|| a.copy_limited("store")));
+        jobs.map(|job| job.join().unwrap())
+    });
+    let before = both
+        .iter()
+        .filter(|run| run.1.contains("was stored before"));
+    assert!(both.iter().all(|run| run.0 == 0), "{both:?}");
+    assert_eq!(before.count(), 1, "two at once store it once: {both:?}");
+    assert_eq!(pieces(of), "49");
+    assert_eq!(a.sql(&format!("{count} WHERE machine = 'a'")), "2");
+    assert_eq!(
+        pieces("taken = '2026-12-03 00:30 UTC'"),
+        "0",
+        "removed whole"
+    );
+    assert_eq!(pieces("machine = 'b'"), "1");
+    let foreign = "INSERT INTO machine_copy_chunk VALUES ('a', '2026-12-06 00:30 UTC', 49, 'bad')";
+    has(&b.sql_at_a(foreign), &["row-level security"])?;
+
+    let (code, why) = b.copy_limited("restore a 20261206T003000Z large");
+    assert_eq!(code, 0, "{why}");
+    run("cmp").args([&source, &b.at("large")]).ok()?;
+    assert_eq!(mode(&b.at("large")), 0o600);
+
+    // The same name with other content, and a piece that changed.
+    let mut first = [0];
+    let mut file = fs::File::options().read(true).write(true).open(&source)?;
+    file.read_exact(&mut first)?;
+    std::os::unix::fs::FileExt::write_all_at(&file, &[first[0] ^ 1], 0)?;
+    let (code, why) = a.copy("store");
+    assert!(code != 0 && why.contains("conflicting"), "{why}");
+    for (broken, says) in [
+        ("UPDATE machine_copy_chunk SET payload = set_byte(payload, 0, get_byte(payload, 0) # 1) WHERE ordinal = 0", "digest mismatch"),
+        ("DELETE FROM machine_copy_chunk WHERE ordinal = 5", "chunk count"),
+    ] {
+        assert_eq!(a.sql(&format!("{broken} AND {of}")), "");
+        let (code, why) = b.copy("restore a 20261206T003000Z corrupt");
+        assert!(code != 0 && why.contains(says), "{why}");
+        assert!(!b.at("corrupt").exists());
+    }
+    let left = fs::read_dir(b.at(""))?.flatten();
+    let left = left.filter(|file| file.file_name().to_string_lossy().starts_with(".tmp"));
+    assert_eq!(left.count(), 0, "a broken one leaves no file");
     Ok(())
 }
 

@@ -3254,7 +3254,8 @@ canvas_help = "Apps: Alt-Space | Window actions: right-click a border"
         let mut doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
             .parse()
             .unwrap();
-        doc["terminal"]["desktop"]["socket_root"] = Value::String(root.path().display().to_string());
+        doc["terminal"]["desktop"]["socket_root"] =
+            Value::String(root.path().display().to_string());
         doc["keybindings"]["tmux"]["desktop"]["binary"] = Value::String("/usr/bin/true".into());
         let mut first = StartConfig::read(root.path(), &doc).unwrap();
         let mut second = StartConfig::read(root.path(), &doc).unwrap();
@@ -3341,15 +3342,17 @@ canvas_help = "Apps: Alt-Space | Window actions: right-click a border"
                 .as_float()
                 .unwrap()
         );
-        doc["terminal"]["desktop"]["layout"]["workspace"]["layout"]["left_roles"] = Value::Array(vec![
-            Value::String("metrics".into()),
-            Value::String("chat".into()),
-        ]);
+        doc["terminal"]["desktop"]["layout"]["workspace"]["layout"]["left_roles"] =
+            Value::Array(vec![
+                Value::String("metrics".into()),
+                Value::String("chat".into()),
+            ]);
         assert!(!SidebarPolicy::read(&doc).unwrap().unwrap().chat_first);
-        doc["terminal"]["desktop"]["layout"]["workspace"]["layout"]["left_roles"] = Value::Array(vec![
-            Value::String("chat".into()),
-            Value::String("chat".into()),
-        ]);
+        doc["terminal"]["desktop"]["layout"]["workspace"]["layout"]["left_roles"] =
+            Value::Array(vec![
+                Value::String("chat".into()),
+                Value::String("chat".into()),
+            ]);
         assert!(SidebarPolicy::read(&doc).is_err());
     }
 

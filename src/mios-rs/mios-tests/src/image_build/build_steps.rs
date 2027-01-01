@@ -4,6 +4,7 @@ use crate::support::*;
 use regex::Regex;
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     error::Error,
     fs,
     os::unix::fs::{symlink, MetadataExt, PermissionsExt},
@@ -721,6 +722,60 @@ const IMAGE_STAGES: &[Case] = &[
         has(build, &["git -C \"$ROOT_DIR\" log -1 --format=%ct"])?;
         let at = |wanted: &str| build.find(wanted).unwrap_or_else(|| panic!("no {wanted}"));
         assert!(at("export SOURCE_DATE_EPOCH") < at("cargo build --release --locked"));
+        Ok(())
+    }),
+    ("the Rust stage gets every file a program embeds", || {
+        let embed = Regex::new(r#"include_(?:str|bytes)!\(\s*"([^"]+)"\s*\)"#)?;
+        let mut embedded = BTreeSet::new();
+        let sources = files(r"^(src/mios-rs|tools/native)/.*\.rs$").into_iter();
+        let helper = Regex::new("/(tests|benches|examples)/")?;
+        for source in sources.filter(|source| !helper.is_match(source)) {
+            // The tests of a source file stand at its end.
+            let shipped = text(source)
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap_or_default();
+            for found in embed.captures_iter(shipped) {
+                let mut path: Vec<&str> = source.split('/').collect();
+                path.pop();
+                for part in found[1].split('/') {
+                    match part {
+                        ".." => drop(path.pop()),
+                        "." => {}
+                        part => path.push(part),
+                    }
+                }
+                embedded.insert(path.join("/"));
+            }
+        }
+        const TEMPLATE: &str = "usr/share/mios/templates/k3s-manifest";
+        assert!(embedded.contains(TEMPLATE), "{embedded:?}");
+        let missing = |recipe: &str| -> Result<Vec<String>, Box<dyn Error>> {
+            let (_, stage) = recipe
+                .split_once(" AS rust-builder\n")
+                .ok_or("no Rust stage")?;
+            let stage = stage.split("\nFROM ").next().unwrap_or_default();
+            let mut copied = Vec::new();
+            for line in stage
+                .lines()
+                .filter(|l| l.starts_with("COPY ") && !l.contains("--from"))
+            {
+                let words: Vec<_> = line.split_whitespace().collect();
+                assert_eq!(words[2].strip_prefix("/build/"), Some(words[1]), "{line}");
+                copied.push(words[1]);
+            }
+            let has = |path: &str| copied.iter().any(|c| Path::new(path).starts_with(c));
+            Ok(embedded.iter().filter(|path| !has(path)).cloned().collect())
+        };
+        let recipe = text("Containerfile");
+        assert_eq!(missing(recipe)?, Vec::<String>::new());
+        let copy = format!("COPY {TEMPLATE} /build/{TEMPLATE}\n");
+        assert!(recipe.contains(&copy));
+        assert_eq!(missing(&recipe.replace(&copy, ""))?, [TEMPLATE]);
+        assert_eq!(
+            missing(&recipe.replace(&copy, &copy.replace("manifest", "manifes")))?,
+            [TEMPLATE]
+        );
         Ok(())
     }),
     ("the base image is pinned to a signed digest", || {
@@ -1639,386 +1694,43 @@ install_packages_strict() { echo "$3"; }
     }),
 ];
 
-const PHASES: &str = r#"[build.phases]
-list = [
-  { ordinal = "10", name = "a", script = "10-a.sh", fatal = true, apply_class = "universal" },
-  { ordinal = "20", name = "b", script = "20-b.sh", fatal = true, apply_class = "universal" },
-  { ordinal = "25", name = "sshd", script = "25-sshd.sh", fatal = true, apply_class = "universal", access = true },
-  { ordinal = "30", name = "c", script = "30-c.sh", fatal = false, apply_class = "universal" },
-  { ordinal = "42", name = "n", script = "42-n.sh", native = "chrony", fatal = true, apply_class = "universal", renders = true },
-  { ordinal = "55", name = "native-build", script = "55-native-build.sh", fatal = true, apply_class = "universal" },
-  { ordinal = "79", name = "boot", script = "79-boot.sh", fatal = true, apply_class = "boot-only" },
-  { ordinal = "94", name = "cleanup", script = "94-cleanup.sh", fatal = true, apply_class = "bake-only" },
-]
-[build.native]
-workspaces = ["src"]
-[security.fapolicyd_trust]
-roots = ["/usr/bin"]
-"#;
-/// Loads the runner as a module. It has no command line switch for another target, so only a test can set one.
-const LOAD: &str = r#"
-import importlib.machinery, importlib.util, os, pathlib, subprocess, sys
-loader = importlib.machinery.SourceFileLoader("mios_apply", sys.argv.pop(1))
-runner = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-loader.exec_module(runner)
-"#;
-const ENTER: &str = r#"
-real, trusted = subprocess.run, "TRUSTS" in os.environ
-def fixture(command, **options):
-    if command[0] in ("systemctl", "fapolicyd-cli") or "harden" in command:
-        assert "harden" not in command or command[1:] == ["harden", "--refresh-trust-only"], command
-        if trusted and command[0] != "systemctl":
-            with open(os.environ["CALLS"], "a") as calls:
-                calls.write("trust\n")
-        return subprocess.CompletedProcess(command, 0 if trusted else 1)
-    return real(command, **options)
-subprocess.run = fixture
-runner.mutation_target = lambda: pathlib.Path(os.environ["MIOS_ROOT"])
-sys.exit(runner.main())
-"#;
-const RECEIPT: &str = "var/install-stages.json";
-const BACKUPS: &str = "backup with spaces";
-const ALL: &str = "55-native-build 10-a 20-b 25-sshd 30-c 79-boot";
-
-/// automation/mios-apply on a private machine whose stages only write down that they ran.
-struct Machine(Root);
-
-impl Machine {
-    fn new() -> Machine {
-        let machine = Machine(Root::new());
-        machine.0.put("usr/share/mios/mios.toml", PHASES);
-        machine.0.put("etc/ssh/sshd_config", "Port 22\n");
-        for name in ALL.split(' ').chain(["94-cleanup"]) {
-            machine.stage(name, "");
-        }
-        machine
-    }
-    fn stage(&self, name: &str, body: &str) {
-        let script = format!("echo \"{name} live=$MIOS_LIVE_APPLY\" >> \"$CALLS\"\n{body}\n");
-        self.0.put(&format!("automation/{name}.sh"), &script);
-    }
-    fn command(&self, args: &str) -> Run {
-        fs::remove_file(self.0.at("calls")).ok();
-        run("python3")
-            .args(["-c", &format!("{LOAD}{ENTER}"), "automation/mios-apply"])
-            .args(args.split(' '))
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .env("ROOT", self.0 .0.path())
-            .env("CALLS", self.0.at("calls"))
-            .env("MIOS_SUBSTRATE", "fhs-host")
-            .env("MIOS_ROOT", self.0 .0.path())
-            .env("MIOS_VAR_DIR", self.0.at("var"))
-            .env("MIOS_APPLY_LOG_DIR", self.0.at("log"))
-            .env("MIOS_APPLY_BACKUP_DIR", self.0.at(BACKUPS))
-            .env("MIOS_MIOSD_BIN", "/usr/bin/true")
-    }
-    fn ran(&self) -> String {
-        let calls = self.0.calls();
-        let names: Vec<_> = calls
-            .lines()
-            .map(|l| l.split(' ').next().unwrap())
-            .collect();
-        names.join(" ")
-    }
-    /// Runs it and expects this exit code and these stages; returns everything it said.
-    fn expect(&self, args: &str, code: i32, ran: &str) -> String {
-        self.expect_of(self.command(args), args, code, ran)
-    }
-    fn expect_of(&self, command: Run, args: &str, code: i32, ran: &str) -> String {
-        let done = command.done().unwrap();
-        let said = done.out + &done.err;
-        assert_eq!(
-            (done.code, self.ran().as_str()),
-            (code, ran),
-            "{args}: {said}"
-        );
-        said
-    }
-    /// What the receipt says of a stage.
-    fn entry(&self, script: &str) -> Value {
-        let receipt: Value = serde_json::from_str(&self.0.read(RECEIPT)).unwrap();
-        receipt["stages"][script].clone()
-    }
-    fn is(&self, script: &str) -> String {
-        self.entry(script)["status"]
-            .as_str()
-            .unwrap_or_default()
-            .into()
-    }
-}
-
-/// Fails unless --status lists the stage in this state with this note.
-fn listed(said: &str, state: &str, script: &str, note: &str) -> Check {
-    let found = said.lines().any(|line| {
-        let mut words = line.split_whitespace();
-        words.next() == Some(state) && words.next() == Some(script) && line.contains(note)
-    });
-    if found {
-        Ok(())
-    } else {
-        Err(format!("no {state} {script} {note}: {said}").into())
-    }
-}
-
 const APPLY: &[Case] = &[
-    ("a failed stage does not withhold the rest", || {
-        let machine = Machine::new();
-        machine.stage("10-a", "echo 'WARN kept the installed build'");
-        machine.stage("20-b", "echo 'no network'; exit 7");
-        machine.stage("30-c", "exit 9");
-        machine.expect("--apply", 3, ALL);
-        assert_eq!(machine.0.calls().matches("live=1").count(), 6);
-        for (script, status) in [
-            ("10-a.sh", "applied"),
-            ("20-b.sh", "failed"),
-            ("25-sshd.sh", "applied"),
-            ("30-c.sh", "failed"),
-            ("42-n.sh", "applied"),
-            ("55-native-build.sh", "applied"),
-            ("79-boot.sh", "applied"),
-            ("94-cleanup.sh", "skipped"),
-        ] {
-            assert_eq!(machine.is(script), status, "{script}");
-        }
-        let failed = machine.entry("20-b.sh");
-        assert_eq!(
-            (&failed["exit"], &failed["reason"]),
-            (&7.into(), &"no network".into())
-        );
-        assert_eq!(
-            machine.entry("10-a.sh")["warnings"][0],
-            "WARN kept the installed build"
-        );
-        assert_eq!(machine.entry("94-cleanup.sh")["reason"], "image build only");
-        listed(
-            &machine.expect("--status", 3, ""),
-            "failed",
-            "20-b.sh",
-            "no network",
-        )?;
-
-        // 30-c still fails, but [build.phases] does not require it.
-        machine.stage("20-b", "");
-        machine.expect("--apply --resume", 0, "20-b 30-c");
-        Ok(())
-    }),
-    ("the access files are saved and can be put back", || {
-        let machine = Machine::new();
-        machine.stage("20-b", "echo 'Port 8022' > \"$ROOT/etc/ssh/sshd_config\"");
-        let said = machine.expect("--apply", 0, ALL);
-        machine.expect("--status", 0, "");
-        assert_eq!(machine.0.read("etc/ssh/sshd_config"), "Port 8022\n");
-        let receipt: Value = serde_json::from_str(&machine.0.read(RECEIPT))?;
-        for root in ["source_root", "target_root"] {
-            assert_eq!(receipt[root], machine.0.name());
-        }
-        let saved: Vec<_> = fs::read_dir(machine.0.at(BACKUPS))?.collect::<Result<_, _>>()?;
-        assert_eq!(saved.len(), 1);
-        assert_eq!(mode(&saved[0].path()), 0o600);
-        let undo = said
-            .lines()
-            .find_map(|l| l.split_once("undo with: "))
-            .ok_or("no undo command")?
-            .1;
-        assert!(
-            undo.starts_with(&format!("tar -C {} ", machine.0.name())),
-            "{undo}"
-        );
-        has(undo, &[&saved[0].path().display().to_string()])?;
-        machine.0.bash(undo).ok()?;
-        assert_eq!(machine.0.read("etc/ssh/sshd_config"), "Port 22\n");
-        Ok(())
-    }),
     ("a checkout is not the running system", || {
         // Its stages would change the real /etc/ssh, and its own etc would be saved as the way back.
-        let machine = Machine::new();
-        let live = Root::new();
-        for setting in ["MIOS_VAR_DIR", "MIOS_APPLY_BACKUP_DIR"] {
-            for args in ["--apply", "--mark-applied --stage 25-sshd"] {
-                let command = machine.command(args).env(setting, live.at("tmp"));
-                has(
-                    &machine.expect_of(command, args, 2, ""),
-                    &["not the running system"],
-                )?;
-                assert_eq!(fs::read_dir(live.at("tmp"))?.count(), 0);
-            }
-        }
-        assert!(!machine.0.at(BACKUPS).exists());
-
-        // The program itself, without the test's target.
-        let itself = |source: &str, args: &str| {
-            run("python3")
-                .args(["automation/mios-apply"])
+        let (checkout, live) = (Root::new(), Root::new());
+        checkout.put("usr/share/mios/mios.toml", text("usr/share/mios/mios.toml"));
+        let asked = |source: &str, args: &str| {
+            miosd("mios-apply")
                 .args(args.split(' '))
-                .env("PYTHONDONTWRITEBYTECODE", "1")
                 .env("MIOS_ROOT", source)
                 .env("MIOS_SUBSTRATE", "fhs-host")
-                .env("MIOS_VAR_DIR", machine.0.at("var"))
-                .env("MIOS_APPLY_LOG_DIR", machine.0.at("log"))
-                .env("MIOS_APPLY_BACKUP_DIR", machine.0.at(BACKUPS))
-                .done()
+                .env("MIOS_VAR_DIR", checkout.at("var"))
+                .env("MIOS_APPLY_LOG_DIR", checkout.at("log"))
+                .env("MIOS_APPLY_BACKUP_DIR", checkout.at("backups"))
         };
-        let checkout = machine.0.name();
-        for source in [checkout.as_str(), "/"] {
-            for args in ["--apply", "--mark-applied --stage 10-a"] {
-                let refused = itself(source, args)?;
+        let here = checkout.name();
+        for args in ["--apply", "--mark-applied --stage 77-sshd-port"] {
+            for setting in ["MIOS_VAR_DIR", "MIOS_APPLY_BACKUP_DIR"] {
+                let elsewhere = asked(&here, args).env(setting, live.at("tmp")).done()?;
+                assert_eq!(elsewhere.code, 2, "{elsewhere:?}");
+                has(&elsewhere.err, &["not the running system"])?;
+                assert_eq!(fs::read_dir(live.at("tmp"))?.count(), 0);
+            }
+            for source in [here.as_str(), "/"] {
+                let refused = asked(source, args).done()?;
                 assert_eq!(refused.code, 2, "{refused:?}");
                 has(&refused.err, &["installed /automation/mios-apply"])?;
             }
         }
         // Looking is allowed anywhere.
         for (args, code) in [("--list-stages", 0), ("--status", 3)] {
-            let looked = itself(&checkout, args)?;
+            let looked = asked(&here, args).done()?;
             assert_eq!(looked.code, code, "{args}: {looked:?}");
             has(&looked.out, &["55-native-build.sh"])?;
         }
-        for written in ["var", "log", BACKUPS] {
-            assert!(!machine.0.at(written).exists(), "{written}");
+        for written in ["var", "log", "backups"] {
+            assert!(!checkout.at(written).exists(), "{written}");
         }
-        Ok(())
-    }),
-    ("only an installed, booted MiOS is a target", || {
-        let script = format!(
-            r#"{LOAD}
-good = dict(source=pathlib.Path("/"), runner=pathlib.Path("/automation/mios-apply"), uid=0,
-            manager=True, pid1="systemd", top="/", tracked=True, head="a" * 40)
-print("good:", runner.target_refusal(**good))
-for key, bad in (("source", pathlib.Path("/checkout")), ("runner", pathlib.Path("/checkout/automation/mios-apply")),
-                 ("uid", 1000), ("manager", False), ("pid1", "bash"), ("top", "/parent"),
-                 ("tracked", False), ("head", "unknown")):
-    print(key + ":", runner.target_refusal(**{{**good, key: bad}}))
-"#
-        );
-        let said = run("python3")
-            .args(["-c", &script, "automation/mios-apply"])
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .ok()?;
-        let said: Vec<_> = said.lines().map(|l| l.split_once(": ").unwrap()).collect();
-        let committed = "committed MiOS Git top level";
-        for ((name, reason), want) in said.iter().zip([
-            "",
-            "require the installed",
-            "require the installed",
-            "requires root",
-            "running systemd",
-            "running systemd",
-            committed,
-            committed,
-            committed,
-        ]) {
-            assert!(
-                reason.contains(want) && reason.is_empty() == want.is_empty(),
-                "{name}: {reason}"
-            );
-        }
-        assert_eq!(said.len(), 9);
-        Ok(())
-    }),
-    ("named stages run alone, image stages never", || {
-        let machine = Machine::new();
-        machine.expect("--apply --stage 20-b", 0, "20-b");
-        machine.expect("--apply --stage 94-cleanup", 2, "");
-        let image = machine
-            .command("--apply")
-            .env("MIOS_SUBSTRATE", "bootc-live");
-        machine.expect_of(image, "--apply", 2, "");
-        Ok(())
-    }),
-    ("a moved head repeats no access stage", || {
-        // HEAD of / moved four times in two hours; each retry would have run the firewall and sshd stages again.
-        let machine = Machine::new();
-        machine.0.git(&["init", "-q"])?;
-        machine.0.commit("first", "")?;
-        machine.expect("--apply", 0, ALL);
-        machine.0.commit("second", "")?;
-        machine.expect("--apply --resume", 0, "");
-        machine.expect("--apply", 0, "55-native-build 10-a 20-b 30-c 79-boot");
-        machine.expect("--apply --stage 25-sshd", 0, "25-sshd");
-        Ok(())
-    }),
-    ("a machine older than its receipt keeps its access", || {
-        let machine = Machine::new();
-        machine.0.put("usr/libexec/mios/miosd", "");
-        machine.expect("--apply", 0, "55-native-build 10-a 20-b 30-c 79-boot");
-        listed(
-            &machine.expect("--status", 3, ""),
-            "unconfirmed",
-            "25-sshd.sh",
-            "--mark-applied",
-        )?;
-        machine.expect("--mark-applied --stage 25-sshd", 0, "");
-        machine.expect("--status", 0, "");
-        Ok(())
-    }),
-    ("old native programs write no configuration", || {
-        // The installed generator was older than the committed compositor configuration and would have undone it.
-        let machine = Machine::new();
-        machine.0.git(&["init", "-q"])?;
-        machine.0.commit("src/main.rs", "old")?;
-        machine.expect("--apply", 0, ALL);
-        machine.0.commit("src/tests/case.rs", "")?;
-        machine.expect("--status", 0, "");
-        machine.0.commit("src/main.rs", "new")?;
-        listed(
-            &machine.expect("--status", 3, ""),
-            "stale",
-            "55-native-build.sh",
-            "",
-        )?;
-        machine.stage("55-native-build", "echo 'this host cannot compile'; exit 1");
-        machine.expect("--apply", 3, "55-native-build 10-a 20-b 30-c 79-boot");
-        assert_eq!(
-            (machine.is("55-native-build.sh"), machine.is("42-n.sh")),
-            ("failed".into(), "held".into())
-        );
-        machine.expect("--apply --stage 42-n", 3, "");
-        machine.stage("55-native-build", "");
-        machine.expect("--apply --resume", 0, "55-native-build");
-        assert_eq!(machine.is("42-n.sh"), "applied");
-        Ok(())
-    }),
-    ("a run that did not happen is no failed stage", || {
-        // The installer went on after a damaged receipt or a failed backup.
-        let machine = Machine::new();
-        let receipt = machine.0.put(RECEIPT, "");
-        has(&machine.expect("--apply", 2, ""), &["damaged"])?;
-        fs::remove_file(receipt)?;
-        machine.0.put(BACKUPS, "a file");
-        let refused = machine.command("--apply").done()?;
-        assert!(![0, 3].contains(&refused.code), "{refused:?}");
-        assert_eq!(machine.ran(), "");
-        Ok(())
-    }),
-    ("a missing image-only feature is reported", || {
-        let machine = Machine::new();
-        let phases = PHASES.replace(
-            "\"bake-only\" }",
-            "\"bake-only\", product = \"/usr/bin/feature*\" }",
-        );
-        machine.0.put("usr/share/mios/mios.toml", &phases);
-        machine.expect("--apply", 0, ALL);
-        listed(
-            &machine.expect("--status", 3, ""),
-            "missing",
-            "94-cleanup.sh",
-            "",
-        )?;
-        machine.0.put("usr/bin/feature-1", "");
-        machine.expect("--status", 0, "");
-        Ok(())
-    }),
-    ("a new program is trusted before the next stage", || {
-        // Trusted only at the end, a replaced prompt program failed in every shell until then.
-        let machine = Machine::new();
-        fs::create_dir_all(machine.0.at("usr/bin"))?;
-        machine.stage("10-a", "touch \"$ROOT/usr/bin/program\"");
-        let args = "--apply --stage 10-a --stage 20-b";
-        machine.command(args).env("TRUSTS", "1").ok()?;
-        assert!(
-            machine.ran().starts_with("10-a trust trust 20-b"),
-            "{}",
-            machine.ran()
-        );
         Ok(())
     }),
     ("every stage names the class mios.toml gives it", || {
@@ -2053,8 +1765,8 @@ for key, bad in (("source", pathlib.Path("/checkout")), ("runner", pathlib.Path(
         Ok(())
     }),
     ("a running machine takes no image-only stage", || {
-        let stages = run("python3")
-            .args(["automation/mios-apply", "--list-stages"])
+        let stages = miosd("mios-apply")
+            .args(["--list-stages"])
             .env("MIOS_SUBSTRATE", "fhs-host")
             .env("MIOS_ROOT", repo())
             .ok()?;

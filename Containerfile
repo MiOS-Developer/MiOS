@@ -306,11 +306,10 @@ CMD ["/sbin/init"]
 # BOOT-02: OpenSCAP / oscap-im compliance gate driven solely by [compliance] in mios.toml.
 # Skip rules live exclusively in [compliance].oscap_skip_rules (never hardcoded here).
 # Offline builds without SCAP content defer gracefully when MIOS_COMPLIANCE_OFFLINE=1.
-RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
-    set -eu; \
+RUN set -eu; \
     offline_flag=""; \
     if [ "${MIOS_COMPLIANCE_OFFLINE}" = "1" ]; then offline_flag="--allow-missing-scap"; fi; \
-    python3 /ctx/automation/lib/oscap-im-gate.py --toml /usr/share/mios/mios.toml --root / ${offline_flag}
+    /usr/bin/miosd run mios-build-step oscap-im-gate --toml /usr/share/mios/mios.toml --root / ${offline_flag}
 
 # No `ostree container commit`: the base is now rechunked (chunkah) without /sysroot/ostree/repo,
 # so that deprecated command fails ("Not in an ostree-based container environment"). Its own

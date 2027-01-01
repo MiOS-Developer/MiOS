@@ -1,5 +1,5 @@
 // AI-hint: Asserts every agent-pipe module is NAMED by a unit test (imported, loaded by file, or reached through its re-export shim), and every tools/ and libexec Python module has a sibling test that names it or sits in the shrink-only grandfather ledger.
-// AI-related: automation/98-drift-checks.sh, tests/drift-gate-negatives.sh, usr/share/mios/reference/python-untested-baseline.txt, usr/share/mios/mios.toml
+// AI-related: automation/98-drift-checks.sh, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs, usr/share/mios/reference/python-untested-baseline.txt, usr/share/mios/mios.toml
 
 use crate::Report;
 use regex::Regex;
@@ -495,12 +495,8 @@ mod tests {
                 "strings name patch targets and files",
                 "patch(\"mios_pipe.memory.pg.execute\")\n\
                  p = os.path.join(ROOT, 'usr', 'lib', 'mios_net_anomaly.py')\n\
-                 spec = load('tools/check-testhygiene.py')\n",
-                &[
-                    "mios_pipe.memory.pg",
-                    "mios_net_anomaly",
-                    "check-testhygiene",
-                ],
+                 spec = load('tools/check-fixture.py')\n",
+                &["mios_pipe.memory.pg", "mios_net_anomaly", "check-fixture"],
                 &[],
             ),
             (

@@ -1,15 +1,63 @@
-// AI-hint: Check that the [units] projection's debt register is real, sorted and shrinking, and that the unit generator finds no drift.
-// AI-related: usr/share/mios/mios.toml, tools/native/mios-unit-gen/src/main.rs, tests/drift-gate-negatives.sh
+// AI-hint: Check that the [units] projection's debt register is real, sorted and shrinking, and that the unit generator finds no drift, and that a unit shipped in two places is the same in both.
+// AI-related: usr/share/mios/mios.toml, tools/native/mios-unit-gen/src/main.rs, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs
 use super::support::{at, executable, repr, ssot, Check, Ctx};
 use std::collections::BTreeSet;
 use std::path::{absolute, Path, PathBuf};
 use std::process::Command;
 use toml::Value;
 
-pub const CHECKS: &[super::Named] = &[("unit-projection", unit_projection)];
+pub const CHECKS: &[super::Named] = &[
+    ("unit-projection", unit_projection),
+    ("unit-copies", |c| {
+        unit_copies(&c.root).unwrap_or_else(Check::cannot_run)
+    }),
+];
 pub const TOOLS: &[super::Tool] = &[];
 
 const UNIT_DIR: &str = "usr/lib/systemd/system";
+
+/// Every unit of usr/share/mios/systemd that systemd also loads from its own folders is the same file there.
+fn unit_copies(root: &Path) -> Result<Check, String> {
+    const SHARED: &str = "usr/share/mios/systemd";
+    let (mut folders, mut compared) = (vec![PathBuf::from(SHARED)], 0);
+    let mut differ = Vec::new();
+    while let Some(folder) = folders.pop() {
+        let listed = match std::fs::read_dir(root.join(&folder)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            listed => listed.map_err(|e| format!("{}: {e}", folder.display()))?,
+        };
+        for entry in listed {
+            let entry = entry.map_err(|e| format!("{}: {e}", folder.display()))?;
+            let shared = folder.join(entry.file_name());
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_dir() {
+                folders.push(shared);
+                continue;
+            }
+            let name = shared.strip_prefix(SHARED).map_err(|e| e.to_string())?;
+            for place in [UNIT_DIR, "usr/lib/systemd/user"] {
+                let copy = Path::new(place).join(name);
+                if !kind.is_file() || !root.join(&copy).is_file() {
+                    continue;
+                }
+                let read = |path: &Path| {
+                    std::fs::read(root.join(path)).map_err(|e| format!("{}: {e}", path.display()))
+                };
+                compared += 1;
+                if read(&shared)? != read(&copy)? {
+                    differ.push(format!(
+                        "{} differs from {}",
+                        copy.display(),
+                        shared.display()
+                    ));
+                }
+            }
+        }
+    }
+    differ.sort();
+    let summary = format!("{compared} unit(s) shipped in two places are the same in both");
+    Ok(Check::of(differ, summary))
+}
 
 /// `[unit_projection].drift`, in declaration order.
 fn register(data: &Value) -> Result<Vec<String>, String> {
@@ -325,7 +373,7 @@ mod tests {
                 "mios-unit-gen --check failed without a message: exit status: 3",
                 "mios-unit-gen --check --user failed without a message: exit status: 3",
             ]),
-            ("a generator that cannot start", clean.clone(), "#!/nonexistent", None, false, &[
+            ("a generator that cannot start", clean.clone(), "#!/no-such-file", None, false, &[
                 "mios-unit-gen --check could not run: No such file or directory (os error 2)",
             ]),
             ("register and rendering both", drift("'a.service'", "0"), session, None, false, &[OVER, "DRIFTED  x.service"]),

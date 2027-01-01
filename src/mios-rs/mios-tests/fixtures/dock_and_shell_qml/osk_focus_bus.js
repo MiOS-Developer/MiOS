@@ -135,15 +135,16 @@ const application = async (path, state) => {
     const stale = report()
     assert.deepEqual([await stale.ended, stale.out, stale.err.trim()], [1, "", "mios-osk-focus: accessibility-bus-unavailable"])
 
-    // The field is focused before or after the reporter starts; then it loses focus, the reporter is stopped or its bus ends.
+    // The field is focused before or after the reporter starts, or later without an event, as when its window comes back; then it loses focus, the reporter is stopped or its bus ends.
     // Every run is a fresh reporter that asks the same session service for the new bus.
-    for (const [n, [before, end]] of [[true, "bus"], [false, "blur"], [false, "stop"]].entries()) {
-        const path = `${dir}/a11y-${n}`, daemon = await bus(path), state = { found: before, focused: before, queries: 0 }
+    for (const [n, [when, end]] of [["before", "bus"], ["after", "blur"], ["after", "stop"], ["untold", "stop"]].entries()) {
+        const path = `${dir}/a11y-${n}`, daemon = await bus(path), before = when === "before", state = { found: when !== "after", focused: before, queries: 0 }
         const app = await application(path, state)
         address = "unix:path=" + path
         const p = report(), rows = () => p.out.split("\n").filter(Boolean).map(JSON.parse), last = () => rows().at(-1)
         await until("registration", () => state.registered)
-        if (!before) { await until("the first line", () => p.out); app.focus(true) }
+        if (when === "after") { await until("the first line", () => p.out); app.focus(true) }
+        if (when === "untold") { await until("the search of a new window", () => state.queries === 2); state.focused = true }
         await until("the focused field: " + p.err, () => last()?.address === "0x123")
         assert.equal(last().sensitive, true)
         if (end === "blur") { app.focus(false); await until("the blur", () => last().address === "") }
@@ -151,7 +152,7 @@ const application = async (path, state) => {
         const code = await p.ended
         assert.deepEqual([code, p.err.trim()], end === "bus" ? [1, "mios-osk-focus: bus-closed"] : [0, ""])
         assert.equal(last().address, "", "the last field is not cleared")
-        assert.equal(state.queries, +before, "asked again for a field it had")
+        assert.equal(state.queries, { before: 1, after: 0, untold: 3 }[when], "asked too often, or for a field it had")
         rows().forEach(row => assert.deepEqual(Object.keys(row).sort(), ["address", "generation", "sensitive"]))
         daemon.kill()
     }

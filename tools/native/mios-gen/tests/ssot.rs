@@ -1,6 +1,6 @@
 // AI-hint: Two-sided integration tests for the mios-gen SSOT projection verbs: ai-manifest, gate-index, pipe-boundaries, pipeline-index, projection-evidence, render-globals, render-ports and sync (ADR-0021, Law 14).
 // AI-doc: usr/share/doc/mios/manual/tools.md
-// AI-related: tools/native/mios-gen/src/ai.rs, tools/native/mios-gen/src/indexes.rs, automation/98-drift-checks.sh, docs/design/doc-rust-static-port.md, tests/drift-gate-negatives.sh, tools/native/mios-gen/src/main.rs, tools/native/mios-gen/src/render.rs, tools/native/mios-gen/src/sync.rs, usr/share/mios/mios.toml
+// AI-related: tools/native/mios-gen/src/ai.rs, tools/native/mios-gen/src/indexes.rs, automation/98-drift-checks.sh, docs/design/doc-rust-static-port.md, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs, tools/native/mios-gen/src/main.rs, tools/native/mios-gen/src/render.rs, tools/native/mios-gen/src/sync.rs, usr/share/mios/mios.toml
 
 use std::sync::{Mutex, MutexGuard};
 

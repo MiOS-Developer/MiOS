@@ -491,10 +491,10 @@ const CASES: &[Case] = &[
             has(&seen.done.err, &[reason, "provider selection is unchanged"])?;
             lacks(&(seen.done.out + &seen.done.err), &["private-value", "panicked"])?;
             if reason == "timed out" {
-                // The configured time and ten seconds more.
+                // The configured time and ten seconds more, and not the whole time the probe would take.
                 let limit = Duration::from_secs(budget as u64 + 10);
                 let spent = began.elapsed();
-                assert!(spent >= limit && spent < limit * 2, "{spent:?}");
+                assert!(spent >= limit && spent < Duration::from_secs(30), "{spent:?}");
             }
             if started == 1 {
                 assert_eq!(fs::read_to_string(server.at("stdin"))?, "", "the probe read the caller's input");
@@ -562,19 +562,30 @@ const CASES: &[Case] = &[
         let help = native("mios-agent-relay").args(["run", "mios-mcp-server", "--help"]).ok()?;
         has(&help, &["MiOS MCP server"])
     }),
-    ("without a valid agent-pipe port the server does not start", || {
-        let categories = setting(&["ports", "categories"]).as_table().unwrap();
-        let named = |row: &&Value| {
-            let members = row.get("members").and_then(Value::as_array);
-            members.is_some_and(|all| all.contains(&"agent_pipe".into()))
-        };
-        let owner = categories.iter().find(|(_, row)| named(row)).expect("a category of agent_pipe").0;
+    ("the guards against injected text are on, at least to record", || {
+        let security = setting(&["security"]);
+        for guard in ["rule_of_two_mode", "quarantine_mode", "principal_bind_mode"] {
+            assert_eq!(security[guard], "audit".into(), "{guard}");
+        }
+        assert_eq!(security["provenance_taint"], true.into());
+        for list in ["firewall_high_privilege_verbs", "text_view_taint_prefixes"] {
+            assert!(!security[list].as_array().unwrap().is_empty(), "{list}");
+        }
+        assert!(security["taint_verbs"].is_array());
+        Ok(())
+    }),
+    ("the server asks agent-pipe on the socket that systemd opens for it", || {
+        let socket = "/run/mios-agent-pipe/agent-pipe.sock";
+        let opened = setting(&["units", "mios-agent-pipe.socket", "Socket", "ListenStream"]);
+        assert!(opened.as_array().unwrap().contains(&socket.into()), "{opened}");
+        // Its own port is taken, so it says where it would ask and ends.
         let server = Server::new()?;
-        write(&server.at("host.toml"), &format!("[ports.categories.{owner}]\nbase = 65536\n"));
+        write(&server.at("host.toml"), "");
         let held = TcpListener::bind("127.0.0.1:0")?;
         let port = format!("--port={}", held.local_addr()?.port());
-        for how in [&[][..], &["--http", &port]] {
-            server.run(how).refused("[ports].agent_pipe is missing or invalid")?;
+        for (named, asked) in [("", format!("unix://{socket}")), ("http://h:1/", "http://h:1".into())] {
+            let run = server.run(&["--http", &port]).env("MIOS_AGENT_PIPE_URL", named);
+            run.refused(&format!("(verb relay -> {asked})"))?;
         }
         Ok(())
     }),

@@ -158,7 +158,7 @@ Done when:
    naming the file and the task.
 4. `mios-task ready --json` lists the pending tasks whose `blocks` edges are all completed, reading typed
    fields only.
-5. The drift gate runs 1-3; `tests/drift-gate-negatives.sh` plants each failure.
+5. The drift gate runs 1-3; `src/mios-rs/mios-tests/src/repo_checks/faults/` plants each failure.
 
 Costs:
 
@@ -171,7 +171,7 @@ Costs:
 - The typed-field parsers are best-effort by design; `extra[]` and `sources[]` carry whatever they miss.
 - The store quotes history verbatim, so scans that read the tree as live configuration skip it exactly as
   they already skip `TASKS.md` and `AGY-TASKS.md`: the unbound-port register (`mios-gate`) and the
-  schema-consumer register (`tools/check-testhygiene.py`). At the root it is also outside the port-fallback
+  schema-consumer register (`tools/drift-checks.py`). At the root it is also outside the port-fallback
   sweep, which only walks `automation/`, `usr/`, `etc/` and `tools/`; under `usr/` that sweep rewrote a quoted
   `${MIOS_PORT_*:-N}` inside task_1630's history and broke its slice hash.
 - `ROADMAP.md` and `.devloop/tasks.jsonl` stay live sources: `check_task_store` fails `STALE` when either

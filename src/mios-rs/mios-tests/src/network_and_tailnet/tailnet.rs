@@ -150,12 +150,13 @@ pub(super) const CASES: &[Case] = &[
                 policy["autoApprovers"]["services"][format!("svc:{name}")],
                 tags
             );
-            // Nothing here replicates its data yet.
+            // Only a cluster workload replicates its data.
             let data = defined[name]["data"].as_str().unwrap();
-            assert!(
-                ["stateless", "per-host", "pinned"].contains(&data),
-                "{name}: {data}"
-            );
+            let known = match data {
+                "replicated" => setting(&["k3s", "workloads"]).get(name).is_some(),
+                data => ["stateless", "per-host", "pinned"].contains(&data),
+            };
+            assert!(known, "{name}: {data}");
         }
         assert_eq!(
             policy["autoApprovers"]["services"]

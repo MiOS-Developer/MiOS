@@ -1,5 +1,5 @@
 // AI-hint: Collects the agents, system, build and flash rows the workspace monitor draws, in the same process.
-// AI-related: usr/libexec/mios/mios-mon.py, usr/lib/mios/mios_agent_tui.py, usr/lib/mios/mios_build_activity.py, tools/native/mios-mon/src/workspace.rs, tools/native/mios-mon/src/logs.rs, tools/native/mios-mon/src/sys/mod.rs
+// AI-related: usr/libexec/mios/mios-mon.py, tools/native/mios-mon/src/workspace.rs, tools/native/mios-mon/src/logs.rs, tools/native/mios-mon/src/sys/mod.rs
 use crate::{
     at, logs,
     sys::{self, stop_signal, Halt, Stop},
@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed},
         mpsc::{sync_channel, Receiver, SyncSender},
         Arc, Mutex, PoisonError,
     },
@@ -30,10 +30,30 @@ pub struct Feed {
     pub frames: Receiver<Value>,
     /// How the pages' logs are collected.
     pub logs: logs::Settings,
-    /// Set it to collect everything now instead of at the next turn.
-    pub hurry: Arc<AtomicBool>,
+    /// The colours of its frames.
+    pub colors: Value,
+    pub wish: Arc<Wish>,
     // Apart from the fields a caller moves out, so its Drop still runs then.
     _guard: Guard,
+}
+/// What a view asks of its collectors while they run.
+#[derive(Debug)]
+pub struct Wish {
+    /// Collect everything now instead of at the next turn.
+    pub now: AtomicBool,
+    /// Milliseconds between two frames.
+    pub every: AtomicU64,
+    /// The number of the page on screen. What changes slowly is collected for that one only, for 0 all of it.
+    pub page: AtomicU8,
+}
+impl Default for Wish {
+    fn default() -> Self {
+        Wish {
+            now: AtomicBool::new(false),
+            every: AtomicU64::new(1000),
+            page: AtomicU8::new(0),
+        }
+    }
 }
 /// Stops THREADS and waits for them when dropped.
 pub(crate) struct Guard {
@@ -58,8 +78,8 @@ impl Drop for Guard {
 }
 
 /// REQUEST is the --monitor-request document of mios-mcp-server. Without its observation part only the agent rows
-/// are missing: they stay stale, and the local rows need no relay.
-pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
+/// are missing: they stay stale, and the local rows need no relay. PAGE is the first one, see `Wish`.
+pub fn start(request: &Value, page: u8) -> io::Result<Feed> {
     let relay = &request["observation_request"];
     let command: Option<Vec<String>> = request["observation_command"]
         .as_array()
@@ -71,19 +91,21 @@ pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
         state: observer.is_some().then_some("pending"),
         ..Default::default()
     }));
-    let hurry = Arc::new(AtomicBool::new(false));
-    let collector = Collector::new(halt.try_clone()?, shared.clone(), request, system);
-    interval(&collector.config, "git_poll_s", 30.0)
-        .ok_or_else(|| io::Error::other("terminal.monitor.git_poll_s must be positive"))?;
+    let wish = Arc::new(Wish {
+        page: page.into(),
+        ..Wish::default()
+    });
+    let collector = Collector::new(
+        halt.try_clone()?,
+        shared.clone(),
+        request,
+        matches!(page, 0 | 3),
+    );
+    interval(&collector.config, "logs", 30.0)
+        .ok_or_else(|| io::Error::other("terminal.desktop.views.logs.poll_s must be positive"))?;
     let logs = logs::Settings::of(&collector.config);
     let (tx, frames) = sync_channel(1);
-    let mut colors = request["colors"].clone();
-    if !colors.is_object() {
-        colors = Theme::resolve(&collector.config, false).colors();
-    }
-    if colors["primary_surface"].is_null() {
-        colors["primary_surface"] = colors["success"].clone();
-    }
+    let colors = colors(request, &collector.config);
     let clients = rows(&request["agents"])
         .map(|a| {
             json!({"id": clean(&text(&a["name"]), 100), "name": clean(&text(&a["name"]), 100), "kind": "Client",
@@ -99,20 +121,33 @@ pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
                 .spawn(move || observe_stream(&halt, &command, max as usize, &shared))?,
         );
     }
-    let asked = hurry.clone();
+    let (asked, inks) = (wish.clone(), colors.clone());
     guard.threads.push(
         Builder::new()
             .name("collector".into())
-            .spawn(move || collector.run(&tx, &asked, &colors, clients))?,
+            .spawn(move || collector.run(&tx, &asked, &inks, clients))?,
     );
     Ok(Feed {
         frames,
         logs,
-        hurry,
+        colors,
+        wish,
         _guard: guard,
     })
 }
 
+/// The colours REQUEST names, the others from the settings.
+pub fn colors(request: &Value, config: &toml::Value) -> Value {
+    let mut colors = Theme::resolve(config, false).colors();
+    let given = request["colors"].as_object().into_iter().flatten();
+    for (role, color) in given.filter(|(_, color)| truthy(color)) {
+        colors[role] = color.clone();
+    }
+    if !truthy(&request["colors"]["primary_surface"]) {
+        colors["primary_surface"] = colors["success"].clone();
+    }
+    colors
+}
 /// Seconds between two relay observations; a fraction counts, less than one second does not.
 fn refresh(relay: &Value) -> Duration {
     let seconds = relay["observation"]["refresh_s"].as_f64().unwrap_or(2.0);
@@ -129,7 +164,7 @@ pub struct Observed {
 /// Ends with the stream, its first invalid or oversized line, or the feed.
 fn observe_stream(halt: &Halt, command: &[String], max: usize, shared: &Mutex<Observed>) {
     if let Ok(mut observer) = sys::in_guest(halt, &command[0]) {
-        let _ = halt.follow(observer.args(&command[1..]), max, |line| {
+        let _ = halt.follow(observer.args(&command[1..]), false, max, |line| {
             let Some(data) = serde_json::from_slice::<Value>(line).ok().filter(|d| {
                 FIELDS
                     .iter()
@@ -349,9 +384,14 @@ fn merge_workspace(frame: &mut Value, directory: &Path, node: &str, now: f64) {
     frame["subagents"] = subagents.into();
     frame["workspace_partial"] = partial.into();
 }
+/// Whether ROW calls itself old. Only a plain false, or nothing said, means that it is not.
+pub fn is_stale(row: &Value) -> bool {
+    row.get("stale").is_some_and(|stale| *stale != false)
+}
 /// What the agent inventory and the top bar show of a snapshot: public fields as clean text, and errors only by number.
+/// A list or an object in place of a value stays as null: said, but nothing that proves anything.
 fn inventory(snapshot: &Value, workers: &Map<String, Value>) -> Value {
-    const SHOWN: [&str; 31] = [
+    const SHOWN: [&str; 30] = [
         "agent_id",
         "agent_kind",
         "command",
@@ -375,7 +415,6 @@ fn inventory(snapshot: &Value, workers: &Map<String, Value>) -> Value {
         "session_name",
         "socket",
         "source",
-        "stale",
         "state",
         "status",
         "to",
@@ -388,20 +427,29 @@ fn inventory(snapshot: &Value, workers: &Map<String, Value>) -> Value {
         let shown = SHOWN.iter().filter_map(|key| {
             let value = match row.get(key)? {
                 Value::String(s) => clean(s, 1000).into(),
-                Value::Array(_) | Value::Object(_) => return None,
+                Value::Array(_) | Value::Object(_) => Value::Null,
                 plain => plain.clone(),
             };
             Some(((*key).to_owned(), value))
         });
-        Value::Object(shown.collect())
+        let mut shown: Map<_, _> = shown.collect();
+        if is_stale(row) {
+            shown.insert("stale".into(), true.into());
+        }
+        let turn = row["turn"].as_str();
+        if turn.is_some_and(|turn| clean(turn, 24) != turn) {
+            shown.insert("turn_verified".into(), false.into());
+        }
+        shown.into()
     };
-    let mut shown = json!({"stale": truthy(&snapshot["stale"]), "errors": rows(&snapshot["errors"]).count(),
+    let mut shown = json!({"stale": is_stale(snapshot), "errors": rows(&snapshot["errors"]).count(),
         "at": snapshot.get("at").or(snapshot.get("sampled_at")), "labels": {}});
     for key in FIELDS.iter().chain(&["sources"]) {
         shown[*key] = rows(&snapshot[*key]).map(public).collect();
     }
     for (id, label) in workers {
-        shown["labels"][id] = json!({"name": label["name"], "state": label["state"], "peer_mail": label["peer_mail"]});
+        shown["labels"][id] = json!({"name": label["name"], "state": label["state"], "peer_mail": label["peer_mail"],
+            "mcp_status": label["mcp_status"]});
     }
     shown
 }
@@ -412,12 +460,12 @@ fn workspace_frame(
     titles: &HashMap<String, String>,
     host: &str,
 ) -> Value {
-    let stale = truthy(&snapshot["stale"]);
+    let stale = is_stale(snapshot);
     let mut items: Vec<Value> = Vec::new();
     let mut online = 0;
     for row in rows(&snapshot["agents"]) {
         let key = text(&row["agent_id"]);
-        let live = row["online"] == true && !truthy(&row["stale"]) && !stale;
+        let live = row["online"] == true && !is_stale(row) && !stale;
         online += usize::from(live);
         let label = clean(
             &first(row, &["label", "session_name"]).unwrap_or(key.clone()),
@@ -425,37 +473,44 @@ fn workspace_frame(
         );
         let mut item = json!({"id": clean(&key, 100), "name": label, "kind": "Agent",
             "state": if live { "online" } else { "offline" }});
-        let receipt = workers.get(&key).and_then(Value::as_object);
-        let update = |item: &mut Value| {
-            for (k, v) in receipt.into_iter().flatten() {
+        let role = row["workspace_role"].as_str().unwrap_or("");
+        // Both ends count the same turn sample. Pane receipts only supply local controls.
+        let shared = role == "worker";
+        let local = !shared || row["workspace_local"] == true;
+        let receipt = workers.get(&key).filter(|_| local);
+        if live && (shared || receipt.is_some()) {
+            let receipt = receipt.unwrap_or(&Value::Null);
+            for (k, v) in receipt.as_object().into_iter().flatten() {
                 item[k] = v.clone();
             }
-        };
-        let role = row["workspace_role"].as_str().unwrap_or("");
-        if live && role == "worker" {
-            // Both ends count the same turn sample. Pane receipts only supply local controls.
-            let local = row["workspace_local"] == true;
-            if local {
-                update(&mut item);
-            }
-            let task = first(row, &["task_id"]).unwrap_or_default();
+            let (told, task, state) = match shared {
+                true => (row, "task_id", "turn"),
+                false => (receipt, "task", "state"),
+            };
+            let task = first(told, &[task]).unwrap_or_default();
             let title = titles.get(&task).unwrap_or(&task);
-            item["name"] = clean(if title.is_empty() { &label } else { title }, 150).into();
-            item["task"] = if *title == task && !task.is_empty() {
-                "".into()
+            let title = if title.is_empty() { &label } else { title };
+            let own = first(receipt, &["name"]).unwrap_or(label.clone());
+            let mut name = if shared || own.starts_with("task_") {
+                title.clone()
             } else {
-                clean(&task, 100).into()
+                own
+            };
+            let mut state = first(told, &[state]);
+            if let Some(status) = first(receipt, &["mcp_status"]) {
+                let kind = first(row, &["kind"]).unwrap_or("agent".into());
+                name = format!("{} · {name}", clean(&kind, 12).to_uppercase());
+                state = state.filter(|state| state != "unknown").or(Some(status));
+            }
+            item["name"] = clean(&name, 150).into();
+            item["task"] = match (shared, task == *title) {
+                (true, true) => "".into(),
+                (true, false) => clean(&task, 100).into(),
+                (false, _) => clean(title, 100).into(),
             };
             item["kind"] = "Worker".into();
-            item["state"] = clean(&first(row, &["turn"]).unwrap_or("unknown".into()), 100).into();
+            item["state"] = clean(&state.unwrap_or("unknown".into()), 100).into();
             item["remote"] = (!local).into();
-        } else if live && receipt.is_some() {
-            update(&mut item);
-            let task = text(&item["task"]);
-            item["task"] = titles.get(&task).unwrap_or(&task).as_str().into();
-            if text(&item["name"]).starts_with("task_") {
-                item["name"] = item["task"].clone();
-            }
         }
         let head = role == "head" || key.starts_with("head-");
         if live && (head || !role.is_empty() || item["kind"] == "Worker") {
@@ -747,12 +802,14 @@ impl Collector {
         collector.reload();
         collector
     }
-    fn run(mut self, tx: &SyncSender<Value>, hurry: &AtomicBool, colors: &Value, clients: Value) {
+    fn run(mut self, tx: &SyncSender<Value>, wish: &Wish, colors: &Value, clients: Value) {
         let mut latest = json!({"rows": [], "stale": true});
         let mut sampled = json!({});
         let start = Instant::now();
         let (mut observe_at, mut sample_at) = (start, start);
         let (mut cpu, mut history) = (sys::cpu_times(), Vec::new());
+        let mut cores = sys::cores();
+        let mut shown = wish.page.load(Relaxed);
         loop {
             if Instant::now() >= observe_at {
                 match self.observe() {
@@ -761,10 +818,14 @@ impl Collector {
                 }
                 observe_at = Instant::now() + self.refresh;
                 // A wish made while observing is met by this answer.
-                hurry.store(false, Ordering::Relaxed);
+                wish.now.store(false, Relaxed);
             }
-            if Instant::now() >= sample_at {
-                sampled = self.sample();
+            let page = wish.page.load(Relaxed);
+            if Instant::now() >= sample_at || page != shown {
+                shown = page;
+                for (key, value) in self.sample(page).as_object_mut().into_iter().flatten() {
+                    sampled[key] = value.take();
+                }
                 sample_at = Instant::now() + Duration::from_secs(10);
             }
             let now = sys::cpu_times();
@@ -786,25 +847,63 @@ impl Collector {
             frame["at"] = epoch().into();
             frame["psi"] = sys::cpu_pressure().into();
             frame["net"] = sys::network_up().into();
+            frame["load"] = load().into();
+            if matches!(page, 0 | 3) {
+                let now = sys::cores();
+                let spent = now.iter().zip(&cores);
+                let spent: Vec<u64> = spent
+                    .map(|(now, old)| percent((now.0 - old.0, now.1 - old.1)))
+                    .collect();
+                cores = now;
+                frame["cores"] = spent.into();
+                frame["memory"] = json!([sys::memory(), sys::swap()]);
+                frame["traffic"] = json!(sys::network());
+            }
             if tx.send(frame).is_err() {
                 return;
             }
-            for _ in 0..5 {
-                if self.halt.wait(Duration::from_millis(200)) {
+            let sent = Instant::now();
+            loop {
+                let every = Duration::from_millis(wish.every.load(Relaxed));
+                let left = every.saturating_sub(sent.elapsed());
+                if self.halt.wait(left.min(Duration::from_millis(100))) {
                     return;
                 }
-                if hurry.swap(false, Ordering::Relaxed) {
+                if wish.now.swap(false, Relaxed) {
                     let now = Instant::now();
                     (observe_at, sample_at) = (now, now);
+                    break;
+                }
+                if left.is_zero() || wish.page.load(Relaxed) != shown {
                     break;
                 }
             }
         }
     }
-    /// What changes slowly: services, build and flash activity, identity, repository, listeners and disk.
-    fn sample(&mut self) -> Value {
+    /// What changes slowly on PAGE: services and disk on each, build and flash activity on theirs, the rest on the
+    /// system page.
+    fn sample(&mut self, page: u8) -> Value {
         self.reload();
-        let (build, flash) = self.jobs();
+        let units = self.units();
+        let services: Map<_, _> = units
+            .iter()
+            .map(
+                |(label, state)| match (*state == "disabled by preset", self.system) {
+                    (true, true) => (format!("{label} (preset)"), "disabled".into()),
+                    (true, false) => (label.clone(), "disabled".into()),
+                    _ => (label.clone(), state.clone()),
+                },
+            )
+            .collect();
+        let mut sampled =
+            json!({"units": units, "services": services, "disk": sys::disk("/").map(percent)});
+        if matches!(page, 0 | 4 | 5) {
+            let (build, flash) = self.jobs();
+            (sampled["build"], sampled["flash"]) = (build.into(), flash.into());
+        }
+        if !matches!(page, 0 | 3) {
+            return sampled;
+        }
         let user = ["USER", "USERNAME"]
             .iter()
             .find_map(|k| std::env::var(k).ok());
@@ -833,20 +932,13 @@ impl Collector {
         ] {
             git = git.replace(tag, "");
         }
-        let units = self.units();
-        let services: Map<_, _> = units
-            .iter()
-            .map(
-                |(label, state)| match (*state == "disabled by preset", self.system) {
-                    (true, true) => (format!("{label} (preset)"), "disabled".into()),
-                    (true, false) => (label.clone(), "disabled".into()),
-                    _ => (label.clone(), state.clone()),
-                },
-            )
-            .collect();
-        json!({"units": units, "services": services, "build": build, "flash": flash, "listeners": self.listeners(),
-            "identity": clean(&identity, 100), "git": clean(&git, 180),
-            "disk": sys::disk("/").map(percent)})
+        sampled["listeners"] = self.listeners().into();
+        sampled["identity"] = clean(&identity, 100).into();
+        sampled["git"] = clean(&git, 180).into();
+        sampled["kernel"] = sys::kernel_release().into();
+        sampled["model"] = sys::cpu_model().into();
+        sampled["second_disk"] = sys::disk("/mnt/m").map(percent).into();
+        sampled
     }
     pub fn call(&self, args: &[&str], seconds: u64) -> Option<(i32, String)> {
         self.halt.output(
@@ -1231,11 +1323,7 @@ impl Collector {
             let info = self
                 .stdout(&["podman", "info", "--format", "json"], 2)
                 .unwrap_or_default();
-            let info: Value = serde_json::from_str(&info).unwrap_or_default();
-            self.engine = (
-                info["host"].is_object() && truthy(&info["host"]),
-                Some(Instant::now()),
-            );
+            self.engine = (engine_ready(&info), Some(Instant::now()));
         }
         let engines = [("wsl-engine", wsl), ("podman-machine", self.engine.0)];
         rows.extend(engines.map(|(name, up)| Service {
@@ -1251,9 +1339,9 @@ impl Collector {
         rows.sort_by(|a, b| (key(a), &a.name).cmp(&(key(b), &b.name)));
         listener_rows(&rows, sys::udp_ports().as_ref())
     }
-    /// Root-tree status, scanned at most once per [terminal.monitor].git_poll_s for all dashboards.
+    /// Root-tree status, scanned at most once per [terminal.desktop.views.logs].poll_s for all dashboards.
     pub fn git_status(&mut self) -> String {
-        let ttl = interval(&self.config, "git_poll_s", 30.0);
+        let ttl = interval(&self.config, "logs", 30.0);
         if let Some(ttl) = ttl.filter(|ttl| self.git.1.is_none_or(|t| t.elapsed() >= *ttl)) {
             // While another dashboard scans with nothing published yet, keep this line and ask again next pass.
             if let Some(value) = git_state(&self.halt, ttl) {
@@ -1263,9 +1351,14 @@ impl Collector {
         self.git.0.clone()
     }
 }
-/// The [terminal.monitor] cadence KEY; None when it is not a positive number of seconds.
-pub fn interval(config: &toml::Value, key: &str, default: f64) -> Option<Duration> {
-    let value = at(config, "terminal.monitor").and_then(|m| m.get(key));
+/// Whether `podman info` described its host.
+fn engine_ready(info: &str) -> bool {
+    let info: Value = serde_json::from_str(info).unwrap_or_default();
+    info["host"].is_object() && truthy(&info["host"])
+}
+/// How often [terminal.desktop.views] asks VIEW to be read; None when it is not a positive number of seconds.
+pub fn interval(config: &toml::Value, view: &str, default: f64) -> Option<Duration> {
+    let value = at(config, &format!("terminal.desktop.views.{view}.poll_s"));
     let seconds = value.map_or(Some(default), |v| {
         v.as_float().or(v.as_integer().map(|i| i as f64))
     });
@@ -1378,7 +1471,9 @@ pub fn shared_probe(
 }
 /// This user's private probe cache, or None without a trustworthy runtime directory.
 pub fn probe_directory() -> Option<PathBuf> {
-    let base = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    probe_directory_in(std::env::var_os("XDG_RUNTIME_DIR")?.as_ref())
+}
+fn probe_directory_in(base: &Path) -> Option<PathBuf> {
     if !base.is_absolute() || !base.is_dir() {
         return None;
     }
@@ -1432,6 +1527,27 @@ fn worker_label(
         "checkpoint": field("checkpoint_revision", 16), "worktree": field("worktree", 180),
         "blocker": field("blocker", 160),
         "state": clean(&first(receipt, &["headless_status"]).unwrap_or("unknown".into()), 18)});
+    let started = receipt["state"] == "cli_started";
+    let cli = json!([
+        receipt["cli_pid"],
+        receipt["cli_start"],
+        receipt["generation"]
+    ]);
+    let goal = text(&receipt["native_goal"]).to_lowercase();
+    let halted = ["paused", "blocked", "usagelimited", "budgetlimited"]
+        .contains(&goal.rsplit('_').next().unwrap_or(""));
+    // An interactive program reports no turn; its use of the relay is the only thing seen of it.
+    if started
+        && receipt["agent"] == "agy"
+        && receipt["execution"] == "interactive"
+        && cli.as_array().is_some_and(|parts| parts.iter().all(truthy))
+        && receipt["interactive_mcp_cli"] == cli
+        && receipt["interactive_mcp_evidence"] == "context_receive_send_observed"
+        && !halted
+        && first(receipt, &["paused", "blocker", "headless_status"]).is_none()
+    {
+        (row["state"], row["mcp_status"]) = ("".into(), "MCP observed".into());
+    }
     // Only broker-owned receipt enums are displayable; leaving the queue is never called an acknowledgment.
     let mail = match receipt["peer_wake_status"].as_str() {
         Some("submitted") => "Peer mail: turn submitted",
@@ -1439,7 +1555,7 @@ fn worker_label(
         Some("terminal_not_in_queue") => "Peer mail: no longer queued",
         _ => "",
     };
-    if receipt["state"] == "cli_started" && !mail.is_empty() {
+    if started && !mail.is_empty() {
         row["peer_mail"] = mail.into();
     }
     Some((worker.into(), row))
@@ -1508,10 +1624,11 @@ fn registry_responding(port: u16) -> bool {
             TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), limit)?;
         let until = Instant::now() + limit;
         stream.set_write_timeout(Some(limit))?;
-        write!(
-            stream,
+        // In one piece: a server may answer and close after its first read.
+        let request = format!(
             "HEAD /v2/ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept-Encoding: identity\r\n\r\n"
-        )?;
+        );
+        stream.write_all(request.as_bytes())?;
         let (mut reply, mut chunk) = (Vec::new(), [0; 1024]);
         while !reply.windows(4).any(|w| w == b"\r\n\r\n") && reply.len() < 65536 {
             // A zero timeout is an error, which ends the wait at the deadline.
@@ -1536,7 +1653,7 @@ fn registry_responding(port: u16) -> bool {
     };
     port > 0 && ask().unwrap_or(false)
 }
-fn variable(name: &str) -> Option<String> {
+pub fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 /// The regular files among PATHS, oldest first.
@@ -1557,6 +1674,10 @@ pub fn percent((part, whole): (f64, f64)) -> u64 {
     ((part / whole * 1000.0).round() / 10.0)
         .round_ties_even()
         .clamp(0.0, 100.0) as u64
+}
+/// The load average of the last minute, "-" where the system keeps none.
+pub fn load() -> String {
+    sys::load_average().map_or("-".into(), |l| format!("{:.2}", l[0]))
 }
 pub fn local_time(at: SystemTime, format: &str) -> String {
     DateTime::<Local>::from(at).format(format).to_string()
@@ -1669,11 +1790,11 @@ fn wild(pattern: &[char], name: &[char]) -> bool {
     (*glyph == '?' || glyph == c) && wild(rest, after)
 }
 
+pub fn items(list: &Value) -> impl Iterator<Item = &Value> {
+    list.as_array().into_iter().flatten()
+}
 pub fn rows(list: &Value) -> impl Iterator<Item = &Value> {
-    list.as_array()
-        .into_iter()
-        .flatten()
-        .filter(|r| r.is_object())
+    items(list).filter(|r| r.is_object())
 }
 pub fn truthy(value: &Value) -> bool {
     match value {
@@ -1747,7 +1868,7 @@ mod tests {
             return;
         };
         let request = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-        let feed = start(&request, true).unwrap();
+        let feed = start(&request, 0).unwrap();
         println!();
         let take = || feed.frames.recv_timeout(Duration::from_secs(20)).unwrap();
         for _ in 0..3 {
@@ -1780,7 +1901,7 @@ mod tests {
             ("logs/mios-a-build/build-1.log", "x".repeat(3000)),
             ("mios.toml", format!("[monitor.build]\nlog_dirs = ['{d}/logs/mios-*-build']\npatterns = ['build*.log']\n[ports]\nstack_id = 1\ndns = 53\nweb_internal = 99\n")),
             ("request", json!({"observation_command": [at("bin/observer")], "state": at("relay"),
-            "colors": {"success": "#00ff00"}, "agents": [{"name": "cli", "installed": true, "mcp": true}],
+            "colors": {"success": "#00ff00", "accent": ""}, "agents": [{"name": "cli", "installed": true, "mcp": true}],
             "observation_request": {"action": "observe", "observation": {"refresh_s": 1},
                 "config": {"binary": at("bin/relay"), "max_state_bytes": 65536}}}).to_string()),
         ] {
@@ -1808,6 +1929,16 @@ mod tests {
         ] {
             put(at("bin").join(name), &format!("#!/bin/sh\n{body}\n"), 0o755);
         }
+        // None of these is a build log, whatever the pattern says; the one named outright is.
+        let logs = at("logs/mios-a-build");
+        put(logs.join("credentials.txt"), "never", 0o600);
+        fs::create_dir(logs.join("build-directory.log")).unwrap();
+        std::os::unix::fs::symlink("gone", logs.join("build-dead.log")).unwrap();
+        put(at("custom.log"), "", 0o600);
+        File::open(at("custom.log"))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_796_000_000))
+            .unwrap();
         fs::create_dir(at("cwd/.git")).unwrap();
         fs::create_dir(at("run")).unwrap();
         let out = Command::new(std::env::current_exe().unwrap())
@@ -1835,6 +1966,7 @@ mod tests {
                 ("MIOS_ROOT", PathBuf::new()),
                 ("MIOS_VENDOR_TOML", at("mios.toml")),
                 ("MIOS_FEED_PROBE", at("request")),
+                ("MIOS_BUILD_LOG", at("custom.log")),
             ])
             .output()
             .unwrap();
@@ -1844,9 +1976,15 @@ mod tests {
                 .find_map(|l| l.strip_prefix(key))
                 .unwrap_or_else(|| panic!("{out}"))
         };
-        let log = at("logs/mios-a-build/build-1.log").display().to_string();
+        let [log, custom] =
+            ["logs/mios-a-build/build-1.log", "custom.log"].map(|l| at(l).display().to_string());
         let mut frame: Value = serde_json::from_str(line("frame ")).unwrap();
-        for sampled in ["cpu", "ram", "disk", "identity"] {
+        for name in ["model", "second_disk"] {
+            frame.as_object_mut().unwrap().remove(name).unwrap();
+        }
+        for sampled in [
+            "cpu", "ram", "disk", "identity", "kernel", "load", "cores", "memory", "traffic",
+        ] {
             assert!(!frame
                 .as_object_mut()
                 .unwrap()
@@ -1867,11 +2005,17 @@ mod tests {
             assert_ne!(take(key).is_null(), known, "{key}");
         }
         assert_eq!(take("units")["miosd"], "disabled by preset");
+        // The settings give the colours that the request leaves out.
+        let colors = take("colors");
+        for role in ["success", "primary_surface"] {
+            assert_eq!(colors[role], "#00ff00", "{role}");
+        }
+        assert!(colors["accent"].as_str().unwrap().starts_with('#'));
         let mut shown = take("inventory");
         let (turn, mail) = ("waiting", "Peer mail: turn submitted");
         assert_eq!(
             shown["labels"],
-            json!({"w-one": {"name": "cap one", "state": "running", "peer_mail": mail}})
+            json!({"w-one": {"name": "cap one", "state": "running", "peer_mail": mail, "mcp_status": null}})
         );
         assert_eq!(
             shown["agents"][1],
@@ -1899,7 +2043,7 @@ mod tests {
             frame,
             json!({
                 "online": 6, "heads": 2, "workers": 3, "running": 1, "queued": 1, "partial": false, "stale": false,
-                "history": [], "colors": {"success": "#00ff00", "primary_surface": "#00ff00"},
+                "history": [],
                 "clients": [{"id": "cli", "name": "cli", "kind": "Client", "state": "installed", "task": "MCP"}],
                 "git": "Branch: main...origin/main [ahead 1] | 2 staged | 2 mod | 1 untracked",
                 "services": {"Daemon": "active", "miosd (preset)": "disabled", "AI": "unknown", "Pipe": "unknown", "Dispatch": "unknown"},
@@ -1910,7 +2054,8 @@ mod tests {
                     {"id": unit, "name": format!("PS5 · {host}"), "kind": "Build", "state": "running", "task": "03:05:00  ERROR  missing executable tool.x"},
                     {"id": format!("{unit}/0"), "name": "03:05:00  ERROR  missing executable tool.x", "kind": "Event", "state": "failed"},
                     {"id": format!("{unit}/1"), "name": "03:01:40  RUN  44/84 stages", "kind": "Event", "state": ""},
-                    {"id": log, "name": "build-1.log", "kind": "Log", "task": "2 KiB", "state": "Dec 11 17:40"}],
+                    {"id": log, "name": "build-1.log", "kind": "Log", "task": "2 KiB", "state": "Dec 11 17:40"},
+                    {"id": custom, "name": "custom.log", "kind": "Log", "task": "0 KiB", "state": "Nov 30 03:53"}],
                 "rows": [
                     {"id": "r-two", "kind": "Worker", "name": "blade2  ›  free text", "remote": true, "state": "unknown", "task": ""},
                     {"id": "r-one", "kind": "Worker", "name": "blade2  ›  task_2", "remote": true, "state": "running", "task": ""},
@@ -1963,7 +2108,7 @@ mod tests {
             json!({"observation_command": [], "colors": {"success": "#010203", "accent": "#040506"}}),
             json!({"observation_command": ["true"]}),
         ] {
-            let feed = start(&request, false).unwrap();
+            let feed = start(&request, 0).unwrap();
             let frame = feed.frames.recv_timeout(Duration::from_secs(60)).unwrap();
             assert_eq!(frame["stale"], true, "{request}");
             assert!(frame["listeners"].is_array(), "{request}");
@@ -1980,6 +2125,30 @@ mod tests {
         ] {
             let relay = json!({"observation": {"refresh_s": given}});
             assert_eq!(refresh(&relay).as_secs_f64(), seconds, "{relay}");
+        }
+        for (info, ready) in [
+            (r#"{"host":{"arch":"amd64"}}"#, true),
+            (r#"{"host":{}}"#, false),
+            ("{}", false),
+            ("[]", false),
+            ("invalid", false),
+        ] {
+            assert_eq!(engine_ready(info), ready, "{info}");
+        }
+        for (poll, seconds) in [
+            ("45", Some(45.0)),
+            ("0.5", Some(0.5)),
+            ("0", None),
+            ("-1", None),
+            ("inf", None),
+            ("nan", None),
+            ("'x'", None),
+        ] {
+            let text = format!("terminal.desktop.views.logs.poll_s = {poll}");
+            let config = toml::from_str(&text).unwrap();
+            let got = interval(&config, "logs", 30.0).map(|t| t.as_secs_f64());
+            assert_eq!(got, seconds, "{poll}");
+            assert!(interval(&config, "agents", 30.0).is_some());
         }
         for (message, now, kept) in [
             ("FAILED  image attempt 1/3", 110.0, true),
@@ -2006,6 +2175,7 @@ mod tests {
             ),
             ("[RUN] 12345/2 x", None),
             ("VERIFIED-LOCAL-IMAGE x", None),
+            ("[2/3] stage unrelated", None),
         ] {
             assert_eq!(event(line).as_deref(), shown, "{line}");
         }
@@ -2025,6 +2195,117 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+
+        // An interactive program that used the relay says so in place of a turn; any doubt takes that back.
+        let seen = json!({"launch_id": "l", "pane": "%1", "task_id": "t", "worker_id": "w", "state": "cli_started",
+            "agent": "agy", "execution": "interactive", "cli_pid": 7, "cli_start": 8, "generation": 9,
+            "interactive_mcp_cli": [7, 8, 9], "interactive_mcp_evidence": "context_receive_send_observed"});
+        for (change, state) in [
+            (json!({}), ""),
+            (
+                json!({"native_goal": "in_progress", "paused": false, "blocker": ""}),
+                "",
+            ),
+            (json!({"state": "exited"}), "unknown"),
+            (json!({"agent": "other"}), "unknown"),
+            (json!({"execution": "headless"}), "unknown"),
+            (
+                json!({"generation": 0, "interactive_mcp_cli": [7, 8, 0]}),
+                "unknown",
+            ),
+            (json!({"cli_pid": 6}), "unknown"),
+            (json!({"interactive_mcp_evidence": "context"}), "unknown"),
+            (json!({"native_goal": "goal_usageLimited"}), "unknown"),
+            (json!({"native_goal": "Paused"}), "unknown"),
+            (json!({"paused": true}), "unknown"),
+            (json!({"blocker": "x"}), "unknown"),
+            (json!({"headless_status": "running"}), "running"),
+        ] {
+            let mut receipt = seen.clone();
+            for (key, value) in change.as_object().unwrap() {
+                receipt[key] = value.clone();
+            }
+            let (worker, label) = worker_label(&receipt, "%1", "l", "", "title").unwrap();
+            assert_eq!(
+                (&*worker, label["state"].as_str()),
+                ("w", Some(state)),
+                "{change}"
+            );
+            let status = label["mcp_status"].as_str();
+            assert_eq!(
+                status,
+                state.is_empty().then_some("MCP observed"),
+                "{change}"
+            );
+        }
+
+        // A worker of the workspace shows the turn its row tells; its receipt only counts on its own machine.
+        let titles = HashMap::from([("task_1".to_owned(), "#1 First".to_owned())]);
+        for (row, receipt, name, state, task) in [
+            (
+                json!({"workspace_role": "worker", "workspace_local": true, "task_id": "task_1", "turn": "waiting"}),
+                json!({"name": "cap", "state": "running", "task": "task_9"}),
+                "#1 First",
+                "waiting",
+                "task_1",
+            ),
+            (
+                json!({"workspace_role": "worker", "task_id": "task_2", "kind": "agy"}),
+                json!({"name": "cap", "state": "running", "mcp_status": "MCP observed"}),
+                "task_2",
+                "unknown",
+                "",
+            ),
+            (
+                json!({"workspace_role": "worker", "workspace_local": true, "task_id": "task_1", "turn": "unknown", "kind": "agy"}),
+                json!({"name": "cap", "mcp_status": "MCP observed"}),
+                "AGY · #1 First",
+                "MCP observed",
+                "task_1",
+            ),
+            (
+                json!({"workspace_role": "worker", "workspace_local": true, "turn": "failed"}),
+                json!({"name": "cap", "mcp_status": "MCP observed"}),
+                "AGENT · Label",
+                "failed",
+                "",
+            ),
+            (
+                json!({}),
+                json!({"name": "cap", "state": "running", "task": "task_1"}),
+                "cap",
+                "running",
+                "#1 First",
+            ),
+            (
+                json!({}),
+                json!({"name": "task_1", "state": "", "task": "task_1"}),
+                "#1 First",
+                "unknown",
+                "#1 First",
+            ),
+            (
+                json!({"stale": null}),
+                json!({"name": "cap", "state": "running"}),
+                "Label",
+                "offline",
+                "",
+            ),
+        ] {
+            let mut row = row;
+            (row["agent_id"], row["label"], row["online"]) =
+                ("w".into(), "Label".into(), true.into());
+            let workers = Map::from_iter([("w".to_owned(), receipt)]);
+            let frame = workspace_frame(&json!({ "agents": [row] }), &workers, &titles, "n");
+            let shown = &frame["rows"][0];
+            let ahead = if state == "offline" { "" } else { "n  ›  " };
+            assert_eq!(shown["name"], format!("{ahead}{name}"), "{row}");
+            assert_eq!(
+                (&shown["state"], shown["task"].as_str().unwrap_or("")),
+                (&state.into(), task),
+                "{row}"
+            );
+        }
 
         let merged = |dir: &Path, head: &str, now: f64| {
             let mut frame = json!({"agents": [{"agent_id": head, "online": true}]});
@@ -2172,15 +2453,16 @@ mod tests {
             );
         }
         // Only public fields leave, as clean text; errors by number.
-        let row =
-            json!({"agent_id": "a\u{1b}", "token": "never", "pending": 2, "label": {"never": 1}});
+        let row = json!({"agent_id": "a\u{1b}", "token": "never", "pending": 2, "label": {"never": 1}, "stale": null,
+                "turn": "run\u{7}ning", "verified": ["never"]});
         let mut shown = inventory(
             &json!({"agents": [row], "errors": [{"error": "never"}], "at": 7}),
             &Map::new(),
         );
         assert_eq!(
             shown["agents"].take(),
-            json!([{"agent_id": "a", "pending": 2}])
+            json!([{"agent_id": "a", "pending": 2, "label": null, "stale": true, "turn": "running",
+                "turn_verified": false, "verified": null}])
         );
         assert_eq!((&shown["errors"], &shown["at"]), (&json!(1), &json!(7)));
 
@@ -2196,15 +2478,31 @@ mod tests {
         );
         put(relay.clone(), &script, 0o755);
         let relay = json!({"observation_request": {"observation": {"refresh_s": 600}, "config": {"binary": relay}}});
-        let feed = start(&relay, false).unwrap();
+        let feed = start(&relay, 3).unwrap();
         for (asked, stale) in [(1, false), (2, true)] {
             let next = || feed.frames.recv_timeout(Duration::from_secs(60)).unwrap();
             let [_, _, frame] = [next(), next(), next()];
             assert_eq!(fs::read_to_string(&calls).unwrap().len(), asked);
             assert_eq!(frame["stale"], stale);
             assert_eq!(frame["inventory"]["agents"], json!(agents));
-            feed.hurry.store(true, Ordering::Relaxed);
+            assert!(frame["listeners"].is_array());
+            feed.wish.now.store(true, Relaxed);
         }
+
+        // Probes are shared only through a directory of this user alone.
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("mios-mon");
+        for base in ["", "relative/runtime", "/nonexistent"] {
+            assert_eq!(probe_directory_in(base.as_ref()), None, "{base}");
+        }
+        assert_eq!(probe_directory_in(dir.path()), Some(shared.clone()));
+        let mode = fs::metadata(&shared).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(probe_directory_in(dir.path()), None);
+        fs::rename(&shared, dir.path().join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink("elsewhere", &shared).unwrap();
+        assert_eq!(probe_directory_in(dir.path()), None);
 
         // Dashboards share one probe per interval.
         let dir = tempfile::tempdir().unwrap();

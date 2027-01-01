@@ -4,7 +4,7 @@ use crate::support::{self, float_repr, Json, Outcome};
 use std::{
     collections::HashMap,
     fs,
-    io::{ErrorKind, Read, Write},
+    io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
     sync::mpsc,
@@ -239,26 +239,20 @@ struct Accrued {
 }
 
 impl Accrued {
-    fn add(&mut self, snap: &Json) -> Outcome<()> {
-        if !matches!(snap, Json::Dict(_)) {
-            return Err("not a JSON object".into());
-        }
-        let mut items: &[Json] = &[];
-        for key in ["changes", "files"] {
-            match snap.get(key) {
-                Some(Json::List(rows)) if !rows.is_empty() => {
-                    items = rows;
-                    break;
-                }
-                None | Some(Json::Null | Json::Bool(false) | Json::Int(0) | Json::List(_)) => {}
-                Some(Json::Str(value)) if value.is_empty() => {}
-                Some(Json::Dict(rows)) if rows.is_empty() => {}
-                Some(_) => return Err(format!("{key} is not a list").into()),
-            }
-        }
+    /// Takes the changes of one snapshot; returns how many of them name no path.
+    fn add(&mut self, snap: &Json) -> usize {
+        let list = |key| match snap.get(key) {
+            Some(Json::List(rows)) if !rows.is_empty() => Some(&rows[..]),
+            _ => None,
+        };
+        let items = list("changes").or(list("files")).unwrap_or_default();
+        let mut nameless = 0;
         for item in items {
-            let path = item.get("path").and_then(Json::as_str);
-            let path = &*from_root(path.ok_or("a change has no path")?);
+            let Some(path) = item.get("path").and_then(Json::as_str) else {
+                nameless += 1;
+                continue;
+            };
+            let path = &*from_root(path);
             if path.is_empty() {
                 continue;
             }
@@ -281,7 +275,7 @@ impl Accrued {
                 }
             }
         }
-        Ok(())
+        nameless
     }
 }
 
@@ -297,25 +291,23 @@ fn ingest(args: &Args) -> Outcome<Vec<Json>> {
     let mut accrued = Accrued::default();
     if args.on("mock") && files.is_empty() {
         if let Json::List(snaps) = Json::parse(MOCK)? {
-            snaps.iter().try_for_each(|snap| accrued.add(snap))?;
+            for snap in &snaps {
+                accrued.add(snap);
+            }
         }
     }
     files.sort();
     files.retain(|file| file.as_os_str().as_encoded_bytes().ends_with(b".json"));
     for file in files {
-        // Unreadable or truncated files are skipped; readable ones of the wrong shape stop the run before it writes a ledger.
-        let snap = match fs::read_to_string(&file) {
-            Err(error) if error.kind() == ErrorKind::InvalidData => {
-                return Err(format!("{}: {error}", file.display()).into())
-            }
-            read => read.map_err(Into::into).and_then(|body| Json::parse(&body)),
-        };
-        match snap {
-            Ok(snap) => accrued
-                .add(&snap)
-                .map_err(|error| format!("{}: {error}", file.display()))?,
+        // One bad snapshot must not keep the changes of the other boots from the ledger.
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let snap = fs::read_to_string(&file).map_err(Into::into);
+        match snap.and_then(|body| Json::parse(&body)) {
+            Ok(snap) => match accrued.add(&snap) {
+                0 => {}
+                lost => eprintln!("[diff-accrual] {name}: {lost} changes without a path"),
+            },
             Err(error) if args.on("verbose") => {
-                let name = file.file_name().unwrap_or_default().to_string_lossy();
                 eprintln!("[diff-accrual] Skipped invalid snapshot {name}: {error}");
             }
             Err(_) => {}
@@ -367,8 +359,13 @@ fn accrue(args: &Args) -> Outcome<String> {
     if args.on("json") {
         return Ok(envelope([("status", text("ok")), ("ledger", ledger)]));
     }
+    let done = if args.on("dry_run") {
+        "Dry run, no ledger written"
+    } else {
+        "Accrued ledger written"
+    };
     Ok(format!(
-        "[diff-accrual] Accrued ledger written: {total} changes (Safe: {}, High-Risk: {}, Review: {})\n",
+        "[diff-accrual] {done}: {total} changes (Safe: {}, High-Risk: {}, Review: {})\n",
         counts[0], counts[1], counts[2]
     ))
 }
@@ -684,6 +681,11 @@ mod tests {
         let (dirs, ledger) = (at("s"), at("new/ledger.json"));
         let accrue = ["accrue", "--snapshots-dir", &dirs, "--out", &ledger];
         let status = ["status", "--ledger", &ledger];
+        let dry = [&accrue[..], &["--dry-run"]].concat();
+        assert_eq!(
+            call(&dry).unwrap().0,
+            "[diff-accrual] Dry run, no ledger written: 2 changes (Safe: 1, High-Risk: 1, Review: 0)\n"
+        );
         assert_eq!(call(&status).unwrap().1, 1, "no ledger yet");
         assert_eq!(
             call(&accrue).unwrap().0,
@@ -703,10 +705,22 @@ mod tests {
             (format!("[diff-accrual] Ledger: {ledger}\n  Total diffs: 2\n  Safe diffs: 1\n  High-risk diffs: 1\n  Review diffs: 0\n  Status: ready_for_review\n"), 0)
         );
 
-        // A well-formed file with a malformed change must not replace the ledger.
-        put("s/4.json", r#"{"changes":[{"status":"M"}]}"#);
-        assert!(call(&accrue).is_err());
-        assert_eq!(fs::read_to_string(&ledger).unwrap(), saved);
+        // What is malformed is left out; the rest of its snapshot and the other snapshots still count.
+        for (name, bad) in [
+            (
+                "4",
+                r#"{"changes":[{"status":"M"},7,{"path":"usr/bin/x"}]}"#,
+            ),
+            ("5", "[]"),
+            ("6", r#"{"changes":"none"}"#),
+        ] {
+            put(&format!("s/{name}.json"), bad);
+        }
+        fs::write(at("s/7.json"), b"{\"changes\":\"\xff\"}").unwrap();
+        assert_eq!(
+            call(&accrue).unwrap().0,
+            "[diff-accrual] Accrued ledger written: 3 changes (Safe: 1, High-Risk: 2, Review: 0)\n"
+        );
         assert_eq!(fs::read_dir(at("new")).unwrap().count(), 1);
     }
 }

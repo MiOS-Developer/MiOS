@@ -679,36 +679,6 @@ fn bash(script: &str) -> Run {
     run("/bin/bash").args(["-c", script])
 }
 
-/// The self-tests of the drift gate have their own live step, after the gate itself.
-fn negatives_step(workflow: &str, job: &str) -> Check {
-    let json = run("python3")
-        .args([
-            "-c",
-            "import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin), default=str))",
-        ])
-        .input(workflow)
-        .ok()?;
-    let workflow: serde_json::Value = serde_json::from_str(&json)?;
-    let steps = workflow["jobs"][job]["steps"].as_array();
-    let steps = steps.ok_or("no such job with a list of steps")?;
-    let named = |name: &str| steps.iter().position(|step| step["name"] == name);
-    let gate = named("Drift-gate tier").ok_or("no gate step")?;
-    let own = named("Drift-gate negative self-tests").ok_or("no self-test step")?;
-    let mut live = steps[own]["run"]
-        .as_str()
-        .unwrap_or("")
-        .lines()
-        .map(str::trim);
-    if !live.any(|line| !line.starts_with('#') && line.contains("tests/drift-gate-negatives.sh")) {
-        return Err("the self-test step runs something else".into());
-    }
-    if own < gate {
-        Err("the self-tests run before the gate".into())
-    } else {
-        Ok(())
-    }
-}
-
 const STEP_CASES: &[Case] = &[
     ("a failed exporter stops the toolchain step", || {
         let script = step(GITHUB, "Provision the analysis toolchain");
@@ -833,33 +803,27 @@ const STEP_CASES: &[Case] = &[
         }
         Ok(())
     }),
-    ("both workflows run the gate's self-tests", || {
-        assert!(repo().join("tests/drift-gate-negatives.sh").is_file());
-        if run("python3").args(["-c", "import yaml"]).done()?.code != 0 {
-            return skip("python3 with yaml is missing");
-        }
-        let own = "      - name: Drift-gate negative self-tests\n";
-        let call = "        run: bash ./tests/drift-gate-negatives.sh\n";
-        let step = format!("{own}{call}");
-        for (path, job) in [(GITHUB, "drift-gate"), (FORGEJO, "build")] {
-            let good = text(path);
-            negatives_step(good, job).map_err(|e| format!("{path}: {e}"))?;
-            has(good, &[&step])?;
-            let hollow = format!("{own}        run: true\n");
-            let unquoted = format!("      - name: Note: tests\n        run: true\n{step}");
-            for (from, to, why) in [
-                (&step[..], "", "no self-test step"),
-                (&step, &hollow, "runs something else"),
-                (&step, &unquoted, "mapping values are not allowed here"),
-                ("    steps:\n", "    steps: none\n    was:\n", "no such job"),
-                ("\njobs:\n", "\njobs: none\nwas:\n", "no such job"),
-            ] {
-                let error = negatives_step(&good.replace(from, to), job).unwrap_err();
-                has(&error.to_string(), &[why])?;
+    (
+        "both workflows run the repo tests, and a missing tool fails them",
+        || {
+            for path in [GITHUB, FORGEJO] {
+                let (_, step) = text(path)
+                    .split_once("      - name: MiOS repo tests\n")
+                    .ok_or("no such step")?;
+                let step = step.split("\n      - ").next().unwrap_or("");
+                has(
+                    step,
+                    &[
+                        "\n          MIOS_TESTS_REQUIRE_TOOLS: \"1\"\n",
+                        " -p mios-tests ",
+                    ],
+                )
+                .map_err(|e| format!("{path}: {e}"))?;
+                lacks(step, &["MIOS_CASE", "--skip", "|| true"])?;
             }
-        }
-        Ok(())
-    }),
+            Ok(())
+        },
+    ),
     ("both workflows carry every gate step", || {
         let parity = |root: &Path| {
             native("mios-gate")
@@ -889,10 +853,6 @@ const STEP_CASES: &[Case] = &[
         has(
             text("automation/98-drift-checks.sh"),
             &["\n    _run_check check_ci_workflow_parity\n"],
-        )?;
-        has(
-            text("tests/drift-gate-negatives.sh"),
-            &["_run_test test_ci_workflow_parity\n"],
         )
     }),
     ("gate-rust runs five cargo checks twice", || {

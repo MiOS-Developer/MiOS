@@ -1,5 +1,5 @@
 // AI-hint: Planted faults for the checks of the drift gate on verbs, their programs, desktop launchers, themes, test suites and tree hygiene.
-// AI-related: src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs, automation/98-drift-checks.sh, tools/check-testhygiene.py, tools/drift-checks.py
+// AI-related: src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs, automation/98-drift-checks.sh, tools/drift-checks.py
 use super::*;
 
 const SSOT: &str = "usr/share/mios/mios.toml";
@@ -337,8 +337,24 @@ pub const FAULTS: &[Fault] = &[
         ],
     },
     Fault {
+        check: "check_failure_path_cleanup",
+        base: Files(&["tools/drift-checks.py", TRACKED]),
+        setup: &[
+            Write("usr/share/mios/mios.toml", "[tests]\nmax_failure_path_leaks = 0\n"),
+            Write(PROBE, "import shutil, tempfile\nd = tempfile.mkdtemp()\ntry:\n    pass\nfinally:\n    shutil.rmtree(d)\n"),
+        ],
+        rows: &[(
+            "a directory removed on the passing path alone",
+            &[Write(
+                PROBE,
+                "import shutil, tempfile\ndef test():\n    d = tempfile.mkdtemp()\n    assert d\n    shutil.rmtree(d)\n",
+            )],
+            &["tests/test-planted.py:3 makes a temporary", "failure-path leaks 1 > ceiling 0"],
+        )],
+    },
+    Fault {
         check: "check_temp_fixture_cleanup",
-        base: Files(&["tools/check-testhygiene.py", TRACKED]),
+        base: Files(&["tools/drift-checks.py", TRACKED]),
         setup: &[Write("tests/test-no-directory.py", "")],
         rows: &[
             (

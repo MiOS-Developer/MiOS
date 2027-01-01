@@ -544,13 +544,69 @@ mod tests {
             gtk4_css(&palette),
         ];
         assert_eq!(
-            projections.map(|text| format!("{:x}", Sha256::digest(text))),
+            projections
+                .each_ref()
+                .map(|text| format!("{:x}", Sha256::digest(text))),
             [
                 "8ab759a9a79ff66381bc76d26769d9b27131dab30df83d61526d960af89d16a8",
                 "7181ff02ba5bd08636dc14ff3e7cef726abe8a2a259f4dd4642c58406ab2bd53",
                 "0b46770e88add7f6adbb4342d5e6eae746dc84182e5a7921ad538b7aabc4aff9"
             ]
         );
+
+        // A changed font and colour reach their own lines and no other; an absent colour has its default.
+        let changed: toml::Value = toml::from_str(
+            r##"
+            colors.accent = "#1A4080"
+            theme.font = { family = "TestMono Nerd Font", size = 13 }
+            "##,
+        )
+        .unwrap();
+        let palette = mios_resolver::palette::resolve(&changed);
+        let edited = [
+            windows_reg(&palette, &changed, true).unwrap(),
+            gtk3_css(&palette),
+            gtk4_css(&palette),
+        ];
+        for (old, new, wanted) in [
+            (
+                &projections[0],
+                &edited[0],
+                &[
+                    r#""AccentColor"=dword:ff80401a"#,
+                    r#""ColorizationColor"=dword:ff80401a"#,
+                    r#""FaceName"="TestMono Nerd Font""#,
+                    r#""FontSize"=dword:000d0000"#,
+                    r#""FaceName"="TestMono Nerd Font""#,
+                    r#""FontSize"=dword:000d0000"#,
+                    r#""FaceName"="TestMono Nerd Font""#,
+                    r#""FontSize"=dword:000d0000"#,
+                ][..],
+            ),
+            (
+                &projections[1],
+                &edited[1],
+                &[
+                    "@define-color mios_accent #1A4080;",
+                    "@define-color theme_selected_bg_color #1A4080;",
+                ],
+            ),
+            (
+                &projections[2],
+                &edited[2],
+                &[
+                    "  --mios-accent: #1A4080;",
+                    "  --accent-color: #1A4080;",
+                    "  --accent-bg-color: #1A4080;",
+                ],
+            ),
+        ] {
+            assert_eq!(old.lines().count(), new.lines().count());
+            let lines = old.lines().zip(new.lines());
+            let moved: Vec<_> = lines.filter(|(old, new)| old != new).collect();
+            let moved: Vec<_> = moved.iter().map(|(_, new)| *new).collect();
+            assert_eq!(moved, wanted);
+        }
 
         // Files are written only outside a dry run.
         let path = dir.path().join("new/a.reg");

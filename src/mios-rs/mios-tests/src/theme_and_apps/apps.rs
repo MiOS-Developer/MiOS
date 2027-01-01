@@ -615,10 +615,8 @@ fn glyphs() -> Check {
     }
     let shapes: BTreeSet<_> = glyphs.values().map(Value::to_string).collect();
     assert_eq!(shapes.len(), glyphs.len());
-    // Both renderers accept what is checked in. The Python one refuses an edit and keeps it.
-    let native = native("mios-gen").args(["render-application-glyphs.py", "--check"]);
-    native.ok()?;
-    let render = || run("python3").args(["tools/render-application-glyphs.py"]);
+    // The renderer accepts what is checked in. It refuses an edit and keeps it.
+    let render = || native("mios-gen").args(["render-application-glyphs.py"]);
     render().args(["--check"]).ok()?;
     let t = Tree(tree(&[catalog]));
     let render = || render().args(["--root", &t.fill("@/")]);

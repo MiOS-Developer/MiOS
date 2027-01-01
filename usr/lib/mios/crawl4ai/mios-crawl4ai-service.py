@@ -194,6 +194,8 @@ async def _crawl_camoufox(url: str, private_hosts=()) -> dict:
         from camoufox.async_api import AsyncCamoufox
         async with AsyncCamoufox(headless=True, geoip=True) as browser:
             html, title = await _open(await browser.new_page(), url, private_hosts, 45000)
+    except PermissionError:
+        raise   # the page led inside; another browser must not go there again
     except Exception as cam_exc:
         machine = platform.machine().lower()
         if machine in ("x86_64", "amd64"):

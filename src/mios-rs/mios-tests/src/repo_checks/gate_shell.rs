@@ -1,10 +1,9 @@
-// AI-hint: Tests of the drift gate's shell runner: what a planted check may return, missing tools, the bash budget, Law dispatch, the suite registry, and the negative suite's own guards.
-// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, automation/98-drift-checks.sh, automation/99-postcheck.sh, tests/drift-gate-negatives.sh, tools/drift-checks.py, tools/ci-suites.py
+// AI-hint: Tests of the drift gate's shell runner: what a planted check may return, missing tools, the bash budget, Law dispatch, and the suite registry.
+// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, automation/98-drift-checks.sh, automation/99-postcheck.sh, tools/drift-checks.py, tools/ci-suites.py
 use crate::support::*;
 use std::{fs, os::unix::fs::symlink, path::Path};
 
 const GATE: &str = "automation/98-drift-checks.sh";
-const NEGATIVES: &str = "tests/drift-gate-negatives.sh";
 const SSOT: &str = "usr/share/mios/mios.toml";
 const UNIT_CHECKS: [&str; 3] = [
     "check_unit_security",
@@ -409,83 +408,6 @@ fn a_silent_python_check_is_named() -> Check {
     Ok(())
 }
 
-fn a_negative_test_restores_the_tree() -> Check {
-    let part = |name: &str| {
-        let (_, rest) = text(NEGATIVES)
-            .split_once(&format!("\n{name}() {{\n"))
-            .unwrap();
-        format!("{name}() {{\n{}\n}}\n", rest.split("\n}\n").next().unwrap())
-    };
-    let runner = part("_tree_fingerprint") + &part("_run_test");
-    let leaked = "case_x (unrestored git porcelain diff)\n";
-    // Whether a.txt had an uncommitted change before, what the test does, and what is reported.
-    for (dirty, body, failed) in [
-        (false, "echo z >a.txt; echo a >a.txt", "\n"),
-        (false, "return 1", "case_x\n"),
-        (false, "echo leak >probe", leaked),
-        (false, "echo leak >probe; return 1", leaked),
-        (false, "mkdir keep; echo k >keep/f", leaked),
-        (true, "echo other >a.txt", leaked),
-    ] {
-        let dir = repository(&[("a.txt", "a\n")])?;
-        if dirty {
-            write(&dir.path().join("a.txt"), "dirty\n");
-        }
-        let script = format!("ROOT=$PWD\n_FAILED=()\n{runner}case_x() {{ {body}; }}\ncase_after() {{ :; }}\n_run_test case_x\n_run_test case_after\nprintf '%s\\n' \"${{_FAILED[@]}}\"\n");
-        let seen = run("bash").args(["-c", &script]).dir(dir.path()).ok()?;
-        assert_eq!(seen, failed, "{body}");
-    }
-    Ok(())
-}
-
-/// Each negative test must fail when its gate accepts everything, or it never tested that gate.
-fn negative_tests_need_their_gate() -> Check {
-    let pairs = setting(&["drift", "negative_gates", "pairs"])
-        .as_array()
-        .unwrap();
-    let mut pairs: Vec<_> = pairs
-        .iter()
-        .map(|pair| pair.as_str().unwrap().split_once('=').unwrap())
-        .collect();
-    pairs.sort_unstable();
-    assert!(
-        pairs.windows(2).all(|two| two[0].0 != two[1].0),
-        "a test twice"
-    );
-    assert!(pairs.len() >= 19, "{} pairs", pairs.len());
-
-    let dir = tempfile::tempdir()?;
-    let clone = run("git").args(["clone", "-q", "--shared"]);
-    clone.args([repo(), dir.path()]).ok()?;
-    for path in [SSOT, NEGATIVES] {
-        fs::write(dir.path().join(path), text(path))?;
-    }
-    let accept = "#!/usr/bin/env bash\n[[ \"${1:-}\" == \"$ACCEPT\" ]] && exit 0\n";
-    fs::write(dir.path().join(GATE), accept.to_string() + text(GATE))?;
-    git(dir.path(), &["commit", "-qam", "x"])?;
-    let mut wrong = Vec::new();
-    for (test, check) in pairs {
-        let started = text(NEGATIVES)
-            .lines()
-            .any(|l| l.trim() == format!("_run_test {test}"));
-        let defined = text(GATE).contains(&format!("\n{check}() {{"));
-        let done = run("bash")
-            .args([NEGATIVES, test])
-            .dir(dir.path())
-            .env("ACCEPT", check)
-            .done()?;
-        let name = check.trim_start_matches("check_");
-        let named = |line: &str| line.contains("ERROR:") && line.to_lowercase().contains(name);
-        if !started || !defined || done.code == 0 || !done.err.lines().any(named) {
-            wrong.push(format!("{test}={check}: {done:?}"));
-        }
-        git(dir.path(), &["reset", "-q", "--hard"])?;
-        git(dir.path(), &["clean", "-fdq"])?;
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    Ok(())
-}
-
 /// The suite runner reads the registry through this program; mios-gate's own copy has its own tests.
 fn every_suite_runs_somewhere() -> Check {
     let glob = |dir: &str| {
@@ -688,14 +610,6 @@ pub const CASES: &[Case] = &[
     (
         "gate: a Python check that fails silently is named",
         a_silent_python_check_is_named,
-    ),
-    (
-        "gate: a negative test must restore the tree",
-        a_negative_test_restores_the_tree,
-    ),
-    (
-        "gate: a negative test fails when its gate accepts everything",
-        negative_tests_need_their_gate,
     ),
     (
         "gate: a suite that runs nowhere or twice is found",

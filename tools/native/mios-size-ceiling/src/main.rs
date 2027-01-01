@@ -41,7 +41,7 @@ fn tracked_bytes(root: &Path) -> Result<u64, String> {
         // Mid-merge, a conflicted path is listed once per stage (base, ours,
         // theirs), so summing them counted it up to three times and this tool
         // then "regenerated" the ceiling up to fit. A merge has no single
-        // size: refuse, as usr/lib/mios/mios_comments.py does.
+        // size: refuse, as mios_resolver::comments does.
         return Err(format!(
             "the index has {} unmerged path(s) (first: {first}) -- a mid-merge index \
              has no single size; resolve the merge, then measure",
