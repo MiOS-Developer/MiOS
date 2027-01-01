@@ -1179,7 +1179,8 @@ mod tests {
             Put("usr/share/containers/systemd/r.container", "[Service]\nDelegate=yes\n"),
             Put("usr/share/containers/systemd/users/free.container", "[Container]\nUser=9\n"),
         ];
-        const ELEVATED: Edit = Sub(SSOT, "no_group", "elevated = [\"a.container\"]\nno_group");
+        const ELEVATED: super::table::Edit =
+            Sub(SSOT, "no_group", "elevated = [\"a.container\"]\nno_group");
         let policy = "[agent_pipe.council]\ndiversity_gate = false\ndiversity_threshold = 0.9\naggregator_bypass = false\naggregator_bypass_threshold = 0.9\n";
         let council = [
             Put(SSOT, policy),

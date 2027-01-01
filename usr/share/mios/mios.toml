@@ -6027,7 +6027,7 @@ floor = [
   "CapabilityBoundingSet=bounded",
   "SystemCallFilter=@system-service",
 ]
-max_baseline = 52
+max_baseline = 45
 baseline = [
   "hermes-dashboard.service",
   "k3s-agent.service",

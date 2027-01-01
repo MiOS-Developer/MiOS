@@ -2864,7 +2864,10 @@ mod tests {
         let unit = lines("usr/lib/systemd/system/mios-keys.service");
         for row in [
             "ExecStart=/usr/libexec/mios/mios-keys watch",
-            "ProtectSystem=full",
+            // Strict leaves these writable: the records, the status and the login message.
+            "ProtectSystem=strict",
+            "StateDirectory=mios/key-presence",
+            "RuntimeDirectory=mios-keys motd.d",
             "PrivateTmp=yes",
             "NoNewPrivileges=yes",
             "ProtectKernelModules=yes",
