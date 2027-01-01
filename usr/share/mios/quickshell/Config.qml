@@ -290,7 +290,8 @@ QS.ShellRoot {
             const verb = action === "browse" ? (shaderPane(address) ? "setup" : "attach") : action
             let args = ["/usr/bin/miosd", "shaderglass", verb]
             if (action === "browse" && verb === "attach") args.push("--setup")
-            if (action !== "stop") {
+            if (action === "canvas") args = ["/usr/bin/miosd", "shaderglass", "native", "--canvas"]
+            else if (action !== "stop") {
                 if (!/^0x[0-9a-f]+$/i.test(address)) return
                 args = args.concat(["--window", address])
             }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: LIVE opt-in (MIOS_LIVE_NESTED=1): in an OWNED nested MiOS PiP session (`mios-gen nested-session --layout pip`,
 #          private /tmp) -- the frame-rate tiers through the candidate miosd on private fake D-Bus services (power profile,
-#          UPower, GameMode): mios-pacing cap and presented fps, Hyprglass glass rate, the wallpaper's held frame
+#          UPower, GameMode): mios-pacing cap and pre-render meter, Hyprglass glass rate, the wallpaper's held frame
 #          callbacks, Hypr3D's room/glass/dome rates; the extended-vblank modeset with its 15 s confirm-or-revert guard;
 #          then the Hypr3D Retina spawn numbers at the nested output's scale, landscape and portrait
 #          (tests/test-hypr3d-retina-spawn.py tiers). Positive and negative controls throughout.
@@ -23,7 +23,7 @@ The nested window's frame callbacks follow the PRIMARY's own rate (its cap, 60 H
 are scaled below it (18/24/30/36 Hz; divisors are the vendor ones); the vendor table itself is unit-tested in
 tests/test-framerate.py.
 """
-import json, os, re, signal, subprocess, sys, time
+import json, os, re, runpy, signal, subprocess, sys, time, tomllib
 from pathlib import Path
 
 if os.environ.get("MIOS_LIVE_NESTED") != "1":
@@ -363,7 +363,7 @@ def wait(pred, timeout=12.0, step=0.25):
 
 
 def sample(n, out_name, seconds=4.0):
-    """Presented fps of the nested output, the wallpaper callbacks/s (after the plugin's averaging settles) and the
+    """Pre-render meter for the nested output, the wallpaper callbacks/s (after the plugin's averaging settles) and the
     wallpaper frame callbacks the plugin HELD during the window (its throttle at work)."""
     def wp(st):
         w = [x for x in st.get("wallpapers", []) if x.get("output") == out_name]
@@ -378,11 +378,23 @@ def sample(n, out_name, seconds=4.0):
     return (o[0]["rendered_fps"] if o else None), w.get("callbacks_fps"), held, st
 
 
+# Both nested suites compare the daemon to the same independent oracle.
+expected_background_rates = runpy.run_path(str(ROOT / "tests/test-framerate.py"))["expected_background_rates"]
+with WT_SSOT.open("rb") as stream:
+    RATE_PROFILE = tomllib.load(stream)
+
+
+def live_rates(tier, desktop):
+    limits = RATE_PROFILE["desktop"]["framerate"]["tiers"][tier]
+    glass = desktop // limits["glass_divisor"]
+    wallpaper = desktop // limits["wallpaper_divisor"]
+    return expected_background_rates(RATE_PROFILE, tier, glass, wallpaper)
+
+
 def tier_checks(n, d, bus, out_name, max_hz):
     expect = {}
     for t, dhz in TIERS.items():
-        gdiv, wdiv = (2, 2) if t == "gaming" else (3, 2)
-        expect[t] = (dhz, dhz, dhz // gdiv, dhz // wdiv)
+        expect[t] = (dhz, dhz, *live_rates(t, dhz))
     expect["unlocked"] = (max_hz, 0, max_hz // 2, max_hz)
     steps = [("power-saver", lambda: bus.profile("power-saver")), ("performance", lambda: bus.profile("performance")),
              ("gaming", lambda: bus.gaming(1)), ("performance", lambda: bus.gaming(0)), ("battery", lambda: bus.battery(True)),
@@ -398,9 +410,9 @@ def tier_checks(n, d, bus, out_name, max_hz):
         check(f"tier {want}: glass rate", g == G and n.opt("plugin:hyprglass:layers:live_resample_fps") == G, g)
         fps, wcb, held, raw = sample(n, out_name)
         if cap:
-            check(f"tier {want}: presented fps held at the cap", fps is not None and fps <= cap * 1.03 + 0.5 and fps >= cap * 0.8, f"{fps} for cap {cap}")
+            check(f"tier {want}: render meter held at the cap", fps is not None and fps <= cap * 1.03 + 0.5 and fps >= cap * 0.8, f"{fps} for cap {cap}")
         else:   # negative control: uncapped, the nest presents at the parent's rate, above the largest tier
-            check(f"tier {want}: uncapped presents above every cap (control)", fps is not None and fps > max(TIERS.values()) * 1.1, fps)
+            check(f"tier {want}: uncapped renders above every cap (control)", fps is not None and fps > max(TIERS.values()) * 1.1, fps)
         if wcb is None:
             check(f"tier {want}: wallpaper surface present", False, raw.get("wallpapers"))
         elif cap:
@@ -429,7 +441,8 @@ def room_checks(n, d, bus):
             act()
             wait(lambda: d.state().get("tier") == want, timeout=15)
             D = TIERS[want]
-            G, W = D // 3, D // 2
+            _, W = live_rates(want, D)
+            G = D // RATE_PROFILE["desktop"]["framerate"]["tiers"][want]["glass_divisor"]
 
             def line():
                 ls = [x for x in status.read_text(errors="replace").splitlines() if x.startswith("pacing:")]

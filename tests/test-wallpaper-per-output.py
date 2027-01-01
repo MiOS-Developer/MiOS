@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 import unittest
 
@@ -131,16 +133,27 @@ def idle_throttle_errors(qml: str) -> list[str]:
         errors.append("must not pause background layer windows when unfocused (win.active)")
     if not re.search(r"readonly property bool hasActiveOutput:.*host\.activeOutputs > 0.*!host\.appSuspended", qml):
         errors.append("hasActiveOutput must require activeOutputs > 0 and !appSuspended")
-    if not re.search(r"running:\s*host\.fixedSteps === 0 && !host\.paced && host\.hasActiveOutput", qml):
-        errors.append("clock Timer must pause when !host.hasActiveOutput")
-    if not re.search(r'readonly property bool isVirtualOutput:.*startsWith\("Virtual-"\)', qml, re.S):
-        errors.append("missing Virtual-* software virtio-gpu output check")
+    if ("needsRate: outputActive && (!hold || warming)" not in qml
+            or "onNeedsRateChanged: win.syncOutputActive()" not in qml
+            or "const next = win.needsRate" not in qml):
+        errors.append("stop rate polling when every output holds a settled field")
+    if not re.search(r"readonly property bool running: ready && host\.fixedSteps === 0 && host\.hasActiveOutput\s*&&\s*win\.needsRate && !win\.hdrPending", qml):
+        errors.append("steps require a live, ready, active output with demand")
     if not re.search(r"readonly property bool outputActive:.*win\.visible.*Window\.Hidden.*Window\.Minimized.*win\.width > 0 && win\.height > 0", qml, re.S):
         errors.append("outputActive must check visible, non-Hidden, non-Minimized, and positive size")
-    if not re.search(r"function onTick\(t\)\s*\{\s*if \(!win\.outputActive \|\| host\.appSuspended\)\s*return\s*if \(win\.isVirtualOutput && ocean\.requested\)\s*return", qml, re.S):
-        errors.append("onTick must skip unmapped/suspended outputs and in-flight Virtual-* steps")
-    if not re.search(r"onAfterAnimating:\s*\{\s*if \(!host\.paced \|\| !win\.outputActive \|\| host\.appSuspended\)\s*return", qml, re.S):
-        errors.append("onAfterAnimating must skip unmapped/suspended outputs")
+    if not re.search(r"function advance\(\)\s*\{\s*if \(!running\)\s*return.*?if \(ocean\.requested\).*?return.*?ocean\.step\(", qml, re.S):
+        errors.append("all outputs must skip inactive and in-flight steps")
+    if not re.search(r"onAfterAnimating:\s*\{\s*if \(!win\.callbacks \|\| !win\.running\)\s*return.*?win\.advance\(\)", qml, re.S):
+        errors.append("paced steps must use the same eligibility and backpressure checks")
+    if ("remoteStill: remote && host.remoteFps === 0" not in qml
+            or "hold: remoteStill || host.speed === 0" not in qml
+            or "String(modelData.name).startsWith(\"HEADLESS-\")" not in qml):
+        errors.append("remote hold must apply per output, including mixed physical and remote seats")
+    if ("if (hold && warming && !settled.running)" not in qml
+            or "onTriggered: win.warming = false" not in qml
+            or "onWidthChanged: settle()" not in qml or "onHeightChanged: settle()" not in qml
+            or "onDevicePixelRatioChanged: settle()" not in qml):
+        errors.append("held fields must reinitialize on size or scale change and then settle")
     if not re.search(r"Component\.onDestruction:\s*\{\s*if \(win\.countedActive\)", qml, re.S):
         errors.append("onDestruction must decrement activeOutputs when a counted screen is removed")
     # Never kill or hide the host solely because an output became idle.
@@ -220,10 +233,6 @@ class _WinModel:
         self.sync()
 
     @property
-    def is_virtual(self):
-        return self.name.startswith("Virtual-")
-
-    @property
     def output_active(self):
         return (self.visible and self.visibility not in ("Hidden", "Minimized")
                 and self.width > 0 and self.height > 0 and self.name is not None)
@@ -240,7 +249,7 @@ class _WinModel:
     def tick(self):
         if not self.output_active or self.host.app_suspended:
             return
-        if self.is_virtual and self.requested:
+        if self.requested:
             return
         self.requested = True
         self.steps += 1
@@ -309,9 +318,12 @@ class IdleOutputThrottling(unittest.TestCase):
     def test_negative_controls_rejected(self):
         with open(HOST, encoding="utf-8") as f:
             good = f.read()
-        self.assertTrue(idle_throttle_errors(good.replace("host.hasActiveOutput && ", "")))
+        self.assertTrue(idle_throttle_errors(good.replace("host.hasActiveOutput &&", "")))
         self.assertTrue(idle_throttle_errors(good.replace("Qt.ApplicationHidden", "Qt.ApplicationInactive")))
-        self.assertTrue(idle_throttle_errors(good.replace("if (win.isVirtualOutput && ocean.requested)", "if (false)")))
+        self.assertTrue(idle_throttle_errors(good.replace("if (ocean.requested)", "if (false)")))
+        self.assertTrue(idle_throttle_errors(good.replace("host.speed === 0", "false")))
+        self.assertTrue(idle_throttle_errors(good.replace("onWidthChanged: settle()", "")))
+        self.assertTrue(idle_throttle_errors(good.replace("win.needsRate", "win.outputActive")))
         self.assertTrue(idle_throttle_errors(good + "\nwin.visible = false\n"))
         self.assertTrue(idle_throttle_errors(good + "\nQt.quit()\n"))
 
@@ -368,6 +380,7 @@ class IdleOutputThrottling(unittest.TestCase):
         virt = host.add("Virtual-1", width=1080, height=2400, visible=False)
         self.assertEqual(host.active_outputs, 1)
         host.fire_clock()
+        host.fire_clock()  # a physical output may also have an outstanding frame
         self.assertEqual((dp.steps, virt.steps), (1, 0))
         paced = _HostModel(paced=True)
         pv = paced.add("Virtual-1", width=1080, height=2400, visible=False)
@@ -375,6 +388,72 @@ class IdleOutputThrottling(unittest.TestCase):
         pv.visible = True
         pv.sync()
         self.assertEqual(pv.updates, 1)
+
+
+@unittest.skipUnless(os.environ.get("MIOS_WALLPAPER_SOFTWARE_TEST") == "1",
+                     "isolated Qt software renderer (MIOS_WALLPAPER_SOFTWARE_TEST=1)")
+class NativeCadence(unittest.TestCase):
+    """Exercise the shipped source and shaders, without a connection to a person's display."""
+
+    def renders(self, speed, *, check_identity=False):
+        with tempfile.TemporaryDirectory(prefix="mios-wallpaper-") as own:
+            env = dict(PATH="/usr/bin:/bin", HOME=own, XDG_RUNTIME_DIR=own, QT_QPA_PLATFORM="xcb",
+                       QT_NO_XDG_DESKTOP_PORTAL="1", QML_DISABLE_DISK_CACHE="1",
+                       QT_FORCE_STDERR_LOGGING="1", QT_LOGGING_TO_CONSOLE="1",
+                       QSG_RENDER_TIMING="1", QT_LOGGING_RULES="qt.scenegraph.time.*=true",
+                       QT_MESSAGE_PATTERN="[%{time process}] %{category} %{message}",
+                       LIBGL_ALWAYS_SOFTWARE="1", QSG_RHI_BACKEND="opengl", LP_NUM_THREADS="1")
+            url = f"file:///wallpaper?fps=30&speed={speed}&intro=0&hdrExposure=1"
+            entry = HOST
+            if check_identity:
+                # One real Xvfb screen, referenced twice. Exercise insertion and removal using
+                # the production model and actual Qt delegates without touching a live output.
+                entry = os.path.join(own, "Probe.qml")
+                with open(entry, "w", encoding="utf-8") as file:
+                    file.write("import QtQuick\nimport " + json.dumps(Path(HOST).parent.as_uri())
+                               + " as Wallpaper\n" + """
+Wallpaper.Host {
+    id: probe
+    property Timer verify: Timer {
+        interval: 2400
+        running: true
+        onTriggered: {
+            const screens = Array.from(Qt.application.screens)
+            const first = probe.backgrounds.objectAt(0)
+            if (!first || first.warming || screens.length !== 1)
+                return
+            probe.syncScreens(screens.concat(screens))
+            if (probe.backgrounds.count !== 2 || probe.backgrounds.objectAt(0) !== first)
+                return
+            probe.syncScreens(screens)
+            if (probe.backgrounds.count === 1 && probe.backgrounds.objectAt(0) === first && !first.warming)
+                console.info("settled wallpaper retained")
+            Qt.quit()
+        }
+    }
+}
+""")
+            run = subprocess.run(["dbus-run-session", "--", "xvfb-run", "-a", "-s",
+                                  "-screen 0 192x108x24 -nolisten tcp -noreset",
+                                  "timeout", "-k", "2", "6", "/usr/lib64/qt6/bin/qml", entry, "--", url],
+                                 text=True, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 timeout=25, cwd=own)
+        self.assertEqual(run.returncode, 0 if check_identity else 124, run.stdout[-1000:])
+        if check_identity:
+            self.assertIn("settled wallpaper retained", run.stdout)
+        self.assertNotRegex(run.stdout, r"ReferenceError|TypeError|Cannot assign|[Ff]ailed to load")
+        times = [float(t) for t in re.findall(r"^\[\s*([\d.]+)\] .*frame rendered in", run.stdout, re.M)]
+        self.assertGreater(len(times), 1, run.stdout[-800:])
+        return times
+
+    def test_output_changes_preserve_settled_siblings(self):
+        self.renders(0, check_identity=True)
+
+    def test_still_settles_and_motion_survives(self):
+        still = self.renders(0)
+        moving = self.renders(0.4)
+        self.assertLess(still[-1] - still[0], 2.0, "zero speed kept presenting")
+        self.assertGreater(moving[-1] - moving[0], 3.0, "motion stopped with the intro")
 
 
 if __name__ == "__main__":

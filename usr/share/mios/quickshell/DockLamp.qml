@@ -737,11 +737,10 @@ Singleton {
     function toggleShaderGlass(address) {
         const a = normAddress(address)
         if (a) {
-            Quickshell.execDetached(["/usr/bin/mios-shaderglass", "attach", "--window", a])
-            return "attach:" + a
+            Quickshell.execDetached(["/usr/bin/mios-shaderglass", "native", "--window", a])
+            return "native:" + a
         }
-        Quickshell.execDetached(["/usr/bin/mios-shaderglass", "toggle"])
-        return "toggle"
+        return ""
     }
 
     // Per-output state reported by each Sidebar.qml instance: { "<output>": { visible, edge, output_rect, dock_rect, edge_rect, minimized_slot, icons, minimized } }

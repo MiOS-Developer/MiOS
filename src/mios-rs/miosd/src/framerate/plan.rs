@@ -167,6 +167,8 @@ pub struct OutputPlan {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
+    pub scene_scale: Option<(f64, bool)>,
+    pub glass_scale: Option<f64>,
     pub rates: Rates,
     pub max_hz: Option<u32>,
     pub outputs: BTreeMap<String, OutputPlan>,
@@ -175,6 +177,8 @@ pub struct Plan {
 /// What the plan may use on this compositor.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Env {
+    /// A maximized or fullscreen focused window on a local output.
+    pub covered: bool,
     /// plugin:mios_pacing:* options exist (the plugin is loaded)
     pub pacing: bool,
     /// [desktop.hyprland.mios-pacing.config].require_vrr
@@ -254,7 +258,7 @@ pub fn plan(policy: &Policy, inputs: &Inputs, monitors: &[Monitor], env: &Env) -
         .map(|m| whole_hz(m.max_hz()))
         .max()
         .filter(|m| *m > 0);
-    let rates = policy.plan(inputs, max_hz);
+    let rates = policy.plan_with_coverage(inputs, max_hz, env.covered);
     let mut outputs = BTreeMap::new();
     for m in monitors.iter().filter(|m| !m.disabled && !m.mirror) {
         let max = whole_hz(m.max_hz());
@@ -315,7 +319,9 @@ pub fn plan(policy: &Policy, inputs: &Inputs, monitors: &[Monitor], env: &Env) -
         );
     }
     Plan {
-        rates,
+        scene_scale: None,
+        glass_scale: None,
+        rates: policy.with_wallpaper_demand(rates),
         max_hz,
         outputs,
     }
@@ -375,16 +381,24 @@ pub fn rates_lua(plan: &Plan, policy: &Policy, c: Consumers) -> String {
         );
     }
     if c.hyprglass {
+        if let Some(scale) = plan.glass_scale {
+            body += &format!(" if hl.plugin.hyprglass then pcall(hl.plugin.hyprglass.config, {{intermediate_scale = {scale:.6}}}) end\n");
+        }
         body += &format!(
             " if hl.plugin.hyprglass then pcall(hl.plugin.hyprglass.config, {{layers = {{live_resample_fps = {g}}}, windows = {{live_resample_fps = {g}}}}}) end\n",
             g = r.glass_fps
         );
     }
     if c.hypr3d {
+        // The room's reflections move with the viewer. Never reuse a background cap.
+        let room = policy.rates(&r.tier, Some(r.desktop_hz));
+        if let Some((scale, allow)) = plan.scene_scale {
+            body += &format!(" if hl.plugin.hypr3d then pcall(hl.plugin.hypr3d.config, {{render = {{allow_subnative_scene = {allow}, scale = {scale:.6}}}}}) end\n");
+        }
         body += &format!(
             " if hl.plugin.hypr3d then pcall(hl.plugin.hypr3d.config, {{render = {{max_fps = {}, glass_fps = {}}}, world = {{live_fps = {}}}}}) end\n",
             hypr3d_max_fps(r),
-            r.glass_fps,
+            room.glass_fps,
             r.wallpaper_fps
         );
     }
@@ -584,6 +598,7 @@ pub fn state(
 ) -> State {
     let r = &plan.rates;
     State {
+        adaptive: None,
         version: STATE_VERSION,
         pid,
         seq,
@@ -770,7 +785,7 @@ mod tests {
                 pl.rates.glass_fps,
                 pl.rates.wallpaper_fps
             ),
-            (90, 90, 30, 45)
+            (90, 90, 30, 12)
         );
         assert_eq!(pl.outputs["DP-3"].mech, Mech::VrrCap);
         assert_eq!(pl.outputs["DP-3"].cap_hz, 90);
@@ -1242,6 +1257,39 @@ mod tests {
     }
 
     #[test]
+    fn visual_caps_reach_plugins_and_state_without_mode_changes() {
+        let mut p = policy();
+        p.covered_wallpaper_fps = Some(5);
+        p.gaming_glass_fps = Some(5);
+        let mons = monitors(true);
+        let mut e = env(true);
+        let c = Consumers {
+            pacing: true,
+            pacing_wallpaper: true,
+            hyprglass: true,
+            hypr3d: true,
+        };
+        let idle = inputs("balanced", false, false);
+        let base = plan(&p, &idle, &mons, &e);
+        e.covered = true;
+        let covered = plan(&p, &idle, &mons, &e);
+        let mut expected = base.clone();
+        expected.rates.wallpaper_fps = 5;
+        assert_eq!(covered, expected);
+        e.covered = false;
+        let game = inputs("balanced", false, true);
+        let active = plan(&p, &game, &mons, &e);
+        let lua = rates_lua(&active, &p, c);
+        assert!(lua.contains("wallpaper_fps = 5"));
+        assert!(lua.contains("layers = {live_resample_fps = 5}, windows = {live_resample_fps = 5}"));
+        let room = p.rates("gaming", active.max_hz);
+        assert!(lua.contains(&format!("glass_fps = {}}}, world = {{live_fps = 5}}", room.glass_fps)));
+        let published = state(&active, &p, &game, c, 42, 1);
+        assert_eq!((published.wallpaper_fps, published.glass_fps), (5, 5));
+        assert_eq!(plan(&p, &idle, &mons, &e), base);
+    }
+
+    #[test]
     fn eval_chunk_sends_only_to_loaded_consumers() {
         let p = policy();
         let pl = plan(
@@ -1266,7 +1314,7 @@ mod tests {
         );
         assert!(
             all.contains(
-                "mios_pacing = {max_fps = 60, exclude_prefixes = 'HEADLESS-', wallpaper_fps = 30}"
+                "mios_pacing = {max_fps = 60, exclude_prefixes = 'HEADLESS-', wallpaper_fps = 12}"
             ),
             "{all}"
         );
@@ -1275,7 +1323,7 @@ mod tests {
             "{all}"
         );
         assert!(
-            all.contains("render = {max_fps = 60, glass_fps = 20}, world = {live_fps = 30}"),
+            all.contains("render = {max_fps = 60, glass_fps = 20}, world = {live_fps = 12}"),
             "{all}"
         );
         assert_eq!(all.matches("pcall(").count(), 3);

@@ -7904,10 +7904,10 @@ report("again")
         login: &RateInputs,
     ) -> Result<(), String> {
         let (desktop, cap, glass, wallpaper) = match live {
-            Some(s) => (s.desktop_hz, s.cap_hz, s.glass_fps, s.wallpaper_fps),
+            Some(s) => (s.desktop_hz, s.cap_hz, policy.rates(&s.tier, Some(s.desktop_hz)).glass_fps, s.wallpaper_fps),
             None => {
                 let r = policy.plan(login, None);
-                (r.desktop_hz, r.cap_hz, r.glass_fps, r.wallpaper_fps)
+                (r.desktop_hz, r.cap_hz, policy.rates(&r.tier, Some(r.desktop_hz)).glass_fps, r.wallpaper_fps)
             }
         };
         let max_fps = if cap == 0 { 0 } else { desktop };
@@ -9126,8 +9126,15 @@ end
 
         #[test]
         fn hypr3d_render_scale_follows_the_running_hardware_profile() {
-            let d = real_ssot();
-            // The operator's per-GPU values in the vendor SSOT.
+            let mut d = real_ssot();
+            for profile in ["igpu","dgpu","unknown"] {
+                assert_eq!(hypr3d_scale(&d,Some(profile),""),Some(1.0));
+            }
+            // Exercise explicit operator overrides without assuming them in vendor defaults.
+            for (profile,scale) in [("igpu",1.5),("dgpu",2.0)] {
+                d["desktop"]["hyprland"]["hardware_profiles"][profile].as_table_mut().unwrap()
+                    .insert("hypr3d_render_scale".into(),Value::Float(scale));
+            }
             assert_eq!(hypr3d_scale(&d, Some("igpu"), ""), Some(1.5));
             assert_eq!(hypr3d_scale(&d, Some("dgpu"), ""), Some(2.0));
             // The session export wins over the kernel command line, which wins over the default profile.
@@ -9335,6 +9342,14 @@ end
         #[test]
         fn hypr3d_render_scale_falls_back_to_the_global_value() {
             let mut d = real_ssot();
+            for profile in ["igpu","dgpu","unknown"] {
+                assert_eq!(hypr3d_scale(&d,Some(profile),""),Some(1.0));
+            }
+            // Exercise explicit operator overrides without assuming them in vendor defaults.
+            for (profile,scale) in [("igpu",1.5),("dgpu",2.0)] {
+                d["desktop"]["hyprland"]["hardware_profiles"][profile].as_table_mut().unwrap()
+                    .insert("hypr3d_render_scale".into(),Value::Float(scale));
+            }
             // A global value no profile uses, so a fallback cannot pass by accident.
             d["desktop"]["hyprland"]["hypr3d"]["config"]["render"]["scale"] = Value::Float(3.25);
             assert_eq!(
@@ -9372,7 +9387,15 @@ end
 
         #[test]
         fn hypr3d_render_scale_rejects_invalid_values() {
-            let d = real_ssot();
+            let mut d = real_ssot();
+            for profile in ["igpu","dgpu","unknown"] {
+                assert_eq!(hypr3d_scale(&d,Some(profile),""),Some(1.0));
+            }
+            // Exercise explicit operator overrides without assuming them in vendor defaults.
+            for (profile,scale) in [("igpu",1.5),("dgpu",2.0)] {
+                d["desktop"]["hyprland"]["hardware_profiles"][profile].as_table_mut().unwrap()
+                    .insert("hypr3d_render_scale".into(),Value::Float(scale));
+            }
             for value in [
                 Value::String("2.0".into()),
                 Value::Boolean(true),

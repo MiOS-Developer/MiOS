@@ -1,0 +1,147 @@
+MiOS Adaptive Rendering Fabric M3: opt-in subnative scene targets with native-grid bilinear reconstruction.
+
+--- a/src/Render/GLScene.hpp
++++ b/src/Render/GLScene.hpp
+@@ -106,6 +106,9 @@
+     void setLiveWrapMirror(bool on) { m_liveWrapMirror = on; }
+     // Effective supersampling (scene px per output px) after the GL/memory caps.
+     float sceneScale() const { return m_sceneScale; }
++    bool sceneSubnative() const {
++        return m_sceneWidth < m_outputWidth || m_sceneHeight < m_outputHeight;
++    }
+     int sceneWidth() const { return m_sceneWidth; }
+     int sceneHeight() const { return m_sceneHeight; }
+     int msaaSamples() const { return m_msaaSamples; }
+@@ -236,7 +239,8 @@
+         float sharpen            = 0.25f; // AMD CAS strength 0..1 (0 = off)
+         bool  textureSupersample = true;  // mipmapped + anisotropic window textures (4-tap RGSS fallback)
+         int   anisotropy         = 16;    // MiOS: max anisotropic samples (1 = trilinear only)
+-        float scale              = 2.0f;  // supersampling: scene size / output size (1..4)
++        float scale              = 2.0f;  // scene size / output size
++        bool allowSubnativeScene = false; // M3 opt-in bilinear reconstruction
+         bool  texelSharp         = false; // MiOS retina spawn: texel-sharp 1:1 / magnified window textures
+         bool  crtCurvature      = false;
+         float crtRadius         = 3.2f;
+@@ -247,7 +251,7 @@
+     };
+     const SRenderQuality& renderQuality() const { return m_rq; }
+     void setRenderQuality(const SRenderQuality& q) {
+-        if (q.msaa != m_rq.msaa || q.scale != m_rq.scale)
++        if (q.msaa != m_rq.msaa || q.scale != m_rq.scale || q.allowSubnativeScene != m_rq.allowSubnativeScene)
+             m_msaaDirtyCfg = true;
+         m_rq = q;
+     }
+@@ -434,7 +438,7 @@
+     bool initialize();
+     bool createPrograms();
+     bool createMeshes();
+-    bool ensureSceneFramebuffer(int width, int height);
++    bool ensureSceneFramebuffer(int width, int height, bool nativeFallback = false);
+
+     void refreshScene();
+     void refreshPlayer();
+--- a/src/Render/GLScene.cpp
++++ b/src/Render/GLScene.cpp
+@@ -2208,8 +2208,11 @@
+
+ bool GLScene::ensureSceneFramebuffer(
+     int width,
+-    int height
++    int height,
++    bool nativeFallback
+ ) {
++    if (width <= 0 || height <= 0)
++        return false;
+     if (
+         m_sceneFBO &&
+         m_outputWidth == width &&
+@@ -2231,7 +2234,8 @@
+         glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRb);
+         glGetIntegerv(GL_MAX_VIEWPORT_DIMS, maxVp);
+         glGetIntegerv(GL_MAX_SAMPLES, &maxSamplesQ);
+-        float s = std::clamp(m_rq.scale, 1.0f, 4.0f);
++        const float floorScale = m_rq.allowSubnativeScene && !nativeFallback ? 0.5f : 1.0f;
++        float s = nativeFallback ? 1.0f : std::clamp(m_rq.scale, floorScale, 4.0f);
+         const float limW = static_cast<float>(std::min({maxTex, maxRb, maxVp[0]}));
+         const float limH = static_cast<float>(std::min({maxTex, maxRb, maxVp[1]}));
+         if (limW > 0.f) s = std::min(s, limW / static_cast<float>(width));
+@@ -2241,9 +2245,13 @@
+         const double pixels = static_cast<double>(width) * height * s * s;
+         if (pixels * bytesPerPixel > kSceneBudgetBytes)
+             s = static_cast<float>(std::sqrt(kSceneBudgetBytes / (bytesPerPixel * width * height)));
+-        s = std::max(s, 1.0f);
+-        width = std::max(1, static_cast<int>(std::lround(width * s)));
+-        height = std::max(1, static_cast<int>(std::lround(height * s)));
++        // Never exceed GL limits or the scene budget to force a scale.
++        if (!std::isfinite(s) || s < floorScale) {
++            m_msaaDirtyCfg = true;
++            return false;
++        }
++        width = std::max(1, static_cast<int>(std::floor(width * s)));
++        height = std::max(1, static_cast<int>(std::floor(height * s)));
+         m_sceneScale = static_cast<float>(width) / static_cast<float>(m_outputWidth);
+     }
+
+@@ -2349,7 +2357,14 @@
+
+     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+-    return status == GL_FRAMEBUFFER_COMPLETE;
++    if (status != GL_FRAMEBUFFER_COMPLETE) {
++        // Do not cache an incomplete FBO; retry native once if reconstruction fails.
++        m_msaaDirtyCfg = true;
++        if (!nativeFallback && sceneSubnative() && m_rq.allowSubnativeScene)
++            return ensureSceneFramebuffer(m_outputWidth, m_outputHeight, true);
++        return false;
++    }
++    return true;
+ }
+
+ void GLScene::drawQuad(
+@@ -3994,14 +4009,15 @@
+     glUniform2f(m_blitSrcTexel, m_sceneWidth > 0 ? 1.0f / m_sceneWidth : 0.0f,
+                 m_sceneHeight > 0 ? 1.0f / m_sceneHeight : 0.0f);
+     glUniform1f(m_blitScale, m_sceneScale);
+-    // 1x and 2x: one bilinear tap is the exact box; even 4x: 2x2 bilinear taps;
+-    // otherwise ceil(scale) taps per axis.
++    // Subnative scenes resolve on the native grid with a single linear sample.
++    // Existing native/SSAA paths retain their box and post-process filters.
++    const bool reconstruct = sceneSubnative();
+     int taps = 1;
+-    if (std::fabs(m_sceneScale - 1.0f) > 0.01f && std::fabs(m_sceneScale - 2.0f) > 0.01f)
++    if (!reconstruct && std::fabs(m_sceneScale - 1.0f) > 0.01f && std::fabs(m_sceneScale - 2.0f) > 0.01f)
+         taps = std::fabs(m_sceneScale - 4.0f) <= 0.01f ? 2 : std::clamp(static_cast<int>(std::ceil(m_sceneScale - 0.01f)), 1, 4);
+     glUniform1i(m_blitBoxTaps, taps);
+-    glUniform1i(m_blitFxaa, m_rq.fxaa ? 1 : 0);
+-    glUniform1f(m_blitSharpen, std::clamp(m_rq.sharpen, 0.0f, 1.0f));
++    glUniform1i(m_blitFxaa, !reconstruct && m_rq.fxaa ? 1 : 0);
++    glUniform1f(m_blitSharpen, reconstruct ? 0.0f : std::clamp(m_rq.sharpen, 0.0f, 1.0f));
+
+     glBindVertexArray(m_fullscreenVAO);
+
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -6807,6 +6807,8 @@
+     // MiOS render quality: the effective supersampled scene and frame rate.
+     out << "render: scene=" << g_scene.sceneWidth() << "x" << g_scene.sceneHeight()
+         << " scale=" << g_scene.sceneScale() << " msaa=" << g_scene.msaaSamples()
++        << " resolve=" << (g_scene.sceneSubnative() ? "bilinear" :
++            (g_scene.sceneScale() > 1.0f ? "ssaa-box" : "native"))
+         << " fps=" << g_debugFps << "\n";
+     // MiOS retina spawn: the placement policy and the last window placed.
+     if (MON) {
+@@ -9299,10 +9301,12 @@
+             q.anisotropy = std::clamp(static_cast<int>(aniso + 0.5f), 1, 16);
+         }
+         g_capture.setMipmaps(q.textureSupersample);
+-        // MiOS supersampling: scene size / output size, 1..4 (capped by GL limits + memory).
++        // M3 is opt-in; normal supersampling remains 1..4.
++        if (!SET_BOOL(idx, "allow_subnative_scene", q.allowSubnativeScene, "render.allow_subnative_scene"))
++            return luaL_error(L, "hypr3d.config: render.allow_subnative_scene must be a boolean");
+         if (!SET_NUM(idx, "scale", q.scale, "render.scale") || !std::isfinite(q.scale))
+             return luaL_error(L, "hypr3d.config: render.scale must be a number");
+-        q.scale = std::clamp(q.scale, 1.0f, 4.0f);
++        q.scale = std::clamp(q.scale, q.allowSubnativeScene ? 0.5f : 1.0f, 4.0f);
+         q.msaa = std::clamp(static_cast<int>(msaa + 0.5f), 0, 16);
+         q.sharpen = std::clamp(q.sharpen, 0.0f, 1.0f);
+         // MiOS CRT: barrel curvature, radius, scanlines, scanline weight, dotmask.

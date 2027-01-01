@@ -3,10 +3,10 @@
 # battery 60, gaming 120, unlocked = no cap; glass 1/3 of the desktop rate, 1/2 for gaming and unlocked; wallpaper 1/2,
 # full rate when unlocked), in four tiers, each with positive and negative controls:
 #   1. SSOT/source (always): the tier table is the operator's (a Python mirror of mios_resolver::framerate derives D, G
-#      and W per tier: wallpaper = D/2 except unlocked = D); the fixed Hyprglass rates are gone (superseded); the Hypr3D
+#      and W ceilings per tier, with a separate native animation demand); the fixed Hyprglass rates are gone (superseded); the Hypr3D
 #      frame-rate patch is listed after edge-quality and adds its keys; the mios-pacing plugin (frame cap + wallpaper
 #      frame-callback hook), its gate host test (`make test`), the user unit and the target's Wants; the wallpaper host
-#      steps once per presented frame while paced, with a self-check (negative controls); it reads the live rate (Host.qml ctl,
+#      steps once per admitted callback while paced, with a self-check (negative controls); it reads the live rate (Host.qml ctl,
 #      MeshGradient u_rate, the rate-independent SIM shader; the pre-change Host.qml is rejected); MIOS_FR_STAGE (the
 #      staged tree) adds the compiled shader's u_rate uniform.
 #   2. projection (MIOS_FR_GEN = a mios-gen with the framerate projection): `render-hyprland --runtime` in scratch roots
@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -147,6 +148,25 @@ def table_errors(fr: dict) -> list[str]:
     return errs
 
 
+def expected_glass_rate(fr: dict, tier: str, ceiling: int) -> int:
+    return min(ceiling, fr.get("gaming_glass_fps", ceiling)) if tier == "gaming" else ceiling
+
+
+def expected_background_rates(doc: dict, tier: str, glass: int, wallpaper: int,
+                              *, covered: bool = False) -> tuple[int, int]:
+    """Start from the test display's tier ceilings on every transition."""
+    fr = doc["desktop"]["framerate"]
+    glass = expected_glass_rate(fr, tier, glass)
+    if covered or tier == "gaming":
+        wallpaper = min(wallpaper, fr.get("covered_wallpaper_fps", wallpaper))
+    wp = doc["theme"]["wallpaper"]
+    ref, speed = wp["framerate"], wp["motion"]["speed"]
+    if (fr["enabled"] and tier != "unlocked" and doc["branding"]["living_wallpaper"]
+            and wp["renderer"] == "native" and 0 < speed <= 10 and 1 <= ref <= 240):
+        wallpaper = min(wallpaper, 240, math.ceil(max(ref * speed, ref / 6)))
+    return glass, wallpaper
+
+
 def host_contract_errors(host: str, mesh: str, frag: str) -> list[str]:
     """Why the wallpaper host would NOT follow the live rate (empty = it does)."""
     e = []
@@ -158,8 +178,8 @@ def host_contract_errors(host: str, mesh: str, frag: str) -> list[str]:
         e.append("Host.qml fps is not writable (readonly: no live rate change)")
     if not re.search(r'readonly property real refFps: num\("ref", num\("fps"', host):
         e.append("Host.qml keeps no reference rate")
-    if "return host.refFps" not in host:
-        e.append("Host.qml has no reference-rate fallback when the state file is gone")
+    if "property real fps: launchFps" not in host or " : host.launchFps" not in host:
+        e.append("Host.qml must restore the device-capped launch rate when the state file is gone")
     if "refFps: host.refFps" not in host:
         e.append("Host.qml does not pass the reference rate to MeshGradient")
     if not re.search(r"property real u_rate: ocean\.refFps / ocean\.fps", mesh):
@@ -175,11 +195,13 @@ def paced_contract_errors(host: str) -> list[str]:
     e = []
     if "wallpaper_paced === true" not in host:
         e.append("Host.qml does not read wallpaper_paced from the state file")
-    if not re.search(r"onAfterAnimating: \{[^}]*host\.paced[^}]*ocean\.step\(host\.simTime\(\)\)[^}]*win\.update\(\)", host, re.S):
-        e.append("Host.qml takes no step per frame (afterAnimating) while paced")
-    if "running: host.fixedSteps === 0 && !host.paced" not in host:
-        e.append("the own timer keeps stepping while paced (two commits per step)")
-    if "host.refusePacing(rate)" not in host or "rate > host.fps * 1.5" not in host:
+    if not re.search(r"onAfterAnimating: \{[^}]*!win\.callbacks \|\| !win\.running[^}]*win\.advance\(\)", host, re.S):
+        e.append("Host.qml must advance only a running, callback-paced output at sync")
+    if not re.search(r"ocean\.step\(host\.simTime\(\)\)\s*if \(callbacks\) \{\s*win\.update\(\)\s*\} else \{\s*arm\(dueMs - now\)", host):
+        e.append("each step must choose one callback or timer, never both")
+    if "if (ocean.requested)" not in host or "dueMs - now > early" not in host:
+        e.append("the producer has no in-flight or stale-callback guard")
+    if "win.refusePacing(rate)" not in host or "rate > host.fps * 1.5" not in host:
         e.append("Host.qml has no self-check against an unpaced compositor (steps at the full desktop rate)")
     if "pacedRetry" not in host:
         e.append("a refused pacing is never retried")
@@ -353,14 +375,38 @@ class SsotAndSource(unittest.TestCase):
         rdp = self.d["remote"]["rdp"].get("virtual_output", "HEADLESS-MIOS-RDP")
         self.assertTrue(any(rdp.startswith(p) for p in prefixes), f"{rdp} must be excluded from the cap and modesets")
 
+    def test_motion_preserves_lower_coverage_and_gaming_limits(self) -> None:
+        # Deliberately different limits expose a swapped glass and wallpaper key.
+        fr = self.fr
+        fr.pop("covered_wallpaper_fps", None)
+        fr.pop("gaming_glass_fps", None)
+
+        def rates_for(tier, g, w, **kw):
+            return expected_background_rates(self.d, tier, g, w, **kw)
+
+        self.assertEqual(rates_for("gaming", 60, 60), (60, 12))
+        self.assertEqual(rates_for("balanced", 20, 5), (20, 5))
+        fr.update(covered_wallpaper_fps=5, gaming_glass_fps=4)
+        self.assertEqual(rates_for("gaming", 60, 60), (4, 5))
+        self.assertEqual(rates_for("performance", 30, 45, covered=True), (30, 5))
+        self.assertEqual(rates_for("performance", 30, 45), (30, 12))
+        self.assertEqual(rates_for("unlocked", 72, 144), (72, 144))
+        self.d["theme"]["wallpaper"]["motion"]["speed"] = 0.01
+        self.assertEqual(rates_for("balanced", 20, 30), (20, 5))
+        self.d["theme"]["wallpaper"]["motion"]["speed"] = 0
+        self.assertEqual(rates_for("balanced", 20, 30), (20, 30))
+        self.d["theme"]["wallpaper"]["motion"]["speed"] = 0.4
+        self.d["theme"]["wallpaper"]["renderer"] = "web"
+        self.assertEqual(rates_for("balanced", 20, 30), (20, 30))
+
     def test_wallpaper_host_follows_the_live_rate(self) -> None:
         host, mesh = read(os.path.join(WALL, "Host.qml")), read(os.path.join(WALL, "MeshGradient.qml"))
         frag = read(os.path.join(WALL, "shaders", "ocean-sim.frag"))
         self.assertEqual(host_contract_errors(host, mesh, frag), [])
         self.assertEqual(paced_contract_errors(host), [])
         # negative controls: a host that keeps its timer while paced, or never checks, is flagged
-        self.assertTrue(paced_contract_errors(host.replace("running: host.fixedSteps === 0 && !host.paced", "running: host.fixedSteps === 0")))
-        self.assertTrue(paced_contract_errors(host.replace("host.refusePacing(rate)", "console.info(rate)")))
+        self.assertTrue(paced_contract_errors(host.replace("if (callbacks) {", "if (true) {")))
+        self.assertTrue(paced_contract_errors(host.replace("win.refusePacing(rate)", "console.info(rate)")))
         self.assertEqual(self.d["theme"]["wallpaper"]["framerate"], 30, "the look's reference rate is unchanged")
         # negative control: the host before the change steps at a fixed rate -- the parent of the commit that brought
         # the live-rate contract (git log -S finds it whatever HEAD is; before that commit, HEAD itself is "before")
@@ -375,6 +421,9 @@ class SsotAndSource(unittest.TestCase):
         wd = read(os.path.join(ROOT, "tools", "native", "mios-wallpaperd", "src", "main.rs"))
         self.assertIn('.env("QML_XHR_ALLOW_FILE_READ", "1")', wd)
         self.assertIn("fn rate_query", wd)
+        self.assertIn('CALLBACK_TIMEOUT: &str = "QT_WAYLAND_FRAME_CALLBACK_TIMEOUT"', wd)
+        self.assertIn("control.is_some() && env::var_os(CALLBACK_TIMEOUT).is_none()", wd)
+        self.assertIn(".envs(callback_env)", wd)
 
     @unittest.skipUnless(STAGE, "MIOS_FR_STAGE (the staged tree) not set")
     def test_staged_sim_shader_has_the_rate_uniform(self) -> None:
@@ -800,7 +849,7 @@ class _Nest(unittest.TestCase):
         self.assertAlmostEqual(fps, d, delta=d * 0.05, msg=f"{tier}: compositor {fps} fps while capped, want {d}: {samples}")
 
     def assert_wallpaper_at(self, tier: str, w: int, samples: list[dict]) -> None:
-        """The wallpaper presents at W: its frame callbacks (= its commits: Qt swaps once per callback) per second."""
+        """Check released wallpaper callbacks. Count actual buffer commits independently."""
         rates = sorted(x["wallpaper"] for x in samples if x["wallpaper"] is not None)
         self.assertTrue(rates, f"{tier}: no wallpaper surface in the pacing status: {samples}")
         mid = rates[len(rates) // 2]
@@ -933,6 +982,7 @@ class _Nest(unittest.TestCase):
         time.sleep(0.5)
 
     def check(self, tier: str, d: int, cap: int, g: int, w: int) -> None:
+        g, w = expected_background_rates(ssot(), tier, g, w)
         s = self.wait_tier(tier)
         self.assertEqual((s["desktop_hz"], s["cap_hz"], s["glass_fps"], s["wallpaper_fps"]), (d, cap, g, w), s)
         self.assertEqual(self.option("plugin:mios_pacing:max_fps"), cap)
@@ -985,11 +1035,11 @@ class Nested(_Nest):
         s = self.wait_tier("power-saver")
         self.assertTrue(s["wallpaper_paced"], s)
         time.sleep(2.0)
-        self.assert_wallpaper_at("power-saver", 30, self.sample(4.0))
+        _, w = expected_background_rates(ssot(), "power-saver", 20, 30)
+        self.assert_wallpaper_at("power-saver", w, self.sample(4.0))
         logs = read(f"{NEST}/run/c-wallpaper.log")
         self.assertIn("compositor pacing on", logs)
-        # negative control: the throttle off (as before this change) -> the wallpaper asks for frames at about the
-        # desktop rate D = 60: Qt commits every timer step twice (or Host.qml steps per frame until its self-check).
+        # negative control: disabling the throttle lets Qt commit the recursive field twice per step.
         # The daemon is paused meanwhile (SIGSTOP), else its self-check may repair the throttle inside the window.
         pid = self.daemon_pid()
         os.kill(pid, 19)
@@ -998,21 +1048,21 @@ class Nested(_Nest):
             time.sleep(1.5)
             unpaced = sorted(x["wallpaper"] for x in self.sample(3.0) if x["wallpaper"] is not None)
             evidence("nested.wallpaper.unthrottled_negative_control", unpaced)
-            self.assertGreater(unpaced[len(unpaced) // 2], 30 * 1.6, f"unthrottled wallpaper callbacks/s {unpaced}")
+            self.assertGreater(unpaced[len(unpaced) // 2], w * 1.6, f"unthrottled wallpaper callbacks/s {unpaced}")
         finally:
             os.kill(pid, 18)
             # the daemon's self-check (nest: 10 s) re-applies W; Host.qml retries pacing 20 s after a refusal
             end = time.time() + 15
-            while time.time() < end and self.option("plugin:mios_pacing:wallpaper_fps") != 30:
+            while time.time() < end and self.option("plugin:mios_pacing:wallpaper_fps") != w:
                 time.sleep(0.5)
-        self.assertEqual(self.option("plugin:mios_pacing:wallpaper_fps"), 30, "the daemon repaired the throttle")
+        self.assertEqual(self.option("plugin:mios_pacing:wallpaper_fps"), w, "the daemon repaired the throttle")
         end = time.time() + 35
         while True:
             time.sleep(2.0)
             rates = sorted(x["wallpaper"] for x in self.sample(3.0) if x["wallpaper"] is not None)
-            if rates and abs(rates[len(rates) // 2] - 30) <= 4 or time.time() > end:
+            if rates and abs(rates[len(rates) // 2] - w) <= 4 or time.time() > end:
                 break
-        self.assert_wallpaper_at("power-saver (repaired)", 30, self.sample(3.0))
+        self.assert_wallpaper_at("power-saver (repaired)", w, self.sample(3.0))
 
     def test_config_reload_is_repaired(self) -> None:
         self.profile("performance")
@@ -1079,6 +1129,7 @@ class Nested(_Nest):
                 time.sleep(3.5)  # the gaming exit hold
             self.wait_tier(tier)
             time.sleep(0.5)
+            g = expected_glass_rate(ssot()["desktop"]["framerate"], tier, g)
             got = (self.option("plugin:hyprglass:layers:live_resample_fps"), self.option("plugin:hyprglass:windows:live_resample_fps"))
             self.assertEqual(got, (g, g), tier)
             seen[tier] = got
@@ -1152,6 +1203,7 @@ class NestedHypr3D(_Nest):
                                       (lambda: (self.games(0), self.battery(True)), "battery", 60, 20, 30)):
             setter()
             self.wait_tier(tier, timeout=12.0)
+            g, w = expected_background_rates(ssot(), tier, g, w)
             self.wait_rates((d, g, w))
             time.sleep(2.0)
             r = self.room()

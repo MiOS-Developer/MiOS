@@ -74,7 +74,11 @@ pub struct Gaming {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Policy {
+    pub adaptive: Option<Adaptive>,
     pub visual_rate_cap: Option<u32>,
+    /// Optional ceilings on background work. Missing keys preserve the tier rates.
+    pub covered_wallpaper_fps: Option<u32>,
+    pub gaming_glass_fps: Option<u32>,
     pub enabled: bool,
     pub unlocked: bool,
     pub debounce_ms: u64,
@@ -103,6 +107,8 @@ pub struct Policy {
     pub unknown_profile: String,
     pub gaming: Gaming,
     pub tiers: BTreeMap<String, Tier>,
+    /// Native moving-phase demand, separate from the tier and deployment ceilings.
+    pub wallpaper_motion_fps: Option<u32>,
 }
 
 /// The live signals the tier is chosen from (unlocked is the merged SSOT's `unlocked`).
@@ -181,6 +187,91 @@ pub fn visual_rate_cap(doc: &Value) -> Result<Option<u32>, String> {
             as u32,
     };
     Ok(Some(cap))
+}
+
+/// The native mesh moves in phase seconds. Sample each 1/reference of moving phase, rounded
+/// up to the existing integer callback contract. A zero-speed still needs the normal intro:
+/// only the producer can tell when that output has a settled field. W=0 means *uncapped*.
+/// Missing, non-native or invalid content metadata must not disable desktop or glass pacing.
+fn wallpaper_motion_fps(doc: &Value) -> Option<u32> {
+    if get(doc, "theme.wallpaper.renderer")?.as_str()? != "native"
+        || get(doc, "branding.living_wallpaper").and_then(Value::as_bool) == Some(false)
+    {
+        return None;
+    }
+    let number = |path: &str| {
+        let n = get(doc, path)?;
+        n.as_float().or_else(|| n.as_integer().map(|v| v as f64))
+    };
+    let reference = number("theme.wallpaper.framerate")?;
+    let speed = number("theme.wallpaper.motion.speed")?;
+    if !(1.0..=240.0).contains(&reference) || !(0.0 < speed && speed <= 10.0) {
+        return None;
+    }
+    // Phase speed does not slow the shader's wall-time advection. Integrating more than
+    // six authored steps at once visibly shifts the field even at near-zero phase speed.
+    // A lower tier, device or coverage ceiling still wins over this sampling request.
+    const MAX_ADVECT_STEPS: f64 = 6.0;
+    let demand = (reference * speed).max(reference / MAX_ADVECT_STEPS);
+    Some(demand.ceil().clamp(1.0, 240.0) as u32)
+}
+
+// MiOS Adaptive Rendering Fabric. No policy means no new polling or changes.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Adaptive {
+    pub enabled: bool,
+    pub mode: String,
+    pub observation_ms: u64,
+    pub fast_degrade_windows: u32,
+    pub recover_hold_ms: u64,
+    pub allocation_hold_ms: u64,
+    pub miss_fraction: f64,
+    pub recover_fraction: f64,
+    #[serde(default)]
+    pub scene_min_scale: Option<f64>,
+    pub glass_scale: [f64; 2],
+    pub glass_ceiling_hz: [u32; 2],
+    pub wallpaper_ceiling_hz: [u32; 2],
+    pub preserve_native_shell: bool,
+    pub direct_scanout: String,
+}
+impl Adaptive {
+    fn parse(value: &Value) -> Result<Self, String> {
+        let a: Self = value
+            .clone()
+            .try_into()
+            .map_err(|e| format!("desktop.framerate.adaptive: {e}"))?;
+        if !matches!(a.mode.as_str(), "auto" | "native")
+            || a.scene_min_scale.is_some_and(|s| !(0.5..=1.0).contains(&s))
+            || !a.preserve_native_shell
+            || a.direct_scanout != "preserve"
+            || !(250..=10000).contains(&a.observation_ms)
+            || !(1..=100).contains(&a.fast_degrade_windows)
+            || !(a.observation_ms..=60000).contains(&a.allocation_hold_ms)
+            || !(a.allocation_hold_ms..=600000).contains(&a.recover_hold_ms)
+            || !(0.0..=1.0).contains(&a.recover_fraction)
+            || !(a.recover_fraction < a.miss_fraction && a.miss_fraction <= 1.0)
+            || !a.glass_scale.iter().all(|s| (0.25..=1.0).contains(s))
+            || a.glass_scale[1] > a.glass_scale[0]
+            || [a.glass_ceiling_hz, a.wallpaper_ceiling_hz]
+                .iter()
+                .any(|v| v[1] == 0 || v[0] > 1000 || v[0] < v[1])
+        {
+            return Err("invalid adaptive pacing bounds or unsupported compositor policy".into());
+        }
+        Ok(a)
+    }
+    pub fn automatic(&self) -> bool {
+        self.enabled && self.mode == "auto"
+    }
+    pub fn constrain(&self, r: &mut Rates, level: usize) {
+        if !self.automatic() || level == 0 || level > 2 || r.tier == "unlocked" {
+            return;
+        }
+        r.glass_fps = r.glass_fps.min(self.glass_ceiling_hz[level - 1]);
+        r.wallpaper_fps = r.wallpaper_fps.min(self.wallpaper_ceiling_hz[level - 1]);
+    }
 }
 
 impl Policy {
@@ -345,8 +436,16 @@ impl Policy {
                 .ok_or("[desktop.framerate.gaming] fullscreen_game must be a boolean")?,
             game_class,
         };
+        let ceiling = |key: &str| {
+            t.get(key)
+                .map(|_| int(t, key, 1, 1000).map(|v| v as u32))
+                .transpose()
+        };
         Ok(Some(Policy {
+            adaptive: t.get("adaptive").map(Adaptive::parse).transpose()?,
             visual_rate_cap: visual_rate_cap(doc)?,
+            covered_wallpaper_fps: ceiling("covered_wallpaper_fps")?,
+            gaming_glass_fps: ceiling("gaming_glass_fps")?,
             enabled: boolean(t, "enabled")?,
             unlocked: boolean(t, "unlocked")?,
             debounce_ms: int(t, "debounce_ms", 0, 60_000)?,
@@ -374,6 +473,7 @@ impl Policy {
             unknown_profile,
             gaming,
             tiers,
+            wallpaper_motion_fps: wallpaper_motion_fps(doc),
         }))
     }
 
@@ -394,6 +494,17 @@ impl Policy {
                 .unwrap_or(&self.unknown_profile)
                 .clone()
         }
+    }
+
+    /// Bound live W after the tier, device and any visibility ceilings. Login keeps the tier
+    /// ceiling until miosd can pair the callback limit and the producer's state file.
+    pub fn with_wallpaper_demand(&self, mut rates: Rates) -> Rates {
+        if self.enabled && rates.tier != "unlocked" {
+            if let Some(demand) = self.wallpaper_motion_fps {
+                rates.wallpaper_fps = rates.wallpaper_fps.min(demand);
+            }
+        }
+        rates
     }
 
     /// The rates of `tier` for outputs whose largest refresh is `max_hz` (None = unknown). D is the tier's rate capped
@@ -423,7 +534,24 @@ impl Policy {
     }
 
     pub fn plan(&self, inputs: &Inputs, max_hz: Option<u32>) -> Rates {
-        self.rates(&self.tier_for(inputs), max_hz)
+        self.plan_with_coverage(inputs, max_hz, false)
+    }
+
+    /// Resolve from the original tier on every event. Coverage never selects a tier.
+    /// Gaming uses the existing held signal even when unlocked takes precedence.
+    pub fn plan_with_coverage(&self, inputs: &Inputs, max_hz: Option<u32>, covered: bool) -> Rates {
+        let mut rates = self.rates(&self.tier_for(inputs), max_hz);
+        if covered || inputs.gaming {
+            if let Some(cap) = self.covered_wallpaper_fps {
+                rates.wallpaper_fps = rates.wallpaper_fps.min(cap);
+            }
+        }
+        if inputs.gaming {
+            if let Some(cap) = self.gaming_glass_fps {
+                rates.glass_fps = rates.glass_fps.min(cap);
+            }
+        }
+        rates
     }
 
     /// `modes = "extended-vblank"`: on the mode path a rate with no advertised mode within the verification
@@ -587,6 +715,8 @@ pub struct OutputState {
 /// read it with plain pattern matches.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive: Option<serde_json::Value>,
     pub version: u32,
     pub pid: u32,
     pub seq: u64,
@@ -705,6 +835,55 @@ wallpaper_divisor = 2
 "#;
 
     #[test]
+    fn wallpaper_phase_limits_only_live_w() {
+        let doc = |speed: &str| -> Value {
+            format!(
+                "{VENDOR}\n[theme.wallpaper]\nrenderer = 'native'\nframerate = 30\n\
+                 [theme.wallpaper.motion]\nspeed = {speed}\n"
+            )
+            .parse()
+            .unwrap()
+        };
+        for (speed, want) in [
+            ("0.4", 12u32),
+            ("0.41", 13),
+            ("0.01", 5),
+            ("0.2", 6),
+            ("1", 30),
+            ("3", 60),
+        ] {
+            let p = Policy::from_ssot(&doc(speed)).unwrap().unwrap();
+            let ceiling = p.rates("gaming", Some(144));
+            assert_eq!(triple(&ceiling), (120, 60, 60));
+            let mut covered = ceiling.clone();
+            covered.wallpaper_fps = 5;
+            assert_eq!(p.with_wallpaper_demand(covered).wallpaper_fps, want.min(5));
+            assert_eq!(triple(&p.with_wallpaper_demand(ceiling)), (120, 60, want));
+            let unlocked = p.rates("unlocked", Some(144));
+            assert_eq!(p.with_wallpaper_demand(unlocked.clone()), unlocked);
+        }
+        for speed in ["0", "-1", "inf", "nan", "'slow'"] {
+            assert_eq!(wallpaper_motion_fps(&doc(speed)), None);
+        }
+        let mut slow = doc("0.01");
+        slow["theme"]["wallpaper"]["framerate"] = Value::Integer(60);
+        assert_eq!(wallpaper_motion_fps(&slow), Some(10));
+        let mut p = Policy::from_ssot(&slow).unwrap().unwrap();
+        assert_eq!(
+            p.with_wallpaper_demand(p.rates("battery", Some(6)))
+                .wallpaper_fps,
+            3
+        );
+        p.enabled = false;
+        let rates = p.rates("battery", Some(60));
+        assert_eq!(p.with_wallpaper_demand(rates.clone()), rates);
+        let mut web = doc("0.4");
+        web["theme"]["wallpaper"]["renderer"] = Value::String("web".into());
+        assert_eq!(wallpaper_motion_fps(&web), None);
+        assert_eq!(wallpaper_motion_fps(&VENDOR.parse().unwrap()), None);
+    }
+
+    #[test]
     fn edge_mobile_wallpaper_and_glass_budget() {
         for class in ["mobile", "edge"] {
             let mut doc: Value = format!("{VENDOR}\n[deployment]\ndevice_class = '{class}'\n[theme.wallpaper]\nedge_mobile_fps = 15\n").parse().unwrap();
@@ -746,6 +925,53 @@ wallpaper_divisor = 2
 
     fn triple(r: &Rates) -> (u32, u32, u32) {
         (r.desktop_hz, r.glass_fps, r.wallpaper_fps)
+    }
+
+    #[test]
+    fn background_ceilings_are_optional_positive_integers() {
+        let original = policy();
+        assert_eq!(original.covered_wallpaper_fps, None);
+        assert_eq!(original.gaming_glass_fps, None);
+        for key in ["covered_wallpaper_fps", "gaming_glass_fps"] {
+            for (v, valid) in [
+                ("0", false),
+                ("-1", false),
+                ("true", false),
+                ("5.0", false),
+                ("'5'", false),
+                ("1001", false),
+                ("1", true),
+                ("1000", true),
+            ] {
+                let text =
+                    VENDOR.replace("enabled = true", &format!("enabled = true\n{key} = {v}"));
+                let result = Policy::from_ssot(&text.parse::<Value>().unwrap());
+                assert_eq!(result.is_ok(), valid, "{key} = {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn coverage_and_gaming_lower_only_background_rates() {
+        let mut p = policy();
+        p.covered_wallpaper_fps = Some(5);
+        p.gaming_glass_fps = Some(4);
+        let idle = inputs("balanced", false, false);
+        let game = inputs("balanced", false, true);
+        let max = Some(144);
+        let base = p.plan(&idle, max);
+        let mut expected = base.clone();
+        expected.wallpaper_fps = 5;
+        assert_eq!(p.plan_with_coverage(&idle, max, true), expected);
+        assert_eq!(p.plan(&idle, max), base);
+        assert_eq!(triple(&p.plan(&game, max)), (120, 4, 5));
+        p.unlocked = true;
+        let r = p.plan(&game, max);
+        assert_eq!(triple(&r), (144, 4, 5));
+        assert_eq!((r.tier.as_str(), r.cap_hz), ("unlocked", 0));
+        assert_eq!(triple(&p.plan(&game, None)), (0, 0, 0));
+        assert_eq!(triple(&p.plan(&game, Some(4))), (4, 2, 4));
+        assert_eq!(triple(&p.plan(&idle, max)), (144, 72, 144));
     }
 
     #[test]
@@ -1146,6 +1372,7 @@ wallpaper_divisor = 2
             },
         );
         let s = State {
+            adaptive: None,
             version: STATE_VERSION,
             pid: std::process::id(),
             seq: 3,

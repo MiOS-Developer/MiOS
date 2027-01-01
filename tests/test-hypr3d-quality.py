@@ -324,6 +324,19 @@ class Static(unittest.TestCase):
         scale = h["config"]["render"]["scale"]
         self.assertIsInstance(scale, (int, float))
         self.assertTrue(1.0 <= scale <= 4.0, scale)
+        # M3 changes only the room scene target when explicitly opted in.
+        self.assertIs(h["config"]["render"]["allow_subnative_scene"], False)
+        reconstruction = "usr/share/mios/hyprland/patches/hypr3d-mios-scene-reconstruction.patch"
+        self.assertEqual(patches[-6], reconstruction)
+        self.assertEqual(patches[-5:-1], [f"usr/share/mios/hyprland/patches/hypr3d-mios-{name}.patch"
+                                       for name in ("hdr", "alpha", "frost", "roi")])
+        with open(os.path.join(ROOT, reconstruction), encoding="utf-8") as stream:
+            text = stream.read()
+        for invariant in ("sceneSubnative()", "q.allowSubnativeScene ? 0.5f : 1.0f",
+                          "s < floorScale", "m_msaaDirtyCfg = true",
+                          "ensureSceneFramebuffer(m_outputWidth, m_outputHeight, true)",
+                          "!reconstruct && m_rq.fxaa", "reconstruct ? 0.0f"):
+            self.assertIn(invariant, text)
         self.assertIn(h["config"]["world"].get("live_wrap"), ("mirror", "repeat"))
         self.assertNotIn("commit", h, "SSOT pulls latest upstream: no pinned commit")
 

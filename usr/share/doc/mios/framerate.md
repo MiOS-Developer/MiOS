@@ -16,9 +16,51 @@ compositor, Hypr3D, the glass and the wallpaper. The first match wins:
 | balanced, power-saver | the power profile | 60 | 20 | 30 |
 
 - **G** sets the Hyprglass re-sampling rate and the Hypr3D refraction and reflection rate.
-- **W** sets the native wallpaper's steps and presents, and the Hypr3D live dome.
+- **W** bounds the native wallpaper and the Hypr3D live dome.
 - The numbers are in `[desktop.framerate.tiers]`. The configurator lists them under Displays.
 - `miosd framerate status` shows the running tier.
+
+## Living wallpaper
+
+The Adaptive Rendering Fabric budgets background motion independently of output resolution, scene scale,
+glass and input. The table gives ceilings. Once `miosd` takes over from the login projection, a native moving
+mesh asks for one sample per authored phase step. The shader also advects the field in wall time. For
+slow motion the request keeps at least one sample per six authored steps to limit color drift. In whole
+frames per second, the request is `ceil(max(reference × speed, reference / 6))`. The reference comes from
+`theme.wallpaper.framerate` and speed from `theme.wallpaper.motion.speed`. The default 30 and 0.40 request
+12 FPS. Live W takes the lower of this request and the existing ceiling. A 5 FPS coverage cap still wins.
+Unlocked skips the motion request. Explicit background ceilings still apply. Web and non-native renderers keep their original policy.
+
+- The optional `desktop.framerate.covered_wallpaper_fps` limits W while a focused, mapped window
+  is maximized or fullscreen on a local, active display and during the gaming signal and its exit hold.
+  `desktop.framerate.gaming_glass_fps` limits G only during that gaming interval. Both are global
+  ceilings. A hidden window or one on an excluded display cannot trigger coverage. When coverage
+  clears, the planner starts from the current tier and motion settings again. For example, a 5 FPS
+  ceiling over the default motion yields 12 FPS visible, 5 FPS covered and 12 FPS visible again.
+- Set `theme.wallpaper.motion.speed` to zero to hold the settled image after the initial color spill. A new
+  output, geometry or scale change, or a recreated HDR surface initializes its own field again. The rate
+  watcher sleeps when the last image settles and reads the latest state on wake. Setting W
+  to zero in the compositor would remove throttling, so the native producer handles the hold.
+- Use `desktop.framerate.tiers.<tier>.wallpaper_divisor` for the tier budget. The device-class ceiling
+  and each remote output's `theme.wallpaper.native.remote_fps` remain in force. A remote still stays still
+  even when the same session also has a physical display. The host matches existing layers by output name
+  as displays connect or disconnect. A surviving output keeps its own simulation and geometry even when
+  Qt renumbers the screen list. Qt can still repaint a held image during a display change.
+- The producer allows one outstanding field update per output and drops missed deadlines. It uses elapsed
+  time for advection when callbacks arrive more slowly. A failed callback hook falls back to a timer on that
+  output. Qt can issue an extra commit after a timer-driven recursive texture update.
+- The launcher allows one second for the slowest positive callback rate plus Qt's 100 ms grace. This keeps
+  Qt from treating a deliberately delayed callback as a hidden window. It honors an explicit
+  `QT_WAYLAND_FRAME_CALLBACK_TIMEOUT` and leaves other applications and the web renderer alone.
+- The ocean shader changes the whole visible field. The host limits damage by output and avoids a pixel
+  readback. It preserves the simulation grid, reference kernel, aspect ratio, color transforms and HDR admission.
+  The display mode, refresh and input path never change to regulate the effect.
+
+For verification, compare the wallpaper process's DRM engine-time deltas with an inactive interval at the
+same output settings. Deduplicate descriptors by device and DRM client ID. Report the compositor and overall
+GPU separately. `hyprctl mios-pacing status` shows frame callbacks and the compositor's render meter.
+Neither measures physical scanout. `MIOS_WALLPAPER_SOFTWARE_TEST=1 python3 tests/test-wallpaper-per-output.py`
+checks stills, motion and the identity of surviving wallpaper windows using Qt, Xvfb and software rendering.
 
 ## Power profiles
 
@@ -148,7 +190,7 @@ screen in a nested room, and `MIOS_H3R_NEST_OUTPUT` selects that room's output.
 PiP session (`mios-gen nested-session --layout pip`). The daemon there uses private buses with fake power-profile,
 UPower and GameMode services, and a private SSOT tier. The test checks the following:
 
-- each tier's cap, presented rate, glass rate and wallpaper rate;
+- each tier's cap, pre-render meter, glass rate and wallpaper callbacks;
 - the Hypr3D room's rates;
 - the extended-vblank plan and its revert path;
 - the Retina numbers of the plugin and of `mios-gen hyprland-3d-toggle`, compared with an independent oracle.

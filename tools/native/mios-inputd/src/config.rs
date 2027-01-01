@@ -701,6 +701,10 @@ pub struct GlobalConfig {
     pub shell_input_state_file: String,
     #[serde(default)]
     pub shell_input_state_interval_ms: u64,
+    /// Derived from the layered ShaderGlass selector, not a keybinding-layer override.
+    /// When absent/disabled the room retains its existing CRT controls.
+    #[serde(skip)]
+    pub shaderglass_native_enabled: bool,
 }
 impl GlobalConfig {
     pub fn load(root: Option<&Path>) -> Result<(Self, LegacyConfig), String> {
@@ -716,6 +720,13 @@ impl GlobalConfig {
             .try_into()
             .map_err(|e: toml::de::Error| e.to_string())?;
         cfg.resolve_actions(v)?;
+        cfg.shaderglass_native_enabled = v
+            .get("desktop")
+            .and_then(|d| d.get("shaderglass"))
+            .is_some_and(|glass| {
+                glass.get("enabled").and_then(toml::Value::as_bool) == Some(true)
+                    && glass.get("native_enabled").and_then(toml::Value::as_bool) == Some(true)
+            });
         for binding in &mut cfg.bindings {
             binding.always_active = cfg.always_active_actions.contains(&binding.action);
         }
