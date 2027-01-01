@@ -276,6 +276,9 @@ pub mod cargo_manifests {
         opt-level = 3\n\
         [profile.dev.package.miniz_oxide]\n\
         opt-level = 3\n\
+        # Its tests draw thousands of frames, which takes over half an hour unoptimized.\n\
+        [profile.dev.package.mios-mons]\n\
+        opt-level = 2\n\
         [profile.dev.package.regex-automata]\n\
         opt-level = 3\n\
         [profile.dev.package.regex-syntax]\n\
