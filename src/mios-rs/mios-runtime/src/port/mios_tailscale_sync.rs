@@ -21,7 +21,7 @@ use std::{
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -332,8 +332,10 @@ fn write_file(path: &Path, text: &str, mode: u32) -> Outcome<()> {
             .create_new(true)
             .mode(mode)
             .open(&new)?;
+        // The umask of the service is 077; what other accounts read stays readable.
         let done = file
             .write_all(text.as_bytes())
+            .and_then(|()| file.set_permissions(fs::Permissions::from_mode(mode)))
             .and_then(|()| fs::rename(&new, path));
         done.inspect_err(|_| drop(fs::remove_file(&new)))
     };
@@ -4057,7 +4059,10 @@ cat "$FAKE_DIR/ping-$way"
             fs::write(at("mios.toml"), services.to_owned() + &folder).unwrap();
             fs::write(at("status"), status).unwrap();
             fs::write(at(OWNED_NAME), if hosts { owned } else { "{}" }).unwrap();
-            let done = Command::new(std::env::current_exe().unwrap())
+            // The service runs with this umask, and another account reads the fragment.
+            let done = Command::new("sh")
+                .args(["-c", "umask 077; exec \"$0\" \"$@\""])
+                .arg(std::env::current_exe().unwrap())
                 .args([&format!("{module}::portal_child"), "--exact", "--nocapture"])
                 .env("PORTAL_DIR", root.path())
                 .env("PORTAL_MODE", mode)

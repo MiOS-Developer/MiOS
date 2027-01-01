@@ -707,6 +707,22 @@ pub fn secret_paths(merged: &Value) -> BTreeSet<String> {
     paths
 }
 
+/// Takes the value of every path in `secret` out of `value`, which is at `prefix` ("" or "a.b.").
+/// A path that goes through a list means every table in that list.
+pub fn withhold(value: &mut Value, prefix: &str, secret: &BTreeSet<String>) {
+    match value {
+        Value::Table(table) => table.retain(|key, value| {
+            let path = format!("{prefix}{key}");
+            withhold(value, &format!("{path}."), secret);
+            !secret.contains(&path)
+        }),
+        Value::Array(rows) => rows
+            .iter_mut()
+            .for_each(|row| withhold(row, prefix, secret)),
+        _ => {}
+    }
+}
+
 /// mios_toml.py's key transform for these families: upper-case, '.' and '-' to '_'.
 fn py_key(rest: &str) -> String {
     rest.to_uppercase().replace(['.', '-'], "_")
@@ -738,6 +754,15 @@ mod tests {
         // Off the list, ttyd's login is no longer filtered: nothing is hardcoded.
         let (paths, names) = secret_projection(&tree("\"MIOS_IDENTITY_DEFAULT_PASSWORD\""));
         assert!(!paths.contains("ttyd.auth_pass") && !names.contains("MIOS_TTYD_AUTH_PASS"));
+    }
+
+    #[test]
+    fn a_secret_is_withheld_also_from_every_row_of_a_list() {
+        let read = |text: &str| -> Value { text.parse().unwrap() };
+        let mut tree = read("a.b = 1\na.c = 2\nb = 3\n[[rows]]\np = 1\nn = 2\n[[rows]]\np.q = 1\n");
+        let secret = ["a.b", "rows.p", "b.absent", "absent.x"].map(str::to_owned);
+        withhold(&mut tree, "", &secret.into());
+        assert_eq!(tree, read("a.c = 2\nb = 3\nrows = [{ n = 2 }, {}]\n"));
     }
 
     #[test]

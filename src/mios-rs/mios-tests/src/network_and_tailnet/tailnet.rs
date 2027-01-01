@@ -158,6 +158,9 @@ pub(super) const CASES: &[Case] = &[
             };
             assert!(known, "{name}: {data}");
         }
+        let shared = defined.iter().filter(|one| one.1["data"] == "replicated");
+        let shared: Vec<_> = shared.map(|one| *one.0).collect();
+        assert_eq!(shared, ["agent-share", "guacamole"], "whose data is shared");
         assert_eq!(
             policy["autoApprovers"]["services"]
                 .as_object()

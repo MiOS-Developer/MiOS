@@ -10,7 +10,9 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use regex::Regex;
 use std::{
     collections::{BTreeMap, HashMap},
+    os::unix::process::CommandExt,
     path::{Component, Path, PathBuf},
+    process::Command,
     sync::LazyLock,
 };
 
@@ -460,7 +462,58 @@ fn asked(args: &[String]) -> Result<Asked, String> {
     Ok(asked)
 }
 
+/// Whether `args` is the RetroArch command of a shortcut of ours, bare or behind Steam's own helpers.
+/// Anything between them (a driver, a controller setting) would differ from a start without Steam.
+fn is_retroarch(args: &[&str], home: &Path) -> bool {
+    let steam = home.join(".local/share/Steam/steamrt64");
+    let helper = |name: &str, arg: &str| Path::new(arg) == steam.join(name);
+    let game = match args {
+        [wrapper, "--", reaper, "SteamLaunch", app, "--", game @ ..]
+            if helper("steam-launch-wrapper", wrapper) && helper("reaper", reaper) =>
+        {
+            let digits = app.strip_prefix("AppId=").unwrap_or_default();
+            if !(1..=10).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+            game
+        }
+        bare => bare,
+    };
+    let (["/usr/bin/retroarch", "-L", core, rom] | ["/usr/bin/retroarch", "-f", "-L", core, rom]) =
+        game
+    else {
+        return false;
+    };
+    [core, rom]
+        .iter()
+        .all(|path| !path.is_empty() && !path.starts_with('-'))
+}
+
+/// `--steam-input-launch -- %command%`: becomes that command, as given.
+fn steam_launch(args: &[String]) -> i32 {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let home = std::env::home_dir().unwrap_or_default();
+    let why = match &*words {
+        ["--", command @ ..] if !command.is_empty() => {
+            if is_retroarch(command, &home) {
+                // `args` is lossy, and the name of a game need not be UTF-8.
+                let given: Vec<_> = std::env::args_os().collect();
+                let given = &given[given.len() - command.len()..];
+                Command::new(&given[0]).args(&given[1..]).exec().to_string()
+            } else {
+                "expected the managed RetroArch command".into()
+            }
+        }
+        _ => "expected --steam-input-launch -- %command%".into(),
+    };
+    eprintln!("MiOS Steam launch unavailable: {why}");
+    1
+}
+
 fn main(args: &[String]) -> i32 {
+    if let Some(("--steam-input-launch", rest)) = args.split_first().map(|(a, b)| (&**a, b)) {
+        return steam_launch(rest);
+    }
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         println!("{USAGE}\n\nBuild MiOS game-centric catalogue or emit native launch argv");
         return 0;
