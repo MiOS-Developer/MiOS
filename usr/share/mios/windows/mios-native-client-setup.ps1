@@ -374,8 +374,8 @@ if (Test-Path -LiteralPath $existingProfile) {
     $existingText = [IO.File]::ReadAllText($existingProfile)
     # Retired shell dashboard calls survive in already-installed profile bodies.
     # Keep the body and operator edits, migrating only this MiOS entrypoint.
-    $migratedText = $existingText.Replace('bash /usr/libexec/mios/mios-dashboard.sh', 'python3 /usr/libexec/mios/mios-dashboard')
-    $migratedText = $migratedText.Replace('-- /usr/libexec/mios/mios-dashboard.sh --mini', '-- python3 /usr/libexec/mios/mios-dashboard --mini --once')
+    $migratedText = $existingText.Replace('bash /usr/libexec/mios/mios-dashboard.sh', '/usr/libexec/mios/mios-dashboard')
+    $migratedText = $migratedText.Replace('-- /usr/libexec/mios/mios-dashboard.sh --mini', '-- /usr/libexec/mios/mios-dashboard --mini --once').Replace('python3 /usr/libexec/mios/mios-dashboard', '/usr/libexec/mios/mios-dashboard')
     if ($migratedText -cne $existingText) {
         Write-MiosFile $existingProfile $migratedText
         $existingText = $migratedText

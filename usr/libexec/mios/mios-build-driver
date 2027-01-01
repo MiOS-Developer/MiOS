@@ -309,15 +309,13 @@ fi
 _log "mios-bootstrap repo: $BOOT_REPO"
 
 _log "running SSOT preflight drift hardening (Quadlets, bake plan, naming registry)..."
-if [[ -f "$MIOS_REPO/tools/generate-pod-quadlets.py" ]]; then
-    python3 "$MIOS_REPO/tools/generate-pod-quadlets.py" 2>&1 | tee -a "$LOG_FILE" || true
-fi
 if [[ -x /usr/libexec/mios/mios-bake-plan ]]; then
     /usr/libexec/mios/mios-bake-plan 2>&1 | tee -a "$LOG_FILE"
 elif [[ -x "$MIOS_REPO/tools/native/target/release/mios-bake-plan" ]]; then
     "$MIOS_REPO/tools/native/target/release/mios-bake-plan" 2>&1 | tee -a "$LOG_FILE"
 fi
 if command -v mios-gen >/dev/null 2>&1; then
+    mios-gen pod-quadlets --root "$MIOS_REPO" 2>&1 | tee -a "$LOG_FILE" || true
     mios-gen names-registry --root "$MIOS_REPO" 2>&1 | tee -a "$LOG_FILE" || true
 fi
 if [[ -f "$MIOS_REPO/automation/98-drift-checks.sh" ]]; then
