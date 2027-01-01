@@ -1,0 +1,32 @@
+diff --git a/src/output/Monitor.cpp b/src/output/Monitor.cpp
+index 11e7c8c..768d6e5 100644
+--- a/src/output/Monitor.cpp
++++ b/src/output/Monitor.cpp
+@@ -2322,7 +2322,7 @@ bool CMonitor::supportsWideColor() {
+     switch (m_supportsWideColor) {
+         case -1: return false;
+         case 1: return true;
+-        default: return m_output->parsedEDID.supportsBT2020;
++        default: return m_output && m_output->parsedEDID.supportsBT2020;
+     }
+ }
+ 
+@@ -2333,7 +2333,7 @@ bool CMonitor::supportsHDR() {
+     switch (m_supportsHDR) {
+         case -1: return false;
+         case 1: return true;
+-        default: return m_output->parsedEDID.hdrMetadata.has_value() ? m_output->parsedEDID.hdrMetadata->supportsPQ : false;
++        default: return m_output && m_output->parsedEDID.hdrMetadata.has_value() ? m_output->parsedEDID.hdrMetadata->supportsPQ : false;
+     }
+ }
+ 
+@@ -2386,7 +2386,8 @@ std::optional<NColorManagement::PImageDescription> CMonitor::getFSImageDescripti
+ std::optional<NColorManagement::PImageDescription> CMonitor::getAutoHDRImageDescription(const SP<CWLSurfaceResource>& surface) {
+     static const auto PAUTOHDR = CConfigValue<Config::INTEGER>("render:cm_auto_hdr");
+ 
+-    if (!*PAUTOHDR || !supportsHDR() || !m_activeMonitorRule.m_iccFile.empty() || m_cmType == NCMType::CM_HDR || m_cmType == NCMType::CM_HDR_EDID)
++    // an unplugged output clears m_output before its surfaces forget this monitor
++    if (!m_output || !*PAUTOHDR || !supportsHDR() || !m_activeMonitorRule.m_iccFile.empty() || m_cmType == NCMType::CM_HDR || m_cmType == NCMType::CM_HDR_EDID)
+         return {};
+ 
+     const auto FS_WINDOW = Fullscreen::controller()->getFullscreenWindow(m_self.lock());

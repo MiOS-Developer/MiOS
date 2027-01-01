@@ -16660,6 +16660,8 @@ remote = "same"                             # every output, local or remote/mobi
 #   descriptions and legacy SDR rendering. Preserve authored HDR transfer functions.
 #   hyprland-deep-color.patch: a monitor rule may set bitdepth 12 or 16. The output then scans out from 16 bits per
 #   channel and asks the link for that depth, falling back to 10 and then 8. Plugins keep their binary layout.
+#   hyprland-auto-hdr-disconnect.patch: an unplugged monitor keeps its windows for a moment but has no output; asking it
+#   for HDR support answers no instead of crashing the desktop (Hyprland 0.57.2, b550, 1 January 2027).
 [desktop.hyprland.compositor]
 patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch",
            "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch",
@@ -16667,8 +16669,9 @@ patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patc
            "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch",
            "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch",
            "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch",
-           "usr/share/mios/hyprland/patches/hyprland-deep-color.patch"]
-release_tag = "mios14"
+           "usr/share/mios/hyprland/patches/hyprland-deep-color.patch",
+           "usr/share/mios/hyprland/patches/hyprland-auto-hdr-disconnect.patch"]
+release_tag = "mios15"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -30489,6 +30492,7 @@ unit = [
     "tests/test-hyprland-touch-routing.py",
     "tests/test-hyprland-sdr-white-level.py",
     "tests/test-hyprland-deep-color.py",
+    "tests/test-hyprland-auto-hdr-disconnect.py",
     "tests/test-hyprland-focus-dwell.py",
     "tests/test-mios-wsl-sshd-ports.py",
     "tests/test-ps5-verify-image.py",
