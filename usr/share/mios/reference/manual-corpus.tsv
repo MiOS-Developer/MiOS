@@ -6569,6 +6569,7 @@ src/mios-rs/miosd/src/agent_apps/launch.rs			1	10	e507d83a7eb5	STAY	local-scoped
 src/mios-rs/miosd/src/agent_apps/launch.rs			1	15	e63f01dd2230	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/agent_apps/launch.rs			1	21	f73f9def4dea	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/agent_apps/workspace.rs			1	12	0ac6185d1267	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/agent_apps/workspace.rs			1	23	1b00391abaae	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/agent_apps/workspace.rs			1	15	2ee7c51f2ad5	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/agent_apps/workspace.rs			1	21	32bfd2a346e6	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/agent_apps/workspace.rs			1	14	3a60541b15bb	STAY	local-scoped		0				0
