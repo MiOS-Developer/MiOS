@@ -371,8 +371,8 @@ function Start-MiosMonitor {
     $mon = Resolve-MiosMonitorProgram
     if (-not $mon) { return $null }
 
-    $cols = [int](Get-MiosSsotValue -Section 'terminal.monitor' -Key 'cols' -Default '80')
-    $rows = [int](Get-MiosSsotValue -Section 'terminal.monitor' -Key 'rows' -Default '20')
+    $cols = [int](Get-MiosSsotValue -Section 'terminal.desktop.layout.monitor' -Key 'cols' -Default '80')
+    $rows = [int](Get-MiosSsotValue -Section 'terminal.desktop.layout.monitor' -Key 'rows' -Default '20')
     $cellW = [int](Get-MiosSsotValue -Section 'theme.font' -Key 'cell_w_px' -Default '10')
     $cellH = [int](Get-MiosSsotValue -Section 'theme.font' -Key 'cell_h_px' -Default '20')
     $chromeW = [int](Get-MiosSsotValue -Section 'theme.font' -Key 'chrome_w_px' -Default '20')

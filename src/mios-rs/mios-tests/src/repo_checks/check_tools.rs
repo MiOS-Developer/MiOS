@@ -68,6 +68,27 @@ fn every_drift_check_reports_on_the_shipped_tree() -> Check {
     Ok(())
 }
 
+/// The gate starts each check of the program from the function of the same name.
+fn the_gate_runs_every_drift_check() -> Check {
+    let gate: String = text("automation/98-drift-checks.sh")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    lacks(&gate, &["if false"])?;
+    let names = module(DRIFT, "print(json.dumps(list(m.SUBCOMMANDS)))")?;
+    for name in names.as_array().unwrap() {
+        let name = name.as_str().unwrap();
+        let function = format!("check_{}", name.replace('-', "_"));
+        has(&gate, &[&format!("\n    _run_check {function}\n")])?;
+        let body = gate.split_once(&format!("\n{function}() {{\n"));
+        let body = body.and_then(|(_, rest)| rest.split_once("\n}\n"));
+        let (body, _) = body.ok_or_else(|| format!("{function} is not defined"))?;
+        has(body, &[&format!("{DRIFT} {name}")])?;
+    }
+    Ok(())
+}
+
 fn a_broken_configured_resolver_is_refused() -> Check {
     let name = "resolver-differential-parity";
     let bin = tempfile::tempdir()?;
@@ -534,6 +555,10 @@ pub const CASES: &[Case] = &[
     (
         "drift checks report on the shipped tree",
         every_drift_check_reports_on_the_shipped_tree,
+    ),
+    (
+        "the gate runs every drift check",
+        the_gate_runs_every_drift_check,
     ),
     (
         "a broken configured resolver is refused",

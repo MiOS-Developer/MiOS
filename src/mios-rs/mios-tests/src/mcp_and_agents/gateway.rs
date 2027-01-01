@@ -1,5 +1,6 @@
 // AI-hint: Tests of the MCP gateway and the all-in-one start: the built programs, spoken to over HTTP, stdio and tmux as their callers do.
 // AI-related: src/mios-rs/mios-tests/src/mcp_and_agents.rs, src/mios-rs/mios-tests/src/support.rs, src/mios-rs/mios-runtime/src/port/mios_mcp_gateway.rs, tools/native/mios-agent-relay/src/front/mod.rs
+use super::relay;
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{
@@ -407,12 +408,6 @@ fn names(list: &Value) -> Vec<String> {
     names.collect()
 }
 
-/// The built relay, which holds the MCP server: the path that tools/lib/native.sh would start.
-fn relay() -> Res<PathBuf> {
-    let script = r#"exec() { printf %s "$1"; exit; }; . tools/lib/native.sh mios-agent-relay"#;
-    Ok(run("bash").args(["-c", script]).ok()?.into())
-}
-
 /// The shipped terminal helper of this machine's processor, unpacked once.
 fn terminal_helper() -> Res<&'static Path> {
     static HELPER: OnceLock<Result<tempfile::TempDir, String>> = OnceLock::new();
@@ -448,8 +443,12 @@ impl Home {
         let at = |name: &str| dir.path().join(name).display().to_string();
         let host = format!("[mcp.agents]\nbinary = {:?}\n", relay()?);
         fs::write(at("host.toml"), host)?;
-        let script = repo().canonicalize()?.join("tools/lib/native.sh");
-        let script = format!("#!/bin/sh\nexec {} mios-gen \"$@\"\n", script.display());
+        // The theme of this checkout: the server asks for the installed system's, at `--root /`.
+        let root = repo().canonicalize()?.display().to_string();
+        let script = format!(
+            "#!/bin/sh\nfor a; do shift; [ \"$a\" = / ] && a='{root}'; set -- \"$@\" \"$a\"; done\n\
+             exec '{root}/tools/lib/native.sh' mios-gen \"$@\"\n"
+        );
         stand_in(dir.path(), "mios-gen", &script);
         fs::create_dir(at("home"))?;
         let vendor = repo().canonicalize()?.join("usr/share/mios/mios.toml");

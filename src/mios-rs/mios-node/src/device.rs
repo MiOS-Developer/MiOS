@@ -1,5 +1,5 @@
 // AI-hint: mios-node device layer: GPIO/I2C hardware abstraction with allowlists, capability advertising in Announce frames, and the /dev/watchdog integration (task_338).
-// AI-related: src/mios-rs/mios-node/src/wire.rs, usr/libexec/mios/node/capabilities.py, tests/test-node.py, src/mios-rs/mios-node/src/exec.rs, usr/libexec/mios/node/hardware.py, usr/libexec/mios/node/wasm_sandbox.py, src/mios-rs/mios-node/src/node.rs
+// AI-related: src/mios-rs/mios-node/src/wire.rs, usr/libexec/mios/node/capabilities.py, tests/test-node.py, src/mios-rs/mios-node/src/exec.rs, src/mios-rs/mios-node/src/node.rs
 
 pub mod capabilities {
     //! MiOS Edge Node Capability Advertising & Telemetry Engine
@@ -885,7 +885,6 @@ pub mod hardware {
             regs.insert((bus, addr, reg), val);
         }
 
-        /// Parity twin: usr/libexec/mios/node/hardware.py (MockHardwareDriver.get_mock_i2c_register)
         pub fn get_mock_i2c_register(&self, bus: u8, addr: u16, reg: u8) -> Option<u8> {
             let regs = self.i2c_registers.lock().unwrap();
             regs.get(&(bus, addr, reg)).copied()
@@ -954,7 +953,6 @@ pub mod hardware {
             }
         }
 
-        /// Parity twin: usr/libexec/mios/node/hardware.py (LinuxSysfsHardwareDriver roots)
         pub fn with_custom_roots(sysfs_gpio_root: &str, dev_i2c_root: &str) -> Self {
             Self {
                 sysfs_gpio_root: sysfs_gpio_root.to_string(),

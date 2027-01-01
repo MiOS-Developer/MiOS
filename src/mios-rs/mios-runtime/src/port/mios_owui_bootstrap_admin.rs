@@ -210,6 +210,7 @@ fn reconcile(
     };
     let now = chrono::Utc::now().timestamp();
     // Before the look-up: hashing is slow, and nobody may sign up between the count and the insert.
+    // It takes the first 72 bytes of a longer password, as Open WebUI's sign-in does.
     let hash = text(&bcrypt::hash(password, 12)?);
     if let Some((id, email)) = found {
         let address = format!("(SELECT email FROM user WHERE id={id})");
@@ -453,12 +454,15 @@ mod tests {
         // The account from before the MiOS accounts keeps its address, whatever its id holds.
         let renamed =
             "UPDATE user SET id='u''; --', email='old@x.y', role='user';\nDELETE FROM auth;\n";
+        let long = "\u{e9}".repeat(20) + &"x".repeat(60);
         let foreign = "UPDATE user SET email='other@x';\n";
+        let back = "UPDATE user SET email='old@x.y';\nUPDATE auth SET active=0;\n";
         #[rustfmt::skip]
         let cases = [
             ("no user", "DELETE FROM user;\n", "it's", Some(true), "it's", "op@localhost"),
             ("the older account", renamed, "new", Some(false), "new", "old@x.y"),
             ("only a stranger", foreign, "x", None, "new", "other@x"),
+            ("over 72 bytes, switched off", back, &long, Some(false), &long[..72], "old@x.y"),
         ];
         for (label, before, given, created, valid, email) in cases {
             sql(before).unwrap();
@@ -467,6 +471,8 @@ mod tests {
             let hash = sql("SELECT password FROM auth;\n").unwrap().concat();
             assert!(hash.starts_with("$2b$12$"), "{label}: {hash}");
             assert!(bcrypt::verify(valid, &hash).unwrap(), "{label}");
+            let shorter = &valid[..valid.len() - 1];
+            assert!(!bcrypt::verify(shorter, &hash).unwrap(), "{label}");
             let row = "SELECT json_array(name, u.email, role, oauth, active, u.id=a.id) FROM user u, auth a;\n";
             let expected = format!(r#"["Op","{email}","admin",null,1,1]"#);
             assert_eq!(sql(row).unwrap(), [expected], "{label}");
@@ -680,5 +686,69 @@ mod tests {
             .unwrap();
         let busy = user_columns(&db).unwrap_err();
         assert_eq!(busy.0, NOT_READY, "{busy:?}");
+    }
+
+    #[test]
+    fn nothing_private_is_logged() {
+        if env::var_os("MIOS_TEST_RUN_MAIN").is_some() {
+            std::process::exit(main(&[]));
+        }
+        let home = tempfile::tempdir().unwrap();
+        let (db, receipt) = (home.path().join("webui.db"), home.path().join("receipt"));
+        let ssot = home.path().join("mios.toml");
+        // The operator must have an account on this machine.
+        let me = std::process::Command::new("id")
+            .arg("-un")
+            .output()
+            .unwrap();
+        let me = String::from_utf8(me.stdout).unwrap();
+        let host = format!(
+            "owui.accounts.enabled = false\n[identity]\nusername = '{}'\n\
+             email = 'PLANTED@x.y'\ndefault_password = 'planted-password'\n",
+            me.trim()
+        );
+        fs::write(&ssot, host).unwrap();
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let run = |before: &str, code, says: &str| {
+            ran(&db, before).unwrap();
+            let done = std::process::Command::new(env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("port::mios_owui_bootstrap_admin::tests::nothing_private_is_logged")
+                .env_clear()
+                .env("PATH", env::var("PATH").unwrap())
+                .env("HOME", home.path())
+                .env("MIOS_TOML_ROOT", home.path())
+                .env("MIOS_VENDOR_TOML", vendor)
+                .env("MIOS_HOST_TOML", &ssot)
+                .env("MIOS_OWUI_DB", &db)
+                .env("MIOS_OWUI_PASSWORD_FILE", &receipt)
+                .env("MIOS_OWUI_API_KEY_FILE", db.join("below-a-file"))
+                .env("MIOS_TEST_RUN_MAIN", "1")
+                .output()
+                .unwrap();
+            let all = [done.stdout, done.stderr].concat();
+            let all = String::from_utf8_lossy(&all).to_lowercase();
+            assert_eq!(done.status.code(), Some(code), "{says}: {all}");
+            assert!(all.contains(says), "{says}: {all}");
+            assert!(!all.contains("planted"), "{says}: {all}");
+        };
+        let schema =
+            format!("{SCHEMA}CREATE TABLE api_key(user_id TEXT, key TEXT, created_at INTEGER);");
+        run(&schema, 0, "admin user created");
+        assert_eq!(
+            ran(&db, "SELECT email FROM auth;").unwrap(),
+            ["planted@x.y"]
+        );
+        // The key cannot be stored, which must not show it.
+        let key = "INSERT INTO api_key SELECT id, 'planted-key', 1 FROM user;";
+        run(key, 0, "api_key export skipped");
+        run("", 0, "reconciled owui admin");
+        assert_eq!(mode(&receipt), 0o600);
+        let kept = fs::read_to_string(&receipt).unwrap();
+        assert!(!kept.contains("planted-password"), "{kept}");
+        run("DROP TABLE auth;", 1, "failed: ");
     }
 }

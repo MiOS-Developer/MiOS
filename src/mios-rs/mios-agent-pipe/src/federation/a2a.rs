@@ -45,6 +45,7 @@ use axum::{
 };
 use ed25519_dalek::pkcs8::{spki::der::pem::LineEnding, EncodePublicKey};
 use futures_util::{future::BoxFuture, StreamExt};
+use mios_runtime::shared::mios_public_web;
 use serde_json::{json, Map, Value};
 use std::{
     collections::HashMap,
@@ -328,15 +329,22 @@ pub fn a2a_fire_push_notifications<'a>(app: &'a Arc<App>, task: &'a Value) -> Bo
             if url.is_empty() {
                 continue;
             }
+            // The rest of the address, which an error quotes, can hold a secret.
+            let host = hostport(url).split(['?', '#']).next().unwrap_or_default();
+            let host = host.rsplit('@').next().unwrap_or_default();
+            // This machine's own services ask nobody there to sign in, so no other machine may make it post to them.
+            let own = http::judged(app, url, mios_public_web::on_this_machine).await;
+            if own != Ok(false) {
+                let why = own.err().unwrap_or("it is this machine's own".into());
+                crate::warning!("a2a push notification to {host} refused: {why}");
+                continue;
+            }
             let mut request = http::post(url, &task).timeout(10.0);
             let token = py::str_or_empty(&config["token"]);
             if !token.trim().is_empty() {
                 request = request.header("Authorization", format!("Bearer {}", token.trim()));
             }
             if let Err(why) = request.send().await {
-                // The rest of the address, which the error quotes, can hold a secret.
-                let host = hostport(url).split(['?', '#']).next().unwrap_or_default();
-                let host = host.rsplit('@').next().unwrap_or_default();
                 let why = match why {
                     http::Error::ConnectTimeout(_) | http::Error::ReadTimeout(_) => "timed out",
                     http::Error::Connect(_) => "cannot connect",
@@ -1289,10 +1297,13 @@ mod tests {
                 ("MIOS_PORTS_AGENT_PIPE", &*port),
                 ("MIOS_A2A_REASONING_MAX_OUTPUT_TOKENS", "300"),
             ];
-            let (app, _dir) = node("", &env);
+            // The exception stands for another machine; under its other name the same address is this one's own.
+            let toml = "[security]\nweb_fetch_private_hosts = ['127.0.0.1']";
+            let (app, _dir) = node(toml, &env);
             let (sent, events) = ask(&app, params).await;
             let task = a2a_make_task(&params["message"]);
             let hooks = json!({"dead": {"url": "http://127.0.0.1:1/x"},
+                "own": {"url": format!("http://localhost:{hook}/own")},
                 "hook": {"url": format!("http://127.0.0.1:{hook}/hook"), "token": " tok "}});
             let id = task["id"].as_str().unwrap().to_owned();
             let hooks = hooks.as_object().cloned().unwrap();
@@ -1372,6 +1383,15 @@ mod tests {
         let failed = r#"{"agent": "rogue", "event": "a2a.principal.verify", "mode": "verify", "outcome": "verify_failed", "principal": "p", "reason": "text_digest_mismatch"}"#;
         // Only the verify mode audits: a message sent and streamed.
         assert_eq!(audits, [absent, absent, failed, failed]);
+        let refused = said
+            .lines()
+            .filter(|line| line.contains("a2a push notification to localhost:"));
+        let refused: Vec<_> = refused.collect();
+        assert!(
+            refused.len() == 1 && refused[0].ends_with(" refused: it is this machine's own"),
+            "{refused:?}"
+        );
+        assert!(!said.contains("hunter2"), "{said}");
 
         let (app, dir) = node("", &[]);
         // Signed, sent, accepted.
@@ -1680,5 +1700,14 @@ mod tests {
             );
         }
         assert_eq!(seen.lock().unwrap().len(), 6, "a refused message ran");
+
+        let own = format!("http://pat:hunter2@localhost:{port}/x?k=hunter2");
+        let hooks = json!({"own": { "url": own }});
+        let (app, _dir) = node("", &[]);
+        let held = app.part::<A2a>();
+        let hooks = hooks.as_object().cloned().unwrap();
+        held.push_configs.lock().await.insert("t".into(), hooks);
+        a2a_fire_push_notifications(&app, &json!({"id": "t"})).await;
+        assert_eq!(seen.lock().unwrap().len(), 6, "posted to its own service");
     }
 }

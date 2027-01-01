@@ -37,7 +37,7 @@ When an operator corrects an agent's reasoning, resolves an FHS path conflict, o
 * The agent identifies the root cause, the invalid assumption, and the corrective invariant.
 
 ### Stage 2: Structured Distillation
-`usr/libexec/mios/mios-skill-synthesizer` distills the interaction into a standard epistemic artifact:
+The agent distills the interaction into a standard epistemic artifact:
 * **Rule / Invariant**: Concise normative statement (e.g. "Do not execute unshare without bwrap arguments").
 * **Grounded Paths**: Concrete FHS file paths and line number references.
 * **Anti-Pattern**: Explicit documentation of what was attempted and why it failed.
@@ -45,7 +45,7 @@ When an operator corrects an agent's reasoning, resolves an FHS path conflict, o
 
 ### Stage 3: Dual Persistence
 * **Fast Semantic Recall**: Indexed into PostgreSQL `knowledge` and `fact_ledger` tables with `nomic-embed-text` vector embeddings for immediate cross-session retrieval.
-* **File Template**: Written to `/var/lib/mios/ai/skills/<skill-name>/SKILL.md`.
+* **File Template**: The agent-pipe (`mios_pipe/routing/skills.py`) writes each finished turn's goal, tool calls and outcome under `/var/lib/mios/ai/skills/episodic/`.
 
 ### Stage 4: OCI Image Bake-in
 During the next background image synthesis in `podman-MiOS-DEV` (ADR-0018):

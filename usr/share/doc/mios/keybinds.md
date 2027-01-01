@@ -1008,9 +1008,7 @@ after the rule is installed: replug the pad, or run
   `/dev/input` access (SSH-only logins, containers), re-checking every `scan_ms`.
 - On a bridge error it exits non-zero, and systemd restarts it under the unit's start
   limit (`StartLimitIntervalSec=60`, `StartLimitBurst=5`).
-- `recovery_argv` is retired: `check` rejects it if a tier plants it. The legacy
-  `mios-gamepad-hypr3d` daemon has no unit; run by hand, the bridge refuses to share
-  pads with it.
+- `recovery_argv` is retired: `check` rejects it if a tier plants it.
 
 The kernel releases grabs when a descriptor closes, including after the process is
 killed. See the kernel's [event protocol](https://docs.kernel.org/input/event-codes.html)
@@ -1046,10 +1044,10 @@ and [uinput interface](https://docs.kernel.org/input/uinput.html).
 Run the real executable tests with explicit candidate paths:
 
 ```sh
-MIOS_CONTROLS=/path/to/mios-controls MIOS_GEN=/path/to/mios-gen python3 /tests/test-mios-controls.py
+(cd /tools/native && cargo build -p mios-gen && cargo test -p mios-controls)   # the binding editor
 (cd /src/mios-rs && cargo test -p mios-tests hyprland_and_3d)   # Super+Escape overlay
 MIOS_UNIT_GEN=/path/to/mios-unit-gen python3 /tests/test-tmux-menu-alias.py  # mios-menu, VT mouse
-python3 /tests/test-dock-touch-edge.py                                    # touchscreen bottom-edge swipe (needs node)
+(cd /src/mios-rs && cargo test -p mios-tests dock_and_shell_qml)   # touchscreen bottom-edge swipe (needs node)
 MIOSD=/path/to/miosd python3 /tests/test-session-selector-controller.py   # Tab = new session
 (cd /src/mios-rs && MIOS_LIVE_NESTED=1 cargo test -p mios-tests hyprland_and_3d_live)   # keys in a nested session
 MIOS_INPUTD_BIN=/path/to/mios-inputd \

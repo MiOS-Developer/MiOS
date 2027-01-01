@@ -42,3 +42,295 @@ index 86b55d5..911408b 100644
  	nvnc_set_log_fn_thread_local(NULL);
  
  out:
+
+diff --git a/src/output-management.c b/src/output-management.c
+index a70934c..6ce14b0 100644
+--- a/src/output-management.c
++++ b/src/output-management.c
+@@ -14,6 +14,18 @@
+  * PERFORMANCE OF THIS SOFTWARE.
+  */
+ 
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++#include <aml.h>
++#include <fcntl.h>
++#include <jansson.h>
++#include <stdlib.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/un.h>
++#include <unistd.h>
++#include "wayland.h"
+ #include <neatvnc.h>
+ #include <string.h>
+ #include <wayland-client.h>
+@@ -34,12 +46,158 @@ struct output_manager_head {
+ 	struct wl_list modes;
+ 	char* name;
+ 	bool enabled;
++	uint32_t scale_120;
++	struct aml_timer* timer;
++	struct zwlr_output_configuration_v1* pending;
++	struct wayland* session;
++	uint32_t before, width, height, generation;
++	unsigned checks;
++	bool corrected;
+ };
+ 
+ static struct wl_list heads;
+ static uint32_t last_config_serial;
+ static struct zwlr_output_manager_v1* wlr_output_manager;
+ 
++static void clear_check(struct output_manager_head* h)
++{
++	if (h->timer) {
++		aml_stop(aml_get_default(), h->timer);
++		aml_unref(h->timer);
++		h->timer = NULL;
++	}
++	h->pending = NULL;
++	h->session = NULL;
++}
++
++static json_t* read_snapshot(int dir, const char* file)
++{
++	int fd = openat(dir, file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
++	if (fd < 0)
++		return NULL;
++	struct stat st;
++	json_t* doc = NULL;
++	if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
++			st.st_uid == geteuid() && !(st.st_mode & 0022) &&
++			st.st_size > 0 && st.st_size <= 131072) {
++		char* buf = malloc(st.st_size);
++		if (buf && read(fd, buf, st.st_size) == st.st_size)
++			doc = json_loadb(buf, st.st_size, JSON_REJECT_DUPLICATES, NULL);
++		free(buf);
++	}
++	close(fd);
++	return doc;
++}
++
++static int private_target(struct output_manager_head* h, struct output* out)
++{
++	struct sockaddr_un addr = {0};
++	socklen_t len = sizeof(addr);
++	int fd = wl_display_get_fd(h->session->display);
++	if (getpeername(fd, (struct sockaddr*)&addr, &len) || addr.sun_family != AF_UNIX ||
++			addr.sun_path[0] != '/' || !memchr(addr.sun_path, 0, sizeof(addr.sun_path)))
++		return 0;
++	struct ucred peer;
++	len = sizeof(peer);
++	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) || peer.uid != geteuid())
++		return 0;
++	char* sock = strrchr(addr.sun_path, '/');
++	*sock++ = 0;
++	int dir = open(addr.sun_path, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++	if (dir < 0)
++		return 0;
++	struct stat st;
++	if (fstat(dir, &st) || st.st_uid != geteuid() || (st.st_mode & 0022)) {
++		close(dir);
++		return 0;
++	}
++	json_t* session = read_snapshot(dir, "session.json");
++	json_t* outputs = read_snapshot(dir, "mios-mobile-outputs.json");
++	close(dir);
++	const char *kind, *runtime, *wayland, *name, *origin;
++	int target = 0, lw, lh, pw, ph, k, automatic, explicit_scale;
++	double applied;
++	json_t* state = json_object_get(json_object_get(outputs, "outputs"), h->name);
++	if (json_unpack(session, "{s:s,s:{s:s,s:s,s:s}}", "target", &kind,
++			"serve", "runtime", &runtime, "wayland_display", &wayland,
++			"output", &name) == 0 && !strcmp(kind, "headless") &&
++			!strcmp(runtime, addr.sun_path) && !strcmp(wayland, sock) &&
++			!strcmp(name, h->name) &&
++			json_integer_value(json_object_get(outputs, "version")) == 1 &&
++			json_unpack(state, "{s:s,s:b,s:b,s:F,s:i,s:i,s:i,s:i,s:i}",
++				"origin", &origin, "auto_apply", &automatic, "explicit", &explicit_scale,
++				"applied_scale", &applied, "logical_width", &lw, "logical_height", &lh,
++				"scale_120", &k, "policy_logical_width", &pw, "policy_logical_height", &ph) == 0 &&
++			!strcmp(origin, "remote") && automatic && !explicit_scale &&
++			applied > 0 && applied <= 8 && (uint32_t)(applied * 120 + 0.5) == h->scale_120 &&
++			lw > 0 && lh > 0 && (uint32_t)lw == out->state.logical_width &&
++			(uint32_t)lh == out->state.logical_height &&
++			(int64_t)lw * h->scale_120 == h->width * 120 &&
++			(int64_t)lh * h->scale_120 == h->height * 120 &&
++			k >= 120 && k <= 960 && k * 256 % 120 == 0 &&
++			(int64_t)pw * k == h->width * 120 && (int64_t)ph * k == h->height * 120)
++		target = k;
++	json_decref(session);
++	json_decref(outputs);
++	return target;
++}
++
++static void check_scale(struct aml_timer* timer);
++
++static void schedule_check(struct output_manager_head* h)
++{
++	h->timer = aml_timer_new(120000, check_scale, h, NULL);
++	if (!h->timer || aml_start(aml_get_default(), h->timer) < 0)
++		clear_check(h);
++}
++
++static void check_scale(struct aml_timer* timer)
++{
++	struct output_manager_head* h = aml_get_userdata(timer);
++	aml_unref(timer);
++	h->timer = NULL;
++	if (!wlr_output_manager || !h->enabled || !h->session || !h->name)
++		return;
++	struct output_manager_head* other;
++	wl_list_for_each(other, &heads, link)
++		if (other != h && other->enabled)
++			return;
++	struct output* out = output_find_by_name(&h->session->outputs, h->name);
++	if (!out || !output_is_headless(out) || out->state.transform != WL_OUTPUT_TRANSFORM_NORMAL)
++		return;
++	bool same = out->state.buffer_width == h->width && out->state.buffer_height == h->height;
++	int k = same ? private_target(h, out) : 0;
++	bool accepted = k && (uint32_t)k == h->scale_120;
++	if ((!k || (h->corrected && !accepted)) && ++h->checks < 8) {
++		schedule_check(h);
++		return;
++	}
++	nvnc_log(NVNC_LOG_INFO, "headless resize #%u %s request=%ux%u prior=%u/120 "
++			"policy=%d/120 actual=%ux%u applied=%u/120 logical=%ux%u",
++			h->generation, accepted ? "accepted" :
++				(k && !h->corrected ? "adjusting" : "unconfirmed"),
++			h->width, h->height, h->before, k,
++			out->state.buffer_width, out->state.buffer_height, h->scale_120,
++			out->state.logical_width, out->state.logical_height);
++	if (h->corrected || !k || accepted)
++		return;
++	struct zwlr_output_configuration_v1* config = wlr_output_manager_start_config();
++	if (!config)
++		return;
++	struct zwlr_output_configuration_head_v1* update =
++		zwlr_output_configuration_v1_enable_head(config, h->head);
++	if (!update) {
++		wlr_output_manager_abort_config(config);
++		return;
++	}
++	zwlr_output_configuration_head_v1_set_scale(update, wl_fixed_from_double(k / 120.0));
++	zwlr_output_configuration_head_v1_destroy(update);
++	h->corrected = true;
++	h->checks = 0;
++	wlr_output_manager_commit_config(config);
++	schedule_check(h);
++}
++
+ /* single head properties */
+ static void output_head_name(void* data,
+ 		struct zwlr_output_head_v1* output_head, const char* name)
+@@ -88,6 +246,10 @@ static void output_head_enabled(void* data,
+ 	nvnc_trace("Got head enabled: %s", enabled ? "yes" : "no");
+ 	struct output_manager_head* head = data;
+ 	head->enabled = !!enabled;
++	if (!enabled) {
++		clear_check(head);
++		head->scale_120 = 0;
++	}
+ }
+ 
+ static void output_head_current_mode(void* data,
+@@ -112,6 +274,9 @@ static void output_head_transform(void* data,
+ static void output_head_scale(void* data,
+ 		struct zwlr_output_head_v1* output_head, wl_fixed_t scale_f)
+ {
++	struct output_manager_head* head = data;
++	head->scale_120 = scale_f > 0
++		? ((uint64_t)scale_f * 120 + 128) / 256 : 0;
+ #ifndef NDEBUG
+ 	double scale = wl_fixed_to_double(scale_f);
+ 	nvnc_trace("Got head scale: %.2f", scale);
+@@ -141,6 +306,7 @@ static void output_head_destroy(struct output_manager_head* head)
+ {
+ 	struct output_manager_mode* mode;
+ 	struct output_manager_mode* tmp;
++	clear_check(head);
+ 	wl_list_for_each_safe(mode, tmp, &head->modes, link) {
+ 		wl_list_remove(&mode->link);
+ 		zwlr_output_mode_v1_release(mode->mode);
+@@ -218,6 +384,9 @@ static void output_manager_done(void* data,
+ static void output_manager_finished(void* data,
+ 		struct zwlr_output_manager_v1* zwlr_output_manager_v1)
+ {
++	struct output_manager_head* head;
++	wl_list_for_each(head, &heads, link)
++		clear_check(head);
+ 	nvnc_trace("output-manager destroyed");
+ 	wlr_output_manager = NULL;
+ }
+@@ -297,6 +466,10 @@ bool wlr_output_manager_commit_config(
+ {
+ 	struct output_manager_head* head;
+ 	wl_list_for_each(head, &heads, link) {
++		if (head->pending == config) {
++			head->pending = NULL;
++			schedule_check(head);
++		}
+ 		if (head->enabled)
+ 			continue;
+ 		nvnc_trace("disabling output %s", head->name);
+@@ -312,6 +485,10 @@ bool wlr_output_manager_commit_config(
+ void wlr_output_manager_abort_config(
+ 		struct zwlr_output_configuration_v1* config)
+ {
++	struct output_manager_head* head;
++	wl_list_for_each(head, &heads, link)
++		if (head->pending == config)
++			clear_check(head);
+ 	zwlr_output_configuration_v1_destroy(config);
+ }
+ 
+@@ -323,6 +500,9 @@ bool wlr_output_manager_configure_output(
+ 	// TODO: This could be synced to --max-fps
+ 	int refresh_rate = 0;
+ 
++	if (!width || !height)
++		return false;
++
+ 	if (!output_is_headless(output)) {
+ 		nvnc_log(NVNC_LOG_INFO,
+ 			"not resizing output %s: not a headless one",
+@@ -342,10 +522,26 @@ bool wlr_output_manager_configure_output(
+ 			zwlr_output_configuration_v1_enable_head(
+ 				config, head->head);
+ 
++		clear_check(head);
++		if (!x && !y && output->wayland) {
++			head->pending = config;
++			head->session = output->wayland;
++			head->before = head->scale_120;
++			head->generation++;
++			head->checks = 0;
++			head->width = width;
++			head->height = height;
++			head->corrected = false;
++		}
+ 		nvnc_trace("reconfiguring output %s", head->name);
+ 		zwlr_output_configuration_head_v1_set_custom_mode(
+ 			config_head, width, height, refresh_rate);
+ 
++		if (!head->scale_120 || width * 120u % head->scale_120 ||
++				height * 120u % head->scale_120)
++			zwlr_output_configuration_head_v1_set_scale(
++				config_head, wl_fixed_from_int(1));
++
+ 		zwlr_output_configuration_head_v1_set_position(config_head,
+ 				x, y);
+ 
+@@ -371,7 +567,9 @@ bool wlr_output_manager_resize_output(struct output* output,
+ 	if (!config)
+ 		return false;
+ 	if (!wlr_output_manager_configure_output(config, output, width, height,
+-				0, 0))
++				0, 0)) {
++		wlr_output_manager_abort_config(config);
+ 		return false;
++	}
+ 	return wlr_output_manager_commit_config(config);
+ }

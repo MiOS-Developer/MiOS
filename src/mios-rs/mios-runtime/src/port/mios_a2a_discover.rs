@@ -1,5 +1,5 @@
 // AI-hint: A2A peer discovery: probes the SSOT, LAN and tailnet candidates for AgentCards, writes the live peer list, and announces or browses this service over mDNS.
-// AI-related: usr/libexec/mios/mios-a2a-discover, usr/libexec/mios/mios-a2a-mdns, usr/lib/mios/mios_tools/a2a_mdns.py, usr/lib/mios/avahi/mios-a2a.service.in
+// AI-related: usr/libexec/mios/mios-a2a-discover, usr/libexec/mios/mios-a2a-mdns, usr/lib/mios/avahi/mios-a2a.service.in
 use crate::support::{at, config, http, run, standard_flags, Json, Outcome};
 use std::{
     io::{ErrorKind, Write},

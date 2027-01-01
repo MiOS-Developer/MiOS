@@ -1,6 +1,6 @@
 # AI-hint: Manifest-guided tree retrieval: prune node summaries top-down, then rank surviving leaves by vector similarity.
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
-# AI-functions: from_dict, __init__, register_node, retrieve, retrieve_with_stats, select, rank, flat_retrieve, to_rows, from_rows, aretrieve, pg_retrieve, sync_to_pg, estimate_tokens, _keyword_pruner, load_manifest_tree, ManifestNode, ManifestRAG
+# AI-functions: from_dict, __init__, register_node, retrieve, retrieve_with_stats, select, select_async, rank, flat_retrieve, to_rows, from_rows, aretrieve, pg_retrieve, sync_to_pg, upsert_path_to_pg, estimate_tokens, _keyword_pruner, load_manifest_tree, ManifestNode, ManifestRAG
 
 """
 mios_manifest_rag.py — task_287 MAO-04
@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 
 # Callable type: (query, candidates: list[dict]) -> list[dict] (pruned & ranked)
 NodePruner = Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
+AsyncNodePruner = Callable[[str, list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]]
 Embedder = Callable[[str], Optional[list[float]]]
 AsyncEmbedder = Callable[[str, str], Awaitable[Optional[list[float]]]]
 
@@ -163,6 +164,64 @@ class ManifestRAG:
                      fallback_expansions=0, disclosed_tokens=0, visited=[])
         candidates: list[dict[str, Any]] = []
         self._walk(self.root, query, qvec, 0, set(), candidates, stats)
+        stats["leaves_scored"] = len(candidates)
+        stats["disclosed_tokens"] += sum(
+            estimate_tokens(c.get("summary")) for c in candidates)
+        return candidates, stats
+
+    async def select_async(self, query: str, qvec: Optional[list[float]],
+                           pruner: AsyncNodePruner,
+                           ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Walk manifests with an async model selector; expand a node on selector failure."""
+        stats = self._base_stats()
+        stats.update(mode="hierarchical", nodes_visited=0, branches_pruned=0,
+                     fallback_expansions=0, llm_selects=0, llm_fallbacks=0,
+                     disclosed_tokens=0, visited=[])
+        candidates: list[dict[str, Any]] = []
+
+        async def walk(node: ManifestNode, depth: int, seen: set[str]) -> None:
+            if depth >= self.max_depth or node.path in seen:
+                return
+            seen.add(node.path)
+            stats["nodes_visited"] += 1
+            stats["visited"].append(node.path)
+            child_candidates = []
+            for child in node.children:
+                child_node = self._node_registry.get(child)
+                child_candidates.append({
+                    "id": child,
+                    "summary": child_node.summary if child_node else child,
+                    "emb": child_node.emb if child_node else None,
+                })
+            if child_candidates:
+                stats["disclosed_tokens"] += sum(
+                    estimate_tokens(item["summary"]) for item in child_candidates)
+                stats["llm_selects"] += 1
+                try:
+                    selected = await pruner(query, [dict(c) for c in child_candidates])
+                    by_id = {str(c["id"]): c for c in child_candidates}
+                    ids = []
+                    for item in selected:
+                        item_id = str(item.get("id")) if isinstance(item, dict) else str(item)
+                        if item_id in by_id and item_id not in ids:
+                            ids.append(item_id)
+                    if not ids:
+                        raise ValueError("manifest selector returned no valid child")
+                    ranked = [by_id[item_id] for item_id in ids[:self.beam_width]]
+                except Exception as exc:  # noqa: BLE001 -- preserve recall when model selection fails
+                    log.info("ManifestRAG: model selection failed at %s; expanding children: %s",
+                             node.path, type(exc).__name__)
+                    stats["llm_fallbacks"] += 1
+                    stats["fallback_expansions"] += 1
+                    ranked = child_candidates
+                stats["branches_pruned"] += max(0, len(child_candidates) - len(ranked))
+                for child_meta in ranked:
+                    child_node = self._node_registry.get(str(child_meta.get("id")))
+                    if child_node:
+                        await walk(child_node, depth + 1, seen)
+            candidates.extend(self._leaf_candidates(node))
+
+        await walk(self.root, 0, set())
         stats["leaves_scored"] = len(candidates)
         stats["disclosed_tokens"] += sum(
             estimate_tokens(c.get("summary")) for c in candidates)
@@ -350,31 +409,16 @@ class ManifestRAG:
 
         candidates.extend(self._leaf_candidates(node))
 
-def _keyword_pruner(query: str,
-                    candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """
-    Simple keyword-match pruner for unit tests.
-    Keeps candidates whose summary contains any token from the query.
-    Falls back to all candidates when nothing matches.
-    """
-    tokens = set(query.lower().split())
-    scored = []
-    for c in candidates:
-        summary_tokens = set(c.get("summary", "").lower().split())
-        score = len(tokens & summary_tokens)
-        scored.append((score, c))
-    scored.sort(key=lambda x: -x[0])
-    relevant = [c for sc, c in scored if sc > 0]
-    return relevant or candidates
-
 async def aretrieve(rag: ManifestRAG, query: str, embed: AsyncEmbedder | None,
                     *, flat: bool = False, max_leaf_embeds: int = 64,
+                    llm_pruner: AsyncNodePruner | None = None,
                     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Prune first, then embed only the surviving leaves that lack a vector."""
     qvec = _as_vector(await embed(query, QUERY_PREFIX)) if embed else None
     if flat:
         return rag.flat_retrieve(query, qvec)
-    candidates, stats = rag.select(query, qvec)
+    candidates, stats = (await rag.select_async(query, qvec, llm_pruner)
+                         if llm_pruner is not None else rag.select(query, qvec))
     embedded = 0
     if qvec is not None and embed is not None:
         for cand in candidates:
@@ -443,7 +487,8 @@ def _vector_literal(vec: Optional[list[float]]) -> Optional[str]:
 
 
 async def pg_retrieve(execute: PgExecute, query: str, embed: AsyncEmbedder | None,
-                      *, lexical_cap: int = 500, **tuning: Any,
+                      *, lexical_cap: int = 500, flat: bool = False,
+                      llm_pruner: AsyncNodePruner | None = None, **tuning: Any,
                       ) -> Optional[tuple[list[dict[str, Any]], dict[str, Any]]]:
     """Prune over stored node rows, then search leaves of the surviving nodes in SQL."""
     node_rows = await execute(_NODE_SELECT_SQL, None, fetch=True)
@@ -451,7 +496,15 @@ async def pg_retrieve(execute: PgExecute, query: str, embed: AsyncEmbedder | Non
     if rag is None:
         return None
     qvec = _as_vector(await embed(query, QUERY_PREFIX)) if embed else None
-    _, stats = rag.select(query, qvec)
+    if flat:
+        stats = rag._base_stats()
+        stats.update(mode="flat", nodes_visited=len(rag._node_registry),
+                     branches_pruned=0, fallback_expansions=0,
+                     disclosed_tokens=0, visited=list(rag._node_registry))
+    elif llm_pruner is not None:
+        _, stats = await rag.select_async(query, qvec, llm_pruner)
+    else:
+        _, stats = rag.select(query, qvec)
     paths = list(stats["visited"])
     counts = await execute(_LEAF_STATS_SQL, {"paths": paths}, fetch=True)
     if not counts:
@@ -519,6 +572,70 @@ async def sync_to_pg(rag: ManifestRAG, execute: PgExecute, embed: AsyncEmbedder 
     for node_path, doc_ids in by_node.items():
         await execute(_LEAF_PRUNE_SQL, {"node_path": node_path, "doc_ids": doc_ids})
     return {"nodes": len(nodes), "leaves": len(leaves),
+            "embedded": embedded, "pending_embeds": pending}
+
+
+async def upsert_path_to_pg(execute: PgExecute, nodes: list[dict[str, Any]],
+                            leaf: dict[str, Any], embed: AsyncEmbedder | None,
+                            *, emb_version: str | None = None,
+                            ) -> Optional[dict[str, int]]:
+    """Update one document and its ancestor manifests without scanning siblings."""
+    if not isinstance(nodes, list) or not nodes or not isinstance(leaf, dict):
+        raise ValueError("nodes and leaf are required")
+    normalized: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, item in enumerate(nodes):
+        if not isinstance(item, dict):
+            raise ValueError("each node must be an object")
+        path = posixpath.normpath(str(item.get("path") or "").replace("\\", "/"))
+        if path in ("", "."):
+            path = "."
+        if path.startswith("/") or path == ".." or path.startswith("../") or path in seen:
+            raise ValueError("node paths must be unique and relative")
+        parent = None if index == 0 else normalized[-1]["path"]
+        supplied_parent = item.get("parent_path")
+        if supplied_parent is not None:
+            supplied_parent = posixpath.normpath(str(supplied_parent).replace("\\", "/"))
+        if supplied_parent != parent:
+            raise ValueError("nodes must be an ordered ancestor path")
+        summary = str(item.get("summary") or "").strip()
+        if not summary:
+            raise ValueError("each manifest node needs a summary")
+        seen.add(path)
+        normalized.append({"path": path, "parent_path": parent, "summary": summary})
+    node_path = posixpath.normpath(str(leaf.get("node_path") or "").replace("\\", "/"))
+    doc_id = str(leaf.get("doc_id") or "").strip()
+    summary = str(leaf.get("summary") or "").strip()
+    if node_path != normalized[-1]["path"] or not doc_id or not summary:
+        raise ValueError("leaf must name the final node and include doc_id and summary")
+    doc_path = str(leaf.get("doc_path") or "").replace("\\", "/")
+    if doc_path and (doc_path.startswith("/") or ".." in doc_path.split("/")):
+        raise ValueError("document path must be relative")
+    if doc_path:
+        doc_parent = posixpath.normpath(posixpath.dirname(doc_path) or ".")
+        if doc_parent != node_path:
+            raise ValueError("document path must belong to the final manifest node")
+
+    embedded = pending = 0
+    for node in normalized:
+        vector = _as_vector(await embed(node["summary"], DOC_PREFIX)) if embed else None
+        if vector is None:
+            pending += 1
+        else:
+            embedded += 1
+        row = {**node, "emb": _vector_literal(vector), "emb_version": emb_version}
+        if await execute(_NODE_UPSERT_SQL, row) is None:
+            return None
+    vector = _as_vector(await embed(summary, DOC_PREFIX)) if embed else None
+    if vector is None:
+        pending += 1
+    else:
+        embedded += 1
+    row = {"node_path": node_path, "doc_id": doc_id, "doc_path": doc_path or None,
+           "summary": summary, "emb": _vector_literal(vector), "emb_version": emb_version}
+    if await execute(_LEAF_UPSERT_SQL, row) is None:
+        return None
+    return {"nodes_updated": len(normalized), "leaves_updated": 1,
             "embedded": embedded, "pending_embeds": pending}
 
 

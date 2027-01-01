@@ -1,0 +1,18 @@
+# AI-hint: Loads hardware-only kernel modules (ntsync, vfio, ceph, rbd) from /usr/share/mios/modules-load-hw.d/. Skipped under WSL, whose kernel does not ship them; real failures elsewhere still surface.
+[Unit]
+Description='MiOS': load hardware kernel modules (not WSL)
+DefaultDependencies=no
+Conflicts=shutdown.target
+After=systemd-modules-load.service
+Before=sysinit.target shutdown.target mios-vfio-setup.service
+ConditionVirtualization=!wsl
+ConditionDirectoryNotEmpty=/usr/share/mios/modules-load-hw.d
+ConditionCapability=CAP_SYS_MODULE
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/systemd/systemd-modules-load /usr/share/mios/modules-load-hw.d/mios-hw.conf
+
+[Install]
+WantedBy=sysinit.target

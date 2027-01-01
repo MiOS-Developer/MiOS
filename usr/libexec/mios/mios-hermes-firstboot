@@ -719,37 +719,9 @@ for _u in $(printf '%s\n' "$_op_user" "mios" "root" | sort -u); do
 
     if _op_cfg_should_reseed "$_u_cfg"; then
         mkdir -p "$_u_cfg_dir"
-        if MIOS_AGENT_ENDPOINT="$_AGENT_ENDPOINT" MIOS_AGENT_MODEL="$_AGENT_MODEL" \
-           python3 - "$HERMES_DATA_CFG" "$_u_cfg" <<'EOF'
-import sys, os, yaml
-src, dst = sys.argv[1], sys.argv[2]
-with open(src) as fh:
-    d = yaml.safe_load(fh) or {}
-ep = os.environ["MIOS_AGENT_ENDPOINT"].rstrip("/")
-model = os.environ["MIOS_AGENT_MODEL"]
-m = d.get("model") if isinstance(d.get("model"), dict) else {}
-m["provider"] = "custom:mios-orchestrator"   # resolves against custom_providers below
-m["default"]  = model
-m["base_url"] = ep
-m["api_key"]  = ""
-m.pop("fallback_model", None)                # orchestrator owns fallback server-side
-d["model"] = m
-cps = d.get("custom_providers")
-if not isinstance(cps, list):
-    cps = []
-if not any(isinstance(c, dict) and c.get("name") == "mios-orchestrator" for c in cps):
-    cps.append({"name": "mios-orchestrator", "base_url": ep, "api_key": ""})
-d["custom_providers"] = cps
-d["toolsets"] = []                           # tools run SERVER-SIDE in the orchestrator
-mcp = d.get("mcp_servers")
-if isinstance(mcp, dict):
-    for v in mcp.values():
-        if isinstance(v, dict):
-            v.pop("enabled", None)           # the vendor config's MCP servers stay on
-with open(dst, "w") as fh:
-    yaml.safe_dump(d, fh, sort_keys=False, default_flow_style=False)
-print("ok")
-EOF
+        if /usr/libexec/mios/mios-toml-get hermes-config \
+           --src "$HERMES_DATA_CFG" --dst "$_u_cfg" \
+           --endpoint "$_AGENT_ENDPOINT" --model "$_AGENT_MODEL" >/dev/null
         then
             chown -R "${_u}":"${_u}" "$_u_cfg_dir" 2>/dev/null || true
             chmod 0700 "$_u_cfg_dir" 2>/dev/null || true

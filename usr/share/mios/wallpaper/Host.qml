@@ -1,20 +1,12 @@
 // AI-hint: Native GPU host for the canonical MiOS living wallpaper (renderer = "native"): one layer-shell background
-//          window per output, each drawing MeshGradient.qml (two Qt RHI shaders, no Chromium). ONE clock for all
-//          outputs: a single timer steps every output with the same sim time t = elapsed * speed at `fps` steps/s
-//          (the HTML's pacing); Qt presents each step on that output's next frame callback.
-//          Parameters arrive in the same URL query the Windows HTML reads (mios-wallpaperd wallpaper_url, SSOT):
-//          a0..a15 w0..w15 bg fg mode fps speed intro dpr sim n | native: nsim | deterministic tests: t0 steps capture quit.
-//          Live rate ([desktop.framerate], operator 2026-10-23: "wallpaper(s) are 1/2 rate globally--except for Unlocked
-//          mode(s)"): `ctl` names miosd framerate's state file; it is read once a second and its wallpaper_fps (W = desktop
-//          rate / 2, the full desktop rate when unlocked) becomes the step rate -- no restart, no window re-creation, the
-//          sim clock stays wall time. `fps` in the URL is the look's reference rate (`ref` overrides it in tests): the SIM
-//          shader compounds its per-step constants by ref / fps, so the field evolves the same per second at any rate.
-//          No state file (the daemon stopped, the policy is off): the reference rate, exactly as before.
-//          Compositor pacing (the state's wallpaper_paced): Qt's ShaderEffectSource asks for a second, identical frame
-//          after every layer update, so a timer-driven step costs two commits and the surface presented at 2W (the
-//          desktop rate). While mios-pacing holds this surface's frame callbacks to W, each window instead takes ONE
-//          step per frame, just before the frame's sync (afterAnimating), so every commit carries a new step and the
-//          wallpaper presents at W. A self-check falls back to the timer if steps run faster than 1.5 W (no pacing).
+//          per-output MeshGradient with a shared wall clock. miosd's wallpaper_fps is an upper bound (W),
+//          independent of the display mode. The frame-rate planner budgets animation from the authored
+//          phase speed. This host schedules no recurring field work for a settled zero-speed or remote still.
+//          Input from mios-wallpaperd: a0..a15 w0..w15 bg fg mode fps speed intro dpr sim n nsim rfps ctl.
+//          Deterministic captures (t0 steps capture quit ref) bypass all live scheduling.
+//          Each admitted callback advances the field just before scene sync. The timer fallback shares the
+//          one-step-in-flight guard. No pixel readback, per-frame IPC, refresh switch or display resize.
+//          See usr/share/doc/mios/framerate.md and tests/test-wallpaper-per-output.py.
 // AI-related: usr/share/mios/wallpaper/MeshGradient.qml, usr/share/mios/wallpaper/WebHost.qml, tools/native/mios-wallpaperd, [theme.wallpaper]
 import QtQuick
 import QtQml.Models
@@ -63,19 +55,42 @@ QtObject {
         const c = rgb(query["bg"] || query["a0"], defaultPalette[0])
         return Qt.vector4d(c[0], c[1], c[2], 1)
     }
+    // New supervisors pass the resolved SSOT value in the same URL. The
+    // exact canonical file fallback supports a live data-only update on the
+    // existing supervisor. Never use monitor SDR brightness as a driver.
+    property real hdrExposure: num("hdrExposure", 1.0, 0.5, 4.0)
+    function readHdrExposure() {
+        if (query["hdrExposure"] !== undefined) return
+        const xhr = new XMLHttpRequest()
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE) return
+            let section = ""
+            for (const line of xhr.responseText.split("\n")) {
+                const h = line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/)
+                if (h) { section = h[1]; continue }
+                if (section !== "theme.wallpaper") continue
+                const m = line.match(/^\s*hdr_exposure\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(?:#.*)?$/)
+                if (m) {
+                    const v = Number(m[1])
+                    if (v >= 0.5 && v <= 4.0) host.hdrExposure = v
+                    return
+                }
+            }
+        }
+        xhr.open("GET", "file:///usr/share/mios/mios.toml")
+        xhr.send()
+    }
+    onHdrExposureChanged: console.info("mios-wallpaper: HDR diffuse exposure", hdrExposure)
+    Component.onCompleted: {
+        console.info("mios-wallpaper: HDR diffuse exposure", hdrExposure)
+        readHdrExposure()
+        syncScreens(Qt.application.screens)
+    }
     readonly property real dark: (query["mode"] || "dark").toLowerCase() === "light" ? 0 : 1
     readonly property real refFps: num("ref", num("fps", 30, 1, 240), 1, 240)
-    property real fps: num("fps", 30, 1, 240)
-    // A desktop without a screen is watched over a network: each step changes the whole picture, so every step is a whole
-    // frame for the viewer. There the field takes at most `rfps` steps a second (it evolves the same per second); with 0
-    // it plays its intro and then holds that picture until the screen's size changes.
-    readonly property bool remoteOnly: Qt.application.screens.length > 0 && Array.from(Qt.application.screens).every(s => String(s.name).startsWith("HEADLESS-"))
+    readonly property real launchFps: num("fps", 30, 1, 240)
+    property real fps: launchFps
     readonly property real remoteFps: num("rfps", 0, 0, 240)
-    readonly property bool still: remoteOnly && fixedSteps === 0 && remoteFps === 0
-    readonly property real rate: remoteOnly && fixedSteps === 0 ? Math.min(fps, still ? 5 : remoteFps) : fps
-    property bool settling: true
-    function settle() { settling = true; settled.restart() }
-    property Timer settled: Timer { interval: host.introMs + 1000; running: true; onTriggered: host.settling = false }
     readonly property string ctl: query["ctl"] || ""
     readonly property real speed: num("speed", 0.40, 0, 10)
     readonly property real introMs: num("intro", 3500, 0, 60000)
@@ -89,72 +104,58 @@ QtObject {
     readonly property string capture: query["capture"] || ""
     readonly property bool quitAfter: query["quit"] === "1"
 
+    // ---- idle-output throttling: pause frames while unmapped/suspended without stopping the host ----
+    readonly property bool appSuspended: Qt.application.state === Qt.ApplicationSuspended
+        || Qt.application.state === Qt.ApplicationHidden
+    property int activeOutputs: 0
+    readonly property bool hasActiveOutput: Qt.application.screens.length > 0 && host.activeOutputs > 0 && !host.appSuspended
+    function setOutputActive(wasActive, nowActive) {
+        if (wasActive === nowActive)
+            return
+        host.activeOutputs = Math.max(0, host.activeOutputs + (nowActive ? 1 : -1))
+    }
+
     // ---- ONE clock for every output ----
     readonly property double startedMs: Date.now()
     property int captured: 0
-    signal tick(real t)
     function simTime() { return t0 + (Date.now() - startedMs) / 1000 * speed }
-
-    property Timer clock: Timer {
-        interval: Math.max(1, Math.round(1000 / host.rate))
-        repeat: true
-        running: host.fixedSteps === 0 && !host.paced && (!host.still || host.settling)
-        triggeredOnStart: true
-        onTriggered: host.tick(host.simTime())
-    }
 
     // ---- compositor pacing: one step per presented frame while the compositor releases frames at W ----
     property bool pacedByCompositor: false        // the state file's wallpaper_paced
-    property bool pacedRefused: false             // the self-check saw no pacing: own timer until the flag toggles
-    readonly property bool paced: pacedByCompositor && !pacedRefused && fixedSteps === 0 && !remoteOnly
-    onPacedByCompositorChanged: pacedRefused = false
-    function pacedFrom(text) {
-        try {
-            return JSON.parse(text).wallpaper_paced === true
-        } catch (e) {
-        }
-        return false
-    }
-    function refusePacing(rate) {
-        if (host.pacedRefused)
-            return
-        console.warn("mios-wallpaper: compositor pacing not effective (" + rate + " steps/s, rate " + host.fps + "): back to the own timer")
-        host.pacedRefused = true
-        host.pacedRetry.restart()
-    }
-    // a compositor that was reset (plugin reload, config reload) paces again once miosd re-applied: retry later
-    property Timer pacedRetry: Timer {
-        interval: 20000
-        onTriggered: host.pacedRefused = false
-    }
 
     // ---- the live wallpaper rate W from miosd framerate's state file (needs QML_XHR_ALLOW_FILE_READ=1) ----
-    function rateFrom(text) {
-        try {
-            const w = Number(JSON.parse(text).wallpaper_fps)
-            if (w >= 1)
-                return Math.max(1, Math.min(240, Math.round(w)))
-            if (w === 0)
-                return host.fps                    // outputs not known yet (unlocked at startup): keep the current rate
-        } catch (e) {
+    function applyRate(text) {
+        let state = null
+        try { state = JSON.parse(text) } catch (e) {}
+        const w = state && state.wallpaper_fps
+        const known = typeof w === "number" && Number.isFinite(w) && w >= 0
+        // Missing or invalid state restores the launch rate (including the device-class cap).
+        // Unlocked startup has no output maximum yet, so retain the last valid ceiling.
+        const next = known ? (w === 0 ? host.fps : Math.max(1, Math.min(240, Math.round(w)))) : host.launchFps
+        if (next !== host.fps) {
+            console.info("mios-wallpaper: step rate", host.fps, "->", next, "(reference", host.refFps + ")")
+            host.fps = next
         }
-        return host.refFps                         // no state file: the reference rate
+        const paced = known && w > 0 && state.wallpaper_paced === true
+        if (paced !== host.pacedByCompositor) {
+            console.info("mios-wallpaper: compositor pacing", paced ? "on" : "off")
+            host.pacedByCompositor = paced
+        }
     }
+    // Coverage may clear between polls. Recheck once on an early callback, coalesced across
+    // outputs. A missing hook must never turn this into a per-frame file read.
+    property bool reading: false
+    property bool rechecked: false
     function readRate() {
+        if (reading || !ctl)
+            return
+        reading = true
         const xhr = new XMLHttpRequest()
         xhr.onreadystatechange = function () {
             if (xhr.readyState !== XMLHttpRequest.DONE)
                 return
-            const next = host.rateFrom(xhr.responseText)
-            if (next !== host.fps) {
-                console.info("mios-wallpaper: step rate", host.fps, "->", next, "(reference", host.refFps + ")")
-                host.fps = next
-            }
-            const paced = host.pacedFrom(xhr.responseText)
-            if (paced !== host.pacedByCompositor) {
-                console.info("mios-wallpaper: compositor pacing", paced ? "on (one step per presented frame)" : "off (own timer)")
-                host.pacedByCompositor = paced
-            }
+            host.reading = false
+            host.applyRate(xhr.responseText)
         }
         xhr.open("GET", "file://" + host.ctl)
         xhr.send()
@@ -162,22 +163,127 @@ QtObject {
     property Timer rateWatch: Timer {
         interval: 1000
         repeat: true
-        running: host.ctl !== "" && host.fixedSteps === 0
+        running: host.ctl !== "" && host.fixedSteps === 0 && host.hasActiveOutput
         triggeredOnStart: true
-        onTriggered: host.readRate()
+        onTriggered: {
+            host.rechecked = false
+            host.readRate()
+        }
     }
 
+    // Qt reuses screen-info objects by list index. Match by the output name captured on
+    // attachment, then refresh its reference if a lower index disappeared. Binding the
+    // Instantiator directly to the list would recreate every settled layer on hotplug.
+    property ListModel outputs: ListModel {}
+    function syncScreens(screens) {
+        const added = Array.from(screens)
+        let i = 0
+        while (i < outputs.count) {
+            const row = outputs.get(i)
+            const at = added.findIndex(screen => screen.name === row.outputName)
+            if (at < 0) {
+                outputs.remove(i)
+                continue
+            }
+            const screen = added.splice(at, 1)[0]
+            if (row.displayRef !== screen)
+                outputs.setProperty(i, "displayRef", screen)
+            i++
+        }
+        for (const screen of added)
+            outputs.append({outputName: screen.name, displayRef: screen})
+    }
+    property Connections displayWatcher: Connections {
+        target: Qt.application
+        function onScreensChanged() { host.syncScreens(Qt.application.screens) }
+    }
     property Instantiator backgrounds: Instantiator {
-        model: Qt.application.screens
+        model: host.outputs
         delegate: Window {
             id: win
-            required property var modelData
+            required property var displayRef
+            // Use the window's own QScreen for geometry. Qt reassigns the list wrappers
+            // before it signals a removal, including the wrapper for the surviving output.
+            readonly property var modelData: win.screen
             // Shown only after the screen is assigned (see WebHost.qml for the LayerShellQt output rules).
             visible: false
-            screen: modelData
             x: modelData.virtualX
             y: modelData.virtualY
-            Component.onCompleted: { win.screen = win.modelData; win.visible = true }
+            readonly property bool bridgeAvailable: typeof hdrBridge !== "undefined"
+            property bool hdrPending: false
+            property bool hdrReady: false
+            property real hdrReference: 0
+            property real hdrPeak: 0
+            readonly property bool outputActive: win.visible
+                && win.visibility !== Window.Hidden
+                && win.visibility !== Window.Minimized
+                && win.width > 0 && win.height > 0
+                && win.modelData !== null && win.modelData !== undefined
+            // A held image has no rate to negotiate. Stop polling the state file when
+            // the last output settles. A resize or a new output restarts the watcher.
+            readonly property bool needsRate: outputActive && (!hold || warming)
+            property bool countedActive: false
+            function syncOutputActive() {
+                const next = win.needsRate
+                if (next === win.countedActive)
+                    return
+                host.setOutputActive(win.countedActive, next)
+                win.countedActive = next
+            }
+            onNeedsRateChanged: win.syncOutputActive()
+            onOutputActiveChanged: if (win.outputActive && win.ready && win.hold) win.settle()
+            Component.onCompleted: {
+                win.screen = win.displayRef
+                win.hdrPending = win.bridgeAvailable && hdrBridge.prepare(win)
+                win.visible = true
+                win.syncOutputActive()
+                win.ready = true
+                win.settle()
+            }
+            Component.onDestruction: {
+                if (win.countedActive) {
+                    host.setOutputActive(true, false)
+                    win.countedActive = false
+                }
+            }
+            // Keep content black until actual swapchain format and output
+            // metadata are confirmed by the native bridge. Original legacy
+            // qml runner never supplies hdrBridge and is unaltered SDR.
+            Connections {
+                target: win.bridgeAvailable ? hdrBridge : null
+                function onSwapchainChecked(candidate, ok, reference, peak) {
+                    if (candidate !== win || !win.hdrPending) return
+                    if (ok) {
+                        win.hdrReference = reference
+                        win.hdrPeak = peak
+                        win.hdrReady = true
+                    } else {
+                        hdrBridge.fallback(win)
+                    }
+                    win.hdrPending = false
+                }
+                function onMetadataRechecked(candidate, valid) {
+                    if (candidate !== win || !win.hdrReady || valid) return
+                    win.hdrPending = true
+                    hdrBridge.fallback(win)
+                    win.hdrReady = false
+                    win.hdrPending = false
+                }
+            }
+            Timer {
+                interval: 5000
+                repeat: true
+                running: win.hdrReady
+                onTriggered: hdrBridge.revalidate(win, win.hdrReference, win.hdrPeak)
+            }
+            Timer {
+                interval: 3000
+                running: win.hdrPending
+                onTriggered: {
+                    hdrBridge.fallback(win)
+                    win.hdrPending = false
+                }
+            }
             width: modelData.width
             height: modelData.height
             color: "black"
@@ -195,10 +301,15 @@ QtObject {
             MeshGradient {
                 id: ocean
                 anchors.fill: parent
+                visible: !win.hdrPending
+                hdrEnabled: win.hdrReady
+                hdrReferenceNits: win.hdrReference
+                hdrPeakNits: win.hdrPeak
+                hdrExposure: host.hdrExposure
                 colors: host.colors
                 bg: host.bg
                 dark: host.dark
-                fps: host.rate
+                fps: host.launchFps
                 refFps: host.refFps
                 emitters: host.emitters
                 dprCap: host.dprCap
@@ -206,41 +317,138 @@ QtObject {
                 simScale: host.simScale
                 dpr: win.devicePixelRatio
                 intro: 1
-                onStepCompleted: if (host.fixedSteps > 0) win.fixedStep()
-            }
-            Connections {
-                target: host
-                function onTick(t) {
-                    ocean.intro = host.introMs > 0 ? Math.min(1, (Date.now() - win.shownMs) / host.introMs) : 1
-                    ocean.step(t)
-                }
-                // entering paced mode: ask for the first frame (each paced frame then asks for the next)
-                function onPacedChanged() {
-                    if (host.paced)
-                        win.update()
+                onStepCompleted: {
+                    if (host.fixedSteps > 0)
+                        win.fixedStep()
+                    else if (win.waiting)
+                        win.wake()
                 }
             }
-            // Paced: the step goes into the frame being prepared (GUI thread, before its sync); the compositor releases
-            // that frame at W, so commits = steps = W. update() keeps the loop when nothing else asks for a frame.
+            // A HEADLESS output alongside a local one must still honor the remote bandwidth policy.
+            readonly property bool remote: !!modelData && String(modelData.name).startsWith("HEADLESS-")
+            property bool ready: false
+            property bool warming: true
+            readonly property bool remoteStill: remote && host.remoteFps === 0
+            readonly property bool hold: remoteStill || host.speed === 0
+            readonly property real rate: remote ? Math.min(host.fps, remoteStill ? 5 : host.remoteFps) : host.fps
+            readonly property bool running: ready && host.fixedSteps === 0 && host.hasActiveOutput &&
+                win.needsRate && !win.hdrPending
+            readonly property bool negotiated: host.pacedByCompositor && !remote
+            readonly property bool callbacks: negotiated && !pacedRefused
+            property bool pacedRefused: false
+            onNegotiatedChanged: pacedRefused = false
+            property double lastMs: 0
+            property double dueMs: 0
+            property bool waiting: false
             property int pacedSteps: 0
+            function settle() {
+                if (!ready || host.fixedSteps > 0)
+                    return
+                settled.stop()
+                warming = true
+                reschedule()
+            }
+            // Keep the original one-second field warm-up after the spill. A resize rewarms this output only.
+            property Timer settled: Timer {
+                interval: host.introMs + 1000
+                onTriggered: win.warming = false
+            }
+            function reschedule() {
+                if (!ready || host.fixedSteps > 0)
+                    return
+                clock.stop()
+                pacedSteps = 0
+                waiting = false
+                lastMs = dueMs = 0
+                if (running)
+                    Qt.callLater(win.wake)
+                else if (warming)
+                    settled.stop()
+            }
+            onRunningChanged: reschedule()
+            onRateChanged: reschedule()
+            onCallbacksChanged: reschedule()
+
+            property Timer clock: Timer {
+                onTriggered: win.wake()
+            }
+            function wake() {
+                if (!running)
+                    return
+                waiting = false
+                if (callbacks)
+                    win.update()
+                else
+                    advance()
+            }
+            function arm(delay) {
+                clock.interval = Math.max(1, Math.ceil(delay))
+                clock.restart()
+            }
+            function advance() {
+                if (!running)
+                    return
+                // One outstanding field update per output, including software Virtual-* renderers.
+                if (ocean.requested) {
+                    waiting = true
+                    return
+                }
+                const now = Date.now()
+                const period = 1000 / rate
+                const dt = now - lastMs
+                // An unsolicited sync (including the recursive layer's follow-up) isn't new content.
+                // Allow normal callback jitter, never a burst when a compositor loses its hook.
+                const early = callbacks ? period / 3 : 0
+                if (dt >= 0 && (dueMs - now > early || dt < period * 2 / 3)) {
+                    if (callbacks && !host.rechecked) {
+                        host.rechecked = true
+                        host.readRate()
+                    }
+                    arm(Math.max(dueMs - now, period * 2 / 3 - dt))
+                    return
+                }
+                // Drop missed deadlines. Do not replay or integrate an entire pause after a stall.
+                clock.stop()
+                dueMs = !lastMs || dt < 0 || now - dueMs >= period ? now + period : dueMs + period
+                // Model elapsed time, including a slower coverage cap, without integrating an unbounded gap.
+                ocean.fps = lastMs && dt > 0 ? Math.max(1, 1000 / dt) : rate
+                if (hold && warming && !settled.running)
+                    settled.start()
+                lastMs = now
+                ocean.intro = host.introMs > 0 ? Math.min(1, (now - win.shownMs) / host.introMs) : 1
+                ocean.step(host.simTime())
+                if (callbacks) {
+                    win.update()
+                } else {
+                    arm(dueMs - now)
+                }
+            }
             onAfterAnimating: {
-                if (!host.paced || !win.visible)
+                if (!win.callbacks || !win.running)
                     return
                 win.pacedSteps++
-                ocean.intro = host.introMs > 0 ? Math.min(1, (Date.now() - win.shownMs) / host.introMs) : 1
-                ocean.step(host.simTime())
-                win.update()
+                win.advance()
+            }
+            // Refuse a broken hook only on the affected output. Retry after a compositor reload.
+            property Timer pacedRetry: Timer {
+                interval: 20000
+                onTriggered: win.pacedRefused = false
+            }
+            function refusePacing(observed) {
+                console.warn("mios-wallpaper: ineffective pacing", modelData.name, observed, "callbacks/s, expected", rate)
+                pacedRefused = true
+                pacedRetry.restart()
             }
             property Timer pacedCheck: Timer {
                 interval: 2000
                 repeat: true
-                running: host.paced
+                running: win.callbacks && win.running
                 onRunningChanged: win.pacedSteps = 0
                 onTriggered: {
                     const rate = win.pacedSteps / 2
                     win.pacedSteps = 0
                     if (rate > host.fps * 1.5 + 2)
-                        host.refusePacing(rate)
+                        win.refusePacing(rate)
                 }
             }
             function fixedStep() {
@@ -268,9 +476,16 @@ QtObject {
                         Qt.quit()
                 })
             }
-            onWidthChanged: host.settle()
-            onHeightChanged: host.settle()
-            onVisibleChanged: if (visible && host.fixedSteps > 0) fixedStartTimer.start()
+            onWidthChanged: settle()
+            onHeightChanged: settle()
+            onDevicePixelRatioChanged: settle()
+            onVisibleChanged: if (visible && !hdrPending && host.fixedSteps > 0) fixedStartTimer.start()
+            onHdrPendingChanged: {
+                if (!hdrPending && visible && host.fixedSteps > 0)
+                    fixedStartTimer.start()
+                else if (!hdrPending)
+                    settle()
+            }
             property Timer fixedStartTimer: Timer { interval: 200; onTriggered: win.fixedStep() }
         }
     }

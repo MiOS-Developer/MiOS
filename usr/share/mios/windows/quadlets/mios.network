@@ -1,7 +1,0 @@
-# AI-hint: Windows/WSL variant of mios.network, projected by `mios-unit-gen windows-quadlets` from [networks.mios]. DO NOT EDIT.
-# AI-related: usr/share/containers/systemd/mios.network, usr/share/mios/mios.toml
-[Network]
-Gateway=${MIOS_NETWORK_QUADLET_CORE_GATEWAY:-10.89.0.1}
-Label=io.mios.network=core
-Subnet=${MIOS_NETWORK_QUADLET_CORE_SUBNET:-10.89.0.0/24}
-Driver=bridge

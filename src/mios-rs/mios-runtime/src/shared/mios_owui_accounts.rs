@@ -1,5 +1,5 @@
 // AI-hint: Makes Open WebUI's accounts the MiOS accounts: who the people are, their address and role there, the plan that makes it follow them, and its API and database to carry that out.
-// AI-related: usr/lib/mios/mios_owui_accounts.py, usr/libexec/mios/mios-owui-accounts, usr/libexec/mios/mios-owui-signin, src/mios-rs/mios-runtime/src/shared/mios_access.rs
+// AI-related: usr/libexec/mios/mios-owui-accounts, usr/libexec/mios/mios-owui-signin, src/mios-rs/mios-runtime/src/shared/mios_access.rs
 //! A person of MiOS is an enabled row of `account` in PostgreSQL (mios_access's signed copy while PostgreSQL does not
 //! answer); the owner always is one. In Open WebUI each is <name>@[owui.accounts].email_domain, an administrator only when
 //! MiOS says so. People sign in through mios-owui-signin, which sends the trusted header; its name is this machine's secret.

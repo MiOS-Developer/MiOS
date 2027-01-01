@@ -6,9 +6,11 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Services.Notifications
 import "." as MiOS
+import "Brightness.js" as Brightness
 
 QS.ShellRoot {
     id: shellRoot
+    MiOS.DockReturn {}
     readonly property QtObject portalData: MiOS.PortalSession.portal
     function inputPath(runtime, name) {
         return runtime && typeof name === "string" && /^[a-z0-9][a-z0-9.-]*\.json$/.test(name)
@@ -203,6 +205,7 @@ QS.ShellRoot {
         property var topbarWrites: []
         property string topbarError: ""
         property var frameOutputs: []
+        property var displayOutputs: []
         property var frameWindow: null   // mios-pacing's focused-window meter ({address, class, output, fps, ...})
         property var rdpStats: ({})
         signal phoneRequested()   // the topbar's inbound "remote" item asks the dock popups for the device controls
@@ -214,6 +217,7 @@ QS.ShellRoot {
         readonly property var topbarOptions: [
             {key: "app_menu", label: "Application menus"}, {key: "workspaces", label: "Workspace"},
             {key: "network", label: "Network"}, {key: "sound", label: "Sound"},
+            {key: "brightness", label: "Display brightness"},
             {key: "batteries", label: "Device batteries"}, {key: "sysmon", label: "System monitor"},
             {key: "fps", label: "Frames per second"},
             {key: "date", label: "Date"}, {key: "clock", label: "Clock"},
@@ -234,12 +238,30 @@ QS.ShellRoot {
             topbarSettings.running = true
         }
         function isRemoteOutput(name) { return name === rdpOutput || name.startsWith(rdpOutput + "-") }
-        function fpsFor(name) {
-            if (isRemoteOutput(name)) {
-                const s = rdpStats
-                return s.output === name && s.attached && Math.abs(frameSampleTime - Number(s.time)) < 10 && isFinite(s.fps) ? Number(s.fps) : -1
+        // The Displays backend owns HDR detection and the actual compositor readback.
+        // Unknown or unavailable hardware brightness is never inferred from a fallback.
+        function brightnessFor(name) {
+            for (const output of displayOutputs) {
+                if (output.name !== name || output.disabled) continue
+                return Brightness.normalizeOutput(output)
             }
-            for (const output of frameOutputs) if (output.name === name && isFinite(output.rendered_fps)) return Math.round(output.rendered_fps)
+            return null
+        }
+        // An own-desktop stream can use the session's output name. Only
+        // a current, exact-output RDP sample can turn it into a delivered rate.
+        function reportsDelivery(name) {
+            return isRemoteOutput(name) || (remoteAttached && rdpStats.output === name
+                && MiOS.Mobile.outputs[name]?.origin === "remote")
+        }
+        function fpsFor(name) {
+            if (reportsDelivery(name)) {
+                const s = rdpStats
+                return remoteAttached && s.output === name && Number.isFinite(s.fps) && s.fps >= 0 ? s.fps : -1
+            }
+            for (const output of frameOutputs) {
+                if (output.name === name && Number.isFinite(output.rendered_fps) && output.rendered_fps >= 0)
+                    return Math.round(output.rendered_fps)
+            }
             return -1
         }
         // The focused window's committed frames per second on the island of the output it is on; -1 = unknown (no
@@ -268,7 +290,8 @@ QS.ShellRoot {
             const verb = action === "browse" ? (shaderPane(address) ? "setup" : "attach") : action
             let args = ["/usr/bin/miosd", "shaderglass", verb]
             if (action === "browse" && verb === "attach") args.push("--setup")
-            if (action !== "stop") {
+            if (action === "canvas") args = ["/usr/bin/miosd", "shaderglass", "native", "--canvas"]
+            else if (action !== "stop") {
                 if (!/^0x[0-9a-f]+$/i.test(address)) return
                 args = args.concat(["--window", address])
             }
@@ -327,6 +350,19 @@ QS.ShellRoot {
         onExited: (code, status) => { if (code !== 0) { workspaceState.frameOutputs = []; workspaceState.frameWindow = null } }
     }
     Process {
+        id: brightnessSample
+        command: ["/usr/bin/mios-displays", "list"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const status = JSON.parse(text)
+                    workspaceState.displayOutputs = status.ok === true && Array.isArray(status.monitors) ? status.monitors : []
+                } catch (e) { workspaceState.displayOutputs = [] }
+            }
+        }
+        onExited: (code, status) => { if (code !== 0) workspaceState.displayOutputs = [] }
+    }
+    Process {
         command: ["/usr/bin/mios-toml-get", "remote.rdp", "virtual_output", "HEADLESS-MIOS-RDP"]
         running: true
         stdout: StdioCollector { onStreamFinished: { if (text.trim()) workspaceState.rdpOutput = text.trim() } }
@@ -375,6 +411,7 @@ QS.ShellRoot {
         onTriggered: {
             workspaceState.frameSampleTime = Date.now() / 1000
             if (workspaceState.topbarShown("fps") && !frameSample.running) frameSample.running = true
+            if ((workspaceState.topbarShown("brightness") || workspaceState.topbarConfig.volume_osd_ms !== 0) && !brightnessSample.running) brightnessSample.running = true
             if (workspaceState.topbarShown("shaderglass") && !shaderSample.running) shaderSample.running = true
         }
     }
@@ -471,7 +508,11 @@ QS.ShellRoot {
                                               active: oskBridge.active, fallback: oskBridge.fallbackActive, purpose: oskBridge.purpose,
                                               sensitive: oskBridge.sensitive || (oskBridge.fallbackActive && oskBridge.fallbackSensitive),
                                               physical_keyboard: oskBridge.physicalKeyboard, local: oskBridge.local,
-                                              routed: oskBridge.routed } })
+                                              routed: oskBridge.routed,
+                                              focus_source: oskBridge.active ? "input-method" : oskBridge.fallbackActive ? "accessibility" : "none",
+                                              mic_available: oskBridge.voiceAllowed && !!oskBridge.selectedMic,
+                                              mic_count: oskBridge.microphones.length,
+                                              mic_recording: oskBridge.voiceState === "recording" } })
         }
     }
     // Loaded by URL: a Quickshell built without polkit support then loses only this prompt, not the shell.

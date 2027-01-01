@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* AI-hint: Test stand-in for a FIDO2 key that is plugged in and touched: succeeds while the file touched=<path> exists,
  * fails without a word otherwise (as pam_u2f does with no key). It honours nouserok/alwaysok only to prove the stacks never
- * pass them. AI-related: tests/test-sign-in-pam.py
+ * pass them. AI-related: src/mios-rs/mios-tests/src/security_accounts/sign_in.rs
  */
 #include <string.h>
 #include <unistd.h>

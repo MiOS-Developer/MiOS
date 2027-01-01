@@ -78,7 +78,7 @@ fn tmux_program() -> PathBuf {
     }
 }
 /// Skips the case where tmux is older than `[keybindings.tmux.float].min_version` or one of the programs is not built.
-fn need(programs: &[&str]) -> Check {
+pub(super) fn need(programs: &[&str]) -> Check {
     let digits = |text: &str| -> Vec<u32> {
         text.split(|c: char| !c.is_ascii_digit())
             .filter_map(|n| n.parse().ok())

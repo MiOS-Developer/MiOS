@@ -1,3 +1,0 @@
-#!/usr/bin/bash
-# AI-hint: Shim; ublue/akmods MOK enrollment is `mios-mok enroll-ublue`, certs from [security.secureboot].
-exec mios-mok enroll-ublue "$@"

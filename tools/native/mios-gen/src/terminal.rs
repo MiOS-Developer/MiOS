@@ -271,13 +271,7 @@ pub mod fastfetch {
         if !toml_path.is_file() {
             return Err(format!("Missing SSOT toml file: {}", toml_path.display()));
         }
-        let doc_val = {
-            let content = fs::read_to_string(&toml_path)
-                .map_err(|e| format!("Failed to read {}: {e}", toml_path.display()))?;
-            let val: toml::Value = toml::from_str(&content)
-                .map_err(|e| format!("Failed to parse {}: {e}", toml_path.display()))?;
-            Some(val)
-        };
+        let doc_val = Some(mios_resolver::tolerant::resolve_tolerant(root)?);
 
         let engine = FastfetchEngine::new(doc_val.as_ref(), logo_type, mock, dry_run)?;
         let jsonc = engine.generate_jsonc(root)?;
@@ -548,8 +542,9 @@ pub mod tmux_theme {
             let mut sockets = BTreeSet::new();
             let merged = mios_resolver::tolerant::resolve_tolerant(root)?;
             let human = merged
-                .get("keybindings")
-                .and_then(|v| v.get("socket_name"))
+                .get("terminal")
+                .and_then(|v| v.get("desktop"))
+                .and_then(|v| v.get("namespace"))
                 .and_then(toml::Value::as_str)
                 .ok_or("missing human tmux socket name")?;
             let mut roots = vec![

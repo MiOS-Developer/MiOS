@@ -300,7 +300,10 @@ pub mod dispatcher {
         ("virt", &["/usr/libexec/mios/virt-apply.sh"]),
         ("vfio", &["/usr/libexec/mios/miosd", "vfio", "config"]),
         ("vfio-check", &["/usr/libexec/mios/miosd", "vfio", "check"]),
-        ("vfio-toggle", &["/usr/libexec/mios/miosd", "vfio", "toggle"]),
+        (
+            "vfio-toggle",
+            &["/usr/libexec/mios/miosd", "vfio", "toggle"],
+        ),
         ("tune", &["/usr/libexec/mios/tune-performance.sh"]),
         ("summary", &["/usr/libexec/mios/miosd", "summary"]),
         ("profile", &["/usr/libexec/mios/system-profile.sh"]),

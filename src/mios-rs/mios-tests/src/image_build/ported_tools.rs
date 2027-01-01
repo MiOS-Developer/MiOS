@@ -282,9 +282,6 @@ fn phase_library() -> Check {
     has(&read(dir.path().join("v.tsv.json")), &["\"tool\""])?;
     assert!(!dir.path().join("plain.tsv.json").exists());
 
-    run("bash")
-        .args(["-n", "automation/lib/root-merge.sh"])
-        .ok()?;
     let hide =
         "source automation/lib/masking.sh; register_common_masks; add_mask s3cret; mask_filter";
     for name in [

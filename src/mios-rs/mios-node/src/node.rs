@@ -982,7 +982,31 @@ mod tests {
 
     #[tokio::test]
     async fn each_kind_of_frame_gets_its_own_answer() {
-        let node = MiOSNode::new(10, 0).unwrap();
+        // Its own settings: `new` reads the machine's.
+        let dir = tempfile::tempdir().unwrap();
+        let config = NodeConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            broadcast_addr: "127.0.0.1:0".parse().unwrap(),
+            heartbeat_interval: Duration::from_secs(60),
+            gossip_interval: Duration::from_secs(60),
+            degraded_threshold: Duration::from_secs(10),
+            eviction_threshold: Duration::from_secs(15),
+            state_path: dir.path().join("state.json").display().to_string(),
+            compaction_interval: Duration::from_secs(3600),
+            tombstone_ttl: Duration::from_secs(86400),
+            announce_interval: Duration::from_secs(60),
+            announce_max_age: Duration::from_secs(90),
+            scheduler_workers: 2,
+            max_queued_tasks: 64,
+            route_fail_strikes: 3,
+            route_recovery_dwell: Duration::from_secs(120),
+            route_recovery_strikes: 3,
+            proc_stat_path: "/proc/stat".into(),
+            proc_meminfo_path: "/proc/meminfo".into(),
+            overlay_endpoints: HashMap::new(),
+            probe_local_overlay: false,
+        };
+        let node = MiOSNode::with_config(10, config).unwrap();
         let mut peer = StateStore::new(20);
         peer.set("mesh.domain".to_string(), b"mios.local".to_vec());
         let heartbeat = HeartbeatPayload {

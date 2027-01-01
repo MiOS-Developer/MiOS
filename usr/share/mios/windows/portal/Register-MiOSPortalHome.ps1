@@ -53,12 +53,15 @@ $WinlogonKey = 'Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
 $PolicySystemKey = 'Software\Microsoft\Windows\CurrentVersion\Policies\System'
 $ShellScriptBody = @'
 # MiOS Portal shell (the desktop user's Winlogon Shell, written by Register-MiOSPortalHome.ps1): starts what Explorer
-# would have started (HKCU Run), keeps the kiosk Portal home running, and starts Explorer if the Portal home exits
-# within 20 s three times in a row. Log: %LOCALAPPDATA%\MiOS\portal-shell.log
+# would have started (HKCU Run), gates startup on a healthy launcher + config, honors an explicit desktop recovery flag,
+# keeps the kiosk Portal home running, and falls back to Explorer if the Portal home exits within 20 s three times in a
+# row. Log: %LOCALAPPDATA%\MiOS\portal-shell.log
 $ErrorActionPreference = 'Continue'
 $log = Join-Path $env:LOCALAPPDATA 'MiOS\portal-shell.log'
-function Log($m) { try { Add-Content -LiteralPath $log -Value ('{0} {1}' -f [DateTime]::UtcNow.ToString('o'), $m) } catch {} }
+function Log($m) { try { $d = Split-Path -Parent $log; if ($d -and -not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; Add-Content -LiteralPath $log -Value ('{0} {1}' -f [DateTime]::UtcNow.ToString('o'), $m) } catch {} }
 $launcher = Join-Path $PSScriptRoot '__LAUNCHER__'
+$launcherCfg = Join-Path $PSScriptRoot ([IO.Path]::GetFileNameWithoutExtension('__LAUNCHER__') + '.json')
+$desktopFlag = Join-Path $env:LOCALAPPDATA 'MiOS\portal-shell-desktop.flag'
 Log "shell start ($env:USERNAME)"
 try {
     $run = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction Stop
@@ -67,8 +70,33 @@ try {
         catch { Log "run $($p.Name) failed: $($_.Exception.Message)" }
     }
 } catch { Log "no HKCU Run: $($_.Exception.Message)" }
+$healthy = $true
+if (Test-Path -LiteralPath $desktopFlag) {
+    Log 'explicit desktop recovery flag present; launching Explorer'
+    try { Remove-Item -LiteralPath $desktopFlag -Force -ErrorAction SilentlyContinue } catch {}
+    $healthy = $false
+} elseif (-not (Test-Path -LiteralPath $launcher) -or -not (Test-Path -LiteralPath $launcherCfg)) {
+    Log "unhealthy Portal home package (missing launcher or config under $PSScriptRoot)"
+    $healthy = $false
+} else {
+    try {
+        $cfgObj = Get-Content -LiteralPath $launcherCfg -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (-not $cfgObj.portal_exe -or -not (Test-Path -LiteralPath ([string]$cfgObj.portal_exe))) {
+            Log "unhealthy Portal home config: portal_exe missing ($($cfgObj.portal_exe))"
+            $healthy = $false
+        }
+    } catch {
+        Log "unhealthy Portal home config JSON: $($_.Exception.Message)"
+        $healthy = $false
+    }
+}
 $fails = 0
-while ($true) {
+while ($healthy) {
+    if (Test-Path -LiteralPath $desktopFlag) {
+        Log 'explicit desktop recovery requested; switching to Explorer'
+        try { Remove-Item -LiteralPath $desktopFlag -Force -ErrorAction SilentlyContinue } catch {}
+        break
+    }
     if (-not (Test-Path -LiteralPath $launcher)) { Log "no launcher at $launcher"; break }
     $t0 = Get-Date
     try { $p = Start-Process -FilePath $launcher -PassThru; Log "portal home started (pid $($p.Id))"; $p.WaitForExit() }
@@ -354,35 +382,79 @@ function Get-PortalShellCommand($c) {
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     return ('"{0}" --headless "{1}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{2}"' -f $conhost, $ps, (Join-Path ([string]$c.home_dir) $ShellScriptName))
 }
+# Recognize only stock Explorer or exact approved MiOS-owned portal-shell command forms (legacy
+# C:\Program Files\MiOS\portal-shell\MiOS-PortalShell.ps1 and current home_dir / %LOCALAPPDATA%\MiOS\PortalHome);
+# never match substring hits (e.g. .bak or unrelated commands) or overwrite arbitrary user-configured shells.
+function Test-MiOSOwnedShell([string]$ShellValue, [string]$HomeDir) {
+    $v = ($ShellValue -as [string]).Trim()
+    if (-not $v) { return $false }
+    $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $ownedScripts = @(
+        'C:\Program Files\MiOS\portal-shell\MiOS-PortalShell.ps1',
+        (Join-Path $HomeDir $ShellScriptName)
+    )
+    if ($env:LOCALAPPDATA) {
+        $ownedScripts += (Join-Path $env:LOCALAPPDATA "MiOS\PortalHome\$ShellScriptName")
+    }
+    foreach ($s in $ownedScripts) {
+        $exactConhost = ('"{0}" --headless "{1}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{2}"' -f $conhost, $ps, $s)
+        $exactConhostShort = ('conhost.exe --headless powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $s)
+        $exactPs = ('"{0}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{1}"' -f $ps, $s)
+        $exactPsWindow = ('"{0}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{1}"' -f $ps, $s)
+        if ($v -ieq $exactConhost -or $v -ieq $exactConhostShort -or $v -ieq $exactPs -or $v -ieq $exactPsWindow) {
+            return $true
+        }
+    }
+    return $false
+}
+function Test-MiOSOwnedOrStockShell([string]$ShellValue, [string]$HomeDir) {
+    $v = ($ShellValue -as [string]).Trim()
+    if (-not $v) { return $true }
+    $norm = $v.Trim('"')
+    $explorer = Join-Path $env:SystemRoot 'explorer.exe'
+    if ($norm -ieq 'explorer.exe' -or $norm -ieq $explorer -or $norm -ieq '%SystemRoot%\explorer.exe') { return $true }
+    return (Test-MiOSOwnedShell $v $HomeDir)
+}
 # Portal shell mode (config.portal_shell): no Xbox full screen experience; the Portal is the desktop user's shell.
 function Set-PortalShell($c) {
     if (-not ($c.PSObject.Properties['portal_shell'] -and [bool]$c.portal_shell)) { return }
     $hive = Get-DesktopHive
     if (-not $hive) { return }
-    $script = Join-Path ([string]$c.home_dir) $ShellScriptName
-    if (-not (Test-Path -LiteralPath $script)) { Write-Output "$script is missing (lay out home_dir first); the Windows shell is left as it is"; return }
+    $home_ = [string]$c.home_dir
+    $exe = Get-ExeName $c
+    $script = Join-Path $home_ $ShellScriptName
+    $launcher = Join-Path $home_ $exe
+    $launcherCfg = Join-Path $home_ ([IO.Path]::GetFileNameWithoutExtension($exe) + '.json')
+    $manifest = Join-Path $home_ 'AppxManifest.xml'
+    foreach ($req in @($script, $launcher, $launcherCfg, $manifest)) {
+        if (-not (Test-Path -LiteralPath $req)) {
+            Write-Output "$req is missing (unhealthy Portal home package); the Windows shell is left as it is"
+            return
+        }
+    }
+    # Preserve machine and per-user Policy\System\Shell overrides: surface explicit conflict before touching Winlogon\Shell.
+    $mpol = Get-ItemProperty -LiteralPath "HKLM:\$PolicySystemKey" -ErrorAction SilentlyContinue
+    if ($mpol -and $mpol.PSObject.Properties['Shell'] -and [string]$mpol.Shell) {
+        Write-Warning "policy conflict: machine policy Shell '$($mpol.Shell)' overrides Winlogon\Shell; preserved without modifying Winlogon\Shell"
+        return
+    }
+    $pk = "$hive\$PolicySystemKey"
+    $pol = Get-ItemProperty -LiteralPath $pk -ErrorAction SilentlyContinue
+    if ($pol -and $pol.PSObject.Properties['Shell'] -and [string]$pol.Shell) {
+        Write-Warning "policy conflict: per-user policy Shell '$($pol.Shell)' overrides Winlogon\Shell; preserved without modifying Winlogon\Shell"
+        return
+    }
     $cmd = Get-PortalShellCommand $c
     $wk = "$hive\$WinlogonKey"
     if (-not (Test-Path -LiteralPath $wk)) { New-Item -Path $wk | Out-Null }
     $item = Get-ItemProperty -LiteralPath $wk -ErrorAction SilentlyContinue
     $was = if ($item -and $item.PSObject.Properties['Shell']) { [string]$item.Shell } else { '' }
-    if ($was -ne $cmd) { Set-ItemProperty -LiteralPath $wk -Name Shell -Value $cmd -Type String; Write-Output "Winlogon Shell: '$was' -> the MiOS Portal shell" }
-    # A policy Shell overrides Winlogon\Shell: the per-user one is recorded, then removed (administrator rights).
-    $pk = "$hive\$PolicySystemKey"
-    $pol = Get-ItemProperty -LiteralPath $pk -ErrorAction SilentlyContinue
-    if ($pol -and $pol.PSObject.Properties['Shell']) {
-        $old = [string]$pol.Shell
-        $log = Join-Path ([string]$c.home_dir) 'policy-shell-removed.json'
-        try {
-            if ((Test-Elevated) -or -not (Test-Path -LiteralPath $log)) {
-                [IO.File]::WriteAllText($log, (ConvertTo-Json -InputObject ([ordered]@{ at = [DateTime]::UtcNow.ToString('o'); key = $pk; name = 'Shell'; value = $old }) -Depth 3), (New-Object Text.UTF8Encoding $false))
-            }
-        } catch { Write-Warning "could not record the policy Shell in $log`: $($_.Exception.Message)" }
-        try { Remove-ItemProperty -LiteralPath $pk -Name Shell -ErrorAction Stop; Write-Output "removed the per-user policy Shell '$old' (it overrides the Portal shell)" }
-        catch { Write-Output "the per-user policy Shell '$old' overrides the Portal shell; an administrator run (-GuardOnly -GuardUser) removes it" }
+    if (-not (Test-MiOSOwnedOrStockShell $was $home_)) {
+        Write-Warning "Winlogon Shell '$was' is a non-MiOS custom shell; refusing to overwrite it"
+        return
     }
-    $mpol = Get-ItemProperty -LiteralPath "HKLM:\$PolicySystemKey" -ErrorAction SilentlyContinue
-    if ($mpol -and $mpol.PSObject.Properties['Shell']) { Write-Output "the machine policy Shell '$($mpol.Shell)' overrides every user's shell; left for an administrator" }
+    if ($was -ne $cmd) { Set-ItemProperty -LiteralPath $wk -Name Shell -Value $cmd -Type String; Write-Output "Winlogon Shell: '$was' -> the MiOS Portal shell" }
     $keys = @("$hive\$GamingConfigKey"); if (Test-Elevated) { $keys += "HKLM:\$GamingConfigKey" }
     foreach ($k in $keys) { if (Test-Path -LiteralPath $k) { Set-ItemProperty -LiteralPath $k -Name StartupToGamingHome -Value 0 -Type DWord } }
 }
@@ -540,7 +612,7 @@ if ($Unregister) {
     if ($hive) {
         $wk = "$hive\$WinlogonKey"
         $item = Get-ItemProperty -LiteralPath $wk -ErrorAction SilentlyContinue
-        if ($item -and $item.PSObject.Properties['Shell'] -and ([string]$item.Shell).Contains($ShellScriptName)) {
+        if ($item -and $item.PSObject.Properties['Shell'] -and (Test-MiOSOwnedShell ([string]$item.Shell) ([string]$cfg.home_dir))) {
             Remove-ItemProperty -LiteralPath $wk -Name Shell
             Write-Output 'removed the MiOS Portal shell (Explorer is the shell again at the next sign-in)'
         }

@@ -152,7 +152,7 @@ fn windows_sessions(
         toml::Table::from_iter(ports.map(|(k, v)| (k.into(), v))).into(),
     );
     settings["windows"]["remote"] = setting(&["windows", "remote"]).clone();
-    settings["windows"]["remote"]["console_probe"] = "/nonexistent".into();
+    settings["windows"]["remote"]["console_probe"] = "/nonexistent/query.exe".into();
     for (section, key, value) in change {
         let table = match *section {
             "identity" => &mut settings["identity"],
@@ -827,6 +827,9 @@ $script:sets
                 let keep = ["ports", "remote"].map(|key| (key.into(), setting(&[key]).clone()));
                 let mut settings = toml::Table::from_iter(keep);
                 settings["remote"]["rdp"]["redirect"]["usb"] = usb.into();
+                // This needs no network of its own.
+                let rdp = settings["remote"]["rdp"].as_table_mut().unwrap();
+                rdp.insert("allow_loopback".into(), true.into());
                 let (done, _) =
                     mios_rdp(&settings, &["native-config", &dir.path().to_string_lossy()])?;
                 assert_eq!(done.code, 0, "{}", done.err);

@@ -210,8 +210,8 @@ fn tar(dir: &Path, name: &str, flags: &str, files: &[(&str, &str)]) -> Check {
 }
 
 fn wsl_export(dir: &Path, verb: &str, files: &[&str]) -> Run {
-    run("python3")
-        .args(["usr/libexec/mios/mios-wsl-export", verb])
+    miosd("mios-wsl-export")
+        .args([verb])
         .args(files.iter().map(|name| dir.join(name)))
         .args(["--toml", TOML])
 }

@@ -421,6 +421,114 @@ fn report(table: &str, enabled: bool, found: Value) -> Value {
     report
 }
 
+// ---- the command line --------------------------------------------------------------------------
+
+const USAGE: &str = "usage: mios-chain-verify [-h] [--table {event,session}]";
+
+/// `mios-chain-verify [--table {event,session}]`: check the chain with the database client a confined account can use.
+/// Returns 0 for a whole chain, 1 for a broken one and 2 when it cannot be read.
+pub fn main(args: &[String]) -> i32 {
+    let table = match table(args) {
+        Ok(Some(table)) => table,
+        Ok(None) => {
+            println!("{USAGE}");
+            return 0;
+        }
+        Err(why) => {
+            eprintln!("{USAGE}\nmios-chain-verify: error: {why}");
+            return 2;
+        }
+    };
+    let client = std::env::var("MIOS_PG_QUERY").unwrap_or_default();
+    let client = match client.as_str() {
+        "" => "/usr/libexec/mios/mios-pg-query",
+        client => client,
+    };
+    let (report, status) = told(table, stored_rows(client, table));
+    println!("{report}");
+    status
+}
+
+/// The table `args` names; None asks for the usage. Other arguments are ignored.
+fn table(args: &[String]) -> Result<Option<&'static str>, String> {
+    let mut table = "event";
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let name = match arg {
+            "-h" | "--help" => return Ok(None),
+            "--table" => args
+                .next()
+                .filter(|name| !name.starts_with('-'))
+                .ok_or("argument --table: expected one argument")?,
+            _ => match arg.strip_prefix("--table=") {
+                Some(name) => name,
+                None => continue,
+            },
+        };
+        let known = ["event", "session"]
+            .into_iter()
+            .find(|known| *known == name);
+        table = known.ok_or_else(|| {
+            format!("argument --table: invalid choice: '{name}' (choose from event, session)")
+        })?;
+    }
+    Ok(Some(table))
+}
+
+/// The chained rows as the JSON text the database client prints.
+fn stored_rows(client: &str, table: &str) -> Result<String, String> {
+    let columns = match table {
+        "session" => SESSION_VERIFY_COLS.join(", "),
+        _ => VERIFY_COLS.join(", "),
+    };
+    let sql = format!(
+        "SELECT coalesce(json_agg(row_to_json(t) ORDER BY t.chain_seq), '[]') \
+         FROM (SELECT {columns} FROM {table} WHERE chain_hash IS NOT NULL) t;"
+    );
+    let ask = json!({"sql": sql, "params": []}).to_string();
+    let limit = std::time::Duration::from_secs(60);
+    let argv = [client, "--exec-json"];
+    let done = mios_runtime::support::run(&argv, Some(ask.as_bytes()), Some(limit))
+        .map_err(|why| format!("pg query failed to launch: {why}"))?;
+    if done.timed_out {
+        return Err("pg query failed to launch: no answer in 60 seconds".into());
+    }
+    if done.code != 0 {
+        let why = String::from_utf8_lossy(&done.stderr);
+        return Err(format!("pg read failed: {}", why.trim()));
+    }
+    String::from_utf8(done.stdout).map_err(|why| format!("pg query failed to launch: {why}"))
+}
+
+/// The report on the rows and the exit status; why they could not be read goes to stderr.
+fn told(table: &str, stored: Result<String, String>) -> (String, i32) {
+    let rows = stored.and_then(|text| match text.trim() {
+        "" => Ok(Value::Null),
+        text => {
+            serde_json::from_str(text).map_err(|why| format!("could not parse pg output: {why}"))
+        }
+    });
+    let found = match rows {
+        Ok(rows) => {
+            let core = if table == "session" { SESSION } else { EVENT };
+            core.verify(rows.as_array().map_or(&[][..], Vec::as_slice))
+        }
+        Err(why) => {
+            eprintln!("mios-chain-verify: {why}");
+            json!({"ok": false, "error": "read_failed"})
+        }
+    };
+    let status = match (&found["ok"], found.get("error")) {
+        (_, Some(_)) => 2,
+        (ok, None) => i32::from(*ok != true),
+    };
+    let mut report = json!({"object": format!("mios.audit.{table}.chain")});
+    if let (Some(report), Value::Object(found)) = (report.as_object_mut(), found) {
+        report.extend(found);
+    }
+    (py::dumps(&report), status)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -649,6 +757,45 @@ mod tests {
             report("session", true, verify_session_chain(&[])).to_string(),
             r#"{"object":"mios.audit.session.chain","enabled":true,"ok":true,"checked":0,"first_broken_seq":null}"#
         );
+    }
+
+    #[test]
+    fn the_command_tells_a_whole_a_broken_and_an_unread_chain_apart() {
+        let words = |text: &str| text.split(' ').map(String::from).collect::<Vec<_>>();
+        #[rustfmt::skip]
+        let asked = [
+            ("", Ok(Some("event"))),
+            ("--quiet --table session x", Ok(Some("session"))),
+            ("--table=session --table=event", Ok(Some("event"))),
+            ("--table other --help", Err("argument --table: invalid choice: 'other' (choose from event, session)")),
+            ("--table", Err("argument --table: expected one argument")),
+            ("--table --help", Err("argument --table: expected one argument")),
+            ("--table session -h", Ok(None)),
+        ];
+        for (args, want) in asked {
+            assert_eq!(table(&words(args)), want.map_err(String::from), "{args}");
+        }
+
+        let app = seeded("", &[], Some(vec![]));
+        let chain: Vec<_> = events().into_iter().map(|row| stamp(&app, row)).collect();
+        let whole = Value::from(chain).to_string();
+        let broken = whole.replacen("a plain string", "another string", 1);
+        let failed = r#""ok": false, "error": "read_failed""#;
+        #[rustfmt::skip]
+        let told_of = [
+            ("event", Ok(whole.clone()), r#""ok": true, "checked": 5, "first_broken_seq": null"#, 0),
+            ("event", Ok(broken), r#""ok": false, "checked": 0, "first_broken_seq": 1"#, 1),
+            ("session", Ok("[]\n".into()), r#""ok": true, "checked": 0, "first_broken_seq": null"#, 0),
+            ("event", Ok("not JSON".into()), failed, 2),
+            // Real programs in place of the database client: one says nothing, one fails, one is missing.
+            ("event", stored_rows("true", "event"), r#""ok": true, "checked": 0, "first_broken_seq": null"#, 0),
+            ("event", stored_rows("false", "event"), failed, 2),
+            ("session", stored_rows("/nonexistent/client", "session"), failed, 2),
+        ];
+        for (table, stored, want, status) in told_of {
+            let want = format!(r#"{{"object": "mios.audit.{table}.chain", {want}}}"#);
+            assert_eq!(told(table, stored), (want, status));
+        }
     }
 
     #[tokio::test]

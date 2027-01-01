@@ -1,5 +1,5 @@
 // AI-hint: Exports the config_kv rows as a stamped mios.toml or names how a file drifted from them, answers directory lookups from the database index, and starts the boot-diff review.
-// AI-related: usr/libexec/mios/mios-db-export, usr/libexec/mios/mios-diff-audit, usr/libexec/mios/mios-directory-lookup, usr/lib/mios/mios_db_ssot_export.py, usr/libexec/mios/ux/diff_auditor.py, automation/98-drift-checks.sh
+// AI-related: usr/libexec/mios/mios-db-export, usr/libexec/mios/mios-diff-audit, usr/libexec/mios/mios-directory-lookup, usr/libexec/mios/ux/diff_auditor.py, automation/98-drift-checks.sh
 //! The export is a projection of the rows: the same rows always give the same bytes, a value TOML
 //! cannot hold is refused, a credential is never written, and messages name key paths, never values.
 use crate::{

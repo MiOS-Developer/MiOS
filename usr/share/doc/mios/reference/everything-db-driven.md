@@ -78,37 +78,30 @@ Cross-refs: theme-ssot-projection (projection engine + check 25), mios-flatten-c
 (shared `mios_toml.py`, drift-gates 25-28, load-bearing-verb caution). New drift-gates
 land in `automation/98-drift-checks.sh` (29+). Tasks: **task_221–task_225** (V0–V5).
 
-## V1 Config read-path Flip & Rollback Runbook
+## DB-Authoritative Config and Export Runbook
 
-Database authority is designed to be flipped safely and reverted instantly.
+The shipped `ai.db_authoritative` default is true. First boot seeds `config_kv`
+from the baked TOML; after seeding, runtime resolvers read PostgreSQL and use
+TOML only when the database is empty or unavailable. The DB export command
+materializes current rows as a stamped, deterministic TOML projection.
 
 ### surfaces and sentinel values
 
-The system reads settings from `config_kv`, `verb`, and `domain_verb` when the sentinel is enabled. The sentinel can be controlled in two ways:
-1. **Configuration File:** The `db_authoritative` key under the `[ai]` section in `mios.toml` (or its overlay `/etc/mios/mios.toml`).
-   ```toml
-   [ai]
-   db_authoritative = true
-   ```
-2. **Environment Override:** The `MIOS_DB_AUTHORITATIVE` environment variable (e.g. `MIOS_DB_AUTHORITATIVE=true`). This takes precedence over the TOML setting.
+The `MIOS_DB_AUTHORITATIVE` environment variable overrides the `[ai]`
+`db_authoritative` export for an explicit maintenance rollback.
 
-### pre-flip validation
-Before enabling database authority:
-1. Run `just drift-gate` (or verify that unit tests pass) to verify that the seeded database matches the disk configuration.
-2. Check the `/health` or `/v1/cluster/health` observability endpoint. The `config_divergences` metric must be `0`.
-3. Check system logs for any `Config divergence in ...` warning logs.
+### Export and drift check
+After a DB-backed configuration change, materialize and verify its TOML export:
 
-### promotion (flipping to DB-authoritative)
-1. Add `db_authoritative = true` to the `[ai]` section of `/etc/mios/mios.toml`.
-2. Restart the `mios-agent-pipe` service to load the new config:
-   ```bash
-   sudo systemctl restart mios-agent-pipe
-   ```
+```bash
+mios-db-export export --out /path/to/mios.toml --pg
+mios-db-export check --file /path/to/mios.toml --pg
+```
 
 ### rollback procedure
 If any misbehavior is observed:
-1. Revert `db_authoritative = false` in `/etc/mios/mios.toml` (or delete the line).
-2. Restart the service:
+1. Set `MIOS_DB_AUTHORITATIVE=false` in the affected service environment.
+2. Restart the agent-pipe service:
    ```bash
    sudo systemctl restart mios-agent-pipe
    ```

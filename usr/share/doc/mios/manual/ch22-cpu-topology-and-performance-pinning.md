@@ -17,7 +17,7 @@ CPU pinning partitions processing cores between virtual machines and the host.
 ## Policies
 - **P-cores**: Assigned to virtual guest tasks.
 - **E-cores**: Bound to host tasks and background AI lanes.
-- **Automation**: Executed dynamically by [vm-cpu-pin-manager.sh](tools/vm-cpu-pin-manager.sh).
+- **Tooling**: Configured by hand with `mios tune` (`usr/libexec/mios/tune-performance.sh`), which reserves cores for guests.
 
 #### System References
 

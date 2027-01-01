@@ -85,6 +85,10 @@ mios_check_repo_hygiene() {
     done < <(mios_ephemeral_repo_files "$root")
 
     [[ -n "$want" ]] || want="$(mios_base_release "$root")"
+    if [[ -z "$want" ]]; then
+        printf 'REPO-HYGIENE: cannot resolve the authoritative base release; refusing a project-version-derived $releasever\n' >&2
+        return 1
+    fi
     if [[ ! -r "$pin" ]]; then
         printf 'REPO-HYGIENE: %s is missing; $releasever falls back to os-release VERSION_ID (the MiOS project version)\n' "$pin" >&2
         return 1

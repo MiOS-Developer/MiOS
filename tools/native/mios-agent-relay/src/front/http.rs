@@ -112,6 +112,10 @@ impl Headers {
         let found = self.0.iter().find(|row| row.0 == name)?;
         Some(&found.1)
     }
+    /// What the caller may not do. Each header counts, so a second one takes nothing back.
+    fn held(&self) -> String {
+        self.all(WITHOUT).collect::<Vec<_>>().join(",")
+    }
     /// Whether the client takes JSON, and whether it takes an event stream.
     fn accepts(&self) -> (bool, bool) {
         let given = self.get("accept").unwrap_or_default().to_lowercase();
@@ -994,7 +998,7 @@ impl Front {
             }
         };
         let http = HttpInfo {
-            without: headers.all(WITHOUT).last().unwrap_or_default().to_owned(),
+            without: headers.held(),
             control_user: None,
             methods: headers.all("mcp-method").map(unwrapped).collect(),
             names: headers.all("mcp-name").map(unwrapped).collect(),
@@ -2072,6 +2076,15 @@ mod tests {
             }
         }
 
+        for (given, held) in [
+            ("x=1", ""),
+            ("mios-without=desktop", "desktop"),
+            ("mios-without=desktop|mios-without=", "desktop,"),
+            ("mios-without=|mios-without=desktop", ",desktop"),
+        ] {
+            assert_eq!(Headers(rows(given)).held(), held, "{given}");
+        }
+
         // A body ends where it says.
         let chunked = "Transfer-Encoding: chunked";
         let trailed = "5;a=b\r\nhello\r\n03 \r\nyou\r\n0\r\nT: x\r\n\r\n";
@@ -2345,6 +2358,79 @@ mod tests {
                     caller.read_exact(&mut start).unwrap();
                     assert_eq!(&start, b"HTTP/1.1 401 ", "{head}");
                 }
+            }
+        }
+    }
+
+    /// Over a real connection, a session id opens only for the account it was given to.
+    #[test]
+    fn a_session_stays_with_the_account_that_opened_it() {
+        // Whether this account may call is read from the settings once per process, so a second one gets the shipped ones.
+        const CHILD: &str = "MIOS_TEST_SESSION_OWNER";
+        if std::env::var_os(CHILD).is_none() {
+            let shipped = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../usr/share/mios/mios.toml"
+            );
+            let name = "front::http::tests::a_session_stays_with_the_account_that_opened_it";
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "--nocapture", name]).env(CHILD, "1");
+            child.env("MIOS_VENDOR_TOML", shipped);
+            for none in ["MIOS_VENDOR_TOML_D", "MIOS_HOST_TOML", "MIOS_HOST_TOML_D"] {
+                child.env(none, "/nonexistent");
+            }
+            let done = child.output().unwrap();
+            let told = String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).into_owned();
+            assert!(done.status.success() && told.contains("1 passed"), "{told}");
+            return;
+        }
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
+        let mut front = front();
+        front.here = listener.local_addr().unwrap();
+        let front = Arc::new(front);
+        let (server, taken) = (front.clone(), listener.clone());
+        std::thread::spawn(move || server.accept(&taken));
+        // The status and the session id of the answer.
+        let ask = |method: &str, id: &str, body: &str| {
+            let mut client = TcpStream::connect(front.here).unwrap();
+            let limit = Some(Duration::from_secs(10));
+            client.set_read_timeout(limit).unwrap();
+            let (here, size) = (front.here, body.len());
+            let text = format!(
+                "{method} /mcp HTTP/1.1\r\nHost: {here}\r\nAccept: application/json, text/event-stream\r\n\
+                 Content-Type: application/json\r\n{id}Content-Length: {size}\r\n\r\n{body}"
+            );
+            client.write_all(text.as_bytes()).unwrap();
+            let (mut head, mut byte) = (Vec::new(), [0]);
+            while !head.ends_with(b"\r\n\r\n") {
+                client.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            let given = head.lines().filter_map(|line| line.split_once(": "));
+            let mut given = given.filter(|row| row.0.eq_ignore_ascii_case(SESSION));
+            let status: u16 = head[9..12].parse().unwrap();
+            (status, given.next().map(|row| row.1.to_owned()))
+        };
+        let start = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+        let (status, sealed) = ask("POST", "", start);
+        assert_eq!(status, 200);
+        let sealed = sealed.unwrap();
+        let (own, _) = sealed.rsplit_once('.').unwrap();
+        assert!(lock(&front.sessions).contains_key(own), "{own}");
+        // SAFETY: geteuid has no failure mode.
+        let other = unsafe { libc::geteuid() } + 1;
+        let others = [
+            "s1".to_owned(),
+            own.to_owned(),
+            format!("{own}.{}", "0".repeat(64)),
+            front.seal.close(own, &[&other.to_string()]),
+            format!("{sealed}\r\nMcp-Session-Id: {own}"),
+        ];
+        for method in ["POST", "GET", "DELETE"] {
+            for (id, status) in others.iter().map(|id| (id, 404)).chain([(&sealed, 200)]) {
+                let id = format!("Mcp-Session-Id: {id}\r\n");
+                assert_eq!(ask(method, &id, PINGED).0, status, "{method} {id}");
             }
         }
     }

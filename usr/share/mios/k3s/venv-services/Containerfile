@@ -1,0 +1,51 @@
+# AI-hint: K3S-02 (task 3811, ADR-0031) shared OCI image for the host venv services declared in [k3s.venv_images.services.*]. Every service uses this one image and retains its host unit's ExecStart as the runtime command.
+# AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-venv-images, usr/share/mios/k3s/README.md
+
+ARG BASE_IMAGE
+
+FROM ${BASE_IMAGE} AS venv-services
+
+USER root
+WORKDIR /var/lib/mios
+
+# Copy shared application payloads; the host unit supplies which service runs.
+# The tools compiled into miosd are in the base image already.
+COPY usr/lib/mios/agents/opencode-gateway /usr/lib/mios/agents/opencode-gateway
+COPY usr/lib/mios/agent-pipe /usr/lib/mios/agent-pipe
+COPY usr/libexec/mios/mcp-server-runner /usr/libexec/mios/mcp-server-runner
+
+RUN set -eu; \
+    for runtime in \
+        /usr/lib/mios/agents/.venv/bin/python3 \
+        /usr/lib/mios/mcp/.venv/bin/python3 \
+        /usr/lib/mios/agents/opencode/bin/opencode \
+        /usr/libexec/mios/mios-mcp-server \
+        /usr/bin/python3 \
+        /usr/libexec/mios/mcp-server-runner \
+        /usr/libexec/mios/mios-policy-arbiter \
+        /usr/libexec/mios/mios-model-router \
+        /usr/libexec/mios/mios-daemon; do \
+        test -x "$runtime" || { echo "[mios-venv-images] missing image runtime: $runtime" >&2; exit 1; }; \
+    done; \
+    for source in \
+        /usr/lib/mios/agent-pipe/server.py \
+        /usr/lib/mios/agents/opencode-gateway/server.py; do \
+        test -f "$source" || { echo "[mios-venv-images] missing image entrypoint: $source" >&2; exit 1; }; \
+    done; \
+    if ! id -u mios-ai >/dev/null 2>&1; then \
+        useradd --system --no-create-home --shell /usr/sbin/nologin mios-ai; \
+    fi; \
+    install -d -m 0750 -o mios-ai -g mios-ai \
+        /var/lib/mios/agent-pipe /var/lib/mios/ai /var/lib/mios/mcp \
+        /var/lib/mios/opencode-gateway/work /var/log/mios/mcp \
+        /run/mios-agent-pipe /run/mios-tmux
+
+USER mios-ai
+ENV HOME=/var/lib/mios/ai \
+    PYTHONUNBUFFERED=1 \
+    PATH="/usr/lib/mios/agents/.venv/bin:/usr/libexec/mios:/usr/local/bin:/usr/bin:/bin"
+
+# The base image must not impose a service command: each host unit's ExecStart
+# selects the service executable and arguments for this shared image.
+ENTRYPOINT []
+CMD []

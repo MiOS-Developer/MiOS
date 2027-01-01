@@ -64,6 +64,7 @@ RUN set -eu; \
     git config --system --add safe.directory "${MIOS_IDE_SYSTEM_ROOT}"
 
 USER ${MIOS_IDENTITY_USERNAME:-1000}
-# mios-ide.container passes only code-server flags and the workspace to open.
-ENTRYPOINT ["/usr/bin/code-server"]
+# Tini is the base image's init: -s also reaps code-server descendants beneath
+# Quadlet's RunInit wrapper. Exec form forwards every Quadlet code-server argument.
+ENTRYPOINT ["/usr/bin/tini-static", "-s", "--", "/usr/bin/code-server"]
 CMD []

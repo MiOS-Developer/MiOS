@@ -2,6 +2,8 @@ package io.mios.portal;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -17,6 +19,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.SparseArray;
@@ -122,11 +125,62 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private WebView firstPaintView;
     private int firstPaintTabId;
     private String firstPaintGetUrl;
+    private WebView disconnectedHome;
+    private final Runnable reconnectHome = this::retryDisconnectedHome;
+    private android.net.ConnectivityManager.NetworkCallback homeNetworkCallback;
+
+    private void observeHomeNetwork() {
+        if (homeNetworkCallback != null) return;
+        android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
+        if (manager == null) return;
+        android.net.ConnectivityManager.NetworkCallback callback = new android.net.ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(android.net.Network network) {
+                uiHandler.post(() -> {
+                    if (!resumed || homeNetworkCallback != this || disconnectedHome == null) return;
+                    uiHandler.removeCallbacks(reconnectHome);
+                    uiHandler.postDelayed(reconnectHome, 750L);
+                });
+            }
+        };
+        try {
+            manager.registerDefaultNetworkCallback(callback);
+            homeNetworkCallback = callback;
+        } catch (RuntimeException unavailable) {
+            // Explicit Retry stays available if the network callback cannot be registered.
+        }
+    }
+
+    private void stopObservingHomeNetwork() {
+        uiHandler.removeCallbacks(reconnectHome);
+        android.net.ConnectivityManager.NetworkCallback callback = homeNetworkCallback;
+        homeNetworkCallback = null;
+        if (callback == null) return;
+        android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
+        if (manager != null) {
+            try { manager.unregisterNetworkCallback(callback); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    private void retryDisconnectedHome() {
+        TabModel.Tab tab = tabModel.getActiveTab();
+        if (!resumed || destroyed || disconnectedHome == null || tab == null
+                || tab.errorKind != TabModel.ErrorKind.OFFLINE || tab.isLoading
+                || disconnectedHome != webViews.get(tab.id) || !tab.url.equals(prefs.getPortalHomeUrl())) return;
+        disconnectedHome = null;
+        navigateTab(tab.id, prefs.getPortalHomeUrl(), false);
+    }
     private boolean firstPaintSlow;
 
     // Bottom-bar-only chrome overlay (middleHost + single 56dp floating bottomDockWrap)
     private LinearLayout chromeOverlay;
     private FrameLayout bottomDockWrap;
+    private boolean desktopOwnsDock;
+    private String desktopGrid;
+    private DesktopPip desktopPip;
+
+    private boolean pinningDesktop() {
+        return desktopPip != null && desktopPip.busy();
+    }
     private FrameLayout bottomDock;
     private LinearLayout dockRow;
     private LinearLayout mediaDockRow;
@@ -176,6 +230,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private TextView toolsTitle;
     private TextView toolsDoneBtn, toolsForwardBtn, toolsReloadBtn, toolsSettingsBtn;
     private TextView toolsLauncherBtn;
+    private TextView toolsTerminalBtn;
+    private TextView toolsVpnBtn;
     private TextView toolsHomeBtn;
     private TextView toolsAiChatBtn;
     private TextView toolsBookmarkToggleBtn;
@@ -310,6 +366,14 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         super.onResume();
         if (mediaPreview != null) mediaPreview.setForeground(true);
         resumed = true;
+        if (desktopPip != null) desktopPip.resumed(true);
+        observeHomeNetwork();
+        // A restored view can resume without a fresh commit or inset callback.
+        if (!pinningDesktop()) {
+            updateDesktopDock();
+            root.requestApplyInsets();
+            applyWebSafeAreaInsetsToAll();
+        }
         updateNativeWallpaper();
         updateLivingPulseSchedule();
         scheduleBackdropCapture(50);
@@ -327,6 +391,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     protected void onPause() {
         resumed = false;
+        if (desktopPip != null) desktopPip.resumed(false);
+        stopObservingHomeNetwork();
         uiHandler.removeCallbacks(nativeWallpaperIdle);
         nativeWallpaperInteracting = false;
         updateNativeWallpaperAnimation();
@@ -345,11 +411,19 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (pinningDesktop()) return; // do not replace a pinned, authenticated client
         setIntent(intent);
-        if (intent != null && (ACTION_OPEN_PORTAL_HOME.equals(intent.getAction())
-                || (Intent.ACTION_MAIN.equals(intent.getAction()) && (intent.hasCategory(Intent.CATEGORY_LAUNCHER)
-                        || intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER))))) {
+        if (intent != null && ACTION_OPEN_PORTAL_HOME.equals(intent.getAction())) {
             openLauncherPortalHome();
+            return;
+        }
+        // A warm launcher tap resumes the current task. Only an explicit Home
+        // action may replace a desktop, a sign-in form or a deep-linked route.
+        if (intent != null && Intent.ACTION_MAIN.equals(intent.getAction())
+                && (intent.hasCategory(Intent.CATEGORY_LAUNCHER)
+                    || intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER))) {
+            ensureActiveTabWebViewReady();
+            showActiveTab();
             return;
         }
         handleIncomingIntent(intent, false);
@@ -358,6 +432,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        if (pinningDesktop()) return;
         closeMediaPreview();
         dockCropView = null;
         tokens = MiOSThemeTokens.resolve(this, prefs.getThemeMode(), prefs.isReducedTransparency());
@@ -370,6 +445,36 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             rebuildToolsPane();
         }
         scheduleBackdropCapture(60);
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean inPip, Configuration configuration) {
+        super.onPictureInPictureModeChanged(inPip, configuration);
+        if (desktopPip == null) return;
+        desktopPip.mode(inPip);
+        if (!inPip && !isFinishing()) {
+            tokens = MiOSThemeTokens.resolve(this, prefs.getThemeMode(), prefs.isReducedTransparency());
+            applyThemeAndGlass();
+            refreshChrome();
+            root.requestApplyInsets();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        if (pinningDesktop()) desktopPip.conceal();
+        super.onStop();
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        return pinningDesktop() || super.dispatchTouchEvent(event);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (pinningDesktop() && !event.isSystem()) return true;
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
@@ -394,6 +499,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     protected void onDestroy() {
         destroyed = true;
+        if (desktopPip != null) desktopPip.destroy();
         if (mediaPreview != null) mediaPreview.destroy();
         Choreographer.getInstance().removeFrameCallback(firstFrameCallback);
         uiHandler.removeCallbacksAndMessages(null);
@@ -415,6 +521,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 backdropCanvases[i] = null;
             }
         }
+        stopObservingHomeNetwork();
+        disconnectedHome = null;
         super.onDestroy();
     }
 
@@ -473,6 +581,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                     ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
             updateDockProgress();
+            updateDesktopDock();
             updateNativeWallpaperAnimation();
         }
         if (mediaPreview.getBackdropBitmap() == null
@@ -1020,6 +1129,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 tabModel.clearError(t.id);
                 wv.goBack();
                 refreshChrome();
+            } else if (this instanceof TerminalPortalActivity) {
+                finish();
             }
         });
         forwardBtn = makeIconButton(getString(R.string.action_forward), v -> {
@@ -1112,6 +1223,17 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         chromeOverlay.addView(bottomDockWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.addView(chromeOverlay, matchParent());
+        if (DesktopPip.supported(this)) {
+            TextView pip = new TextView(this);
+            pip.setText(R.string.desktop_pip);
+            pip.setContentDescription(getString(R.string.desktop_pip_description));
+            pip.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.fsSmSp);
+            pip.setGravity(Gravity.CENTER);
+            pip.setFocusable(true);
+            root.addView(pip);
+            desktopPip = new DesktopPip(this, root, webContainer, chromeOverlay, pip);
+            desktopPip.place(insetTop, insetRight, tokens);
+        }
         root.addView(buildOmniboxOverlay(), matchParent());
         root.addView(buildTabSwitcherOverlay(), matchParent());
         root.addView(buildToolsOverlay(), matchParent());
@@ -1362,8 +1484,14 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         LinearLayout quickRow = new LinearLayout(this);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         quickRow.setGravity(Gravity.CENTER);
-        toolsLauncherBtn = makePillButton(getString(R.string.action_mios_home), v -> {
+        toolsLauncherBtn = makePillButton(getString(this instanceof TerminalPortalActivity
+                ? R.string.return_to_terminal : R.string.action_mios_home), v -> {
+            if (this instanceof TerminalPortalActivity) {
+                finish();
+                return;
+            }
             if (BuildConfig.MIOS_TV_BROWSER) return;
+            if (BuildConfig.MIOS_APP_ONLY) return;
             hideTools();
             Intent home = new Intent(this, HomeLauncherActivity.class);
             home.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -1415,6 +1543,16 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         toolsHistoryContainer = new LinearLayout(this);
         toolsHistoryContainer.setOrientation(LinearLayout.VERTICAL);
 
+        // Keep this in the scrollable section so short split-screen windows can reach it.
+        toolsTerminalBtn = makePillButton(getString(R.string.tools_terminal_beside), v -> openTerminalBesidePortal());
+        toolsTerminalBtn.setVisibility(View.GONE);
+        body.addView(toolsTerminalBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        toolsVpnBtn = makePillButton(getString(R.string.tools_tailscale_boot), v -> showVpnSetup());
+        toolsVpnBtn.setVisibility(BuildConfig.MIOS_APP_ONLY || BuildConfig.MIOS_TV_BROWSER
+                ? View.GONE : View.VISIBLE);
+        body.addView(toolsVpnBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         body.addView(toolsBookmarksHeading);
         body.addView(toolsBookmarksContainer);
         body.addView(toolsHistoryHeading);
@@ -1424,6 +1562,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         toolsCard.addView(header);
         toolsCard.addView(toolsLauncherBtn);
         if (BuildConfig.MIOS_TV_BROWSER) toolsLauncherBtn.setVisibility(View.GONE);
+        if (BuildConfig.MIOS_APP_ONLY) toolsLauncherBtn.setVisibility(View.GONE);
         toolsCard.addView(makePillButton(getString(R.string.portal_media_title), v -> {
             hideTools();
             mediaPreview.setForeground(resumed && hasWindowFocus());
@@ -1565,6 +1704,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         if (window != null) {
             window.setStatusBarColor(Color.TRANSPARENT);
             window.setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.setStatusBarContrastEnforced(false);
+                window.setNavigationBarContrastEnforced(false);
+            }
             WindowManager.LayoutParams wlp = window.getAttributes();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 wlp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
@@ -1774,6 +1917,11 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         toolsTitle.setTextColor(tokens.textPrimary);
         stylePill(toolsDoneBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
         stylePill(toolsLauncherBtn, MiOSGlassDrawable.Variant.SUBTLE, tokens.textPrimary);
+        stylePill(toolsTerminalBtn, MiOSGlassDrawable.Variant.STANDARD, tokens.textPrimary);
+        stylePill(toolsVpnBtn, MiOSGlassDrawable.Variant.SUBTLE, tokens.textPrimary);
+        LinearLayout.LayoutParams vpnLp = (LinearLayout.LayoutParams) toolsVpnBtn.getLayoutParams();
+        vpnLp.topMargin = edge;
+        toolsVpnBtn.setLayoutParams(vpnLp);
         LinearLayout.LayoutParams launcherToolLp = (LinearLayout.LayoutParams) toolsLauncherBtn.getLayoutParams();
         launcherToolLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
         launcherToolLp.topMargin = edge;
@@ -1872,6 +2020,10 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @SuppressWarnings("deprecation")
     private void setupInsets() {
         root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (pinningDesktop()) {
+                return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        ? WindowInsets.CONSUMED : insets.consumeSystemWindowInsets();
+            }
             boolean keyboardOpen;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 android.graphics.Insets sys = insets.getInsets(
@@ -1890,15 +2042,26 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 keyboardOpen = insetBottom > tokens.dp(120f);
             }
             chromeOverlay.setPadding(insetLeft, insetTop, insetRight, insetBottom);
+            if (desktopPip != null) desktopPip.place(insetTop, insetRight, tokens);
             // 100% edge-to-edge top-to-bottom WebView canvas behind status bar, cutout, and gesture bar
             webContainer.setPadding(0, 0, 0, keyboardOpen ? insetBottom : 0);
-            webContainer.dispatchApplyWindowInsets(insets);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && keyboardOpen) {
+                // The container owns the IME. Preserve the actual system bars
+                // and cutout for CSS controls, without forwarding the IME twice.
+                WindowInsets content = new WindowInsets.Builder(insets)
+                        .setInsets(WindowInsets.Type.ime(), android.graphics.Insets.NONE)
+                        .setVisible(WindowInsets.Type.ime(), false).build();
+                webContainer.dispatchApplyWindowInsets(content);
+            } else {
+                webContainer.dispatchApplyWindowInsets(insets);
+            }
             if (keyboardOpen != imeVisible) {
                 imeVisible = keyboardOpen;
-                bottomDockWrap.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
+                updateDesktopDock();
             }
             // Floating sheets must use the same IME state as the dock.
             applyOverlayInsets();
+            updateDesktopDock();
             applyWebSafeAreaInsetsToAll();
             scheduleBackdropCapture(32);
             return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -1958,27 +2121,33 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 Bundle state = pendingRestoreWebState;
                 pendingRestoreWebState = null;
                 pendingInitialUrl = null;
-                wv.restoreState(state);
-                tabCommitted.put(active.id, true);
-                showActiveTab();
-            } else {
-                String url = pendingInitialUrl != null ? pendingInitialUrl : active.url;
-                pendingInitialUrl = null;
-                if (url != null && !url.isEmpty()) {
-                    PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluate(url, prefs.getPortalOrigin());
-                    if (ev.isAllowed()) {
-                        tabModel.clearError(active.id);
-                        tabModel.updateCommitted(active.id, ev.normalizedUrl, ev.origin.display(), ev.isPortal(), ev.lookalikeWarning);
-                        prefs.recordHistory(ev.normalizedUrl);
-                        applyOpaqueWebBackdrop(wv, ev.normalizedUrl);
-                        watchFirstPaint(wv, active.id, ev.normalizedUrl);
-                        wv.loadUrl(ev.normalizedUrl);
-                    } else {
-                        recordPolicyBlock(active.id, ev);
-                    }
+                android.webkit.WebBackForwardList history = wv.restoreState(state);
+                if (history != null && history.getCurrentItem() != null) {
+                    tabCommitted.put(active.id, true);
+                    showActiveTab();
+                    refreshChrome();
+                    return;
                 }
-                showActiveTab();
+                // Android can discard WebView history. Never leave an empty
+                // renderer marked committed or replay a sign-in or a form.
+                pendingInitialUrl = prefs.getPortalHomeUrl();
             }
+            String url = pendingInitialUrl != null ? pendingInitialUrl : active.url;
+            pendingInitialUrl = null;
+            if (url != null && !url.isEmpty()) {
+                PortalUriPolicy.Evaluation ev = PortalUriPolicy.evaluate(url, prefs.getPortalOrigin());
+                if (ev.isAllowed()) {
+                    tabModel.clearError(active.id);
+                    tabModel.updateCommitted(active.id, ev.normalizedUrl, ev.origin.display(), ev.isPortal(), ev.lookalikeWarning);
+                    prefs.recordHistory(ev.normalizedUrl);
+                    applyOpaqueWebBackdrop(wv, ev.normalizedUrl);
+                    watchFirstPaint(wv, active.id, ev.normalizedUrl);
+                    wv.loadUrl(ev.normalizedUrl);
+                } else {
+                    recordPolicyBlock(active.id, ev);
+                }
+            }
+            showActiveTab();
         } finally {
             webInitInProgress = false;
         }
@@ -2074,7 +2243,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         ws.setBuiltInZoomControls(true);
         ws.setDisplayZoomControls(false);
         ws.setUseWideViewPort(true);
-        ws.setLoadWithOverviewMode(true);
+        // Honor viewport-fit=cover instead of zooming out to an overflowing frame.
+        ws.setLoadWithOverviewMode(false);
         ws.setSupportMultipleWindows(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             ws.setSafeBrowsingEnabled(true);
@@ -2168,6 +2338,11 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (pinningDesktop() && tabId == tabModel.getActiveTabId()) {
+                    desktopPip.conceal();
+                    return;
+                }
+                if (view == disconnectedHome) disconnectedHome = null;
                 if (view == firstPaintView && !PortalNativeBackdrop.isExactHomeGet(
                         firstPaintGetUrl, url, prefs.getPortalOrigin())) clearFirstPaintWatch(view);
                 clearNativeWallpaper(view, false);
@@ -2216,14 +2391,24 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                 // Same-document navigation may not invoke onPageStarted.
-                if (!isReload && tabId == tabModel.getActiveTabId()) updateNativeWallpaper();
+                if (!isReload && tabId == tabModel.getActiveTabId()) {
+                    updateNativeWallpaper();
+                    updateDesktopDock();
+                }
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request == null || !request.isForMainFrame()) return;
-                clearFirstPaintWatch(view);
                 String failed = request.getUrl() != null ? request.getUrl().toString() : "";
+                if (view == disconnectedHome) disconnectedHome = null;
+                if (view == firstPaintView && tabId == firstPaintTabId && error != null
+                        && tabId == tabModel.getActiveTabId() && failed.equals(firstPaintGetUrl)
+                        && LauncherPanelNavigation.canReconnectHome(request.getMethod(), failed,
+                                prefs.getPortalHomeUrl(), prefs.getPortalOrigin(), error.getErrorCode())) {
+                    disconnectedHome = view;
+                }
+                clearFirstPaintWatch(view);
                 String desc = error != null && error.getDescription() != null
                         ? error.getDescription().toString()
                         : "Network error.";
@@ -2252,6 +2437,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (pinningDesktop() && tabId == tabModel.getActiveTabId()) desktopPip.conceal();
                 clearNativeWallpaper(view, false);
                 clearFirstPaintWatch(view);
                 webContainer.removeView(view);
@@ -2284,16 +2470,42 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
      * display cutout and scroll content clears the floating 56dp bottom dock while preserving
      * 100% edge-to-edge full-bleed backgrounds behind system bars.
      */
+    private String desktopGridScript() {
+        if (desktopGrid != null) return desktopGrid;
+        try (java.io.InputStream in = getAssets().open("desktop-grid.js");
+             java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream()) {
+            byte[] chunk = new byte[4096];
+            for (int n; (n = in.read(chunk)) != -1;) bytes.write(chunk, 0, n);
+            desktopGrid = bytes.toString("UTF-8");
+        } catch (java.io.IOException missing) {
+            desktopGrid = ""; // The hosted desktop can still negotiate its own viewport.
+        }
+        return desktopGrid;
+    }
+
     private void applyWebSafeAreaInsets(WebView wv) {
         if (wv == null || tokens == null) return;
         float d = tokens.density > 0f ? tokens.density : 1f;
         int topCss = (int) Math.ceil(insetTop / d);
         int leftCss = (int) Math.ceil(insetLeft / d);
         int rightCss = (int) Math.ceil(insetRight / d);
+        // The container already loses the IME's height. Do not reserve it twice.
         int dockClearCss = imeVisible
-                ? (int) Math.ceil(insetBottom / d)
-                : (int) Math.ceil((insetBottom + tokens.dockHeightPx + tokens.edgeMarginPx * 2f) / d);
+                ? 0
+                : (int) Math.ceil((insetBottom + (desktopOwnsDock ? 0f
+                        : tokens.dockHeightPx + tokens.edgeMarginPx * 2f)) / d);
         String css = buildSafeAreaCss(topCss, rightCss, leftCss, dockClearCss);
+        PortalUriPolicy.Origin origin = prefs.getPortalOrigin();
+        boolean desktop = desktopOwnsDock && isDesktopStream(wv.getUrl(), origin);
+        // The document can navigate between the Java callback and JS execution.
+        // Restrict the fallback to the top-level trusted interactive desktop.
+        String grid = desktop
+                ? "if(window.top===window&&location.origin===" + quoteJsString(origin.display())
+                    + "&&location.pathname==='/portal/desktop'&&document.querySelector('#view>#stream')"
+                    + "&&!document.body.hasAttribute('data-embed')){"
+                    + "document.documentElement.setAttribute('data-mios-native-desktop','true');"
+                    + "(function(){" + desktopGridScript() + "})();}"
+                : "document.documentElement.removeAttribute('data-mios-native-desktop');";
         String js = "(function(){"
                 + nativeDockPresentationScript(prefs.getPortalOrigin())
                 + "var css=" + quoteJsString(css) + ";"
@@ -2301,7 +2513,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 + "if(!s){s=document.createElement('style');s.id='mios-native-safe-area';"
                 + "(document.head||document.documentElement).appendChild(s);}"
                 + "if(s.textContent!==css){s.textContent=css;}"
-                + "})();";
+                + grid + "})();";
         try {
             wv.evaluateJavascript(js, null);
         } catch (RuntimeException ignored) {
@@ -2333,7 +2545,22 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 + "}"
                 + ".mh-top{margin-top:calc(var(--mh-shell-gap,8px) + " + safeTop + "px) !important;"
                 + "padding-top:0px !important;min-height:var(--mh-top-height,48px) !important;}"
-                + "html:not(:has(.mh-shell)) body{"
+                + "html[data-mios-native-dock=true]:has(#view>#stream){"
+                + "--mios-safe-top:var(--mh-safe-top);--mios-safe-right:var(--mh-safe-right);"
+                + "--mios-safe-left:var(--mh-safe-left);--mios-safe-bottom:var(--mh-safe-bottom);}"
+                // Match the hosted viewer even during a rolling server update.
+                + "html[data-mios-native-dock=true] body:not([data-embed]) #view:has(>#stream){"
+                + "top:var(--mios-safe-top);right:var(--mios-safe-right);left:var(--mios-safe-left);"
+                + "bottom:var(--mios-safe-bottom);width:auto;height:auto;}"
+                + "html[data-mios-native-dock=true] body.osk-docked:not([data-embed]) #view:has(>#stream){"
+                + "bottom:max(var(--mios-safe-bottom),var(--mios-osk-h,0px));}"
+                // Reserve physical safe-area offsets for the controls. The
+                // picture itself extends through the system status/cutout area.
+                + "html[data-mios-native-desktop] body:not([data-embed]) #view:has(>#stream){"
+                + "inset:0!important;width:auto!important;height:auto!important;}"
+                + "html[data-mios-native-desktop] body.osk-docked:not([data-embed]) #view:has(>#stream){"
+                + "bottom:var(--mios-osk-h,0px)!important;}"
+                + "html[data-mios-native-dock=true]:not(:has(.mh-shell,#view>#stream)) body{"
                 + "padding-top:max(env(safe-area-inset-top,0px)," + safeTop + "px);"
                 + "padding-right:max(env(safe-area-inset-right,0px)," + safeRight + "px);"
                 + "padding-left:max(env(safe-area-inset-left,0px)," + safeLeft + "px);"
@@ -2425,10 +2652,50 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         navigateTab(active.id, target, false);
     }
 
+    // The desktop supplies its own navigation handle, HUD and dock. Keep the
+    // browser controls on the picker, authentication and all other origins.
+    static boolean isDesktopStream(String url, PortalUriPolicy.Origin origin) {
+        if (origin == null || !"https".equals(origin.scheme) || url == null) return false;
+        PortalUriPolicy.Evaluation check = PortalUriPolicy.evaluate(url, origin);
+        if (!check.isPortal()) return false;
+        try {
+            java.net.URI uri = new java.net.URI(check.normalizedUrl);
+            if (!"/portal/desktop".equals(uri.getRawPath())) return false;
+            String query = uri.getRawQuery();
+            if (query == null) return false;
+            boolean stream = false;
+            for (String pair : query.split("&")) {
+                if ("embed=1".equals(pair)) return false;
+                if ((pair.startsWith("c=") && pair.length() > 2) || "own=1".equals(pair)) stream = true;
+            }
+            return stream;
+        } catch (java.net.URISyntaxException e) {
+            return false;
+        }
+    }
+
+    private void updateDesktopDock() {
+        if (bottomDockWrap == null || tabModel == null || prefs == null) return;
+        TabModel.Tab active = tabModel.getActiveTab();
+        WebView view = active == null ? null : webViews.get(active.id);
+        boolean owns = view != null && tabCommitted.get(active.id)
+                && active.errorKind == TabModel.ErrorKind.NONE
+                && (mediaPreview == null || !mediaPreview.isOpen())
+                && isDesktopStream(view.getUrl(), prefs.getPortalOrigin());
+        boolean changed = desktopOwnsDock != owns;
+        desktopOwnsDock = owns;
+        bottomDockWrap.setVisibility(imeVisible || owns ? View.GONE : View.VISIBLE);
+        if (desktopPip != null) {
+            desktopPip.select(owns && !imeVisible ? view : null, prefs.getPortalOrigin());
+        }
+        if (changed && view != null) applyWebSafeAreaInsets(view);
+    }
+
     private void showActiveTab() {
         TabModel.Tab active = tabModel.getActiveTab();
         if (active == null) return;
         updateLoadingPlaceholderVisibility(active);
+        updateDesktopDock();
         for (int i = 0; i < webViews.size(); i++) {
             int id = webViews.keyAt(i);
             WebView wv = webViews.valueAt(i);
@@ -2490,7 +2757,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         WebView wv = webViews.get(active.id);
         applyHostedDockInk();
         if (wv != null && hostedGlassView != wv && !active.isLoading) readHostedDockGlass(wv);
-        boolean canBack = wv != null && wv.canGoBack();
+        boolean returnToTerminal = this instanceof TerminalPortalActivity && (wv == null || !wv.canGoBack());
+        boolean canBack = returnToTerminal || (wv != null && wv.canGoBack());
+        backBtn.setContentDescription(getString(returnToTerminal ? R.string.return_to_terminal : R.string.action_back));
         boolean canFwd = wv != null && wv.canGoForward();
         backBtn.setEnabled(canBack);
         backBtn.setVisibility(canBack ? View.VISIBLE : View.GONE);
@@ -2508,7 +2777,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                     isTls ? BrowserChromeIcons.Kind.WARNING : BrowserChromeIcons.Kind.ERROR,
                     isTls ? tokens.warn : tokens.error));
             errorTitle.setText(active.errorTitle);
-            errorDetail.setText(active.errorDetail);
+            boolean meshOffline = active.errorKind == TabModel.ErrorKind.OFFLINE
+                    && !BuildConfig.MIOS_APP_ONLY && !BuildConfig.MIOS_TV_BROWSER
+                    && PortalUriPolicy.evaluate(active.url, prefs.getPortalOrigin()).isPortal()
+                    && PortalUriPolicy.evaluate(getString(R.string.mesh_portal_url),
+                            prefs.getPortalOrigin()).isPortal();
+            errorDetail.setText(meshOffline ? getString(R.string.vpn_offline_hint) : active.errorDetail);
             errorUrl.setText(active.failedUrl);
             errorUrl.setVisibility(active.failedUrl.isEmpty() ? View.GONE : View.VISIBLE);
         } else {
@@ -2712,7 +2986,59 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         }
     }
 
+    static boolean supportsTerminalPair(int sdk, boolean tv, boolean appOnly) {
+        // Android 12L added adjacent launches from full-screen activities.
+        return sdk >= Build.VERSION_CODES.S_V2 && !tv && !appOnly;
+    }
+
+    private Intent terminalPairIntent() {
+        if (this instanceof TerminalPortalActivity) return null;
+        if (!supportsTerminalPair(Build.VERSION.SDK_INT, BuildConfig.MIOS_TV_BROWSER,
+                BuildConfig.MIOS_APP_ONLY)) return null;
+        Intent launch = getPackageManager().getLaunchIntentForPackage(LauncherModel.TERMINAL_PACKAGE);
+        if (launch == null || launch.getComponent() == null
+                || !LauncherModel.TERMINAL_PACKAGE.equals(launch.getComponent().getPackageName())) {
+            return null;
+        }
+        // Leave the current tab intact. Reuse Terminal's existing task and let Android
+        // decide placement. Never send the page URL, cookies or input to the guest.
+        return launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
+    }
+
+    private void openTerminalBesidePortal() {
+        Intent launch = terminalPairIntent();
+        if (launch == null) {
+            toolsTerminalBtn.setVisibility(View.GONE);
+            Toast.makeText(this, R.string.launcher_app_missing, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            hideTools();
+            startActivity(launch);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Toast.makeText(this, R.string.launcher_launch_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // Only Android Settings can confirm another app's Always-on state. Avoid storing a
+    // local "configured" bit or treating an arbitrary VPN as proof of Portal access.
+    private void showVpnSetup() {
+        if (BuildConfig.MIOS_APP_ONLY || BuildConfig.MIOS_TV_BROWSER) return;
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.tools_tailscale_boot)
+                .setMessage(R.string.vpn_setup_steps)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.vpn_open_settings, (dialog, which) -> {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_VPN_SETTINGS));
+                    } catch (ActivityNotFoundException | SecurityException e) {
+                        Toast.makeText(this, R.string.vpn_manual_settings, Toast.LENGTH_LONG).show();
+                    }
+                }).show();
+    }
+
     private void showTools() {
+        toolsTerminalBtn.setVisibility(terminalPairIntent() != null ? View.VISIBLE : View.GONE);
         closeMediaPreview();
         hideAllPanes(toolsOverlay);
         captureBackdropNow();
@@ -2765,11 +3091,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             for (int i = start; i >= min; i--) {
                 WebHistoryItem item = bfList.getItemAtIndex(i);
                 if (item == null || item.getUrl() == null) continue;
-                shownUrls.add(item.getUrl());
+                String safeHistUrl = PortalUriPolicy.redactSensitiveParams(item.getUrl());
+                shownUrls.add(safeHistUrl);
                 String title = item.getTitle() != null && !item.getTitle().isEmpty()
-                        ? item.getTitle() : item.getUrl();
+                        ? item.getTitle() : safeHistUrl;
                 final int steps = i - currentIdx;
-                toolsHistoryContainer.addView(makeToolLinkRow(title, item.getUrl(), v -> {
+                toolsHistoryContainer.addView(makeToolLinkRow(title, safeHistUrl, v -> {
                     hideTools();
                     if (steps != 0 && activeWv.canGoBackOrForward(steps)) {
                         activeWv.goBackOrForward(steps);

@@ -141,5 +141,20 @@ final class MiOSPortalCoreTests: XCTestCase {
         XCTAssertEqual(prefs.history, ["https://example.org/"])
         prefs.recordHistory("file:///etc/passwd")
         XCTAssertEqual(prefs.history.count, 1)
+        prefs.recordHistory("https://example.org/callback?code=SEC123&page=2&access%5Ftoken=tok#id_token=jwt")
+        XCTAssertEqual(prefs.history.first, "https://example.org/callback?page=2")
+    }
+
+    func testResolveDefaultHomeAndSensitiveParamRedaction() {
+        let fallback = "https://mios.your-tailnet.ts.net/"
+        XCTAssertEqual(PortalUriPolicy.resolveDefaultHome(packagedPreset: "https://PORTAL.example", fallback: fallback), "https://portal.example/")
+        XCTAssertEqual(PortalUriPolicy.resolveDefaultHome(packagedPreset: "http://portal.example/", fallback: fallback), fallback)
+        XCTAssertEqual(PortalUriPolicy.redactSensitiveParams("https://example.org/docs?q=glass&token=secret#overview"), "https://example.org/docs?q=glass#overview")
+        XCTAssertEqual(PortalUriPolicy.redactSensitiveParams("https://user:pw@example.org/oauth?X-Amz-Signature=sig#access_token=a"), "https://example.org/oauth")
+        XCTAssertEqual(PortalUriPolicy.redactSensitiveParams("https://example.org/#/callback?code=123&state=xyz"), "https://example.org/#/callback")
+        XCTAssertEqual(PortalUriPolicy.redactSensitiveParams("https://example.org/?token=outer#/callback?code=123&page=2&access%5Ftoken=tok"), "https://example.org/#/callback?page=2")
+        XCTAssertEqual(PortalUriPolicy.redactSensitiveParams("https://example.org/#?code=123"), "https://example.org/")
+        XCTAssertEqual(PortalUriPolicy.redactSensitiveParams("https://example.org/#/overview"), "https://example.org/#/overview")
+        XCTAssertEqual(PortalUriPolicy.redactSensitiveParams(nil), "")
     }
 }

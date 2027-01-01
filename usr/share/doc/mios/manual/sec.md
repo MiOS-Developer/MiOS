@@ -2,14 +2,6 @@
 
 # sec
 
-### MiOS Interactive Human-In-The-Loop (HITL) Permission...
-
-MiOS Interactive Human-In-The-Loop (HITL) Permission Escalation and Approval Engine.
-
-Intercepts high-risk or destructive tool execution requests, issues cryptographically
-signed escalation tokens upon operator approval, and enforces strict TTL-based expiration.
-
-<!-- mios-src:f0e04a8353d5 from usr/libexec/mios/sec/approval.py:5-10 -->
 ### MiOS Portable Drive LUKS2 FIDO2 / CTAP2 Token Enrollment...
 
 MiOS Portable Drive LUKS2 FIDO2 / CTAP2 Token Enrollment Engine.
@@ -31,15 +23,6 @@ Provides unified hardware authentication provisioning:
 4. User Presence & PIN Verification: Validates touch challenges and client PIN enforcement.
 
 <!-- mios-src:942552473328 from usr/libexec/mios/sec/fido2_manager.py:4-12 -->
-
-### WS-DIFFCYCLE (task_414): Greenboot Post-Bake Health Gate &...
-
-WS-DIFFCYCLE (task_414): Greenboot Post-Bake Health Gate & Automated Fallback.
-Invoked during early system boot by Greenboot required checks.
-Verifies that newly baked image layers initialize critical AI and system services cleanly,
-triggering automated bootc rollback and quarantining offending diffs if regressions occur.
-
-<!-- mios-src:9d2f054b71db from usr/libexec/mios/sec/greenboot_gate.py:5-10 -->
 
 ### WS-SEC (task_489): MOK-signed kpatch livepatching manager and...
 
@@ -73,22 +56,3 @@ private keys, and agent credentials. Enforces deterministic compiler-barrier zer
 and post-crash core dump forensics.
 
 <!-- mios-src:7e3c387463cc from usr/libexec/mios/sec/secret_mem.py:4-10 -->
-
-### WS-SEC (task_511): SPIFFE/SPIRE Workload Identity Agent &...
-
-WS-SEC (task_511): SPIFFE/SPIRE Workload Identity Agent & Ephemeral 24h mTLS Certificate Rotator.
-Manages dynamic X.509 SPIFFE Verifiable Identity Documents (SVIDs) for local and mesh agent workloads.
-Enforces trust domain verification (spiffe://mios.cluster/node/{node_id}/workload/{workload_name}),
-handles automatic in-memory rotation prior to 24h expiration, and validates mTLS peer identities.
-
-<!-- mios-src:f846624c2152 from usr/libexec/mios/sec/spiffe_identity.py:5-10 -->
-
-### systemd_homed.py — task_689 WS-SEC Declarative systemd-homed...
-
-systemd_homed.py — task_689 WS-SEC
-Declarative systemd-homed LUKS2 user enclave configurator and TPM2/FIDO2 key manager.
-
-Provisions /home/mios as a systemd-homed LUKS2 Btrfs container bound to TPM 2.0
-and FIDO2 PIN, with sub-200ms unlock and automatic RAM key zeroization on logout.
-
-<!-- mios-src:20b24fecc565 from usr/libexec/mios/sec/systemd_homed.py:4-10 -->

@@ -134,4 +134,50 @@ public class PortalUriPolicyTest {
         assertEquals(fallback, PortalUriPolicy.resolveDefaultHome("http://portal.example/", fallback));
         assertEquals(fallback, PortalUriPolicy.resolveDefaultHome("https://user@portal.example/", fallback));
     }
+
+    @Test
+    public void sensitiveAuthParamsRedactedFromHistoryAndDisplayUrls() {
+        assertEquals(
+                "https://portal.example/callback?page=2",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://portal.example/callback?code=SEC123&page=2&STATE=abc&access%5Ftoken=tok#id_token=jwt"));
+        assertEquals(
+                "https://portal.example/login",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://portal.example/login?X-Amz-Signature=deadbeef&token=xyz#access_token=t"));
+        assertEquals(
+                "https://portal.example/docs?q=glass&sort=asc#overview",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://portal.example/docs?q=glass&sort=asc#overview"));
+        assertEquals(
+                "https://portal.example/oauth",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://admin:pw@portal.example/oauth?refresh_token=r&session_id=s"));
+        assertEquals(
+                "https://portal.example/#/callback",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://portal.example/#/callback?code=123&state=xyz"));
+        assertEquals(
+                "https://portal.example/#/callback?page=2",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://portal.example/?token=outer#/callback?code=123&page=2&access%5Ftoken=tok"));
+        assertEquals(
+                "https://portal.example/",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://portal.example/#?code=123"));
+        assertEquals(
+                "https://portal.example/#/docs?q=glass",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://portal.example/#/docs?q=glass&id_token=jwt"));
+        assertEquals(
+                "https://portal.example/#section=1",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://portal.example/#section=1&token=secret"));
+        assertEquals(
+                "https://portal.example/#/overview",
+                PortalUriPolicy.redactSensitiveParams(
+                        "https://portal.example/#/overview"));
+        assertEquals("", PortalUriPolicy.redactSensitiveParams(null));
+        assertEquals("", PortalUriPolicy.redactSensitiveParams(""));
+    }
 }

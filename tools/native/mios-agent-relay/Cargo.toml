@@ -13,6 +13,7 @@ mios-resolver = { path = "../mios-resolver" }
 mios-service-core = { path = "../mios-service-core" }
 regex.workspace = true
 serde_json.workspace = true
+shlex = "2.0.1"
 sha2.workspace = true
 tempfile.workspace = true
 toml.workspace = true

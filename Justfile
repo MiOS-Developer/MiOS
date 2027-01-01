@@ -168,13 +168,13 @@ sync:
 refresh-pins *args:
     MIOS_ROOT="{{justfile_directory()}}" mios-bake-plan refresh-pins {{args}}
 
-# Run the CI/CD pipeline automation suite (01-ingest, 02-distill, 03-build, 04-deploy, 05-run-agy-pipeline-agent).
+# Resolve every registry image of [build.bake].core to a digest and record them in the SBOM
+# ([build.bake.registry_proof]). Asks the registries, so it runs only on request.
+prove-bake-registry:
+    MIOS_BAKE_REGISTRY_PROOF=1 python3 tools/check-bake-registry.py --root "{{justfile_directory()}}"
+
+# Start the pipeline agent: it runs the standing gates and brings the generated files up to date.
 cicd:
-    @echo "[cicd] Executing full MiOS CI/CD pipeline automation suite..."
-    bash ./automation/cicd/01-ingest-daily-telemetry.sh
-    python3 ./automation/cicd/02-distill-agent-weights.py
-    bash ./automation/cicd/03-build-bootc-oci.sh
-    bash ./automation/cicd/04-deploy-atomic-switch.sh
     bash ./automation/cicd/05-run-agy-pipeline-agent.sh
 
 # Template toolchain in strangler-fig order (compile, scaffold, conformance, parity) with the
@@ -299,8 +299,11 @@ build: preflight flight-status
     _MIOS_CRED="./tools/lib/miosd.sh mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
     [ -d .git ] || { echo "[FAIL] .git is not a directory (a linked git worktree?): the Containerfile copies .git into the build context, so build from a full clone" >&2; exit 3; }; \
-    if [ "${MIOS_BUILD_PORTAL:-required}" = skip ]; then mkdir .staged-portal || exit 3; else bash tools/stage-portal.sh || exit 3; fi; \
-    trap 'rm -rf -- .staged-portal' EXIT; \
+    stage="${MIOS_IMAGE_STAGE:-full}"; \
+    if [ "$stage" = core ]; then \
+        if [ "${MIOS_BUILD_PORTAL:-required}" = skip ]; then mkdir .staged-portal || exit 3; else bash tools/stage-portal.sh || exit 3; fi; \
+        trap 'rm -rf -- .staged-portal' EXIT; \
+    elif [ "$stage" != full ] || [ "${MIOS_BUILD_RPM_SIGNING:-required}" = skip ]; then echo "[FAIL] Full requires RPM signing" >&2; exit 3; fi; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
     MIOS_PEOPLE="$(python3 ./usr/lib/mios/mios_access.py image)"; export MIOS_PEOPLE; \
@@ -308,22 +311,24 @@ build: preflight flight-status
     _rpm_secret=""; if [ "${MIOS_BUILD_RPM_SIGNING:-required}" != skip ] || [ -n "${MIOS_RPM_SIGNING_KEY_FILE:-}" ]; then \
         _rpm_secret="--secret $(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
     _mod_secret=""; if [ -n "${MIOS_MODULE_SIGNING_KEY_FILE:-}" ]; then _mod_secret="--secret $(bash -c {{quote(_module_signing_mount)}} mios-module-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
-    podman build --retry 5 --retry-delay 3s --no-cache --network=host --build-arg SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
-        --build-arg MIOS_SOURCE_REVISION="$(git rev-parse HEAD)" --build-arg MIOS_VERSION="$(usr/libexec/mios/mios-toml-get meta mios_version)" --cap-add all --device /dev/fuse \
+    _splash_mode="${MIOS_SPLASH:-console}"; \
+    case "$_splash_mode" in console|desktop) ;; *) echo "[FAIL] Expected MIOS_SPLASH=console or desktop" >&2; exit 3 ;; esac; \
+    set --; if [ "$stage" = full ]; then set -- --build-arg "MIOS_SPLASH=$_splash_mode"; fi; \
+    bash ./usr/libexec/mios/mios-build-driver --compose "$stage" podman "{{LOCAL}}" --retry 5 --retry-delay 3s --no-cache --network=host --build-arg SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" \
+        --build-arg MIOS_VERSION="$(usr/libexec/mios/mios-toml-get meta mios_version)" --cap-add all --device /dev/fuse \
         $_gh_secret \
         $_rpm_secret $_mod_secret \
-        --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
+        "$@" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
         --build-arg MIOS_IDENTITY_HOSTNAME={{env_var_or_default("MIOS_IDENTITY_HOSTNAME", "")}} \
-        --build-arg MIOS_PROFILES_DEFAULT="${MIOS_PROFILES_DEFAULT:-}" \
-        --build-arg MIOS_BAKE_BOUND_IMAGES="${MIOS_BAKE_BOUND_IMAGES:-1}" \
-        -t {{LOCAL}} .; _rc=$?; exit $_rc
+        --build-arg MIOS_BAKE_BOUND_IMAGES="${MIOS_BAKE_BOUND_IMAGES:-1}"
     @echo "[OK] Built: {{LOCAL}}"
 
-# The core profile (the [profiles] floor) of the same pipeline, without bound images, tagged
-# [image].core_local_tag: what CI publishes as [image].core_ref, and the base the IDE
-# ([ide].base_local_key) builds FROM whenever it is in the local store. The floor bakes no
+# The core image (the [profiles] floor) of the same pipeline, without bound images, tagged
+# [image].core_local_tag: what CI publishes as [image].core_ref, and the base the local
+# devcontainer ([build.images.devcontainer]) and the IDE ([ide].base_local_key) build FROM.
+# It is everything but the desktop, the apps and the users ([profiles.full.adds]). The floor bakes no
 # signed RPM ([build.rpm_artifacts] are signed only by phase bake-hyprland, outside core; CI's
 # core job passes no RPM key either), so the release key is used when given, not required.
 # Nor does the floor run the Portal phase ([desktop.portal.gecko].phase_script), the only reader
@@ -338,7 +343,7 @@ build-core:
         && _phases="$(MIOS_ROOT="{{justfile_directory()}}" ./tools/lib/native.sh miosd build --list --profile "$_profile")"; } \
         || { echo "[FAIL] SSOT Portal phase ([desktop.portal.gecko].phase_script) unresolved" >&2; exit 3; }; \
     case "$_phases" in *"$_script:"*) _portal=required ;; *) _portal=skip ;; esac; \
-    MIOS_LOCAL_TAG="$_tag" MIOS_PROFILES_DEFAULT="$_profile" MIOS_BAKE_BOUND_IMAGES=0 MIOS_BUILD_RPM_SIGNING=skip MIOS_BUILD_PORTAL="$_portal" just build
+    MIOS_IMAGE_STAGE=core MIOS_LOCAL_TAG="$_tag" MIOS_PROFILES_DEFAULT="$_profile" MIOS_BAKE_BOUND_IMAGES=0 MIOS_BUILD_RPM_SIGNING=skip MIOS_BUILD_PORTAL="$_portal" just build
 
 # MiOS-PS5 (usr/share/doc/mios/ps5.md): Containerfile.ps5 layered over the image `build`
 # just made, so the core pipeline stays untouched. Every input comes from SSOT [ps5].
@@ -363,50 +368,12 @@ build-logged: artifact
     echo "[START] CHECKPOINT: Starting 'MiOS' build" | tee -a "${LOG_FILE}"
     echo "Unified log will be available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
     echo "" | tee -a "${LOG_FILE}"
-    set -o pipefail; _MIOS_CRED="./tools/lib/miosd.sh mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
-    MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
-    bash tools/stage-portal.sh || exit 3; \
-    trap 'rm -rf -- .staged-portal' EXIT; \
-    _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
-    if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
-    MIOS_PEOPLE="$(python3 ./usr/lib/mios/mios_access.py image)"; export MIOS_PEOPLE; \
-    [ -z "$MIOS_PEOPLE" ] || _gh_secret="$_gh_secret --secret id=mios_people,env=MIOS_PEOPLE"; \
-    _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
-    _mod_secret=""; if [ -n "${MIOS_MODULE_SIGNING_KEY_FILE:-}" ]; then _mod_secret="--secret $(bash -c {{quote(_module_signing_mount)}} mios-module-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
-    podman build --retry 5 --retry-delay 3s --no-cache --network=host --build-arg SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
-        --build-arg MIOS_SOURCE_REVISION="$(git rev-parse HEAD)" --build-arg MIOS_VERSION="$(usr/libexec/mios/mios-toml-get meta mios_version)" \
-        $_gh_secret \
-        --secret "$_rpm_mount" $_mod_secret \
-        --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
-        --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
-        --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
-        --build-arg MIOS_IDENTITY_HOSTNAME={{env_var_or_default("MIOS_IDENTITY_HOSTNAME", "")}} \
-        -t {{LOCAL}} . 2>&1 | tee -a "${LOG_FILE}"; _rc=${PIPESTATUS[0]}; [ $_rc -eq 0 ] || exit $_rc
-    echo "" | tee -a "${LOG_FILE}"
-    echo "[OK] CHECKPOINT: 'MiOS' build complete" | tee -a "${LOG_FILE}"
-    echo "Unified log available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
-    echo ""
+    set -o pipefail
+    just build 2>&1 | tee -a "$LOG_FILE" || exit "$?"
+    echo "[OK] Build complete: $LOG_FILE"
 
 build-verbose: artifact
-    _MIOS_CRED="./tools/lib/miosd.sh mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
-    MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
-    bash tools/stage-portal.sh || exit 3; \
-    trap 'rm -rf -- .staged-portal' EXIT; \
-    _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
-    if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
-    MIOS_PEOPLE="$(python3 ./usr/lib/mios/mios_access.py image)"; export MIOS_PEOPLE; \
-    [ -z "$MIOS_PEOPLE" ] || _gh_secret="$_gh_secret --secret id=mios_people,env=MIOS_PEOPLE"; \
-    _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
-    _mod_secret=""; if [ -n "${MIOS_MODULE_SIGNING_KEY_FILE:-}" ]; then _mod_secret="--secret $(bash -c {{quote(_module_signing_mount)}} mios-module-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
-    podman build --retry 5 --retry-delay 3s --no-cache --network=host --build-arg SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
-        --build-arg MIOS_SOURCE_REVISION="$(git rev-parse HEAD)" --build-arg MIOS_VERSION="$(usr/libexec/mios/mios-toml-get meta mios_version)" \
-        $_gh_secret \
-        --secret "$_rpm_mount" $_mod_secret \
-        --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
-        --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
-        --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
-        --build-arg MIOS_IDENTITY_HOSTNAME={{env_var_or_default("MIOS_IDENTITY_HOSTNAME", "")}} \
-        -t {{LOCAL}} .; _rc=$?; exit $_rc
+    @just build
 
 embed-log:
     #!/usr/bin/env bash
@@ -462,14 +429,10 @@ cloud-build:
     @echo "Example: podman build"
     @echo "[OK] Cloud Build target"
 
+# Preserve the verified Core prefix. Retagging does not rewrite any diff ID.
 rechunk: build
-    podman run --rm \
-        --security-opt label=type:unconfined_t \
-        -v /var/lib/containers/storage:/var/lib/containers/storage \
-        {{LOCAL}} \
-        /usr/libexec/bootc-base-imagectl rechunk --max-layers 67 containers-storage:{{LOCAL}} containers-storage:{{IMAGE_NAME}}:{{VERSION}}
-    podman tag {{IMAGE_NAME}}:{{VERSION}} {{IMAGE_NAME}}:latest
-    @echo "[OK] Rechunked: {{IMAGE_NAME}}:{{VERSION}}"
+    podman tag {{LOCAL}} {{IMAGE_NAME}}:{{VERSION}}
+    podman tag {{LOCAL}} {{IMAGE_NAME}}:latest
 
 raw: build
     sudo -E {{MIOSD}} artifact-build raw --root . --image {{LOCAL}}
@@ -489,6 +452,15 @@ qcow2: build
 # `miosd artifact-boot-test vhdx --disk build/vhdx/disk.vhdx --identity <key>`.
 vhdx: build
     sudo -E {{MIOSD}} artifact-build vhdx --root . --image {{LOCAL}}
+
+# Copy the completed Gen 2 disk to the mounted M: volume for Hyper-V deployment.
+vhdx-m: vhdx
+    @set -eu; mount="${MIOS_VHDX_MOUNT:-/mnt/m}"; \
+    mountpoint -q "$mount" || { echo "[FAIL] M: must be mounted at $mount" >&2; exit 1; }; \
+    dest="$mount/MiOS-images/mios-{{VERSION}}.vhdx"; mkdir -p "$mount/MiOS-images"; \
+    cp --reflink=auto build/vhdx/disk.vhdx "${dest}.tmp"; mv -f "${dest}.tmp" "$dest"; \
+    echo "[OK] $dest"; \
+    echo "[NEXT] New-VM -Name MiOS -Generation 2 -VHDPath 'M:\MiOS-images\mios-{{VERSION}}.vhdx'"
 
 wsl2: build
     @mkdir -p build/wsl2
@@ -566,6 +538,7 @@ all-bootstrap: build rechunk log-bootstrap
 sbom:
     @echo "[START] Generating SBOM for {{LOCAL}}"
     @mkdir -p artifacts/sbom
+    @if [ "${MIOS_BAKE_REGISTRY_PROOF:-0}" = 1 ]; then MIOS_DRIFT_REQUIRE_TOOLS=1 python3 ./tools/check-bake-registry.py --root "{{justfile_directory()}}" --sbom artifacts/sbom/bake-registry-digests.tsv; fi
     podman run --rm \
         -v ./artifacts/sbom:/out \
         -v /var/lib/containers/storage:/var/lib/containers/storage \
@@ -630,8 +603,7 @@ forge:
     @echo "  Password:       the operator credential saved in mios.html (sudo mios-credential apply --check forge)"
     @echo "  Local push:     git remote add origin http://localhost:${MIOS_PORTS_FORGE_HTTP:-3000}/<user>/<repo>.git && git push origin main"
 
-rechunk-conv: build
-    @bash automation/build/rechunk.sh
+rechunk-conv: rechunk
 
 
 new type name:
@@ -674,7 +646,71 @@ gate-rust-coverage mode="check":
 # Default explicitly selects all native applications and fails closed until all
 # chosen payloads and the immutable Debian base have passed admission.
 agent-apps-plan selection="all":
-    python3 tools/mios-agent-apps-plan.py --config usr/share/mios/mios.toml --select {{quote(selection)}}
+    ./tools/lib/native.sh miosd agent-apps plan --config usr/share/mios/mios.toml --select {{quote(selection)}}
 
 build-agent-apps selection="all" artifacts=".":
-    python3 tools/mios-agent-apps-build.py --config usr/share/mios/mios.toml --select {{quote(selection)}} --artifacts {{quote(artifacts)}} --apply
+    ./tools/lib/native.sh miosd agent-apps build --config usr/share/mios/mios.toml --select {{quote(selection)}} --artifacts {{quote(artifacts)}} --apply
+
+# Compile the SVG scanline and phosphor repeat tiles to an analytic area filter.
+# No XML parser, raster texture, or extra compositor pass at runtime.
+shaderglass-scanlines $mode="check":
+    #!/usr/bin/env python3
+    import os, pathlib, sys, xml.etree.ElementTree as ET
+    mode = os.environ["mode"]
+    path = pathlib.Path("usr/share/mios/shaderglass/crt/crt-geom.frag")
+    shader = path.read_text()
+    xml = shader.split("/* MIOS_SCANLINE_SVG\n",1)[1].split("\n*/",1)[0]
+    svg = ET.fromstring(xml)
+    ns = "{http://www.w3.org/2000/svg}"
+    rect, = svg
+    period = int(svg.attrib["height"])
+    stripe = int(rect.attrib["height"])
+    if (svg.tag != ns+"svg" or rect.tag != ns+"rect" or len(rect) or
+        svg.attrib != dict(width="1",height=str(period),viewBox=f"0 0 1 {period}") or
+        rect.attrib != dict(width="1",height=str(stripe),fill="black") or
+        not 1 <= stripe < period <= 64):
+        sys.exit("Expected one black full-width stripe in a transparent 1px-wide SVG tile")
+    prefix, tail = shader.split("// MIOS_SCANLINE_CONSTANTS\n")
+    _, suffix = tail.split("\n",1)
+    code = f"const float miosPeriod = {period}.0, miosStripe = {stripe}.0;"
+    result = prefix+"// MIOS_SCANLINE_CONSTANTS\n"+code+"\n"+suffix
+    # Compile axis-aligned SVG tiles into exact projected pixel coverage.
+    atlas = shader.split("/* MIOS_MASK_SVG\n",1)[1].split("\n*/",1)[0]
+    root = ET.fromstring(atlas)
+    output = []
+    if root.tag != ns+"svg" or len(root)!=26:
+        sys.exit("Incomplete CRT mask atlas")
+    for idx,tile in enumerate(root):
+        w,h = int(tile.attrib["width"]),int(tile.attrib["height"])
+        if tile.tag!=ns+"svg" or tile.attrib!={"id":f"mask-{idx}","width":str(w),"height":str(h),"y":str(6*idx)} or not (1<=w<=16 and 1<=h<=6):
+            sys.exit("Invalid SVG mask geometry")
+        cells = {}
+        total = 0
+        for r in tile:
+            x,y = int(r.attrib["x"]),int(r.attrib["y"])
+            color = r.attrib["fill"]
+            if (r.tag!=ns+"rect" or len(r) or not (0<=x<w and 0<=y<h) or (x,y) in cells or
+                r.attrib!=dict(x=str(x),y=str(y),width="1",height="1",fill=color) or
+                len(color)!=4 or color[0]!="#" or set(color[1:])-set("0f")):
+                sys.exit("Mask requires opaque unit RGB cells")
+            cells[x,y] = color
+            total += color.count("f")
+        if len(cells)!=w*h or not total: sys.exit("Incomplete or black tile")
+        output.append(f"    if (layoutId == {idx}) "+chr(123))
+        output.append(f"        bright = {total}.0 / {3*w*h}.0;")
+        for axis,count in (("x",w),("y",h)):
+            for i in range(count):
+                value="1.0" if count==1 else f"miosSVGArea(cell.{axis}, footprint.{axis}, {count}.0, {i}.0)"
+                output.append(f"        float {axis}{i} = {value};")
+        output.append("        vec3 mask = vec3(0.0);")
+        for color in sorted(set(cells.values())-{"#000"}):
+            rgb = ", ".join("1.0" if v=="f" else "0.0" for v in color[1:])
+            terms = " + ".join(f"x{x}*y{y}" for (x,y),v in sorted(cells.items()) if v==color)
+            output.append(f"        mask += vec3({rgb}) * ({terms});")
+        output.extend(["        return clamp(mask, 0.0, 1.0);","    }"])
+    left, right = result.split("// MIOS_MASK_BEGIN\n")
+    result = left+"// MIOS_MASK_BEGIN\n"+"\n".join(output)+"\n    // MIOS_MASK_END"+right.split("// MIOS_MASK_END",1)[1]
+    if mode == "masks": print(atlas)
+    elif mode == "svg": print(xml)
+    elif mode == "write": path.write_text(result)
+    elif mode != "check" or result != shader: sys.exit("Run just shaderglass-scanlines write")

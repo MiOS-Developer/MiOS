@@ -1,7 +1,12 @@
 // AI-hint: Outgoing HTTP for the gateway: one request type with httpx's timeout rules, streamed bodies, and https through curl.
 // AI-related: src/mios-rs/mios-runtime/src/support.rs, usr/lib/mios/agent-pipe/mios_pipe/kernel/httpclient.py
+use crate::{app::App, kernel::config::toml_section};
 use axum::body::Bytes;
 use futures_util::{Stream, StreamExt};
+use mios_runtime::{
+    shared::mios_public_web::{self, Web, WEB},
+    support::Outcome,
+};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -200,6 +205,32 @@ impl Request {
         }
         Err(Error::Other("too many redirects".into()))
     }
+}
+
+/// What `mios_public_web` says of the address, with the exceptions of the settings in use.
+pub async fn judged<T: Send + 'static>(
+    app: &App,
+    url: &str,
+    judge: fn(&Web, &str) -> Outcome<T>,
+) -> Result<T, String> {
+    let named = toml_section(app, "security")["web_fetch_private_hosts"].take();
+    let url = url.to_owned();
+    // It may ask the name servers.
+    let work = tokio::task::spawn_blocking(move || {
+        let exceptions = || {
+            let named = named.as_array().into_iter().flatten();
+            named
+                .filter_map(Value::as_str)
+                .map(mios_public_web::plain)
+                .collect()
+        };
+        let web = Web {
+            exceptions: &exceptions,
+            ..WEB
+        };
+        judge(&web, &url).map_err(|why| why.to_string())
+    });
+    work.await.map_err(|why| why.to_string())?
 }
 
 impl Response {

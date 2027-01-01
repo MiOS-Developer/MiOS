@@ -620,10 +620,10 @@ port_key = "open_webui"
                 "a front door written by hand",
                 TAILNET,
                 &[],
-                |root| fs::write(root.join(FOLDER).join("mios-tailscale-negtest.yaml"), "kind: Namespace\n").unwrap(),
+                |root| fs::write(root.join(FOLDER).join("mios-tailscale-by-hand.yaml"), "kind: Namespace\n").unwrap(),
                 &[
-                    "usr/share/mios/k3s-manifests/generated/tailscale/mios-tailscale-negtest.yaml differs from the vendor tier's rendering (regenerate: mios-k3s-tailscale-frontdoors --root .)",
-                    "usr/share/mios/k3s-manifests/generated/tailscale/mios-tailscale-negtest.yaml is not rendered from [k3s.tailscale_operator]: k3s would apply it",
+                    "usr/share/mios/k3s-manifests/generated/tailscale/mios-tailscale-by-hand.yaml differs from the vendor tier's rendering (regenerate: mios-k3s-tailscale-frontdoors --root .)",
+                    "usr/share/mios/k3s-manifests/generated/tailscale/mios-tailscale-by-hand.yaml is not rendered from [k3s.tailscale_operator]: k3s would apply it",
                 ],
             ),
             (

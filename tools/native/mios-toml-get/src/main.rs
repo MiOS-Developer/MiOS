@@ -13,6 +13,7 @@ const USAGE: &str = "usage: mios-toml-get [--vendor] <section[.sub]> <key> [defa
        mios-toml-get [--vendor | --from FILE] --lines PATH                        # list items or table names, one per line\n\
        mios-toml-get [--vendor | --from FILE] --rows PATH KEY... [--where KEY=V]  # list or table of tables, tab-separated\n\
        mios-toml-get [--vendor | --from FILE] --count PATH                        # how many items or names\n\
+       mios-toml-get [--vendor] hermes-config --src IN --dst OUT [--endpoint URL] [--model NAME]\n\
        mios-toml-get --quote | --percent                                          # stdin as a JSON string | as part of a URL\n\
        mios-toml-get --object KEY=TEXT KEY:=JSON...                               # a JSON object, for a request\n\
 FILE is TOML, or JSON when it is - (stdin) or ends in .json. A PATH like a.b.0.c may name a list item.\n\
@@ -308,6 +309,10 @@ pub fn run(args: &[String]) -> Result<String, (String, u8)> {
         return Ok(json_str + "\n");
     }
 
+    if rest[0] == "hermes-config" {
+        return run_hermes_config(&data, &rest[1..]);
+    }
+
     if rest[0] == "--dump" {
         if rest.len() < 3 {
             return Err((
@@ -339,6 +344,196 @@ pub fn run(args: &[String]) -> Result<String, (String, u8)> {
         Some(v) => Ok(format_scalar(Some(v)) + "\n"),
         None => Ok(format!("{default_val}\n")),
     }
+}
+
+fn render_hermes_thin_client(src_yaml: &str, endpoint: &str, model: &str) -> String {
+    let ep = endpoint.trim_end_matches('/');
+    let mut out: Vec<String> = Vec::new();
+    let mut section = "";
+    let mut in_fallback = false;
+    let mut saw_model = false;
+    let mut saw_toolsets = false;
+    let mut saw_custom_providers = false;
+    let mut has_orchestrator_provider = false;
+
+    for raw in src_yaml.lines() {
+        let trimmed = raw.trim();
+        let is_top = !raw.is_empty() && !raw.starts_with(' ') && !raw.starts_with('#');
+        if is_top {
+            if section == "custom_providers" && !has_orchestrator_provider {
+                out.push("  - name: mios-orchestrator".to_string());
+                out.push(format!("    base_url: {ep}"));
+                out.push("    api_key: \"\"".to_string());
+                has_orchestrator_provider = true;
+            }
+            in_fallback = false;
+            if trimmed.starts_with("model:") {
+                section = "model";
+                saw_model = true;
+                out.push("model:".to_string());
+                out.push("  provider: custom:mios-orchestrator".to_string());
+                out.push(format!("  default: {model}"));
+                out.push(format!("  base_url: {ep}"));
+                out.push("  api_key: \"\"".to_string());
+                continue;
+            } else if trimmed.starts_with("toolsets:") {
+                section = "toolsets";
+                saw_toolsets = true;
+                out.push("toolsets: []".to_string());
+                continue;
+            } else if trimmed.starts_with("custom_providers:") {
+                section = "custom_providers";
+                saw_custom_providers = true;
+                out.push("custom_providers:".to_string());
+                continue;
+            } else if trimmed.starts_with("mcp_servers:") {
+                section = "mcp_servers";
+            } else {
+                section = "";
+            }
+        } else {
+            if section == "model" {
+                if trimmed.starts_with("fallback_model:") {
+                    in_fallback = true;
+                    continue;
+                }
+                if in_fallback {
+                    continue;
+                }
+                if trimmed.starts_with("provider:")
+                    || trimmed.starts_with("default:")
+                    || trimmed.starts_with("base_url:")
+                    || trimmed.starts_with("api_key:")
+                {
+                    continue;
+                }
+            } else if section == "toolsets" {
+                continue;
+            } else if section == "custom_providers" {
+                if trimmed.contains("mios-orchestrator") {
+                    has_orchestrator_provider = true;
+                }
+            } else if section == "mcp_servers" && trimmed.starts_with("enabled:") {
+                continue;
+            }
+        }
+        out.push(raw.to_string());
+    }
+
+    if section == "custom_providers" && !has_orchestrator_provider {
+        out.push("  - name: mios-orchestrator".to_string());
+        out.push(format!("    base_url: {ep}"));
+        out.push("    api_key: \"\"".to_string());
+        has_orchestrator_provider = true;
+    }
+    if !saw_model {
+        out.push("model:".to_string());
+        out.push("  provider: custom:mios-orchestrator".to_string());
+        out.push(format!("  default: {model}"));
+        out.push(format!("  base_url: {ep}"));
+        out.push("  api_key: \"\"".to_string());
+    }
+    if !saw_custom_providers {
+        out.push("custom_providers:".to_string());
+        out.push("  - name: mios-orchestrator".to_string());
+        out.push(format!("    base_url: {ep}"));
+        out.push("    api_key: \"\"".to_string());
+    } else if !has_orchestrator_provider {
+        out.push("  - name: mios-orchestrator".to_string());
+        out.push(format!("    base_url: {ep}"));
+        out.push("    api_key: \"\"".to_string());
+    }
+    if !saw_toolsets {
+        out.push("toolsets: []".to_string());
+    }
+    let mut rendered = out.join("\n");
+    rendered.push('\n');
+    rendered
+}
+
+fn run_hermes_config(data: &Value, args: &[String]) -> Result<String, (String, u8)> {
+    let mut src: Option<String> = None;
+    let mut dst: Option<String> = None;
+    let mut endpoint: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--src" if i + 1 < args.len() => {
+                src = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--dst" if i + 1 < args.len() => {
+                dst = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--endpoint" if i + 1 < args.len() => {
+                endpoint = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--model" if i + 1 < args.len() => {
+                model = Some(args[i + 1].clone());
+                i += 2;
+            }
+            other => {
+                return Err((
+                    format!("mios-toml-get hermes-config: unknown argument {other}\n"),
+                    2,
+                ));
+            }
+        }
+    }
+    let src_path = src.ok_or_else(|| {
+        (
+            "mios-toml-get hermes-config: --src <path> is required\n".to_string(),
+            2,
+        )
+    })?;
+    let dst_path = dst.ok_or_else(|| {
+        (
+            "mios-toml-get hermes-config: --dst <path> is required\n".to_string(),
+            2,
+        )
+    })?;
+    let ai_sect = get_section(data, "ai");
+    let ep = endpoint
+        .or_else(|| {
+            ai_sect
+                .and_then(|t| t.get("endpoint"))
+                .map(|v| format_scalar(Some(v)))
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "http://127.0.0.1:8780/v1".to_string());
+    let mdl = model
+        .or_else(|| {
+            ai_sect
+                .and_then(|t| t.get("model"))
+                .map(|v| format_scalar(Some(v)))
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "mios-auto".to_string());
+    let src_text = fs::read_to_string(&src_path).map_err(|e| {
+        (
+            format!("mios-toml-get hermes-config: cannot read {src_path}: {e}\n"),
+            1,
+        )
+    })?;
+    let rendered = render_hermes_thin_client(&src_text, &ep, &mdl);
+    let tmp = format!("{dst_path}.tmp.{}", std::process::id());
+    fs::write(&tmp, rendered.as_bytes()).map_err(|e| {
+        (
+            format!("mios-toml-get hermes-config: cannot write {tmp}: {e}\n"),
+            1,
+        )
+    })?;
+    fs::rename(&tmp, &dst_path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        (
+            format!("mios-toml-get hermes-config: cannot rename to {dst_path}: {e}\n"),
+            1,
+        )
+    })?;
+    Ok("ok\n".to_string())
 }
 
 pub fn main() -> ExitCode {

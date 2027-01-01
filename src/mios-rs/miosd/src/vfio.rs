@@ -49,7 +49,9 @@ fn is_bdf_prefix(name: &str) -> bool {
     let b = name.as_bytes();
     b.len() >= 5
         && b[4] == b':'
-        && b[..4].iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        && b[..4]
+            .iter()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub struct State {
@@ -94,12 +96,20 @@ pub fn gather(root: &Path) -> State {
         })
         .unwrap_or_default();
     bound.sort();
-    State { iommu_ok, modules, ids, bound }
+    State {
+        iommu_ok,
+        modules,
+        ids,
+        bound,
+    }
 }
 
 fn lspci_line(root: &Path, bdf: &str) -> String {
     if root == Path::new("/") {
-        if let Ok(out) = std::process::Command::new("lspci").args(["-nns", bdf]).output() {
+        if let Ok(out) = std::process::Command::new("lspci")
+            .args(["-nns", bdf])
+            .output()
+        {
             if out.status.success() {
                 return String::from_utf8_lossy(&out.stdout).into_owned();
             }
@@ -115,7 +125,11 @@ pub fn report(root: &Path, short: bool) -> String {
         return if s.iommu_ok && !s.modules.is_empty() {
             let count = s.bound.len();
             // `grep -c . || echo 0` printed "0" twice when nothing was bound.
-            let n = if count == 0 { "0\n0".to_string() } else { count.to_string() };
+            let n = if count == 0 {
+                "0\n0".to_string()
+            } else {
+                count.to_string()
+            };
             format!(
                 "VFIO: ready (IOMMU on, {} modules loaded, {} device(s) bound)\n",
                 s.modules.len(),
@@ -126,7 +140,11 @@ pub fn report(root: &Path, short: bool) -> String {
         };
     }
     let mut o = String::from("==> IOMMU\n");
-    o.push_str(if s.iommu_ok { "    enabled groups)\n" } else { "    NOT enabled\n" });
+    o.push_str(if s.iommu_ok {
+        "    enabled groups)\n"
+    } else {
+        "    NOT enabled\n"
+    });
     o.push_str("\n==> VFIO kernel modules\n");
     if s.modules.is_empty() {
         o.push_str("    none loaded\n");
@@ -153,7 +171,9 @@ pub fn report(root: &Path, short: bool) -> String {
 
 pub fn valid_id(id: &str) -> bool {
     let p: Vec<&str> = id.split(':').collect();
-    p.len() == 2 && p.iter().all(|h| h.len() == 4 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+    p.len() == 2
+        && p.iter()
+            .all(|h| h.len() == 4 && h.bytes().all(|c| c.is_ascii_hexdigit()))
 }
 
 const SOFTDEP_ADD: &str =
@@ -172,7 +192,13 @@ pub fn add_id(existing_file: Option<&str>, id: &str) -> String {
             // sed -i rewrote every matching line to the single merged one.
             let mut out: Vec<String> = text
                 .lines()
-                .map(|l| if lines.iter().any(|m| m == l) { new_line.clone() } else { l.to_string() })
+                .map(|l| {
+                    if lines.iter().any(|m| m == l) {
+                        new_line.clone()
+                    } else {
+                        l.to_string()
+                    }
+                })
                 .collect();
             if text.ends_with('\n') || out.is_empty() {
                 out.push(String::new());
@@ -302,8 +328,13 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let list = |v: Option<&String>| -> Vec<String> {
-            v.map(|s| s.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect())
-                .unwrap_or_default()
+            v.map(|s| {
+                s.split(',')
+                    .filter(|x| !x.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
         };
         match a.as_str() {
             "--ids" => ids = list(it.next()),

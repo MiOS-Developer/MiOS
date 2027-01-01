@@ -8,3 +8,8 @@ mod dev_tools;
 mod gateway;
 mod server;
 mod workers;
+
+/// The built relay, which holds the MCP server.
+fn relay() -> Result<std::path::PathBuf, String> {
+    crate::support::native_path("mios-agent-relay")
+}

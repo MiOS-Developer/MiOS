@@ -1,6 +1,9 @@
 package io.mios.portal;
 
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.inputmethodservice.InputMethodService;
+import android.widget.Toast;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.TextUtils;
@@ -28,6 +31,7 @@ public final class MiOSKeyboardService extends InputMethodService implements MiO
         MiOSThemeTokens tokens = MiOSThemeTokens.resolve(this, prefs.getThemeMode(), prefs.isReducedTransparency());
         view = new MiOSKeyboardView(this, tokens);
         view.setListener(this);
+        view.setTerminalPortalKey(canShowTerminalPortal(getCurrentInputEditorInfo()));
         view.setSwipeEnabled(allowsSwipe(getCurrentInputEditorInfo()));
         return view;
     }
@@ -38,6 +42,7 @@ public final class MiOSKeyboardService extends InputMethodService implements MiO
         if (view != null) {
             PortalPreferences prefs = new PortalPreferences(this);
             view.setTokens(MiOSThemeTokens.resolve(this, prefs.getThemeMode(), prefs.isReducedTransparency()));
+            view.setTerminalPortalKey(canShowTerminalPortal(info));
             view.setSwipeEnabled(allowsSwipe(info));
         }
     }
@@ -63,8 +68,27 @@ public final class MiOSKeyboardService extends InputMethodService implements MiO
 
     @Override
     public void onFinishInputView(boolean finishingInput) {
-        if (view != null) view.setSwipeEnabled(false);
+        if (view != null) {
+            view.setTerminalPortalKey(false);
+            view.setSwipeEnabled(false);
+        }
         super.onFinishInputView(finishingInput);
+    }
+
+    private static boolean canShowTerminalPortal(EditorInfo info) {
+        return !BuildConfig.MIOS_APP_ONLY && !BuildConfig.MIOS_TV_BROWSER && info != null
+                && LauncherModel.TERMINAL_PACKAGE.equals(info.packageName);
+    }
+
+    private void openTerminalPortal() {
+        // Check the editor again on key release. No editor data enters the Intent.
+        if (!isInputViewShown() || !canShowTerminalPortal(getCurrentInputEditorInfo())) return;
+        try {
+            startActivity(new Intent(this, TerminalPortalActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Toast.makeText(this, R.string.launcher_launch_failed, Toast.LENGTH_SHORT).show();
+        }
     }
 
     private static boolean allowsSwipe(EditorInfo info) {
@@ -125,6 +149,7 @@ public final class MiOSKeyboardService extends InputMethodService implements MiO
     public void onSpecial(String xkbKey) {
         int meta = view != null ? view.metaState() : 0;
         switch (xkbKey) {
+            case "TerminalPortal": openTerminalPortal(); break;
             case "Escape": sendKey(KeyEvent.KEYCODE_ESCAPE, meta); break;
             case "Tab": sendKey(KeyEvent.KEYCODE_TAB, meta); break;
             case "Left": sendKey(KeyEvent.KEYCODE_DPAD_LEFT, meta); break;

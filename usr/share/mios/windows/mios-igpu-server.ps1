@@ -375,13 +375,13 @@ if ($Mode -ne 'Rpc') {
 Ensure-MiosGpuPreferences @($exe, $rpcExe, (Join-Path $binDir 'ggml-rpc-server.exe'))
 Ok "registered DirectX low-power GPU preference (GpuPreference=1;) in UserGpuPreferences"
 
-# ---- resolve the AMD iGPU device by NAME (enumeration order is unstable) -----
+# ---- resolve the iGPU device by NAME (enumeration order is unstable) ---------
 # CRITICAL: Vulkan device INDICES are not stable across
 # processes, so a fixed --device Vulkan0 sometimes pinned the RTX 4090 and ran
 # the "iGPU" model on the dGPU (138 tok/s, stealing hermes's VRAM). Resolve the
 # index by NAME here, in the SAME process context that will launch the server
-# (so the enumeration it sees matches), picking the AMD/Radeon device and NEVER
-# an NVIDIA one. `--list-devices` prints e.g. "  Vulkan1: AMD Radeon(TM) Graphics
+# (so the enumeration it sees matches), picking the AMD/Radeon device, else an
+# Intel or Qualcomm one, and NEVER an NVIDIA one. `--list-devices` prints e.g. "  Vulkan1: AMD Radeon(TM) Graphics
 # (..)". Only runs for -Device auto; an explicit VulkanN is honoured as-is.
 if ($Device -eq 'auto') {
     $devTxt = if ($Mode -eq 'Rpc') {
@@ -389,17 +389,15 @@ if ($Device -eq 'auto') {
     } else {
         (& $exe --list-devices 2>&1 | Out-String)
     }
-    $hit = [regex]::Matches($devTxt, '(?im)^\s*(Vulkan\d+)\s*:\s*(.+?)\s*(\(|$|\r|\n)') |
-           Where-Object { $_.Groups[2].Value -match '(?i)AMD|Radeon' -and
-                          $_.Groups[2].Value -notmatch '(?i)NVIDIA|GeForce|RTX' } |
-           Select-Object -First 1
+    $igpus = @([regex]::Matches($devTxt, '(?im)^\s*(Vulkan\d+)\s*:\s*(.+?)\s*(\(|$|\r|\n)') |
+               Where-Object { $_.Groups[2].Value -match '(?i)AMD|Radeon|Intel|Qualcomm|Adreno' -and
+                              $_.Groups[2].Value -notmatch '(?i)NVIDIA|GeForce|RTX' })
+    $hit = @($igpus | Where-Object { $_.Groups[2].Value -match '(?i)AMD|Radeon' }) + $igpus | Select-Object -First 1
     if ($hit) {
         $Device = $hit.Groups[1].Value
         Ok "auto-selected iGPU by NAME: $Device = $($hit.Groups[2].Value.Trim())"
     } else {
-        $Device = 'Vulkan0'
-        Warn "no AMD/Radeon Vulkan device found; falling back to $Device"
-        Warn "device list was:`n$devTxt"
+        throw "no AMD, Intel or Qualcomm Vulkan device found; pass -Device VulkanN to use another. Device list:`n$devTxt"
     }
 }
 
@@ -410,7 +408,7 @@ if ($Mode -eq 'Rpc') {
     $logFile = Join-Path $logDir ("rpc-server-{0:yyyyMMdd}.log" -f (Get-Date))
     Info "mode:     Rpc (llama.cpp rpc-server fabric)"
     Info "binding:  127.0.0.1:$Port (localhost loopback per Law 5)"
-    Info "GPU:      Vulkan device $Device (AMD iGPU, coopmat disabled)"
+    Info "GPU:      Vulkan device $Device (iGPU, coopmat disabled)"
     # task_192 / WSL2 Mesa Dozen interop: disable coopmat for Vulkan RPC
     $env:GGML_VK_DISABLE_COOPMAT = '1'
 
@@ -423,7 +421,7 @@ if ($Mode -eq 'Rpc') {
     Info "mode:     Server (OpenAI-compatible /v1/chat/completions)"
     Info "model:    $Model"
     Info "binding:  127.0.0.1:$Port (localhost -> http://127.0.0.1:$Port/v1 per Law 5)"
-    Info "GPU:      Vulkan device $Device (resolved by name; AMD iGPU)"
+    Info "GPU:      Vulkan device $Device (resolved by name; iGPU)"
     Info "kv-paging: --slot-save-path $slotDir (agent-pipe pages conversations to/from disk)"
 
     # CRITICAL: -fit off disables auto-placement so explicit iGPU offload is honoured.

@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const TOOLS: &[crate::Tool] = &[("diff_accrual.py", main)];
+pub const TOOLS: &[crate::Tool] = &[("diff_accrual.py", main), ("mios-diff-accrue", main)];
 
 const USAGE: &str = "\
 usage: diff_accrual.py [-h] [--snapshots-dir DIR] [--ledger-out FILE] [--path PATH] [--mock] [--dry-run] [--json] [-v]
@@ -70,9 +70,16 @@ pub fn redact_secrets(text: &str) -> Outcome<String> {
         .into_owned())
 }
 
-fn classify_risk(path: &str) -> &'static str {
+/// `path` from the root of the tree, with one spelling for each file.
+fn from_root(path: &str) -> String {
     let path = path.replace('\\', "/");
-    let path = path.trim_start_matches("./").trim_start_matches('/');
+    path.trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_owned()
+}
+
+fn classify_risk(path: &str) -> &'static str {
+    let path = &*from_root(path);
     // `*` crosses directory separators, and appears only at one end of a pattern.
     let listed = |patterns: &[&str]| {
         patterns.iter().any(|pattern| {
@@ -216,7 +223,7 @@ fn snapshot(args: &Args) -> Outcome<String> {
         ("changes", Json::List(files)),
         ("status", text("ok")),
     ]);
-    let target = Path::new(args.dir()).join(format!("{stamp}-{boot_id}.json"));
+    let target = Path::new(&args.dir()?).join(format!("{stamp}-{boot_id}.json"));
     atomic_write_json(&target.to_string_lossy(), &record)?;
     Ok(format!(
         "[diff-accrual] Snapshot recorded: {total} changes in {}ms\n",
@@ -251,18 +258,18 @@ impl Accrued {
         }
         for item in items {
             let path = item.get("path").and_then(Json::as_str);
-            let path = path.ok_or("a change has no path")?;
-            let risk = match item.get("risk") {
-                Some(risk) => risk.as_str().ok_or("a change's risk is not text")?,
-                None => classify_risk(path),
-            };
+            let path = &*from_root(path.ok_or("a change has no path")?);
+            if path.is_empty() {
+                continue;
+            }
             let field = |from: &Json, key, default| from.get(key).cloned().unwrap_or(default);
             let row = dict([
                 ("path", text(path)),
                 ("status", field(item, "status", text("M"))),
                 ("type", field(item, "type", text("modified"))),
                 ("size_bytes", field(item, "size_bytes", Json::Int(0))),
-                ("risk", text(risk)),
+                // Never the snapshot's own word for it.
+                ("risk", text(classify_risk(path))),
                 ("last_observed", field(snap, "timestamp", Json::Null)),
                 ("boot_id", field(snap, "boot_id", Json::Null)),
             ]);
@@ -279,7 +286,8 @@ impl Accrued {
 }
 
 fn ingest(args: &Args) -> Outcome<Vec<Json>> {
-    let dir = Path::new(args.dir());
+    let dir = args.dir()?;
+    let dir = Path::new(&dir);
     let mut files = Vec::new();
     if dir.is_dir() {
         for found in fs::read_dir(dir)? {
@@ -350,9 +358,10 @@ fn accrue(args: &Args) -> Outcome<String> {
         ("status", text("ready_for_review")),
     ]);
     if !args.on("dry_run") {
-        atomic_write_json(args.ledger(), &ledger)?;
+        let path = args.ledger()?;
+        atomic_write_json(&path, &ledger)?;
         if let Json::Dict(rows) = &mut ledger {
-            rows.push(("ledger_path".into(), text(args.ledger())));
+            rows.push(("ledger_path".into(), Json::Str(path)));
         }
     }
     if args.on("json") {
@@ -369,7 +378,7 @@ fn envelope<const N: usize>(rows: [(&str, Json); N]) -> String {
 }
 
 fn status(args: &Args) -> Outcome<(String, i32)> {
-    let path = args.ledger();
+    let path = &*args.ledger()?;
     if !Path::new(path).is_file() {
         let missing = format!("Ledger not found: {path}");
         let out = if args.on("json") {
@@ -447,11 +456,25 @@ impl Args {
     fn on(&self, name: &str) -> bool {
         self.given.contains_key(name)
     }
-    fn dir(&self) -> &str {
-        self.get("dir", "/var/lib/mios/snapshots/boot-diffs")
+    fn dir(&self) -> Outcome<String> {
+        self.place("dir", "snapshot_dir")
     }
-    fn ledger(&self) -> &str {
-        self.get("ledger", "/var/run/mios/accrued-diffs.json")
+    fn ledger(&self) -> Outcome<String> {
+        self.place("ledger", "ledger_path")
+    }
+    /// The option, or else the setting [diff_accrual].`key`.
+    fn place(&self, option: &str, key: &str) -> Outcome<String> {
+        if let Some(given) = self.given.get(option) {
+            return Ok(given.clone());
+        }
+        let config = support::config()?;
+        let set = support::at(&config, "diff_accrual").and_then(|table| table.get(key));
+        let set = set
+            .and_then(toml::Value::as_str)
+            .filter(|path| !path.trim().is_empty());
+        Ok(set
+            .ok_or_else(|| format!("mios.toml [diff_accrual].{key} must name a path"))?
+            .to_owned())
     }
 
     /// None when help was asked for.
@@ -656,7 +679,7 @@ mod tests {
         put("s/2.json", "{");
         put(
             "s/3.json",
-            r#"{"timestamp":"t3","changes":[],"files":[{"path":"etc/x","size_bytes":3,"status":"D"}]}"#,
+            r#"{"timestamp":"t3","changes":[],"files":[{"path":"./etc/x","size_bytes":3,"status":"D","risk":"safe"},{"path":"/"}]}"#,
         );
         let (dirs, ledger) = (at("s"), at("new/ledger.json"));
         let accrue = ["accrue", "--snapshots-dir", &dirs, "--out", &ledger];

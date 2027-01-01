@@ -90,6 +90,16 @@ public final class MiOSKeyboardView extends View {
 
     private MiOSThemeTokens tokens;
     private Listener listener;
+    private boolean terminalPortalKey;
+
+    void setTerminalPortalKey(boolean enabled) {
+        if (terminalPortalKey == enabled) return;
+        terminalPortalKey = enabled;
+        pointers.clear();
+        repeating = null;
+        handler.removeCallbacks(repeatRunnable);
+        rebuild();
+    }
 
     boolean shift, caps, ctrl, alt, superKey, symbols;
     private long lastShiftTapMs;
@@ -171,6 +181,10 @@ public final class MiOSKeyboardView extends View {
         r0.add(new Key("\u2191", "Up", 0.9f, true));
         r0.add(new Key("\u2193", "Down", 0.9f, true));
         r0.add(new Key("\u2192", "Right", 0.9f, true));
+        if (terminalPortalKey) {
+            r0.add(new Key(getResources().getString(R.string.keyboard_portal_key),
+                    "TerminalPortal", 1.78f, true));
+        }
         rows.add(r0);
         // Row 1: digits; Shift shows their symbols, except on the symbol layer (which already shows them below)
         List<Key> r1 = new ArrayList<>();
@@ -552,6 +566,9 @@ public final class MiOSKeyboardView extends View {
             case "BackSpace": listener.onBackspace(); return;
             case "Return": listener.onEnter(); releaseOneShotModifiers(); return;
             case "space": listener.onText(" "); releaseOneShotModifiers(); return;
+            case "TerminalPortal":
+                if (terminalPortalKey) listener.onSpecial(k.key);
+                return;
             case "Escape": case "Tab": case "Left": case "Right": case "Up": case "Down":
                 listener.onSpecial(k.key);
                 return;

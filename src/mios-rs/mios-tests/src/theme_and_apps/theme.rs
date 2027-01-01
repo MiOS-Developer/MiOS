@@ -1,9 +1,9 @@
 // AI-hint: Tests of the theme: palettes, terminal insets, GTK and Qt files, the theme bridge, the Zen browser profile and the app menu.
-// AI-related: src/mios-rs/mios-tests/src/support.rs, src/mios-rs/mios-runtime/src/port/mios_theme_render.rs, src/mios-rs/mios-runtime/src/port/mios_dotfiles_render.rs, usr/libexec/mios/mios-sync-theme, usr/libexec/mios/mios-theme-broadcast, usr/share/mios/mios.toml
+// AI-related: src/mios-rs/mios-tests/src/support.rs, src/mios-rs/mios-runtime/src/port/mios_theme_render.rs, src/mios-rs/mios-runtime/src/port/mios_dotfiles_render.rs, usr/libexec/mios/mios-sync-theme, usr/share/mios/mios.toml
 use super::needs;
 use crate::support::*;
 use regex::Regex;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::{collections::HashSet, fs, sync::OnceLock};
 
@@ -471,33 +471,19 @@ for (const key of process.argv.slice(1)) if (!pages.includes(`data-field="${key}
         }
         Ok(())
     }),
-    ("a theme change is announced and rendered", || {
+    ("a plain render covers GTK and Qt", || {
         let dir = tempfile::tempdir()?;
-        let own = dir.path();
-        let tools = own.join("usr/libexec/mios");
-        let program = "usr/libexec/mios/mios-theme-broadcast";
-        assert!(mode(&repo().join(program)) & 0o111 != 0);
-        stand_in(&tools, "mios-theme-broadcast", text(program));
-        let (miosd, ran) = (repo().join("tools/lib/miosd.sh"), own.join("ran"));
-        let render = format!("#!/bin/sh\n{miosd:?} mios-theme-render \"$@\" --json >{ran:?}\n");
-        stand_in(&tools, "mios-theme-render", &render);
-        symlink(repo().join("usr/lib"), own.join("usr/lib"))?;
-        write(&own.join(SETTINGS), VENDOR);
-        let run = layered(run("python3"), own)
-            .env("MIOS_TOML_ROOT", own)
-            .dir(own);
-        let run = run.args([program, "--dry-run", "--json"]);
-        let told = json(&run.env("XDG_RUNTIME_DIR", own).ok()?);
-        let want = r#"{"status": "success", "color_scheme": "prefer-dark", "is_dark": true, "theme_render_triggered": true,
-"dbus": {"color_scheme": "prefer-dark", "dry_run": true, "dbus_emitted": false, "gsettings_set": false},
-"wallpaper_socket": {"socket_path": "OWN/mios-wallpaper.sock", "dry_run": true, "socket_connected": false, "message_sent": false}}"#;
-        assert_eq!(told, json(&want.replace("OWN", own.to_str().unwrap())));
-        let ran = json(&read(ran));
-        assert_eq!(
-            (&ran["status"], &ran["dry_run"]),
-            (&told["status"], &true.into())
+        write(&dir.path().join(SETTINGS), VENDOR);
+        let told = json(
+            &themed("mios-theme-render", dir.path())
+                .args(["--dry-run", "--json"])
+                .ok()?,
         );
-        has_lines(&ran["surfaces"].to_string(), "gtk-4.0\ngtk-3.0\nqt6ct")?;
+        assert_eq!(
+            (&told["status"], &told["dry_run"]),
+            (&"success".into(), &true.into())
+        );
+        has_lines(&told["surfaces"].to_string(), "gtk-4.0\ngtk-3.0\nqt6ct")?;
         let link = fs::read_link(repo().join("usr/libexec/mios/mios-theme-render"))?;
         assert_eq!(link.to_str(), Some("../../bin/miosd"));
         Ok(())

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import hashlib
 import json
 import os
 from mios_pipe.kernel.config import env_str
@@ -160,6 +161,9 @@ def _reasoning_profile() -> dict:
         "style": _a2a_cfg("reasoning_style", ""),
         "max_output_tokens": _a2a_cfg("reasoning_max_output_tokens", 0),
         "context_window": _a2a_cfg("reasoning_context_window", 0),
+        "model_tier": _a2a_cfg("reasoning_model_tier", "adaptive"),
+        "cost_hint": _a2a_cfg("reasoning_cost_hint", 1.0),
+        "capabilities": _a2a_cfg("reasoning_capabilities", []),
     })
 
 from mios_pipe.federation.a2a_msg import (  # noqa: F401 -- re-exported
@@ -236,7 +240,8 @@ def _build_agent_card() -> dict:
         agent_skill_tags=_agent_skill_tags, verb_catalog_size=len(_VERB_CATALOG),
         security_schemes=schemes, require_auth=bool(_API_REQUIRE_AUTH),
         reasoning_profile=_reasoning_profile(),
-        semantic_frame=bool(A2A_PAYLOAD_SEMANTIC_FRAME))
+        semantic_frame=bool(A2A_PAYLOAD_SEMANTIC_FRAME),
+        identity_profile=_passport_doc.build_agent_identity_profile())
     _sig = _agent_card_signature(card)
     if _sig:
         card["signatures"] = [_sig]
@@ -351,7 +356,8 @@ def _a2a_principal_audit(outcome: str, reason: str, claims) -> None:
         pass
 
 def _a2a_principal_metadata(text: str, peer_id: str,
-                           context_id: Optional[str]) -> Optional[dict]:
+                           context_id: Optional[str],
+                           routing_attestation: Optional[dict] = None) -> Optional[dict]:
     """{'claims':…, 'passport':envelope|None} to attach as message.metadata
     ['mios_principal'], or None when the passport system is disabled. Thin wrapper
     over mios_a2a_principal (pure logic) with the live principal + sign fn."""
@@ -361,16 +367,14 @@ def _a2a_principal_metadata(text: str, peer_id: str,
     env = env if isinstance(env, dict) else {}
     principal = str(env.get("user_name") or env.get("user_email") or "").strip()
     return _a2a_pp.build_metadata(PASSPORT_AGENT_NAME, principal, peer_id,
-                                  context_id, text, _passport_sign)
+                                  context_id, text, _passport_sign,
+                                  routing_attestation)
 
 _CRL_PATH = env_str("MIOS_CRL_PATH", "/var/lib/mios/agent-pipe/crl.json")
 _CRL_CACHE: dict = {"mtime": -1.0, "crl": None}
 
 def _load_crl() -> "mios_crl.CRL":
     return _crl.load_crl(_CRL_PATH, _CRL_CACHE)
-
-def _crl_reload() -> "mios_crl.CRL":
-    return _crl.crl_reload(_CRL_PATH, _CRL_CACHE)
 
 def _crl_persist_revoke(ids) -> int:
     return _crl.crl_persist_revoke(_CRL_PATH, _CRL_CACHE, ids)
@@ -499,17 +503,33 @@ async def _a2a_dispatch_send(task: dict,
     task["status"] = {"state": _TS_WORKING, "timestamp": _a2a_now()}
     await _a2a_task_record(task)
     await _a2a_fire_push_notifications(task)
+    context_id = str(task.get("contextId") or "").strip()
+    principal_ok, _, claims = _a2a_verify_principal(_in_msg)
+    if context_id and principal_ok is True and isinstance(claims, dict):
+        owner = "\0".join((str(claims.get("agent") or ""),
+                            str(claims.get("principal") or "")))
+        owner_key = hashlib.sha256(owner.encode("utf-8")).hexdigest()[:24]
+        context_key = hashlib.sha256(context_id.encode("utf-8")).hexdigest()[:32]
+        session_id = f"a2a:{owner_key}:{context_key}"
+    else:
+        # An unsigned or unverifiable caller may make a one-shot request, but
+        # cannot collide with or resume another identity's persistent session.
+        session_id = f"a2a:unverified:{task.get('id') or uuid.uuid4().hex}"
     body = {
         "model": env_str("MIOS_A2A_DEFAULT_MODEL", "MiOS AI"),
         "messages": [{"role": "user", "content": text}],
         "stream": False,
-        "metadata": {"chat_id": task.get("contextId") or task["id"]},
+        "metadata": {"chat_id": session_id},
     }
     _budget = _pn.frame_max_tokens(
         _a2a_request_frame(_in_msg),
         _reasoning_profile().get("maxOutputTokens", 0))
     if _budget:
         body["max_tokens"] = _budget
+    frame = _a2a_request_frame(_in_msg)
+    requested_effort = ((frame or {}).get("o") or {}).get("effort")
+    if requested_effort in _pn.REASONING_EFFORTS:
+        body["reasoning_effort"] = requested_effort
 
     def _agent_msg(answer: str, ok: bool = True) -> dict:
         return {"role": _ROLE_AGENT, "messageId": str(uuid.uuid4()),
@@ -640,6 +660,84 @@ async def a2a_skills_list_logic() -> JSONResponse:
             skills.append({"id": sid, "peers": entries})
     return JSONResponse({"object": "mios.a2a.skills", "skills": skills})
 
+
+def _a2a_requested_effort(value: Any, text: str) -> str:
+    requested = str(value or "").strip().lower()
+    if requested in _pn.REASONING_EFFORTS:
+        return requested
+    words = len(str(text or "").split())
+    if words <= 64:
+        return "low"
+    if words >= 320:
+        return "high"
+    return "medium"
+
+
+def _a2a_identity_allows(peer: dict, *, required_scopes: list[str],
+                         trust_domain: str, data_classification: str,
+                         data_region: str) -> bool:
+    if not (required_scopes or trust_domain or data_classification or data_region):
+        return True
+    identity = peer.get("identity_profile") or {}
+    if not identity:
+        return False
+    if required_scopes and not set(required_scopes).issubset(
+            set(identity.get("capability_scopes") or [])):
+        return False
+    if trust_domain and identity.get("trust_domain") != trust_domain:
+        return False
+    handling = identity.get("data_handling") or {}
+    if (data_classification
+            and handling.get("classification") != data_classification):
+        return False
+    if (data_region
+            and data_region.lower() not in {str(v).lower()
+                                            for v in handling.get("regions", [])}):
+        return False
+    return True
+
+
+def _a2a_rank_peer_ids(peer_ids: list[str], *, effort: str,
+                       required_scopes: list[str], trust_domain: str,
+                       data_classification: str, data_region: str) -> list[str]:
+    """Rank only by caller-measured outcomes first. Signed card metadata may
+    break ties by effort/tier/cost; peer-supplied quality scores are ignored."""
+    effort_order = {name: i for i, name in enumerate(_pn.REASONING_EFFORTS)}
+    target_tier = "heavy" if effort == "high" else (
+        "light" if effort in {"minimal", "low"} else "standard")
+    original = {pid: i for i, pid in enumerate(peer_ids)}
+    ranked = []
+    for pid in peer_ids:
+        peer = _A2A_PEERS.get(pid) or {}
+        profile = peer.get("reasoning_profile") or {}
+        if not _a2a_identity_allows(
+                peer, required_scopes=required_scopes,
+                trust_domain=trust_domain,
+                data_classification=data_classification,
+                data_region=data_region):
+            continue
+        measured = 0.5
+        observations = 0
+        if _A2A_REPUTATION is not None:
+            try:
+                measured = float(_A2A_REPUTATION.score(pid))
+                row = (_A2A_REPUTATION.snapshot().get(pid) or {})
+                observations = int(row.get("ok", 0)) + int(row.get("bad", 0))
+            except (AttributeError, TypeError, ValueError):
+                measured, observations = 0.5, 0
+        profile_effort = str(profile.get("effort") or "").lower()
+        effort_fit = (effort_order.get(profile_effort, -1)
+                      >= effort_order.get(effort, 0))
+        tier = str(profile.get("modelTier") or "").lower()
+        tier_fit = tier in {target_tier, "adaptive"}
+        try:
+            cost = float(profile.get("costHint"))
+        except (TypeError, ValueError):
+            cost = float("inf")
+        ranked.append(((-measured, -observations, not effort_fit,
+                        not tier_fit, cost, original[pid]), pid))
+    return [pid for _, pid in sorted(ranked)]
+
 async def a2a_dispatch_logic(request) -> JSONResponse:
     """POST /v1/a2a/dispatch logic: forward a message to a chosen A2A peer.
     Body: {peer_id?, skill?, text|message, contextId?}. If peer_id missing but
@@ -653,6 +751,13 @@ async def a2a_dispatch_logic(request) -> JSONResponse:
     skill = str(body.get("skill") or "").strip() or None
     context_id = str(body.get("contextId")
                      or body.get("context_id") or "").strip() or None
+    required_scopes = body.get("required_scopes") or []
+    required_scopes = ([str(v).strip() for v in required_scopes
+                        if isinstance(v, str) and v.strip()]
+                       if isinstance(required_scopes, list) else [])
+    trust_domain = str(body.get("trust_domain") or "").strip()
+    data_classification = str(body.get("data_classification") or "").strip()
+    data_region = str(body.get("data_region") or "").strip()
     text = body.get("text")
     if not text and isinstance(body.get("message"), dict):
         parts = (body["message"].get("parts") or [])
@@ -662,20 +767,34 @@ async def a2a_dispatch_logic(request) -> JSONResponse:
     if not text:
         return JSONResponse({"error": "missing 'text' or 'message'"},
                             status_code=400)
+    effort = _a2a_requested_effort(body.get("reasoning_effort"), text)
     if not peer_id and skill:
         async with _A2A_PEERS_LOCK:
             candidates = list(_A2A_PEER_SKILLS.get(skill) or [])
             ready = [pid for pid in candidates
                      if (_A2A_PEERS.get(pid) or {}).get("status") == "ready"]
-        ranked = _A2A_REPUTATION.rank(ready)
+        ranked = _a2a_rank_peer_ids(
+            ready, effort=effort, required_scopes=required_scopes,
+            trust_domain=trust_domain,
+            data_classification=data_classification, data_region=data_region)
         if ranked:
             peer_id = ranked[0]
     if not peer_id:
         return JSONResponse(
             {"error": "no peer matched (provide peer_id or skill)"},
             status_code=404)
+    if required_scopes or trust_domain or data_classification or data_region:
+        selected = _A2A_PEERS.get(peer_id) or {}
+        if not _a2a_identity_allows(
+                selected, required_scopes=required_scopes,
+                trust_domain=trust_domain,
+                data_classification=data_classification,
+                data_region=data_region):
+            return JSONResponse(
+                {"error": "peer identity does not satisfy the requested trust policy"},
+                status_code=403)
     return JSONResponse(await _a2a_send_message_to_peer(
-        peer_id, text, context_id=context_id))
+        peer_id, text, context_id=context_id, reasoning_effort=effort))
 
 async def passport_verify_logic(request) -> JSONResponse:
     """POST /passport/verify logic: structured (ok, reason) verdict over a posted
