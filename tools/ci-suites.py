@@ -452,7 +452,9 @@ def cmd_check(root: str, ci: dict) -> int:
             viol.append(f"[ci.fixture_helpers] {path} is not a fixture helper")
         if not os.path.isfile(os.path.join(root, path)):
             viol.append(f"[ci.fixture_helpers] {path} does not exist")
-        if owner not in reg:
+        # A module of the Rust tests runs with them, so it can own a helper as a suite can.
+        rust = str(owner).startswith("src/mios-rs/mios-tests/src/") and str(owner).endswith(".rs")
+        if owner not in reg and not (rust and os.path.isfile(os.path.join(root, owner))):
             viol.append(f"[ci.fixture_helpers] {path} owner {owner} runs in no tier")
         if path in reg or path in exempt or path in runners:
             viol.append(f"[ci.fixture_helpers] {path} has conflicting classifications")

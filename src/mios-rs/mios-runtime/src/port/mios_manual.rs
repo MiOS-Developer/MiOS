@@ -1615,7 +1615,36 @@ fn header(path: &str) -> std::io::Result<String> {
     Ok(head(&unix_lines(&String::from_utf8_lossy(&bytes)), 4000).to_owned())
 }
 
-/// The AI-hint of every tracked file that matches a shell pattern.
+/// The Rust source of every tool a program of this tree answers to, by the name in its TOOLS list.
+fn tool_sources(root: &str) -> Outcome<BTreeMap<String, String>> {
+    let list = Regex::new(
+        r"(?ms)^(?:pub(?:\(crate\))? )?const TOOLS: &\[(?:\w+::)*Tool\] =\s*&\[(.*?)\];",
+    )?;
+    let entry = Regex::new(r#"\(\s*(?:"([^"]+)"|([A-Z_]+))\s*,"#)?;
+    let constant = Regex::new(r#"(?m)^(?:pub )?const ([A-Z_]+): &str = "([^"]+)";"#)?;
+    let mut sources = BTreeMap::new();
+    for rel in tracked(root, "*.rs") {
+        let Ok(text) = fs::read_to_string(full(root, &rel)) else {
+            continue;
+        };
+        for list in list.captures_iter(&text) {
+            for name in entry.captures_iter(&list[1]) {
+                let literal = name.get(1).map(|name| name.as_str());
+                let named = || {
+                    let mut all = constant.captures_iter(&text);
+                    Some(all.find(|found| found[1] == name[2])?.get(2)?.as_str())
+                };
+                if let Some(name) = literal.or_else(named) {
+                    sources.insert(name.to_owned(), rel.clone());
+                }
+            }
+        }
+    }
+    Ok(sources)
+}
+
+/// The AI-hint of every tracked file that matches a shell pattern. A link that one of this tree's
+/// programs answers to has the hint of the Rust source that registers its name.
 fn index(root: &str, ssot: &Value, pattern: &str, strict: bool) -> Outcome<String> {
     if pattern.is_empty() {
         return Err("index: needs a glob, e.g. index:usr/libexec/mios/mios-*".into());
@@ -1641,6 +1670,7 @@ fn index(root: &str, ssot: &Value, pattern: &str, strict: bool) -> Outcome<Strin
     let cap = at(ssot, "ai_tag.hint_max_chars").and_then(Value::as_integer);
     let cap = cap.map_or(3000, |cap| cap as usize);
     let (mut found, mut missing) = (BTreeMap::new(), BTreeSet::new());
+    let mut tools = None;
     for (meta, rel) in listed
         .split('\0')
         .filter_map(|entry| entry.split_once('\t'))
@@ -1650,10 +1680,24 @@ fn index(root: &str, ssot: &Value, pattern: &str, strict: bool) -> Outcome<Strin
         }
         // The index mode also tells a link whose target belongs to the host, not to this tree.
         let regular = meta.starts_with("100644 ") || meta.starts_with("100755 ");
-        if !regular || !fits(rel, pattern) {
+        if !fits(rel, pattern) {
             continue;
         }
-        let Ok(start) = header(&full(root, rel)) else {
+        let source = if regular {
+            rel
+        } else if meta.starts_with("120000 ") {
+            if tools.is_none() {
+                tools = Some(tool_sources(root)?);
+            }
+            let name = rel.rsplit('/').next().unwrap_or_default();
+            match tools.as_ref().and_then(|tools| tools.get(name)) {
+                Some(source) => source,
+                None => continue,
+            }
+        } else {
+            continue;
+        };
+        let Ok(start) = header(&full(root, source)) else {
             continue;
         };
         if let Some(hint) = hint(&start) {
