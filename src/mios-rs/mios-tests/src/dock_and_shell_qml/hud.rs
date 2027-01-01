@@ -332,6 +332,32 @@ pub const CASES: &[Case] = &[
         "each battery shows what it belongs to and how full it is",
         || logic("battery", ""),
     ),
+    (
+        "what does not fit in the HUD goes to More, and the clock stays in the middle",
+        || {
+            let mobile = setting(&["desktop", "mobile"]);
+            assert_eq!(mobile["status_area"]["hide"].as_array(), Some(&vec![]));
+            lacks(
+                qml("PanelWindow"),
+                &["statusCfg.hide", "Sysmon.mobileItems"],
+            )?;
+            has(
+                qml("PanelWindow"),
+                &[
+                    "headerOn ? statusInset",
+                    "Mobile.statusInset(screen.name)",
+                    "text: pill.displayMode",
+                    "readonly property bool compactHud: true",
+                    "model: morePanel.entries",
+                ],
+            )?;
+            logic("fit", &json!(mobile["island_yield"]).to_string())
+        },
+    ),
+    (
+        "each output shows its own frame rate, a remote one what its viewer gets",
+        || logic("rate", ""),
+    ),
     ("Terminals opens the configured terminal", || {
         assert!(!setting(&["desktop", "launch", "terminal_command"])
             .as_array()

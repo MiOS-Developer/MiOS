@@ -277,6 +277,7 @@ impl Keys {
                 "Tab" => 15,
                 "Enter" => 28,
                 "F2" => 60,
+                "F4" => 62,
                 "F10" => 68,
                 "F11" => 87,
                 "F12" => 88,
@@ -325,6 +326,9 @@ impl Greeter {
         let text_greeter = stand_in(dir.path(), "text", script);
         write(&at("passwd"), "mios:x:1000:1000:MiOS:/home/mios:/bin/bash\ndemo:x:1001:1001:Demo:/home/demo:/bin/bash\n\
             svc:x:990:990:service:/:/usr/sbin/nologin\nnobody2:x:1002:1002::/:/sbin/nologin\n");
+        // A keyboard is plugged in unless the case says otherwise; this machine's own devices are never read.
+        let keyboard = "I: Bus=0003\nN: Name=\"Synthetic USB keyboard\"\nB: KEY=53ff0000\n";
+        write(&at("devices"), keyboard);
         let output = fs::File::create(at("log")).unwrap();
         // Its own session, like the login daemon gives it: in ours the kernel would clear up processes it leaves behind.
         let mut command = Command::new("setsid");
@@ -355,6 +359,7 @@ impl Greeter {
             .env("MIOS_GREETER_STATE", at("state.json"))
             .env("MIOS_GREETER_PASSWD", at("passwd"))
             .env("MIOS_GREETER_TUIGREET_CACHE", at("none"))
+            .env("MIOS_GREETER_TEST_DEVICES", at("devices"))
             .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(output.try_clone().unwrap())
@@ -472,6 +477,85 @@ impl Greeter {
             .ok()?;
         Ok(found.lines().map(str::to_owned).collect())
     }
+}
+
+/// Types mios's password, and the name too unless it is `remembered`, with the D-pad keys alone.
+/// `input` stands in for the controller's input program.
+fn controller_login(remembered: bool, input: Option<&Path>) -> Check {
+    let dir = tempfile::tempdir()?;
+    let at = |name: &str| dir.path().join(name).display().to_string();
+    // Neither a virtual keyboard nor a controller's touchpad is a keyboard to type on.
+    write(
+        &dir.path().join("devices"),
+        "I: Bus=0006\nN: Name=\"mios-vctl-keyboard\"\nB: KEY=ffffffffffffffff\n\n\
+        I: Bus=0005\nN: Name=\"DualSense Wireless Controller Touchpad\"\nB: KEY=2420 10000 0 0 0 0\n",
+    );
+    let person = json!({"user": "mios", "session": "hyprland"});
+    write(&dir.path().join("state"), &person.to_string());
+    let (devices, state) = (at("devices"), at("state"));
+    let mut env = vec![("MIOS_GREETER_TEST_DEVICES", devices.as_str())];
+    if remembered {
+        env.push(("MIOS_GREETER_STATE", &state));
+    }
+    if let Some(input) = input {
+        env.push(("MIOS_GREETER_INPUTD", input.to_str().unwrap()));
+    }
+    let (mut greeter, mut keys) = Greeter::shown(&[], &env)?;
+    let settle = || sleep(Duration::from_millis(600));
+    // The keyboard on the glass takes the focus: q is lit without any key before, also after it was hidden.
+    settle();
+    if input.is_some() {
+        keys.press("F4")?;
+        sleep(Duration::from_millis(200));
+        keys.press("F4")?;
+        settle();
+    }
+    let mut enter = |way: &str| -> Check {
+        keys.press(way)?;
+        let pressed = keys.press("Enter");
+        sleep(Duration::from_millis(80));
+        pressed
+    };
+    let nobody = |greeter: &Greeter| {
+        let asked = greeter.asked("create_session");
+        assert_eq!(asked, [Value::Null; 0], "signed in before the password");
+    };
+    nobody(&greeter);
+    if !remembered {
+        for (letter, way) in [
+            ("m", "Down Down Right Right Right Right Right Right Right"),
+            ("i", "Up Up Left Left"),
+            ("o", "Right"),
+            ("s", "Down Left Left Left Left Left Left"),
+            (
+                "Enter",
+                "Right Right Right Right Right Right Right Right Right Right",
+            ),
+        ] {
+            enter(way).map_err(|e| format!("{letter}: {e}"))?;
+        }
+        settle(); // a sign-in at the name would show by now, and the password takes the focus
+        nobody(&greeter);
+    }
+    for (letter, way) in [
+        ("h", "Down Right Right Right Right Right Right"),
+        ("u", "Up"),
+        ("n", "Down Down Right"),
+        ("t", "Up Up Left Left Left Left"),
+        ("e", "Left Left"),
+        ("r", "Right"),
+        ("2", "Up Left"),
+    ] {
+        enter(way).map_err(|e| format!("{letter}: {e}"))?;
+    }
+    // The compositor may be gone before it answers the last one.
+    enter("Down Down Right Right Right Right Right Right Right Right Right Right").ok();
+    greeter.session()?;
+    assert_eq!(greeter.asked("create_session")[0]["username"], "mios");
+    let told = greeter.asked("post_auth_message_response");
+    let told: Vec<_> = told.iter().map(|answer| &answer["response"]).collect();
+    assert_eq!(told, ["hunter2"]);
+    lacks(&greeter.log(), &["hunter2"])
 }
 
 fn desktop_session(profile: &str) -> Value {
@@ -597,9 +681,9 @@ fn qml_case(case: &str, breaks: &[(&str, &str, &str, &str)]) -> Check {
     Ok(())
 }
 
-/// Lints the greeter with its linked files in place; complaints other than names the linter cannot look up.
-fn lint_greeter(from: &str, to: &str) -> Any<String> {
-    let name = ["qmllint", "qmllint-qt6"]
+/// Lints the greeter as the one module it is, with its linked files in place: the exit code and what was said.
+fn lint_greeter(from: &str, to: &str) -> Any<(i32, String)> {
+    let name = ["qmllint", "qmllint-qt6", "/usr/lib64/qt6/bin/qmllint"]
         .into_iter()
         .find(|name| installed(name));
     let Some(program) = name else {
@@ -607,32 +691,24 @@ fn lint_greeter(from: &str, to: &str) -> Any<String> {
         unreachable!()
     };
     let dir = tempfile::tempdir()?;
-    let mut names = vec![];
+    let module = fs::canonicalize(dir.path())?.join("MiOS/Greeter");
+    let mut paths = vec![];
     for entry in fs::read_dir(repo().join(GREETER))? {
         let name = entry?.file_name().into_string().unwrap();
-        let source = text(&format!("{GREETER}/{name}")).replacen(from, to, 1);
-        write(&dir.path().join(&name), &source);
-        if from.is_empty() || name == "shell.qml" {
-            names.push(name);
+        let mut source = text(&format!("{GREETER}/{name}")).to_owned();
+        if name == "shell.qml" {
+            has(&source, &[from])?;
+            source = source.replacen(from, to, 1);
+        }
+        write(&module.join(&name), &source);
+        if name.ends_with(".qml") && (from.is_empty() || name == "shell.qml") {
+            paths.push(module.join(name));
         }
     }
-    let done = run(program)
-        .args(["-I", "/usr/lib64/qt6/qml"])
-        .args(&names)
-        .dir(dir.path())
-        .done()?;
-    let all = done.out + &done.err;
-    has(&all, &["shell.qml:"])?;
-    let known = |line: &str| {
-        line.ends_with("[unqualified]")
-            || line.ends_with("[missing-property]")
-            || line.contains("pragma Singleton")
-            || line.contains("Type warnings occurred")
-    };
-    let bad = all
-        .lines()
-        .filter(|line| (line.starts_with("Warning:") || line.contains("Error:")) && !known(line));
-    Ok(bad.collect::<Vec<_>>().join("\n"))
+    assert!(paths.contains(&module.join("shell.qml")), "{paths:?}");
+    let lint = run(program).args(["-I", "/usr/lib64/qt6/qml"]).args(&paths);
+    let done = lint.dir(&module).done()?;
+    Ok((done.code, done.out + &done.err))
 }
 
 // ---- installing a Quickshell candidate ---------------------------------------------------------
@@ -835,10 +911,37 @@ impl Candidate {
 pub const CASES: &[Case] = &[
     // ---- the greeter
     ("the greeter's files pass the QML linter, and it sees a broken one", || {
-        let clean = lint_greeter("", "")?;
-        assert_eq!(clean, "", "{clean}");
-        has(&lint_greeter("function submit() {", "function submit( {")?, &["[syntax]"])?;
-        has(&lint_greeter("GlassButton {", "GlasButton {")?, &["GlasButton"])
+        let (code, said) = lint_greeter("", "")?;
+        assert_eq!(code, 0, "{said}");
+        let complaint = |line: &str| {
+            line.starts_with("Warning:") || line.contains("[syntax]") || line.contains("Error:")
+        };
+        assert_eq!(said.lines().find(|line| complaint(line)), None, "{said}");
+        let (code, said) = lint_greeter("function submit() {", "function submit( {")?;
+        // Qt 6.8 names the place and the token it expected, but no category.
+        let syntax = regex::Regex::new(r"\[syntax\]|shell\.qml:\d+:\d+: Expected token")?;
+        assert!(code != 0 && syntax.is_match(&said), "{code} {said}");
+        has(&lint_greeter("GlassButton {", "GlasButton {")?.1, &["GlasButton"])
+    }),
+    ("the login keyboard is the desktop's own, in a dock without any desktop service", || {
+        let linked = fs::read_link(repo().join(GREETER).join("KeyboardLayout.qml"))?;
+        assert_eq!(linked, Path::new("../quickshell/KeyboardLayout.qml"));
+        let wanted: [(&str, &[&str]); 4] = [
+            ("shell", &["id: loginDock", "color: Glass.fill", "barHeight: shell.theme.dockHeight", "anchors.bottom: buttons.top",
+                "available: loginDock.y", "iconActive: keyboard.expanded", "case Qt.Key_F4: keyboard.toggle()", "keyboard.enterFocus(false)"]),
+            ("LoginKeyboard", &["loginOnly: true", "if (expanded) home()", "navActive: controllerFocusMode && activeFocus", "field.input"]),
+            ("GlassButton", &["button.iconActive ? button.theme.cursor"]),
+            ("KeyboardLayout", &[r#"if (navActive) navigate("left")"#, "activateFocused()"]),
+        ];
+        let source = |file: &str| text(&format!("{GREETER}/{file}.qml"));
+        for (file, wanted) in wanted {
+            has(source(file), wanted).map_err(|e| format!("{file}: {e}"))?;
+        }
+        lacks(source("shell"), &["VirtualKeyboard {"])?;
+        for file in ["shell", "LoginKeyboard"] {
+            lacks(source(file), &["OskBridge", "DockLamp", "Quickshell.Hyprland", "mios-osk-send"])?;
+        }
+        Ok(())
     }),
     ("the greeter launcher is plain sh, and the desktop installs what it starts", || {
         run("sh").args(["-n", LAUNCHER]).ok()?;
@@ -992,32 +1095,29 @@ pub const CASES: &[Case] = &[
     }),
     ("a controller signs in on the glass keyboard, and its input program stops with the greeter", || {
         let dir = tempfile::tempdir()?;
-        let devices = dir.path().join("devices");
-        // Neither a virtual keyboard nor a controller's touchpad is a keyboard to type on.
-        write(&devices, "I: Bus=0006\nN: Name=\"mios-vctl-keyboard\"\nB: KEY=ffffffffffffffff\n\n\
-            I: Bus=0005\nN: Name=\"DualSense Wireless Controller Touchpad\"\nB: KEY=2420 10000 0 0 0 0\n");
         let script = "#!/bin/sh\ntrap 'echo stopped >> \"$0.log\"; exit 0' TERM INT\necho \"started $*\" >> \"$0.log\"\n\
             while :; do sleep 0.2; done\n";
         let input = stand_in(dir.path(), "input", script);
-        let env = [("MIOS_GREETER_TEST_DEVICES", devices.to_str().unwrap()), ("MIOS_GREETER_INPUTD", input.to_str().unwrap())];
-        let (mut greeter, mut keys) = Greeter::shown(&[], &env)?;
-        keys.press("Down Tab Down")?; // from the password into the keyboard, on q
-        for (letter, way) in [
-            ("h", "Down Right Right Right Right Right Right"),
-            ("u", "Up"),
-            ("n", "Down Down Right"),
-            ("t", "Up Up Left Left Left Left"),
-            ("e", "Left Left"),
-            ("r", "Right"),
-            ("2", "Up Left"),
-            ("Enter", "Down Down Right Right Right Right Right Right Right Right Right Right"),
-        ] {
-            keys.press(way).map_err(|e| format!("{letter}: {e}"))?;
-            keys.press("Enter").or_else(|e| if letter == "Enter" { Ok(()) } else { Err(e) })?;
-        }
-        greeter.session()?;
-        assert_eq!(greeter.asked("post_auth_message_response")[0]["response"], "hunter2");
+        controller_login(true, Some(&input))?;
         assert_eq!(fs::read_to_string(dir.path().join("input.log"))?, "started serve --greeter\nstopped\n");
+        Ok(())
+    }),
+    ("a controller is on the first letter at once when the person is remembered", || {
+        controller_login(true, None)
+    }),
+    ("a controller types the name, then the password", || controller_login(false, None)),
+    ("hiding and showing the login keyboard signs nobody in", || {
+        // No keyboard is plugged in and nothing has been typed.
+        let env = [("MIOS_GREETER_TEST_DEVICES", "/nonexistent-greeter-test-devices")];
+        let (mut greeter, mut keys) = Greeter::shown(&[], &env)?;
+        for _ in 0..2 {
+            keys.press("F4")?;
+            sleep(Duration::from_millis(700));
+            assert_eq!(fs::read_to_string(greeter.status().unwrap())?.trim(), "ready");
+            assert_eq!(greeter.asked("create_session"), [Value::Null; 0]);
+            assert!(greeter.launcher.try_wait()?.is_none(), "{}", greeter.log());
+        }
+        assert_eq!(greeter.file("text.ran"), None);
         Ok(())
     }),
     ("power off and restart need a second press, and Escape takes the first one back", || {
