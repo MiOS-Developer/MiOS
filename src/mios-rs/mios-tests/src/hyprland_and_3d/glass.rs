@@ -347,7 +347,7 @@ pub const CASES: &[Case] = &[
                 "hyprland-screenshare-no-monitor hyprland-surface-decorations hyprland-touch-routing",
             ),
             ("hyprglass", "hyprglass-mios-glass hyprglass-surface-decorations"),
-            ("hypr3d", "hypr3d-mios-dock-capture hypr3d-mios-glass-snapshot-scope"),
+            ("hypr3d", "hypr3d-mios-pip-theatre hypr3d-mios-glass-snapshot-scope"),
         ] {
             let listed = setting(&["desktop", "hyprland", part, "patches"]).as_array().unwrap();
             let listed: Vec<&str> = listed.iter().filter_map(Value::as_str).collect();
