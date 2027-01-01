@@ -201,7 +201,7 @@ _run_deployment_projection() {
     }
     # An older binary ignores a new subcommand and --check runs its unit gate.
     # Require the named projection before trusting its exit status.
-    if ! "$bin" --list-projections | tr -d '\r' | grep -Fxq "$mode"; then
+    if ! grep -Fxq "$mode" <<<"$("$bin" --list-projections | tr -d '\r')"; then
         _violation "mios-unit-gen does not advertise $mode -- rebuild the binary from this checkout"
         return
     fi
@@ -290,7 +290,7 @@ check_dead_lane() {
         while IFS= read -r f; do
             [[ -f "$f" ]] || continue
             active=$(sed -E '/^[[:space:]]*(#|\/\/)/d' "$f")
-            if printf '%s\n' "$active" | grep -qE "$pattern"; then
+            if grep -qE "$pattern" <<<"$active"; then
                 hits+="    $f"$'\n'
             fi
         done < <(find "$d" -type f \( -name '*.container' -o -name '*.service' \
@@ -313,7 +313,7 @@ check_retired_models() {
         while IFS= read -r f; do
             [[ -f "$f" ]] || continue
             active=$(sed -E '/^[[:space:]]*(#|\/\/)/d' "$f")
-            if printf '%s\n' "$active" | grep -qE "$pattern"; then
+            if grep -qE "$pattern" <<<"$active"; then
                 hits+="    $f"$'\n'
             fi
         done < <(find "$d" -type f \( -name '*.container' -o -name '*.service' \
@@ -362,7 +362,7 @@ check_module_boundary() {
     while IFS= read -r f; do
         [[ -f "$f" ]] || continue
         active=$(sed -E '/^[[:space:]]*#/d' "$f")
-        if printf '%s\n' "$active" | grep -qE '^[[:space:]]*(import[[:space:]]+server|from[[:space:]]+server[[:space:]])'; then
+        if grep -qE '^[[:space:]]*(import[[:space:]]+server|from[[:space:]]+server[[:space:]])' <<<"$active"; then
             hits+="    $f"$'\n'
         fi
     done < <(find "$dir" -maxdepth 1 -type f -name 'mios_*.py' 2>/dev/null)
@@ -459,7 +459,7 @@ check_cli_sql_safety() {
         [[ "$allow" == *" $base "* ]] && continue
         grep -qI . "$f" || continue
         active=$(sed -E '/^[[:space:]]*#/d' "$f")
-        if printf '%s\n' "$active" | grep -qE "$legacy_pattern"; then
+        if grep -qE "$legacy_pattern" <<<"$active"; then
             hits+="    $f (legacy DB transport or escaping)"$'\n'
         fi
         # Flag raw unwhitelisted f-string SQL identifier interpolation in execute()
@@ -507,7 +507,7 @@ check_raw_toml_readers() {
         if grep -q -E "os\.environ(\.get)?\([\"']MIOS_TOML[\"']\)" "$f"; then
             violations+="    $base (reads MIOS_TOML env var directly)"$'\n'
         fi
-        if grep -E "open\(" "$f" | grep -q -E "mios\.toml"; then
+        if grep -q -E "open\(.*mios\.toml|mios\.toml.*open\(" "$f"; then
             violations+="    $base (hardcoded open of mios.toml)"$'\n'
         fi
         if grep -q -E "^[[:space:]]*os\.environ[[:space:]]*=[^=]" "$f"; then
@@ -1166,7 +1166,7 @@ check_vendor_urls() {
         while IFS= read -r f; do
             [[ -f "$f" ]] || continue
             active=$(sed -E '/^[[:space:]]*(#|\/\/)/d' "$f")
-            if printf '%s\n' "$active" | grep -qE "$pattern"; then
+            if grep -qE "$pattern" <<<"$active"; then
                 hits+="    $f"$'\n'
             fi
         done < <(find "$d" -type f \( -name '*.container' -o -name '*.service' \
@@ -3482,7 +3482,7 @@ check_pipeline_numbering() {
             _pi_skip="in-image OCI build (drift-gate job enforces on the pristine tree)"
         elif ! command -v git >/dev/null 2>&1 || ! git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
             _pi_skip="no git work tree"
-        elif git -C "$ROOT" ls-files --deleted 2>/dev/null | grep -q .; then
+        elif [[ -n "$(git -C "$ROOT" ls-files --deleted 2>/dev/null)" ]]; then
             _pi_skip="incomplete git work tree (tracked files not materialized)"
         fi
         if [[ -n "$_pi_skip" ]]; then
@@ -3652,10 +3652,12 @@ check_bake_containerfile() {
     echo "[98-drift-checks]   Containerfile runs no drift-check and ends in bootc container lint --fatal-warnings"
     local cf="$ROOT/Containerfile"
     [[ -f "$cf" ]] || { _violation "Containerfile is absent, so what the bake runs is unverified"; return; }
-    if grep -vE '^[[:space:]]*#' "$cf" | grep -qE 'drift-check|9[78]-(ssot-lint|drift-checks)'; then
+    # One grep: "grep -v | grep -q" fails under pipefail when the second stops reading before the first is done.
+    local active='^[[:space:]]*([^#[:space:]].*)?'
+    if grep -qE "$active(drift-check|9[78]-(ssot-lint|drift-checks))" "$cf"; then
         _violation "Containerfile runs a source-tree drift-check/phase 97/98 in the bake; ruling Q8 keeps them in the CI drift-gate job (phase-registry, task_3533)"
     fi
-    if ! grep -vE '^[[:space:]]*#' "$cf" | grep -q 'bootc container lint --fatal-warnings'; then
+    if ! grep -qE "$active"'bootc container lint --fatal-warnings' "$cf"; then
         _violation "Containerfile does not end in \`bootc container lint --fatal-warnings\` (phase-registry, task_3533)"
     fi
 }
