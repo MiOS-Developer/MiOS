@@ -25,7 +25,7 @@ mod dashboard {
 
     fn config() -> Value {
         json!({"meta":{"mios_version":"test-version"},"theme":{"font":{"family":"Operator Font","size":17}},
-        "dashboard":{"title":"Operator dashboard","show_title":true,"show_services":true,"show_verb_hints":true,"verb_hint":"operator verbs","rows":[["cpu","ram"],["version","font"]]},
+        "terminal":{"desktop":{"views":{"system":{"dashboard":{"title":"Operator dashboard","show_title":true,"show_services":true,"show_verb_hints":true,"verb_hint":"operator verbs","rows":[["cpu","ram"],["version","font"]]}}}}},
         "ports":{"categories":{"agent":{"members":["agent_pipe",""],"pinned":{"dns":53}},"webui":{"members":["open_webui"]}},"agent_pipe":17400,"dns":53,"open_webui":18200}})
     }
 
@@ -91,7 +91,8 @@ mod dashboard {
         doc["ports"]["categories"]["webui"]["members"] = json!(["agent_pipe"]);
         assert!(catalog(&doc).is_err());
         doc = config();
-        doc["dashboard"]["rows"] = json!([["new_unknown_metric"]]);
+        doc["terminal"]["desktop"]["views"]["system"]["dashboard"]["rows"] =
+            json!([["new_unknown_metric"]]);
         assert!(render(&doc, &json!([]), &catalog(&doc).expect("valid fixture"), 80).is_err());
         doc = config();
         assert!(render(&doc, &json!([]), &[], 80).is_err());
@@ -599,6 +600,7 @@ mod test_service_core {
     #[test]
     fn test_require_port_missing_key() {
         let _tree = super::tree_lock();
+        super::checkout_settings();
         let err = require_port("nonexistent_service_port_xyz").unwrap_err();
         assert!(matches!(err, ConfigError::MissingKey(_)));
     }

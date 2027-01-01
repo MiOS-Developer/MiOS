@@ -51,6 +51,16 @@ pub fn owned(_: &Metadata) -> bool {
 pub fn private(_: &Metadata) -> bool {
     true
 }
+/// The input daemon and the terminal desktop run only in the distro.
+pub fn manifest(_: &Path, _: u64) -> Option<Vec<u8>> {
+    None
+}
+pub fn process_start(_: u64) -> Option<u64> {
+    None
+}
+pub fn attached(_: &Halt, _: &str, _: Duration) -> Option<bool> {
+    None
+}
 /// A replaced file was created later.
 pub fn file_id(meta: &Metadata) -> (u64, u64) {
     (meta.creation_time(), 0)
@@ -105,7 +115,7 @@ pub fn in_guest(halt: &Halt, program: &str) -> io::Result<Command> {
     Ok(command)
 }
 /// The command that prints the --monitor-request document.
-pub fn monitor_request(_python: &str) -> io::Result<Command> {
+pub fn monitor_request() -> io::Result<Command> {
     let (_stop, halt) = super::stop_signal()?;
     let mut command = in_guest(&halt, "/usr/libexec/mios/mios-mcp-server")?;
     command.arg("--monitor-request");

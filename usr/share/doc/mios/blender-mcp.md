@@ -1,5 +1,5 @@
 <!-- AI-hint: Blender Lab MCP on MiOS: the per-user installation receipt, how a caller-owned [mcp.servers.blender] reaches agents through the caller's MiOS MCP front door ([mcp.federation]), and how to verify it end to end. -->
-<!-- AI-related: usr/lib/mios/mios_mcp_federation.py, usr/libexec/mios/mios-mcp-server, usr/share/mios/mios.toml [mcp.federation], tests/test-mcp-federation.py, tests/test-blender-mcp-real.py, tests/test-blender-mcp-live.py -->
+<!-- AI-related: tools/native/mios-agent-relay/src/front/federation.rs, usr/libexec/mios/mios-mcp-server, usr/share/mios/mios.toml [mcp.federation], tests/test-blender-mcp-real.py, tests/test-blender-mcp-live.py -->
 
 # Blender MCP
 
@@ -92,10 +92,10 @@ wait inside the member that already exists.
 
 ```bash
 # Receipt: which caller servers federate, their status and exported names
-/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --federation-status
+/usr/libexec/mios/mios-mcp-server --federation-status
 
 # Unit + protocol tests (fixture stdio server, front door, negative controls)
-python3 tests/test-mcp-federation.py
+cargo test --manifest-path tools/native/Cargo.toml -p mios-agent-relay front::federation
 # Real binaries: headless Blender, background bridge on a private port, round trips
 MIOS_TEST_LIVE=1 python3 tests/test-blender-mcp-real.py
 # Live: Blender GUI inside an owned nested PiP session, MCP round trips

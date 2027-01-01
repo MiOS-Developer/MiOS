@@ -56,10 +56,7 @@ fn inspect(root: &Path) -> Result<Report, String> {
         let name = path.rsplit('/').next().unwrap_or(path);
         if name.starts_with("generate-")
             || name.starts_with("render-")
-            || matches!(
-                name,
-                "mios-manual" | "mios-version-lint" | "mios_var_closure.py"
-            )
+            || matches!(name, "mios-manual" | "mios-version-lint")
         {
             sources.insert(path.to_string());
         }

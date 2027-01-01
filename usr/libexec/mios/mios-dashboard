@@ -24,12 +24,6 @@ if [[ "$_mios_live" == true && "$_mios_once" == false && -t 0 && -t 1 ]]; then
         printf '[dashboard] Required interactive monitor is unavailable: %s\n' "$_mios_monitor" >&2
         exit 127
     }
-    export PYTHONDONTWRITEBYTECODE=1
-    export PYTHONPATH="${_mios_here}/../../lib/mios${PYTHONPATH:+:$PYTHONPATH}"
-    if ! python3 -c 'import rich, textual, psutil, mios_toml, mios_agent_tui' >/dev/null; then
-        printf '[dashboard] Required monitor dependencies are missing; install the selected MiOS package manifest.\n' >&2
-        exit 1
-    fi
     exec "$_mios_monitor" --monitor "${_mios_args[@]}"
 fi
 

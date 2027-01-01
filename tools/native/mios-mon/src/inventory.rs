@@ -3,8 +3,8 @@
 //! Agents, sessions and subagents of every observed source. The host calls `update` with each frame, `draw` for its
 //! area and `draw_details` last, and passes on keys and mouse events; `Act` says what is left for it to do.
 use crate::{
-    feed::{clean, epoch, first, rows, text, truthy},
-    theme::{clip, width, GlyphMode},
+    feed::{clean, epoch, first, is_stale, rows, text, truthy},
+    theme::{clear, clip, width, GlyphMode},
     topbar::{self, ink},
 };
 use crossterm::event::{
@@ -13,9 +13,9 @@ use crossterm::event::{
 };
 use ratatui::{
     prelude::*,
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Paragraph, Wrap},
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 /// What is left to do after an event.
@@ -24,7 +24,7 @@ pub enum Act {
     /// Not for this view.
     Ignored,
     Done,
-    /// F7: collect again now, see `Feed::hurry`.
+    /// F7: collect again now, see `Wish::now`.
     Refresh,
     /// A tap on a line of text; in a compact layout it leads to the next view.
     Tap,
@@ -40,14 +40,45 @@ struct Row {
     state: String,
     kind: &'static str,
     turn: String,
+    /// An interactive program was seen using the relay.
+    observed: bool,
+    /// What became of the parent's last mail: queued, received or unknown.
+    mail: &'static str,
     detail: String,
     /// The indexes in SCOPES that show it, besides All.
     scopes: Vec<usize>,
 }
+/// The state of the last message ROW's parent sent it; empty for what is no agent.
+fn parent_mail(inventory: &Value, row: &Value) -> &'static str {
+    let Some(agent) = row["agent_id"].as_str() else {
+        return "";
+    };
+    let parent = row["parent_agent_id"].as_str().filter(|p| !p.is_empty());
+    if parent.is_none() || row["online"] != true || is_stale(row) || is_stale(inventory) {
+        return "unknown";
+    }
+    let state = |m: &Value| match m["status"].as_str()? {
+        "queued" => Some("queued"),
+        "received" => Some("received"),
+        _ => None,
+    };
+    let sent = rows(&inventory["messages"]).filter_map(|m| {
+        let named = m["message_id"].as_str().is_some_and(|id| !id.is_empty());
+        let ours = named && m["to"] == agent && m["from"].as_str() == parent;
+        ours.then_some((m["created"].as_i64()?, state(m)?))
+    });
+    let mut sent: Vec<_> = sent.collect();
+    sent.sort();
+    match sent[..] {
+        [.., (before, _), (last, _)] if before == last => "unknown",
+        [.., (_, state)] => state,
+        [] => "unknown",
+    }
+}
 /// Every row of a frame's inventory: online first, offline last, then by name.
 fn collect(frame: &Value) -> Vec<Row> {
     let inventory = &frame["inventory"];
-    let all_stale = truthy(&frame["stale"]) || truthy(&inventory["stale"]);
+    let all_stale = truthy(&frame["stale"]) || is_stale(inventory);
     let mut found: HashMap<String, Row> = HashMap::new();
     for (list, scope) in [
         ("agents", 1),
@@ -89,7 +120,7 @@ fn collect(frame: &Value) -> Vec<Row> {
                 let mut letters = state.chars();
                 let initial = letters.next().into_iter().flat_map(char::to_uppercase);
                 initial.chain(letters).collect()
-            } else if all_stale || truthy(&row["stale"]) {
+            } else if all_stale || is_stale(row) {
                 "Unknown".into()
             } else {
                 match agent {
@@ -104,6 +135,7 @@ fn collect(frame: &Value) -> Vec<Row> {
             let child = scope == 3 || truthy(&row["parent_agent_id"]);
             let kind = match group {
                 _ if is_source => "Source",
+                "agents" if row["kind"] == "agy" => "AGY",
                 _ if child => "Subagent",
                 "agents" => "Agent",
                 "pane" => "Pane",
@@ -119,15 +151,32 @@ fn collect(frame: &Value) -> Vec<Row> {
                 parent.unwrap_or("unknown".into()),
                 get(&["pending"]).unwrap_or("0".into())
             );
-            let mut turn = String::new();
+            let mail = match parent_mail(inventory, row) {
+                "" => "",
+                _ if all_stale => "unknown",
+                mail => mail,
+            };
+            if !mail.is_empty() {
+                detail += &format!(" · Parent mail: {mail}");
+            }
+            let (mut turn, mut observed) = (String::new(), false);
             let label = agent.as_ref().map(|id| &inventory["labels"][id]);
             if let Some(label) = label.filter(|l| l.is_object() && state == "Online") {
                 turn = text(&label["state"]);
-                let title = text(&label["name"]);
-                detail = format!(
-                    "{detail} · registration: {} · turn: {turn}",
-                    std::mem::replace(&mut name, title)
-                );
+                if turn == "running"
+                    && topbar::tally(&json!({ "agents": [row] }), false).running == 0
+                {
+                    turn.clear();
+                }
+                let status = first(label, &["mcp_status"]);
+                observed = status.is_some();
+                let registration = std::mem::replace(&mut name, text(&label["name"]));
+                detail += &format!(" · registration: {registration}");
+                if !turn.is_empty() {
+                    detail += &format!(" · turn: {turn}");
+                } else if let Some(status) = status {
+                    detail += &format!(" · {status}");
+                }
                 if let Some(mail) = first(label, &["peer_mail"]) {
                     detail = format!("{mail} · {detail}");
                 }
@@ -143,6 +192,8 @@ fn collect(frame: &Value) -> Vec<Row> {
                 state: clean(&state, 100),
                 kind,
                 turn,
+                observed,
+                mail,
                 detail,
                 scopes,
             };
@@ -161,11 +212,111 @@ fn collect(frame: &Value) -> Vec<Row> {
     found
 }
 
-struct Details {
+/// A window over the whole screen with one text; it takes every key and mouse event while it is open.
+#[derive(Default)]
+pub struct Details {
     text: String,
     top: usize,
     page: usize,
     close: Rect,
+}
+impl Details {
+    /// PARTS joined by " · ", each on a line of its own.
+    pub fn new(parts: &str) -> Self {
+        Details {
+            text: clean(parts, 4000).replace(" · ", "\n"),
+            page: 1,
+            ..Default::default()
+        }
+    }
+    /// False when the key closes the window.
+    pub fn key(&mut self, code: K) -> bool {
+        match code {
+            K::Esc => return false,
+            K::Up => self.top = self.top.saturating_sub(1),
+            K::Down => self.top = self.top.saturating_add(1),
+            K::PageUp => self.top = self.top.saturating_sub(self.page),
+            K::PageDown => self.top = self.top.saturating_add(self.page),
+            K::Home => self.top = 0,
+            K::End => self.top = usize::MAX,
+            _ => (),
+        }
+        true
+    }
+    /// False when the click closes the window.
+    pub fn mouse(&mut self, mouse: MouseEvent) -> bool {
+        self.top = self.top.saturating_add_signed(wheel(mouse.kind));
+        let at = Position::new(mouse.column, mouse.row);
+        !(mouse.kind == M::Down(MouseButton::Left) && self.close.contains(at))
+    }
+    /// In the colours of FRAME.
+    pub fn draw(&mut self, f: &mut Frame, frame: &Value) {
+        let color = |role| ink(frame, role);
+        let (accent, colors) = (
+            color("accent"),
+            Style::new().bg(color("bg")).fg(color("fg")),
+        );
+        let screen = f.area();
+        let window = screen.centered(Constraint::Percentage(90), Constraint::Percentage(80));
+        let frame = Block::bordered().border_style(accent).style(colors);
+        let inner = frame.inner(window);
+        clear(f, window);
+        f.render_widget(frame, window);
+        let [body, bottom] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+        let body = body.inner(Margin::new(1, 1));
+        let mut lines: Vec<String> = Vec::new();
+        for text in self.text.lines() {
+            let mut line = String::new();
+            for c in text.chars() {
+                line.push(c);
+                if width(&line) > usize::from(body.width) && line.chars().count() > 1 {
+                    line.pop();
+                    lines.push(std::mem::replace(&mut line, c.into()));
+                }
+            }
+            lines.push(line);
+        }
+        self.page = usize::from(body.height).max(1);
+        self.top = self.top.min(lines.len().saturating_sub(self.page));
+        let lines = lines.into_iter().skip(self.top).take(self.page);
+        f.render_widget(
+            Paragraph::new(lines.map(Line::from).collect::<Vec<_>>()),
+            body,
+        );
+        self.close = Rect {
+            width: bottom.width.min(16),
+            ..bottom
+        };
+        let button = Line::from("Close (Esc)").centered();
+        f.render_widget(button.style(colors.bg(accent)), self.close);
+    }
+}
+/// The rows a turn of the mouse wheel scrolls.
+pub fn wheel(kind: M) -> isize {
+    match kind {
+        M::ScrollUp => -3,
+        M::ScrollDown => 3,
+        _ => 0,
+    }
+}
+/// The place among the new rows of the row that was at AT of the OLD ones; one that is gone hands over to the next
+/// old one that is left, else to the one before.
+pub fn heir(old: &[String], places: &HashMap<&str, usize>, at: usize) -> usize {
+    let (before, after) = old.split_at(at.min(old.len()));
+    let mut keys = after.iter().chain(before.iter().rev());
+    let found = keys.find_map(|key| places.get(&**key));
+    found.copied().unwrap_or(0)
+}
+/// The scrollbar in the last column of TABLE, which shows the rows from TOP on of ROWS.
+pub fn scrollbar(f: &mut Frame, table: Rect, rows: usize, top: usize, color: Color) {
+    let height = usize::from(table.height);
+    if rows > height && !table.is_empty() {
+        let thumb = ((height * height / rows) as u16).max(1);
+        let y = usize::from(table.height - thumb) * top / (rows - height);
+        let bar = Rect::new(table.right() - 1, table.y + y as u16, 1, thumb);
+        f.render_widget(Block::new().bg(color), bar);
+    }
 }
 /// The view of the agents. It keeps the selected and the first visible row by their keys while rows come and go.
 pub struct Inventory {
@@ -221,6 +372,11 @@ impl Inventory {
         self.all = collect(&self.data);
         self.show(&keys);
     }
+    /// No frame came yet, at most the colours to wait in.
+    fn waiting(&self) -> bool {
+        let mut parts = self.data.as_object().into_iter().flatten();
+        !parts.any(|(key, value)| key != "colors" && !value.is_null())
+    }
     /// The search field takes letters and digits.
     pub fn typing(&self) -> bool {
         self.searching && self.details.is_none()
@@ -233,7 +389,7 @@ impl Inventory {
         let key = |i: &usize| self.all[*i].key.clone();
         self.shown.iter().map(key).collect()
     }
-    /// Apply scope and search. A row that is gone hands over to the next one of OLD that is left, else to the one before.
+    /// Apply scope and search to the rows and keep the place among the OLD ones.
     fn show(&mut self, old: &[String]) {
         let query = self.query.trim().to_lowercase();
         let wanted = |row: &Row| {
@@ -247,13 +403,8 @@ impl Inventory {
             .collect();
         let places = self.shown.iter().enumerate();
         let places: HashMap<&str, usize> = places.map(|(at, i)| (&*self.all[*i].key, at)).collect();
-        let heir = |at: usize| {
-            let (before, after) = old.split_at(at.min(old.len()));
-            let mut keys = after.iter().chain(before.iter().rev());
-            keys.find_map(|key| places.get(&**key)).copied()
-        };
-        self.selected = heir(self.selected).unwrap_or(0);
-        self.top = heir(self.top).unwrap_or(0);
+        self.selected = heir(old, &places, self.selected);
+        self.top = heir(old, &places, self.top);
     }
     fn set_scope(&mut self, scope: usize) {
         let keys = self.keys();
@@ -282,13 +433,13 @@ impl Inventory {
         if let Some(i) = self.shown.get(self.selected) {
             let row = &self.all[*i];
             let text = [&*row.name, &row.state, row.kind, &row.detail].join(" · ");
-            self.details = Some(Details {
-                text: clean(&text, 4000).replace(" · ", "\n"),
-                top: 0,
-                page: 1,
-                close: Rect::ZERO,
-            });
+            self.details = Some(Details::new(&text));
         }
+    }
+    /// Closes the details window and leaves the search field, as another view would.
+    pub fn rest(&mut self) {
+        self.details = None;
+        self.searching = false;
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Act {
@@ -296,15 +447,8 @@ impl Inventory {
             return Act::Ignored;
         }
         if let Some(details) = &mut self.details {
-            match key.code {
-                K::Esc => self.details = None,
-                K::Up => details.top = details.top.saturating_sub(1),
-                K::Down => details.top += 1,
-                K::PageUp => details.top = details.top.saturating_sub(details.page),
-                K::PageDown => details.top += details.page,
-                K::Home => details.top = 0,
-                K::End => details.top = usize::MAX,
-                _ => (),
+            if !details.key(key.code) {
+                self.details = None;
             }
             return Act::Done;
         }
@@ -347,15 +491,9 @@ impl Inventory {
     }
     pub fn mouse(&mut self, mouse: MouseEvent) -> Act {
         let at = Position::new(mouse.column, mouse.row);
-        let wheel = match mouse.kind {
-            M::ScrollUp => -3,
-            M::ScrollDown => 3,
-            _ => 0,
-        };
         let press = mouse.kind == M::Down(MouseButton::Left);
         if let Some(details) = &mut self.details {
-            details.top = details.top.saturating_add_signed(wheel);
-            if press && details.close.contains(at) {
+            if !details.mouse(mouse) {
                 self.details = None;
             }
             return Act::Done;
@@ -363,7 +501,7 @@ impl Inventory {
         if !self.area.contains(at) {
             return Act::Ignored;
         }
-        self.scroll(wheel);
+        self.scroll(wheel(mouse.kind));
         self.searching &= !press;
         let bar = self.table.width > 0 && at.x + 1 == self.table.right();
         let (row, height) = (at.y.saturating_sub(self.table.y), self.table.height);
@@ -373,11 +511,8 @@ impl Inventory {
                 let to = self.shown.len() * usize::from(row) / usize::from(height);
                 self.scroll(to as isize - self.top as isize);
             } else if press && to < self.shown.len() {
-                if to == self.selected {
-                    self.inspect();
-                } else {
-                    self.selected = to;
-                }
+                self.selected = to;
+                self.inspect();
             }
         } else if press && self.scopes.contains(at) {
             // The last scope that starts at or before this column.
@@ -428,11 +563,8 @@ impl Inventory {
 
         let inventory = &self.data["inventory"];
         let count = |key: &str| rows(&inventory[key]).count();
-        let messages = |status: &str| {
-            let found = rows(&inventory["messages"]).filter(|m| m["status"] == status);
-            found.count()
-        };
-        let queued = messages("queued");
+        let queued = rows(&inventory["messages"]).filter(|m| m["status"] == "queued");
+        let queued = queued.count();
         let ellipsis = self.glyphs.glyphs().ellipsis;
         let (mut top_bar, mut sums, mut receipts, mut covered) = (
             Line::from("Relay: loading"),
@@ -440,23 +572,23 @@ impl Inventory {
             "Receipts: read does not mean done".to_owned(),
             String::new(),
         );
-        if !self.data.is_null() {
+        let waiting = self.waiting();
+        if !waiting {
             top_bar = topbar::line(&self.data, columns, epoch(), self.glyphs);
             let [a, b, c] = ["sessions", "subagents", "panes"].map(count);
             sums = format!("Sessions: {a} · Subagents: {b} · Panes: {c}");
-            if width(&sums) > columns {
+            let mail = format!(" · {queued} mail queued");
+            // Waiting mail matters more than the long words.
+            if width(&sums) + usize::from(queued > 0) * width(&mail) > columns {
                 sums = format!("S {a} · Sub {b} · P {c}");
             }
-            for extra in [format!(" · {queued} queued"), " · F7 refresh".into()] {
+            for extra in [mail, " · F7 refresh".into()] {
                 if width(&sums) + width(&extra) <= columns {
                     sums += &extra;
                 }
             }
             sums = clip(&sums, columns, ellipsis);
-            receipts = format!(
-                "Receipt window: {queued} queued / {} read",
-                messages("received")
-            );
+            receipts = "Per-agent mail: Q queued / R received / ? unknown".to_owned();
             let missing = rows(&inventory["sources"])
                 .filter(|s| {
                     let state = s["state"].as_str().unwrap_or("");
@@ -464,7 +596,7 @@ impl Inventory {
                 })
                 .count();
             let errors = inventory["errors"].as_u64().unwrap_or(0);
-            covered = if truthy(&self.data["stale"]) && !truthy(&inventory["stale"]) {
+            covered = if truthy(&self.data["stale"]) && !is_stale(inventory) {
                 "Relay unavailable · last snapshot; presence unknown".into()
             } else if missing > 0 || errors > 0 {
                 format!(
@@ -519,7 +651,7 @@ impl Inventory {
         // One column stays free for the scrollbar.
         let room = columns.saturating_sub(1).max(1);
         let first = if narrow {
-            room.saturating_sub(5).max(1)
+            room.saturating_sub(6).max(1)
         } else {
             room.saturating_sub(22).max(8)
         };
@@ -564,6 +696,7 @@ impl Inventory {
                     _ => ("?", "warning"),
                 };
                 let turn = match &*row.turn {
+                    "" if row.observed => "M",
                     "" => " ",
                     "running" => "▶",
                     "waiting" => "Ⅱ",
@@ -575,7 +708,15 @@ impl Inventory {
                     "interrupted" => "↯",
                     _ => "?",
                 };
+                let mail = match row.mail {
+                    _ if row.state != "Online" => " ",
+                    "queued" => "Q",
+                    "received" => "R",
+                    "unknown" => "?",
+                    _ => " ",
+                };
                 let kind = match row.kind {
+                    "AGY" => "AGY",
                     "Agent" => "◉",
                     "Subagent" => "↳",
                     "Pane" => "▣",
@@ -586,7 +727,7 @@ impl Inventory {
                 let gap = " ".repeat(first.saturating_sub(width(&name)));
                 Line::from(vec![
                     name.fg(color(role)),
-                    format!("{gap} {mark}{turn} {kind}").into(),
+                    format!("{gap}{mark}{turn}{mail}{kind}").into(),
                 ])
             } else {
                 columns_of(&name, &row.state, row.kind).into()
@@ -597,18 +738,13 @@ impl Inventory {
                 f.buffer_mut().set_style(area, cursor);
             }
         }
-        if self.shown.len() > height && !table.is_empty() {
-            let part = |n: usize| (n * height / self.shown.len()) as u16;
-            let thumb = part(height).max(1);
-            let end = self.shown.len() - height;
-            let y = usize::from(table.height - thumb) * self.top / end;
-            let bar = Rect::new(table.right() - 1, table.y + y as u16, 1, thumb);
-            f.render_widget(Block::new().bg(color("accent")), bar);
-        }
+        scrollbar(f, table, self.shown.len(), self.top, color("accent"));
 
         let selected = self.shown.get(self.selected).map(|i| &self.all[*i].detail);
         let text = match selected {
-            _ if self.data.is_null() => "Arrows / PgUp / PgDn / Home / End · F6 scope".into(),
+            _ if waiting => {
+                "Click row / Enter details · Arrows / PgUp / PgDn / Home / End · F6 scope".into()
+            }
             Some(text) => clean(text, 1000),
             None => "No matching rows · F6 scope · Ctrl+F search".into(),
         };
@@ -617,50 +753,11 @@ impl Inventory {
         (self.scopes, self.search) = (scopes, search);
         self.lines = vec![relay, counts, receipt, coverage];
     }
-    /// The window over the whole screen with everything about one row, as it was when it opened.
+    /// The window with everything about one row, as it was when it opened.
     pub fn draw_details(&mut self, f: &mut Frame) {
-        let color = |role| ink(&self.data, role);
-        let (accent, colors) = (
-            color("accent"),
-            Style::new().bg(color("bg")).fg(color("fg")),
-        );
-        let Some(details) = &mut self.details else {
-            return;
-        };
-        let screen = f.area();
-        let window = screen.centered(Constraint::Percentage(90), Constraint::Percentage(80));
-        let frame = Block::bordered().border_style(accent).style(colors);
-        let inner = frame.inner(window);
-        f.render_widget(Clear, window);
-        f.render_widget(frame, window);
-        let [body, bottom] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
-        let body = body.inner(Margin::new(1, 1));
-        let mut lines: Vec<String> = Vec::new();
-        for text in details.text.lines() {
-            let mut line = String::new();
-            for c in text.chars() {
-                line.push(c);
-                if width(&line) > usize::from(body.width) && line.chars().count() > 1 {
-                    line.pop();
-                    lines.push(std::mem::replace(&mut line, c.into()));
-                }
-            }
-            lines.push(line);
+        if let Some(details) = &mut self.details {
+            details.draw(f, &self.data);
         }
-        details.page = usize::from(body.height).max(1);
-        details.top = details.top.min(lines.len().saturating_sub(details.page));
-        let lines = lines.into_iter().skip(details.top).take(details.page);
-        f.render_widget(
-            Paragraph::new(lines.map(Line::from).collect::<Vec<_>>()),
-            body,
-        );
-        details.close = Rect {
-            width: bottom.width.min(16),
-            ..bottom
-        };
-        let button = Line::from("Close (Esc)").centered();
-        f.render_widget(button.style(colors.bg(accent)), details.close);
     }
 }
 
@@ -668,7 +765,6 @@ impl Inventory {
 mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
-    use serde_json::json;
 
     fn draw(view: &mut Inventory, w: u16, h: u16) -> Vec<String> {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -772,14 +868,14 @@ mod tests {
         for (line, text) in [
             (
                 1,
-                "Sessions: 1 · Subagents: 2 · Panes: 3 · 1 queued · F7 refresh",
+                "Sessions: 1 · Subagents: 2 · Panes: 3 · 1 mail queued · F7 refresh",
             ),
             (3, HINT),
             (
                 21,
-                "child · source: local · parent: one · Q:0 · registration",
+                "child · source: local · parent: one · Q:0 · registration · Parent mail:",
             ),
-            (23, "Receipt window: 1 queued / 2 read"),
+            (23, "Per-agent mail: Q queued / R received / ? unknown"),
             (
                 24,
                 "Coverage partial · 1 pending/unavailable sources · 1 errors",
@@ -788,11 +884,17 @@ mod tests {
             assert_eq!(lines[line].trim(), text);
         }
         let narrow = draw(&mut wide, 30, 18).join("\n");
-        for part in ["Kid x", "lon… ●  ◉", "main", "◆  ▤", "×  ▣", "?  ◎", "●  ↳"]
+        for part in ["Kid x", "lo…● ?◉", "main", "◆  ▤", "×  ▣", "?  ◎", "● ?↳"]
         {
             assert!(narrow.contains(part), "{part}: {narrow}");
         }
         assert!(!narrow.contains("Online"), "{narrow}");
+        for (columns, sums) in [
+            (40, "S 1 · Sub 2 · P 3 · 1 mail queued"),
+            (24, "S 1 · Sub 2 · P 3"),
+        ] {
+            assert_eq!(draw(&mut wide, columns, 18)[1].trim(), sums);
+        }
 
         // Which lines a short view shows: counts, scopes, search, header, rows, detail, receipts, coverage.
         for (panel, h, shown) in [
@@ -814,7 +916,7 @@ mod tests {
                 "Agent / session",
                 "Kid x",
                 "child · source",
-                "Receipt window",
+                "Per-agent mail",
                 "Coverage",
             ]) {
                 // Seven other lines leave no room for the last one in 8 rows.
@@ -835,7 +937,7 @@ mod tests {
         for part in [
             "Relay: loading",
             "subagents: loading",
-            "Arrows / PgUp / PgDn / Home / End",
+            "Click row / Enter details · Arrows / PgUp / PgDn / Home / End",
             "read does not mean done",
         ] {
             assert!(text.contains(part), "{part}: {text}");
@@ -879,19 +981,128 @@ mod tests {
 
     #[test]
     fn a_worker_shows_its_task_and_what_became_of_its_mail() {
-        for (online, mail, shown) in [
-            (true, json!("Peer mail: still unacked"), "Peer mail: still unacked · w · source: local · parent: unknown · Q:0 · \
-                registration · registration: Native · turn: running"),
-            (true, Value::Null, "w · source: local · parent: unknown · Q:0 · registration · registration: Native · turn: running"),
-            (false, Value::Null, "w · source: local · parent: unknown · Q:0 · registration"),
+        let running = json!({"turn": "running"});
+        let seen = json!({"state": "", "mcp_status": "MCP observed"});
+        let base =
+            "w · source: local · parent: unknown · Q:0 · registration · Parent mail: unknown";
+        for (row, label, tail, cell) in [
+            (
+                &running,
+                json!({}),
+                " · registration: Native · turn: running",
+                "●▶?◉",
+            ),
+            // Only the row itself can say that a turn runs.
+            (&json!({}), json!({}), " · registration: Native", "● ?◉"),
+            (
+                &json!({"turn": "running", "verified": null}),
+                json!({}),
+                " · registration: Native",
+                "● ?◉",
+            ),
+            (
+                &json!({}),
+                json!({"state": "failed"}),
+                " · registration: Native · turn: failed",
+                "●×?◉",
+            ),
+            (
+                &json!({"kind": "agy"}),
+                seen.clone(),
+                " · registration: Native · MCP observed",
+                "●M?AGY",
+            ),
+            (
+                &running,
+                json!({"state": "waiting", "mcp_status": "MCP observed"}),
+                " · registration: Native · turn: waiting",
+                "●Ⅱ?◉",
+            ),
+            (&json!({"online": false}), seen, "", "○  ◉"),
         ] {
-            let agent = json!({"agent_id": "w", "label": "Native", "online": online});
-            let label = json!({"name": "Task title", "state": "running", "peer_mail": mail});
-            let mut view = view(false, json!({"agents": [agent], "labels": {"w": label}}));
-            assert_eq!(view.all[0].detail, shown);
-            let row = &draw(&mut view, 38, 12)[4];
-            assert_eq!(row.contains("Task title"), online, "{row}");
-            assert_eq!(row.contains("●▶ ◉"), online, "{row}");
+            let mut agent = json!({"agent_id": "w", "label": "Native", "online": true});
+            let mut said = json!({"name": "Task title", "state": "running"});
+            for (to, from) in [(&mut agent, row), (&mut said, &label)] {
+                let more = from.as_object().unwrap().clone();
+                to.as_object_mut().unwrap().extend(more);
+            }
+            for mail in [None, Some("Peer mail: still unacked")] {
+                said["peer_mail"] = mail.into();
+                let mut view = view(false, json!({"agents": [agent], "labels": {"w": said}}));
+                let online = !tail.is_empty();
+                let ahead = mail.filter(|_| online).map(|m| format!("{m} · "));
+                let shown = format!("{}{base}{tail}", ahead.unwrap_or_default());
+                assert_eq!(view.all[0].detail, shown);
+                let line = &draw(&mut view, 38, 12)[4];
+                assert_eq!(line.contains("Task title"), online, "{line}");
+                assert!(line.ends_with(cell), "{cell}: {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_parents_last_mail_shows_only_when_nothing_is_in_doubt() {
+        let mail = |id: &str, from: &str, status: &str, created: Value| json!({"message_id": id, "from": from, "to": "w", "status": status, "created": created});
+        let child = json!({"agent_id": "w", "online": true, "parent_agent_id": "p"});
+        let queued = || mail("1", "p", "queued", 5.into());
+        for (change, messages, shown) in [
+            (json!({}), json!([queued()]), "queued"),
+            (
+                json!({}),
+                json!([mail("2", "p", "received", 6.into()), queued()]),
+                "received",
+            ),
+            (
+                json!({"stale": false}),
+                json!([queued(), mail("2", "other", "received", 6.into())]),
+                "queued",
+            ),
+            (
+                json!({}),
+                json!([queued(), mail("2", "p", "received", 5.into())]),
+                "unknown",
+            ),
+            (
+                json!({}),
+                json!([queued(), mail("", "p", "received", 6.into())]),
+                "queued",
+            ),
+            (
+                json!({}),
+                json!([mail("1", "p", "expired", 5.into())]),
+                "unknown",
+            ),
+            (
+                json!({}),
+                json!([mail("1", "p", "queued", json!(5.5))]),
+                "unknown",
+            ),
+            (json!({}), json!([]), "unknown"),
+            (json!({}), Value::Null, "unknown"),
+            (json!({"parent_agent_id": ""}), json!([queued()]), "unknown"),
+            (json!({"online": false}), json!([queued()]), "unknown"),
+            (json!({"stale": null}), json!([queued()]), "unknown"),
+            (json!({"agent_id": null}), json!([queued()]), ""),
+        ] {
+            let mut row = child.clone();
+            for (key, value) in change.as_object().unwrap() {
+                row[key] = value.clone();
+            }
+            let found = parent_mail(&json!({ "messages": messages }), &row);
+            assert_eq!(found, shown, "{change} {messages}");
+        }
+        let old = json!({"stale": true, "messages": [queued()]});
+        assert_eq!(parent_mail(&old, &child), "unknown");
+        for (state, cell) in [("queued", "● Q↳"), ("received", "● R↳")] {
+            let messages = [mail("1", "p", state, 1.into())];
+            let mut view = view(false, json!({"agents": [child], "messages": messages}));
+            assert!(draw(&mut view, 38, 12)[4].ends_with(cell), "{state}");
+            // Without the relay the last frame stays, but what it said about the mail is no longer known.
+            view.update(&json!({"stale": true}));
+            assert!(
+                view.all[0].detail.ends_with("Parent mail: unknown"),
+                "{state}"
+            );
         }
     }
 
@@ -1033,10 +1244,21 @@ mod tests {
         view.query.clear();
         view.update(&json!({"inventory": {"agents": many(9)}}));
         draw(&mut view, 80, 24);
-        for open in [false, true] {
-            let row = view.table.y + 2;
-            mouse(&mut view, CLICK, 9, row);
-            assert_eq!((view.selected, view.is_open()), (2, open));
+        // Any cell of a row opens it, another button none, and neither do the header and the scrollbar.
+        let row = view.table.y + 2;
+        for (kind, column, row, open) in [
+            (CLICK, 9, view.table.y - 1, false),
+            (CLICK, view.table.right() - 1, row, false),
+            (M::Down(MouseButton::Right), 9, row, false),
+            (CLICK, 70, row, true),
+        ] {
+            mouse(&mut view, kind, column, row);
+            let at = if open { 2 } else { 0 };
+            assert_eq!(
+                (view.selected, view.is_open()),
+                (at, open),
+                "{column} {row}"
+            );
         }
         draw(&mut view, 80, 24);
         let close = view.details.as_ref().unwrap().close;

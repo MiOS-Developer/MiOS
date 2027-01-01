@@ -121,7 +121,7 @@ limit the same pipeline yields the core first and the rest degrades open.
   (`tools/drift-checks.py:3505`). There is no `profiles` section today. The seeder
   runs from firstboot and never blocks it (`usr/libexec/mios/mios-ai-firstboot:534-535`,
   `|| true`; `seed-db-config.py:34-36` skips without `psycopg`).
-- **R10. Law 9 closure** is `automation/lib/mios_var_closure.py` (referenced ⊆
+- **R10. Law 9 closure** is `miosd drift-check --only check_var_closure` (referenced ⊆
   emitted), run as `check_var_closure` (`automation/98-drift-checks.sh:1158`).
 - **R11. Law 16.** There is no `[templates.containerfile]`; the registered
   types are those under `usr/share/mios/templates/` (no Containerfile type).

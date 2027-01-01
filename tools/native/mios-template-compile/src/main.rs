@@ -5,7 +5,6 @@
 #![forbid(unsafe_code)]
 
 use clap::Parser;
-use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs;

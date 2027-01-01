@@ -1550,8 +1550,9 @@ prepare_fedora_host() {
     write_host_identity "${LINUX_USER}" || return 1
     claim_login || return 1
     export MIOS_IDENTITY_USERNAME="${LINUX_USER}"
-    # The runtime's installer is one of the native programs, which this source has yet to build.
-    if [[ ! -x /usr/libexec/mios/mios-mcp-server ]] && ! bash /automation/55-native-build.sh; then
+    # The runtime's installer and the stage runner are native programs. This source builds them when the
+    # machine has none, or has older ones that do not know the runner.
+    if ! /automation/mios-apply --list-stages >/dev/null 2>&1 && ! bash /automation/55-native-build.sh; then
         log_err "The native programs could not be built"
         return 1
     fi
@@ -1775,7 +1776,7 @@ trigger_mios_install() {
             # goes on after a failed stage and keeps the receipt, so one unreachable download does not
             # withhold the stages after it; the failure is returned once the rest is in place.
             local stages_rc=0
-            python3 /automation/mios-apply --apply || stages_rc=$?
+            /automation/mios-apply --apply || stages_rc=$?
             if [[ $stages_rc -ne 0 && $stages_rc -ne 3 ]]; then
                 log_err "The install stages could not be run"
                 return 1
@@ -1800,7 +1801,7 @@ trigger_mios_install() {
                 log_ok "Systemd daemon reloaded"
             fi
             if [[ $stages_rc -ne 0 ]]; then
-                log_err "Some MiOS stages failed: 'sudo python3 /automation/mios-apply --apply --resume' runs only those again"
+                log_err "Some MiOS stages failed: 'sudo /automation/mios-apply --apply --resume' runs only those again"
                 return 3
             fi
             log_ok "FHS system init complete"
@@ -1870,7 +1871,7 @@ do_install_core() {
     fi
 
     if [[ $system_rc -ne 0 ]]; then
-        log_err "Installation incomplete: 'sudo python3 /automation/mios-apply --status' lists what is missing"
+        log_err "Installation incomplete: 'sudo /automation/mios-apply --status' lists what is missing"
         return 1
     fi
 

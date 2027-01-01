@@ -47,7 +47,7 @@ fn policy() -> Res<Arc<Json>> {
     for name in fixed.into_iter().flatten().filter_map(toml::Value::as_str) {
         let parts: Vec<&str> = name.split('.').collect();
         // The sections this module reads.
-        if ["keybindings", "mcp", "terminal"].contains(&parts[0]) {
+        if ["mcp", "terminal"].contains(&parts[0]) {
             restore(
                 &mut data,
                 &parts,
@@ -124,7 +124,7 @@ pub fn human_tmux_context(socket: Option<&str>, pane: Option<&str>) -> Res<Optio
         return Ok(super::ancestry::head_context());
     }
     let data = policy()?;
-    let keys = need(&data, "terminal.desktop")?;
+    let namespace = need(&data, "terminal.desktop.namespace")?.as_str();
     // Rebuilding from components drops repeated and trailing slashes.
     let path: PathBuf = Path::new(&socket).components().collect();
     // Exactly two leading slashes are a root of their own, never a resolved path.
@@ -134,7 +134,7 @@ pub fn human_tmux_context(socket: Option<&str>, pane: Option<&str>) -> Res<Optio
         .filter(|held| held.0 == socket && env("TMUX_PANE").as_ref() == Some(&pane))
         .and_then(|held| held.1)
         .filter(|pid| is_number(pid));
-    let native = path.file_name().and_then(|n| n.to_str()) == need(keys, "namespace")?.as_str();
+    let native = path.file_name().and_then(|n| n.to_str()) == namespace;
     let indirect = odd_root
         || path.components().any(|part| part == Component::ParentDir)
         || path.ancestors().any(Path::is_symlink);
@@ -357,10 +357,15 @@ pub fn workspace_call(action: &str, ui: Option<&Json>, arguments: Json) -> Res<J
         .or_else(|| here.map(|h| h.0).filter(|socket| !socket.is_empty()))
         .unwrap_or_else(|| human_socket(name.as_str().unwrap_or_default()));
 
+    // The layout keys live with the desktop, the rest with the MCP workspace.
+    let layout = data.at("terminal.desktop.layout.workspace");
+    let workspace = need(&data, "mcp.tmux.workspace")?
+        .clone()
+        .with(layout.unwrap_or(&obj! {}));
     let (python, adapter) = server_command();
     let mut request = obj! {
         "action" => action, "adapter" => adapter, "adapter_python" => python,
-        "workspace" => workspace_table(&data)?, "human_socket" => name,
+        "workspace" => workspace, "human_socket" => name,
         "session" => session,
     }
     .with(&arguments);
@@ -745,16 +750,18 @@ self_start = true
 
         // A person cannot change what the host fixed.
         let fixed = r#"[settings_page]
-fixed = ["mcp.agents.binary", "mcp.tmux.workspace.worker_panes", "mcp.tmux.workspace.extra", "terminal.desktop"]
+fixed = ["mcp.agents.binary", "mcp.tmux.workspace.worker_panes", "mcp.tmux.workspace.extra", "terminal.desktop.session"]
 "#;
         let own = r#"[terminal.desktop]
 session = "mine"
+[terminal.desktop.layout.workspace]
+free = 2
 [mcp.agents]
 binary = "/nowhere/relay"
 [mcp.tmux.workspace]
 worker_panes = 99
 extra = 1
-free = 2
+free = 1
 "#;
         fs::write(desk.file("host.toml"), fixed).unwrap();
         for unfix in ["", "settings_page = { fixed = [] }\n"] {

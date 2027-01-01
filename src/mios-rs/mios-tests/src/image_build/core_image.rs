@@ -433,6 +433,102 @@ const SMOKES: &str = r#"
 2 | img | export RECORDED= | MIOS_PROFILES_DEFAULT not recorded |
 "#;
 
+/// The repo paths that the Rust stage of a recipe copies in, each to the same place under /build.
+fn rust_stage_sources(recipe: &str) -> Vec<&str> {
+    let lines = recipe
+        .lines()
+        .skip_while(|l| !(l.starts_with("FROM ") && l.ends_with(" AS rust-builder")))
+        .skip(1)
+        .take_while(|l| !l.starts_with("FROM "));
+    let copied = lines.filter_map(|l| l.strip_prefix("COPY ")?.split_once(" /build/"));
+    copied
+        .map(|(from, to)| {
+            assert_eq!(from, to, "copied to another place than the repo's");
+            from
+        })
+        .collect()
+}
+
+/// Every file outside its crate's tests that a Rust program takes in when it is compiled: (source, file).
+fn embedded() -> Result<Vec<(&'static str, String)>, Box<dyn std::error::Error>> {
+    // The test module at the end of a file, and any other item only for tests to the line that ends it.
+    let tests = Regex::new(
+        r"(?ms)^#\[cfg\(test\)\]\n(?:(?:#\[[^\n]*\n)*(?:pub\S* )?mod \w+ \{.*|.*?^(?:\}|[^\s#/][^\n]*;)$)",
+    )?;
+    let embed = Regex::new(
+        r#"include_(?:str|bytes)!\(\s*(concat!\(\s*env!\("CARGO_MANIFEST_DIR"\),\s*)?"([^"]+)""#,
+    )?;
+    let mut found = Vec::new();
+    for source in files(r"^(src/mios-rs|tools/native)/.*\.rs$") {
+        if ["/tests/", "/benches/", "/examples/"]
+            .iter()
+            .any(|part| source.contains(part))
+        {
+            continue;
+        }
+        let shipped = tests.replace_all(text(source), "");
+        for embed in embed.captures_iter(&shipped) {
+            // Both forms name the file from a folder of the crate.
+            let crate_root = embed.get(1).is_some();
+            let folder = if crate_root {
+                source.split("/src/").next()
+            } else {
+                source.rsplit_once('/').map(|at| at.0)
+            };
+            let mut path: Vec<_> = folder.unwrap().split('/').collect();
+            for part in embed[2].split('/') {
+                match part {
+                    "" | "." => {}
+                    ".." => drop(path.pop()),
+                    part => path.push(part),
+                }
+            }
+            found.push((source, path.join("/")));
+        }
+    }
+    Ok(found)
+}
+
+fn embeds_are_copied() -> Check {
+    let missing = |recipe: &str, embedded: &[(&str, String)]| -> Vec<String> {
+        let sources = rust_stage_sources(recipe);
+        let copied = |file: &str| {
+            let mut inside = sources.iter().filter_map(|from| file.strip_prefix(from));
+            inside.any(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        let missing = embedded.iter().filter(|(_, file)| !copied(file));
+        missing.map(|(by, file)| format!("{file} ({by})")).collect()
+    };
+    let (recipe, all) = (text("Containerfile"), embedded()?);
+    assert_eq!(
+        missing(recipe, &all),
+        Vec::<String>::new(),
+        "the Rust stage lacks these"
+    );
+    // The scan sees the files whose missing COPY once stopped every build, and a stage without one is refused.
+    for file in [
+        "usr/share/mios/templates/k3s-manifest",
+        "usr/share/mios/pki/mios-local-fleet-rpm.asc",
+        "usr/share/mios/reference/alias-derivation.tsv",
+        "usr/share/mios/mios.toml",
+    ] {
+        let lines = recipe
+            .lines()
+            .filter(|l| !(l.starts_with("COPY") && l.contains(file)));
+        let without = lines.collect::<Vec<_>>().join("\n");
+        let lacks = missing(&without, &all);
+        assert!(
+            !lacks.is_empty() && lacks.iter().all(|l| l.starts_with(file)),
+            "{file}: {lacks:?}"
+        );
+    }
+    // A folder covers what is in it, and no folder whose name only begins the same.
+    let of = |file: &str| [("a.rs", file.to_owned())];
+    assert!(missing(recipe, &of("tools/native/x/y.txt")).is_empty());
+    assert_eq!(missing(recipe, &of("tools/nativex/y.txt")).len(), 1);
+    Ok(())
+}
+
 pub const CASES: &[Case] = &[
     ("full is core plus the declared additions", one_core),
     ("every devcontainer runs the core image", devcontainers),
@@ -465,6 +561,10 @@ pub const CASES: &[Case] = &[
             ],
         )
     }),
+    (
+        "the Rust stage gets every file the programs embed",
+        embeds_are_copied,
+    ),
     ("the image build picks its Rust target by the host", || {
         let recipe = text("Containerfile").replace("\\\n", " ");
         let phase = "bash /build/automation/55-native-build.sh";

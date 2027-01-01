@@ -28,8 +28,7 @@ const BACKUP_SUFFIXES: [&str; 8] = [
     ".negtmp",
 ];
 /// Files that may name the fixtures: the gate, and indexes that quote them.
-const MARKER_ALLOWED: [&str; 7] = [
-    "tools/check-testhygiene.py",
+const MARKER_ALLOWED: [&str; 6] = [
     "automation/98-drift-checks.sh",
     "usr/share/mios/reference/manual-corpus.tsv",
     "automation/manifest.json",

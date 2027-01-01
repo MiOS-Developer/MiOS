@@ -2,7 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_audio_stream.py, tools/native/mios-inputd/src/osk.rs, src/mios-rs/mios-agent-pipe/src/cli.rs
 //! `mios-audio-stream dictate`, a child of the keyboard bridge: one command a line on stdin (`keep` at least once a
 //! second, `stop`, `insert`), one JSON event a line on stdout. Whatever fails ends the session and its recording.
-use crate::{app::App, http, kernel::config::toml_section, py};
+use crate::{app::App, auth::unquote, http, kernel::config::toml_section, py};
 use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -319,6 +319,8 @@ struct Message {
     path: String,
     name: String,
     answers: u64,
+    /// Sent to this connection alone. The match rules, which name the sender, do not apply to such a message.
+    direct: bool,
     body: Vec<Value>,
 }
 
@@ -351,20 +353,27 @@ fn message(input: &mut Vec<u8>) -> Result<Option<Message>, ()> {
                 .map_or(Value::Null, |row| row[1].clone())
         };
         let text = |code| py::str_or_empty(&field(code));
-        let (signature, mut body) = (text(8), vec![]);
-        let mut wire = Wire {
-            bytes: &bytes[start..],
-            at: 0,
+        let (signature, direct) = (text(8), !text(6).is_empty());
+        let contents = || {
+            let mut wire = Wire {
+                bytes: &bytes[start..],
+                at: 0,
+            };
+            let (mut types, mut body) = (signature.as_bytes(), vec![]);
+            while !types.is_empty() {
+                body.push(wire.value(&mut types, DEEPEST)?);
+            }
+            Some(body)
         };
-        let mut types = signature.as_bytes();
-        while !types.is_empty() {
-            body.push(wire.value(&mut types, DEEPEST)?);
-        }
+        // Any program may send something here that nobody asked for.
+        let unasked = direct && !matches!(kind, 2 | 3);
+        let body = contents().or_else(|| unasked.then(Vec::new))?;
         Some(Message {
             kind,
             path: text(1),
             name: format!("{}.{}", text(2), text(3)),
             answers: field(5).as_u64().unwrap_or(0),
+            direct,
             body,
         })
     };
@@ -469,7 +478,7 @@ impl Seat {
             invalid: false,
         };
         bus.stream.set_write_timeout(Some(Self::PATIENCE)).ok()?;
-        bus.stream.set_read_timeout(Some(Self::PATIENCE)).ok()?;
+        bus.stream.set_read_timeout(Some(Self::OPENING)).ok()?;
         let uid: String = own_uid()
             .to_string()
             .bytes()
@@ -485,7 +494,7 @@ impl Seat {
         answer.starts_with(b"OK ").then_some(())?;
         bus.stream.write_all(b"BEGIN\r\n").ok()?;
         let daemon = |method| [BUS, "/org/freedesktop/DBus", BUS, method];
-        bus.call(daemon("Hello"), &[])?;
+        bus.call_within(Self::OPENING, daemon("Hello"), &[])?;
         let asked = [
             LOGIN,
             "/org/freedesktop/login1",
@@ -506,9 +515,15 @@ impl Seat {
     }
 
     const PATIENCE: Duration = Duration::from_millis(500);
+    /// A busy bus may take its time for a new connection: as long as any D-Bus library waits for an answer.
+    const OPENING: Duration = Duration::from_secs(25);
 
     fn call(&mut self, to: [&str; 4], args: &[Arg]) -> Option<Vec<Value>> {
-        let until = Instant::now() + Self::PATIENCE;
+        self.call_within(Self::PATIENCE, to, args)
+    }
+
+    fn call_within(&mut self, limit: Duration, to: [&str; 4], args: &[Arg]) -> Option<Vec<Value>> {
+        let until = Instant::now() + limit;
         self.serial += 1;
         let call = call_bytes(self.serial, to, args);
         self.stream.write_all(&call).ok()?;
@@ -529,7 +544,7 @@ impl Seat {
             if message.kind != 4 {
                 return Some(Some(message));
             }
-            self.invalid |= message.path == self.path && revokes(&message);
+            self.invalid |= !message.direct && message.path == self.path && revokes(&message);
         }
         Some(None)
     }
@@ -595,16 +610,16 @@ fn own_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-/// The system bus, where the environment or the standard places it.
-fn system_bus() -> Option<UnixStream> {
-    let named = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap_or_default();
-    let places = match named.as_str() {
+/// The system bus at the first of `named` that answers, or where the standard places it.
+fn system_bus(named: &str) -> Option<UnixStream> {
+    let places = match named {
         "" => "unix:path=/run/dbus/system_bus_socket",
         named => named,
     };
     places.split(';').find_map(|place| {
-        let path = place.strip_prefix("unix:path=")?.split(',').next()?;
-        UnixStream::connect(path).ok()
+        let mut parts = place.strip_prefix("unix:")?.split(',');
+        let path = parts.find_map(|part| part.strip_prefix("path="))?;
+        UnixStream::connect(unquote(path, false)).ok()
     })
 }
 
@@ -1145,7 +1160,8 @@ fn from_bridge(out: &mut dyn Write) -> Option<()> {
     let set = |name| std::env::var(name).ok();
     let compositor = py::strip(&set("MIOS_OSK_COMPOSITOR_PID")?).parse().ok()?;
     let seat = set("XDG_SEAT").unwrap_or_else(|| "seat0".into());
-    let mut seat = Seat::open(system_bus()?, compositor, seat)?;
+    let named = set("DBUS_SYSTEM_BUS_ADDRESS").unwrap_or_default();
+    let mut seat = Seat::open(system_bus(&named)?, compositor, seat)?;
     let (serial, label) = microphone(&set("MIOS_OSK_SOURCE")?)?;
     seat.check(true)?;
     let mut recorder = Command::new("/usr/bin/pw-record");

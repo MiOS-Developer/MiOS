@@ -70,7 +70,7 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_no_blocking_in_async",
-        base: Files(&["tools/check-no-blocking-in-async.py"]),
+        base: Files(&["tools/drift-checks.py", "tools/mios_tracked.py"]),
         setup: &[Write(SERVER, "import time\ndef plain():\n    time.sleep(1)\n")],
         rows: &[(
             "a sleep that stops the event loop",

@@ -784,15 +784,6 @@ fn quiet_broken_pipe() {
 
 fn main() -> ExitCode {
     quiet_broken_pipe();
-    let argv: Vec<String> = std::env::args().collect();
-    if let Some(code) = mios_mon::dispatch(&argv) {
-        return ExitCode::from(code);
-    }
-    if std::env::args().nth(1).as_deref() == Some("--workspace-monitor") {
-        return mios_mon::workspace::run()
-            .map(ExitCode::from)
-            .unwrap_or(ExitCode::FAILURE);
-    }
     let args = match parse_args(std::env::args().skip(1).collect()) {
         Ok(a) => a,
         Err(e) if e.is_empty() => {

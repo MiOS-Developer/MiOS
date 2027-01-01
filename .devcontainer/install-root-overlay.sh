@@ -51,6 +51,8 @@ if [ "$(id -u)" -eq 0 ]; then
             echo "  [MERGE] /$name"
             mkdir -p "$target"
             cp -as "${item}/"* "$target/" 2>/dev/null || true
+            # A tool that is a link to an installed program dangles in the checkout, and so would a link to it.
+            (cd "$item" && find . -xtype l -exec cp -P --parents --remove-destination -t "$target" {} +) || true
         else
             echo "  [FILE] /$name"
             ln -sf "$item" "$target" 2>/dev/null || true

@@ -11,6 +11,7 @@ See [IOS-BROWSER.md](IOS-BROWSER.md) for architecture, SSOT parity matrix, Metal
 ```sh
 tools/lib/native.sh mios-gen render-ios-portal-themes.py --out tools/mios-portal-ios --check
 cargo test --manifest-path tools/native/Cargo.toml -p mios-gen ios_themes
+cargo test --manifest-path src/mios-rs/Cargo.toml -p mios-tests phones
 ```
 
 On macOS with Swift 5.9+ and XcodeGen:

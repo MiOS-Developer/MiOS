@@ -351,14 +351,15 @@ fn discover(folders: &[&Path], ports: &Value) -> Vec<Value> {
                 continue;
             };
             let path = found.get(3).map_or("/", |path| path.as_str());
-            let Ok(port) = found[2].parse::<i64>() else {
+            let digits = &found[2];
+            let Ok(port) = digits.parse::<i64>() else {
                 continue;
             };
             // An API behind MiOS AI has no page of its own.
-            if path.starts_with("/v1") || seen.contains(&port) || unit_hidden(&file) {
+            if path.starts_with("/v1") || seen.contains(digits) || unit_hidden(&file) {
                 continue;
             }
-            seen.insert(port);
+            seen.insert(digits.to_owned());
             let stem = file.file_stem().unwrap_or_default().to_string_lossy();
             if title.is_empty() {
                 title = stem.to_string();
@@ -370,7 +371,7 @@ fn discover(folders: &[&Path], ports: &Value) -> Vec<Value> {
             services.push(
                 json!({"name": title_case(name.trim()), "port": port, "path": path,
                        "container_name": container, "kind": "",
-                       "local": format!("{}://127.0.0.1:{port}{path}", &found[1])}),
+                       "local": format!("{}://127.0.0.1:{digits}{path}", &found[1])}),
             );
         }
     }
@@ -382,7 +383,7 @@ fn discover(folders: &[&Path], ports: &Value) -> Vec<Value> {
         ("ttyd_powershell", "Terminal · PowerShell", "terminal"),
     ] {
         let port = ports.get(key).and_then(py::int).filter(|port| *port != 0);
-        if let Some(port) = port.filter(|port| seen.insert(*port)) {
+        if let Some(port) = port.filter(|port| seen.insert(port.to_string())) {
             services.push(
                 json!({"name": label, "port": port, "path": "/", "container_name": "",
                                  "kind": kind, "local": format!("http://127.0.0.1:{port}/")}),

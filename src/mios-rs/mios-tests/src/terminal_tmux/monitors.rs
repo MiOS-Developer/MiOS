@@ -1,5 +1,6 @@
 // AI-hint: Tests of the session selector, the agent workspace view and the dashboard entry, each in a private tmux server.
 // AI-related: src/mios-rs/mios-tests/src/terminal_tmux.rs, src/mios-rs/miosd/src/sessions.rs, tools/native/mios-agent-relay/src/main.rs, usr/libexec/mios/mios-dashboard
+use super::{NO_NAMESPACE, OWN_PROGRAMS, SPACE};
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{
@@ -92,7 +93,6 @@ fn written(path: &str) -> Got<String> {
 // The session selector.
 
 const UID: u32 = 1000;
-const NO_NAMESPACE: &str = "no private mount namespace here";
 const WIDE: (&str, &str) = ("100", "30");
 const APPS: [&str; 4] = ["Console", "Flatpak", "Missing", "Native"];
 const TUIS: &str = "TUI apps - this terminal";
@@ -130,8 +130,7 @@ fn has_tabs(screen: &str) -> bool {
 
 /// Runs `miosd sessions` as user 1000 with its own /run, /usr/bin and /usr/libexec; false where that is not allowed.
 fn selector(tmux: &Tmux, user: &str, options: &str, (w, h): (&str, &str)) -> Got<bool> {
-    let space = ["-m", "--map-user=1000", "--map-group=1000", "--keep-caps"];
-    if run("unshare").args(space).args(["true"]).done()?.code != 0 {
+    if run("unshare").args(SPACE).args(["true"]).done()?.code != 0 {
         return Ok(false);
     }
     native("mios-gen").args(["--help"]).ok()?;
@@ -146,16 +145,13 @@ fn selector(tmux: &Tmux, user: &str, options: &str, (w, h): (&str, &str)) -> Got
     let script = format!(
         "set -e; mkdir -p $D/run; chmod 700 $D/run; mount -t tmpfs t /run
         mkdir -p $XDG_RUNTIME_DIR; mount --bind $D/run $XDG_RUNTIME_DIR
-        for d in bin libexec; do
-            mkdir -p $D/old/$d; mount --rbind /usr/$d $D/old/$d
-            ln -s $D/old/$d/* $D/usr/$d 2>/dev/null || true; mount --bind $D/usr/$d /usr/$d
-        done
+        {OWN_PROGRAMS}
         exec $(command -v tmux) -S {} -f /dev/null new-session -d -s m -x {w} -y {h} \
         'PATH=$D/bin:$PATH {native} miosd sessions --root {} {options}; sleep 60'",
         tmux.socket,
         top.display()
     );
-    let start = run("unshare").args(space).args(["sh", "-c", &script]);
+    let start = run("unshare").args(SPACE).args(["sh", "-c", &script]);
     start
         .env("D", dir)
         .env("HOME", dir)
@@ -753,14 +749,6 @@ fn dashboard(args: &str, terminal: bool, broken: &str) -> Got<(i32, String, Stri
             stand_in(dir, path, &started);
         }
     }
-    for module in ["rich", "textual", "psutil", "mios_toml", "mios_agent_tui"] {
-        let body = if module == broken {
-            "raise ImportError('private')\n"
-        } else {
-            ""
-        };
-        write(&dir.join(format!("usr/lib/mios/{module}.py")), body);
-    }
     let command = format!(
         "cd {}; export MIOS_ROOT=/fixture MIOS_NATIVE_BIN_DIR=$PWD/bin; {program} {args}",
         dir.display()
@@ -806,9 +794,9 @@ const DASHBOARD: &[Case] = &[(
             (
                 "--monitor",
                 true,
-                "rich",
-                (1, ""),
-                "Required monitor dependencies",
+                "usr/libexec/mios/mios-mon.py",
+                (127, ""),
+                "Required interactive monitor",
             ),
         ] {
             let (code, messages, started) = dashboard(args, terminal, broken)?;
