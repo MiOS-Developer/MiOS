@@ -4957,6 +4957,14 @@ assert(pcall(preview) == false)
                     ));
                 }
             }
+            if let Some(v) = spec.get("bitdepth") {
+                // Any other number would be read by the compositor as 8 bits without a word.
+                if !v.as_integer().is_some_and(|b| matches!(b, 8 | 10 | 12 | 16)) {
+                    return Err(format!(
+                        "desktop.hyprland.monitors.{output}.bitdepth must be 8, 10, 12 or 16"
+                    ));
+                }
+            }
             for key in ["disabled", "primary"] {
                 if spec.get(key).is_some_and(|v| v.as_bool().is_none()) {
                     return Err(format!(
@@ -10371,6 +10379,8 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             for bad in [
                 "[monitors.HDMI-A-1]\nvrr = 4\n",
                 "[monitors.HDMI-A-1]\nvrr = true\n",
+                "[monitors.HDMI-A-1]\nbitdepth = 11\n",
+                "[monitors.HDMI-A-1]\nbitdepth = \"12\"\n",
                 "[monitors.HDMI-A-1]\nmode = \"huge\"\n",
                 "[monitors.HDMI-A-1]\nmode = \"modeline 372 2560 2608\"\n",
                 "[monitors.HDMI-A-1]\nmode = \"modeline 372 2560 2608 2640 2720 1440 1447 1452 1520 +hsync; x\"\n",
