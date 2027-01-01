@@ -565,7 +565,9 @@ mod tests {
 
     #[test]
     fn usb_forwarding_defaults_are_the_shipped_settings() {
-        let settings = include_str!("../../../../../usr/share/mios/mios.toml");
+        // The image build compiles a copy of this folder and names the checkout.
+        let root = std::env::var("MIOS_TOML_ROOT").unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../..").into());
+        let settings = std::fs::read_to_string(format!("{root}/usr/share/mios/mios.toml")).unwrap();
         let default = serde_json::to_value(DeviceForwarding::default()).unwrap();
         for (table, want) in [("", &default), (".usb", &default["usb"])] {
             let head = format!("\n[remote.device_forwarding{table}]\n");

@@ -130,7 +130,7 @@ rustc --edition=2024 --target="$PREP_TARGET" --test "$BUILD_DIR/src/prepare.rs" 
 "$BUILD_DIR/mios-rdp-source-prepare" "$BUILD_DIR/ironrdp" > "$BUILD_DIR/source-preparation.json"
 
 (cd "$BUILD_DIR/src" && cargo build --release --target "$TARGET" -p mios-rdp-server -p mios-rdp-priv)
-(cd "$BUILD_DIR/src" && cargo test --release --target "$TARGET" -p mios-rdp-server -p mios-rdp-priv)
+(cd "$BUILD_DIR/src" && MIOS_TOML_ROOT="$ROOT_DIR" cargo test --release --target "$TARGET" -p mios-rdp-server -p mios-rdp-priv)
 BIN="$BUILD_DIR/src/target/$TARGET/release"
 LOCK_HASH="$(sha256sum "$BUILD_DIR/src/Cargo.lock" | awk '{print $1}')"
 SELF="$("$BIN/mios-rdp-server" --self-test 2>/dev/null | python3 -I -c 'import json,sys
