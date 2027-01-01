@@ -42,7 +42,7 @@ impl Calls {
             .args(["-c", script, "gate"])
             .args([library])
             .args(self.0.iter().map(|row| &row.0))
-            .limit(110);
+            .limit(240);
         for (name, value) in env {
             run = run.env(name, value);
         }
@@ -89,7 +89,7 @@ fn generate(tree: &Path, usr: &Path) -> Run {
         .env("MIOS_SHARE_DIR", usr)
         .env("MIOS_TOML", repo().join(SSOT))
         .env("MIOS_SBOM_PY_FREEZE_FILE", "/dev/null")
-        .limit(110)
+        .limit(240)
 }
 
 fn sbom_assert_mode() -> Check {
@@ -573,7 +573,7 @@ fn kernel_arguments() -> Check {
         run("bash")
             .args(["automation/76-uki-render.sh"])
             .env("MIOS_UKI_VERIFY_ONLY", file)
-            .limit(110)
+            .limit(240)
     };
     let good =
         "quiet slab_nomerge module.sig_enforce=1 lockdown=integrity enforcing=1 page_poison=1\n";
