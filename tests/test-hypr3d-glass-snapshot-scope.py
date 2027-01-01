@@ -107,7 +107,9 @@ class ScopeUse(unittest.TestCase):
         self.assertIn("0.5 / miosRoomSourceSize()", asset)
         self.assertIn("lo + span * clamp(uv, inset, vec2(1.0) - inset)", asset)
         self.assertRegex(asset, r"#ifdef MIOS_NATIVE_GLASS\s+c.rgb = clamp\(c.rgb / max\(c.a, 0.0001\), 0.0, 1.0\);\s+#endif")
-        self.assertRegex(asset, r"#ifdef MIOS_NATIVE_GLASS\s+vec2 source = miosRoomSourceSize\(\);\s+#else\s+vec2 source = vec2\(textureSize\(tex, 0\)\);")
+        self.assertRegex(asset, r"#ifdef MIOS_NATIVE_GLASS\s+vec2 source = miosRoomSourceSize\(\);\s+#else")
+        self.assertIn("miosViewport = max(vec2(1.0), round(miosViewport))", asset)
+        self.assertIn("vec2 source = miosViewport;", asset)
 
     def test_crt_contour_is_shared_by_the_pane_walls_material_and_halo(self):
         renderer = added(H3D, "src/Render/GLScene.cpp")
@@ -118,7 +120,7 @@ class ScopeUse(unittest.TestCase):
         self.assertIn("m_nativeContour.load(body)", renderer)
         self.assertIn("m_nativeContour.clip(q)", renderer)
         self.assertIn("m_nativeContour.inverse(q)", renderer)
-        self.assertIn("CRTContour::legacyInverse(q,M[0]/std::max(M[1],1.f),m_rq.crtRadius)", renderer)
+        self.assertIn("CRTContour::legacyInverse(q,M[0]/std::max(M[1],1.f),appearance.selected?appearance.radius:m_rq.crtRadius)", renderer)
         self.assertIn("hgMaterial(edge_coord)", renderer)
         self.assertIn("miosCRTCoverageSDF(uv)", renderer)
         self.assertIn("miosCRTGeometry(coord)", renderer)
@@ -127,6 +129,32 @@ class ScopeUse(unittest.TestCase):
         self.assertIn("miosCRTGeometry(miosInputUV)", asset)
         self.assertIn("crtContourRegression()", native_test)
         self.assertIn("dot(err,err)<1e-10", native_test)
+
+    def test_explicit_room_cycle_transfers_only_the_selected_mounted_owner(self):
+        main = (ROOT / H3D).read_text().split("diff --git a/src/main.cpp b/src/main.cpp", 1)[1].split("\ndiff --git ", 1)[0]
+        source = added(H3D, "src/main.cpp")
+        renderer = added(H3D, "src/Render/GLScene.cpp")
+        self.assertIn("targetCrtWindow(false)", source)
+        self.assertIn("!owner->mapped()", source)
+        self.assertIn("::Render::MiosShaderGlass::erase(owner)", source)
+        self.assertIn("g_roomCrtPresets[target]={PHLWINDOWREF(owner),next}", source)
+        self.assertIn("it->second.first.lock()!=owner", source)
+        self.assertNotIn('invokeHyprctlCommand("keyword", "decoration:screen_shader', source)
+        self.assertIn('screen_shader [[EMPTY]]', main)  # removed unconditional canvas mutation
+        self.assertIn("front.crtAppearance = back.crtAppearance = poly.crtAppearance", renderer)
+        self.assertIn("ordered[j].crtAppearance == ordered[i].crtAppearance", renderer)
+        self.assertIn("slab.back.crtAppearance = slab.front.crtAppearance", renderer)
+
+    def test_legacy_scanline_grid_is_client_crop_not_scanout_or_atlas(self):
+        renderer = added(H3D, "src/Render/GLScene.cpp")
+        self.assertIn("round(abs(uGlassUV.zw*uGlassSurface.zw)*vec2(textureSize(uTexture,0)))", renderer)
+        self.assertIn("crtPixel = edge_coord * crtSourceSize", renderer)
+        self.assertIn("crtFootprint=fwidth(crtPixel)", renderer)
+        self.assertIn("miosSVGScan(crtPixel.y,crtFootprint.y)", renderer)
+        self.assertIn("sin(3.14159265359*crtPixel.y)*crtBandFade.y", renderer)
+        self.assertIn("sin(3.14159265359*crtPixel.x)*crtBandFade.x", renderer)
+        self.assertIn("ordered[i].crtEnabled && !ordered[i].nativeGlass", renderer)
+        self.assertNotIn("gl_FragCoord.y / uSceneScale", renderer)
 
     def test_header_names_the_cause(self):
         head = (ROOT / H3D).read_text().split("\ndiff --git", 1)[0]

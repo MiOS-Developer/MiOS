@@ -14798,6 +14798,7 @@ tests/test-hypr3d-enter-morph-scale.py			1	9	64fb9cd3cba6	STAY	inline-scoped		0	
 tests/test-hypr3d-enter-morph-scale.py			1	16	751c5640470e	STAY	local-scoped		0				0
 tests/test-hypr3d-enter-morph-scale.py			1	4	958829e20100	STAY	inline-scoped		0				0
 tests/test-hypr3d-enter-morph-scale.py			1	2	cbf0da972f17	STAY	inline-scoped		0				0
+tests/test-hypr3d-glass-snapshot-scope.py			1	4	04e896231a25	STAY	inline-scoped		0				0
 tests/test-hypr3d-glass-snapshot-scope.py			1	7	30569cba4da8	STAY	local-scoped		0				0
 tests/test-hypr3d-glass-snapshot-scope.py			3	53	55b3933a76de	MIGRATE	midsize-narrative		0				0
 tests/test-hypr3d-glass-snapshot-scope.py			1	15	70b0c9eb0023	STAY	local-scoped		0				0
