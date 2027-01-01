@@ -29361,8 +29361,6 @@ mirror_files = [
   "LICENSE",
   "automation/lib/MiOS.Toml.psm1",   # the settings reader that every Windows installer script loads
   "build-mios.ps1",
-  # The settings reader both entry scripts load; a fetched entry fetches it from MiOS main.
-  "automation/lib/MiOS.Toml.psm1",
   "installation/UNIFY.md",
   "installation/mios-common.ps1",
   "installation/mios-common.sh",
@@ -32896,7 +32894,7 @@ min_height = 48          # minimum packed-raster height for detailed mode
 hysteresis_percent = 15  # retain detailed mode through minor size fluctuations
 
 # Its own table: mios-mons refuses a key it does not know under [mons].
-[tests.mons_verify]
+[mons_verify]
 # Terminal-rendering verification matrix (tests/test-task-3705-verify-mios-mons-terminal.py).
 quit_key = "q"
 enter_sequence = "\u001b[?1049h"                        # alternate screen entered before the first frame
