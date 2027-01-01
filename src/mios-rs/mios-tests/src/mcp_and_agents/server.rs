@@ -491,10 +491,10 @@ const CASES: &[Case] = &[
             has(&seen.done.err, &[reason, "provider selection is unchanged"])?;
             lacks(&(seen.done.out + &seen.done.err), &["private-value", "panicked"])?;
             if reason == "timed out" {
-                // The configured time and ten seconds more.
+                // The configured time and ten seconds more, and not the whole time the probe would take.
                 let limit = Duration::from_secs(budget as u64 + 10);
                 let spent = began.elapsed();
-                assert!(spent >= limit && spent < limit * 2, "{spent:?}");
+                assert!(spent >= limit && spent < Duration::from_secs(30), "{spent:?}");
             }
             if started == 1 {
                 assert_eq!(fs::read_to_string(server.at("stdin"))?, "", "the probe read the caller's input");
