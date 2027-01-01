@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Static + series controls for hypr3d-mios-input-transitions.patch: leaving the Hypr3D room always hands the keyboard to a window (the room's exit focus, else the 2D owner saved at entry, else the newest still-shown window in the focus history, else the newest window on the room monitor; never under a session lock). The pre-fix patch (exit focus only) is the negative control.
-# AI-related: usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch, usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch, usr/share/mios/mios.toml [desktop.hyprland.hypr3d], tests/test-hypr3d-input-transitions-live.py
+# AI-related: usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch, usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch, usr/share/mios/mios.toml [desktop.hyprland.hypr3d], tests/test-hypr3d-input-transitions-live.py
 # AI-functions: Patch, Upstream
 # Tier 1 needs only the tree. Tier 2 (MIOS_H3D_UPSTREAM = a checkout of the current upstream HEAD) applies the whole SSOT
 # series and inspects the patched deactivate3D/enter3D; the live key-delivery proof is the opt-in live test.
@@ -13,8 +13,8 @@ import tomllib
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PATCH = "usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch"
-ROOM_INPUT = "usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch"
+PATCH = "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"
+ROOM_INPUT = "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch"
 UPSTREAM = os.environ.get("MIOS_H3D_UPSTREAM", "")
 PRE_FIX = "2067aed55"  # the rejected exit-focus-only patch (kept in history as the negative control)
 
@@ -30,7 +30,7 @@ def read(rel):
 
 
 def pre_fix_patch():
-    r = subprocess.run(["git", "-c", "safe.directory=*", "-C", ROOT, "show", f"{PRE_FIX}:{PATCH}"],
+    r = subprocess.run(["git", "-c", "safe.directory=*", "-C", ROOT, "show", f"{PRE_FIX}:usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch"],
                        capture_output=True, text=True)
     return r.stdout if r.returncode == 0 else None
 
@@ -72,9 +72,8 @@ class Patch(unittest.TestCase):
         patches = ssot()["desktop"]["hyprland"]["hypr3d"]["patches"]
         self.assertEqual(patches.count(PATCH), 1)
         i = patches.index(PATCH)
-        self.assertEqual(patches[i + 1], "usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch",
-                         "the input-transitions patch immediately precedes capture feedback")
-        self.assertEqual(patches[i - 1], ROOM_INPUT, "it is rebased onto the room-input patch")
+        self.assertEqual(patches[i + 1:], [])
+        self.assertEqual(patches[i - 1], ROOM_INPUT, "the consolidated patch depends on the preceding theatre patch")
 
     def test_header(self):
         head = read(PATCH).split("\ndiff --git", 1)[0]

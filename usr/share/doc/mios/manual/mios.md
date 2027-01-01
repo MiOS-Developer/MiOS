@@ -6647,7 +6647,7 @@ Namespaces: key: = the mios-vctl-keyboard virtual keyboard, pinned to the "us" l
 ### Room additions (desktop-3d, not captured). The rest of the...
 
 --- Room additions (desktop-3d, not captured). The rest of the room map is [desktop.hyprland.hypr3d.controller]. ---
-Step P1 (mios-inputd router room table + hypr3d-mios-room-input.patch). Same value grammar as nav: "ns:action" fires on
+Step P1 (mios-inputd router room table + hypr3d-mios-glass-snapshot-scope.patch). Same value grammar as nav: "ns:action" fires on
 press, except on the toggle_chord buttons (L3/R3), which fire on a clean release (any L3+R3 overlap cancels both
 singles; R3 is ignored while the right stick is deflected; L3 is not, so sprint works while walking); Guide (BTN_MODE)
 fires on a tap (released before capture_hold_ms, no other button between); ["tap", "hold"] resolves on release or at
@@ -7071,9 +7071,9 @@ own opacity, the edge pass over it (no hand-tuned copy here; a [config.glass] ta
 
 <!-- mios-src:56b48d4cf45f from usr/share/mios/mios.toml:9014-9019 -->
 
-### Face the viewer (hypr3d-mios-room-input.patch): a PiP whose...
+### Face the viewer (hypr3d-mios-glass-snapshot-scope.patch): a PiP whose...
 
-Face the viewer (hypr3d-mios-room-input.patch): a PiP whose centre is within face_distance metres of the camera turns
+Face the viewer (hypr3d-mios-glass-snapshot-scope.patch): a PiP whose centre is within face_distance metres of the camera turns
 its plane to face the camera POSITION and follows it as the camera moves; a Theatre PiP uses theatre_face_distance.
 Outside the distance it eases back to the pose it was placed with (that placed pose is what the room remembers).
 Every turn is an exponential ease with time constant face_seconds (no snapping); face_hysteresis metres beyond the

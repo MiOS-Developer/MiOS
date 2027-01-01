@@ -32,8 +32,8 @@ class Budget(unittest.TestCase):
     def test_projections_declares_untracked_and_lowers_max(self):
         d = self.t["legibility"]["file_budget"]["domains"]["projections"]
         self.assertEqual(d.get("rendered_untracked"), RENDERED)
-        self.assertEqual(d["max_files"], 395)
-        self.assertEqual(self.t["legibility"]["max_tracked_files"], 4508)
+        self.assertEqual(d["max_files"], 394)
+        self.assertEqual(self.t["legibility"]["max_tracked_files"], 4506)
 
     def test_sync_step_renders_each_output(self):
         steps = self.t["generation"]["sync"]["steps"]

@@ -326,10 +326,8 @@ class Static(unittest.TestCase):
         self.assertTrue(1.0 <= scale <= 4.0, scale)
         # M3 changes only the room scene target when explicitly opted in.
         self.assertIs(h["config"]["render"]["allow_subnative_scene"], False)
-        reconstruction = "usr/share/mios/hyprland/patches/hypr3d-mios-scene-reconstruction.patch"
-        self.assertEqual(patches[-6], reconstruction)
-        self.assertEqual(patches[-5:-1], [f"usr/share/mios/hyprland/patches/hypr3d-mios-{name}.patch"
-                                       for name in ("hdr", "alpha", "frost", "roi")])
+        reconstruction = "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"
+        self.assertEqual(patches[-1], reconstruction)
         with open(os.path.join(ROOT, reconstruction), encoding="utf-8") as stream:
             text = stream.read()
         for invariant in ("sceneSubnative()", "q.allowSubnativeScene ? 0.5f : 1.0f",

@@ -1,18 +1,798 @@
-MiOS Hypr3D glass snapshot scope (applies after hypr3d-mios-dock-capture.patch; pairs with hyprglass-mios-glass.patch).
-The room showed no glass: every window face came out as its own client over black.
+# AI-hint: Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves pinned upstream final tree 72ddb62c5d16e10183caed65e0b39eba79a00a68 (including tile sizing).
+# AI-related: usr/share/mios/mios.toml, tests/test-hypr3d-input-transitions.py, tests/test-hypr3d-dock-capture.py, tests/test-hypr3d-glass-snapshot-scope.py
+# Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch
+# MiOS room input for Hypr3D (applies after hypr3d-mios-pip-theatre.patch; spec docs/design/mios-global-bindings-final.md P1).
+# 
+# 1. The [keybindings.global.controller.room] verbs (C-14a), as dispatchers (hypr3d:cancel, hypr3d:sprint,
+#    hypr3d:recenter) and Lua functions next to input_owner/input_capture:
+#    - hl.plugin.hypr3d.cancel() backs out one level, innermost first: an active grab or resize, then the CRT window
+#      picker (now a tracked child in its own process group, titles passed as argv, never shell source), then the room
+#      cursor. It returns what it cancelled ("resize", "grab", "picker", "cursor" or "none").
+#    - hl.plugin.hypr3d.sprint([toggle|on|off]) latches the keyboard sprint speed until it is turned off or the room
+#      closes. It returns the new state.
+#    - hl.plugin.hypr3d.recenter() eases the camera onto the focused room window (else the window aim focus last
+#      selected, since looking away clears focus; else the nearest room window; else it levels the view) with
+#      [config.player].recenter_seconds.
+#    All three change nothing while the room does not own input or a captured window does (the ownership contract).
+# 2. Face the viewer ([config.windows] face_viewer, face_distance, theatre_face_distance, face_seconds,
+#    face_hysteresis): a PiP whose centre is within its viewing distance of the camera (2 m, Theatre 4 m) turns its
+#    plane normal toward the camera POSITION and follows it as the camera moves; outside it eases back to the pose it
+#    was placed with. Every change is an exponential ease, a hysteresis band stops boundary flapping, and grabs,
+#    resizes, the view morph and the fullscreen passthrough own the pose while they run. Saved room poses and the
+#    Theatre's restore pose record the placed pose, never a facing turn. The pure math is src/World/FaceViewer.hpp,
+#    checked by tests/mios-face-viewer.cpp in ctest.
+# 3. export_layout() gains room_input (sprint, gesture, resize, drag, cursor, picker, recentering and the face
+#    settings) and per-window pip, facing, base_yaw and base_pitch, for the live checks.
+# 
+# Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch
+# # AI-hint: Hypr3D 3D->2D keyboard transition (applies after hypr3d-mios-room-input.patch): leaving the room always hands the keyboard to a window. deactivate3D re-focuses, after the layout restore, the window the room had focused at exit; when the room had no aim focus (a quick 0.15-0.4 s re-toggle, or the crosshair on the floor) the window that had the keyboard in 2D when the room opened (saved by enter3D, kept across a re-entry during the exit); then the newest still-shown window in Hyprland's focus history; then the newest window on the room's monitor. Visible workspace, mapped, not no_focus only; never under a session lock. Without it clearAimFocus leaves the desktop with no focused window and typed keys go nowhere.
+# # AI-related: tests/test-hypr3d-input-transitions.py, tests/test-hypr3d-input-transitions-live.py, usr/share/mios/mios.toml [desktop.hyprland.hypr3d].patches, usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch
+# Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch
+# # AI-hint: Native dock capture glow uses padded exterior face-plane shadow polygons in existing BSP depth ordering; shared palette, soft opacity and bounded leases.
+# # AI-related: usr/share/mios/mios.toml [desktop.hyprland.hypr3d], usr/share/mios/quickshell/Config.qml, tests/test-hypr3d-dock-capture.py
+# Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-scene-reconstruction.patch
+# MiOS Adaptive Rendering Fabric M3: opt-in subnative scene targets with native-grid bilinear reconstruction.
+# 
+# --- a/src/Render/GLScene.hpp
+# +++ b/src/Render/GLScene.hpp
+# @@ -106,6 +106,9 @@
+#      void setLiveWrapMirror(bool on) { m_liveWrapMirror = on; }
+#      // Effective supersampling (scene px per output px) after the GL/memory caps.
+#      float sceneScale() const { return m_sceneScale; }
+# +    bool sceneSubnative() const {
+# +        return m_sceneWidth < m_outputWidth || m_sceneHeight < m_outputHeight;
+# +    }
+#      int sceneWidth() const { return m_sceneWidth; }
+#      int sceneHeight() const { return m_sceneHeight; }
+#      int msaaSamples() const { return m_msaaSamples; }
+# @@ -236,7 +239,8 @@
+#          float sharpen            = 0.25f; // AMD CAS strength 0..1 (0 = off)
+#          bool  textureSupersample = true;  // mipmapped + anisotropic window textures (4-tap RGSS fallback)
+#          int   anisotropy         = 16;    // MiOS: max anisotropic samples (1 = trilinear only)
+# -        float scale              = 2.0f;  // supersampling: scene size / output size (1..4)
+# +        float scale              = 2.0f;  // scene size / output size
+# +        bool allowSubnativeScene = false; // M3 opt-in bilinear reconstruction
+#          bool  texelSharp         = false; // MiOS retina spawn: texel-sharp 1:1 / magnified window textures
+#          bool  crtCurvature      = false;
+#          float crtRadius         = 3.2f;
+# @@ -247,7 +251,7 @@
+#      };
+#      const SRenderQuality& renderQuality() const { return m_rq; }
+#      void setRenderQuality(const SRenderQuality& q) {
+# -        if (q.msaa != m_rq.msaa || q.scale != m_rq.scale)
+# +        if (q.msaa != m_rq.msaa || q.scale != m_rq.scale || q.allowSubnativeScene != m_rq.allowSubnativeScene)
+#              m_msaaDirtyCfg = true;
+#          m_rq = q;
+#      }
+# @@ -434,7 +438,7 @@
+#      bool initialize();
+#      bool createPrograms();
+#      bool createMeshes();
+# -    bool ensureSceneFramebuffer(int width, int height);
+# +    bool ensureSceneFramebuffer(int width, int height, bool nativeFallback = false);
+# 
+#      void refreshScene();
+#      void refreshPlayer();
+# --- a/src/Render/GLScene.cpp
+# +++ b/src/Render/GLScene.cpp
+# @@ -2208,8 +2208,11 @@
+# 
+#  bool GLScene::ensureSceneFramebuffer(
+#      int width,
+# -    int height
+# +    int height,
+# +    bool nativeFallback
+#  ) {
+# +    if (width <= 0 || height <= 0)
+# +        return false;
+#      if (
+#          m_sceneFBO &&
+#          m_outputWidth == width &&
+# @@ -2231,7 +2234,8 @@
+#          glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRb);
+#          glGetIntegerv(GL_MAX_VIEWPORT_DIMS, maxVp);
+#          glGetIntegerv(GL_MAX_SAMPLES, &maxSamplesQ);
+# -        float s = std::clamp(m_rq.scale, 1.0f, 4.0f);
+# +        const float floorScale = m_rq.allowSubnativeScene && !nativeFallback ? 0.5f : 1.0f;
+# +        float s = nativeFallback ? 1.0f : std::clamp(m_rq.scale, floorScale, 4.0f);
+#          const float limW = static_cast<float>(std::min({maxTex, maxRb, maxVp[0]}));
+#          const float limH = static_cast<float>(std::min({maxTex, maxRb, maxVp[1]}));
+#          if (limW > 0.f) s = std::min(s, limW / static_cast<float>(width));
+# @@ -2241,9 +2245,13 @@
+#          const double pixels = static_cast<double>(width) * height * s * s;
+#          if (pixels * bytesPerPixel > kSceneBudgetBytes)
+#              s = static_cast<float>(std::sqrt(kSceneBudgetBytes / (bytesPerPixel * width * height)));
+# -        s = std::max(s, 1.0f);
+# -        width = std::max(1, static_cast<int>(std::lround(width * s)));
+# -        height = std::max(1, static_cast<int>(std::lround(height * s)));
+# +        // Never exceed GL limits or the scene budget to force a scale.
+# +        if (!std::isfinite(s) || s < floorScale) {
+# +            m_msaaDirtyCfg = true;
+# +            return false;
+# +        }
+# +        width = std::max(1, static_cast<int>(std::floor(width * s)));
+# +        height = std::max(1, static_cast<int>(std::floor(height * s)));
+#          m_sceneScale = static_cast<float>(width) / static_cast<float>(m_outputWidth);
+#      }
+# 
+# @@ -2349,7 +2357,14 @@
+# 
+#      glBindFramebuffer(GL_FRAMEBUFFER, 0);
+# 
+# -    return status == GL_FRAMEBUFFER_COMPLETE;
+# +    if (status != GL_FRAMEBUFFER_COMPLETE) {
+# +        // Do not cache an incomplete FBO; retry native once if reconstruction fails.
+# +        m_msaaDirtyCfg = true;
+# +        if (!nativeFallback && sceneSubnative() && m_rq.allowSubnativeScene)
+# +            return ensureSceneFramebuffer(m_outputWidth, m_outputHeight, true);
+# +        return false;
+# +    }
+# +    return true;
+#  }
+# 
+#  void GLScene::drawQuad(
+# @@ -3994,14 +4009,15 @@
+#      glUniform2f(m_blitSrcTexel, m_sceneWidth > 0 ? 1.0f / m_sceneWidth : 0.0f,
+#                  m_sceneHeight > 0 ? 1.0f / m_sceneHeight : 0.0f);
+#      glUniform1f(m_blitScale, m_sceneScale);
+# -    // 1x and 2x: one bilinear tap is the exact box; even 4x: 2x2 bilinear taps;
+# -    // otherwise ceil(scale) taps per axis.
+# +    // Subnative scenes resolve on the native grid with a single linear sample.
+# +    // Existing native/SSAA paths retain their box and post-process filters.
+# +    const bool reconstruct = sceneSubnative();
+#      int taps = 1;
+# -    if (std::fabs(m_sceneScale - 1.0f) > 0.01f && std::fabs(m_sceneScale - 2.0f) > 0.01f)
+# +    if (!reconstruct && std::fabs(m_sceneScale - 1.0f) > 0.01f && std::fabs(m_sceneScale - 2.0f) > 0.01f)
+#          taps = std::fabs(m_sceneScale - 4.0f) <= 0.01f ? 2 : std::clamp(static_cast<int>(std::ceil(m_sceneScale - 0.01f)), 1, 4);
+#      glUniform1i(m_blitBoxTaps, taps);
+# -    glUniform1i(m_blitFxaa, m_rq.fxaa ? 1 : 0);
+# -    glUniform1f(m_blitSharpen, std::clamp(m_rq.sharpen, 0.0f, 1.0f));
+# +    glUniform1i(m_blitFxaa, !reconstruct && m_rq.fxaa ? 1 : 0);
+# +    glUniform1f(m_blitSharpen, reconstruct ? 0.0f : std::clamp(m_rq.sharpen, 0.0f, 1.0f));
+# 
+#      glBindVertexArray(m_fullscreenVAO);
+# 
+# --- a/src/main.cpp
+# +++ b/src/main.cpp
+# @@ -6807,6 +6807,8 @@
+#      // MiOS render quality: the effective supersampled scene and frame rate.
+#      out << "render: scene=" << g_scene.sceneWidth() << "x" << g_scene.sceneHeight()
+#          << " scale=" << g_scene.sceneScale() << " msaa=" << g_scene.msaaSamples()
+# +        << " resolve=" << (g_scene.sceneSubnative() ? "bilinear" :
+# +            (g_scene.sceneScale() > 1.0f ? "ssaa-box" : "native"))
+#          << " fps=" << g_debugFps << "\n";
+#      // MiOS retina spawn: the placement policy and the last window placed.
+#      if (MON) {
+# @@ -9299,10 +9301,12 @@
+#              q.anisotropy = std::clamp(static_cast<int>(aniso + 0.5f), 1, 16);
+#          }
+#          g_capture.setMipmaps(q.textureSupersample);
+# -        // MiOS supersampling: scene size / output size, 1..4 (capped by GL limits + memory).
+# +        // M3 is opt-in; normal supersampling remains 1..4.
+# +        if (!SET_BOOL(idx, "allow_subnative_scene", q.allowSubnativeScene, "render.allow_subnative_scene"))
+# +            return luaL_error(L, "hypr3d.config: render.allow_subnative_scene must be a boolean");
+#          if (!SET_NUM(idx, "scale", q.scale, "render.scale") || !std::isfinite(q.scale))
+#              return luaL_error(L, "hypr3d.config: render.scale must be a number");
+# -        q.scale = std::clamp(q.scale, 1.0f, 4.0f);
+# +        q.scale = std::clamp(q.scale, q.allowSubnativeScene ? 0.5f : 1.0f, 4.0f);
+#          q.msaa = std::clamp(static_cast<int>(msaa + 0.5f), 0, 16);
+#          q.sharpen = std::clamp(q.sharpen, 0.0f, 1.0f);
+#          // MiOS CRT: barrel curvature, radius, scanlines, scanline weight, dotmask.
+# Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-hdr.patch
+# diff -urN a/src/Render/GLScene.cpp b/src/Render/GLScene.cpp
+# --- a/src/Render/GLScene.cpp	2026-12-31 19:51:30.000000000 -0500
+# +++ b/src/Render/GLScene.cpp	2026-12-31 20:48:22.323549114 -0500
+# @@ -615,6 +615,7 @@
+#  uniform int uGlassWall;
+#  uniform vec4 uGlassUV;
+#  uniform vec2 uGlassViewport;
+# +uniform highp float uMiOSHeadroom;
+#  uniform vec4 uGlassSurface;
+#  uniform vec4 uGlassMetrics;
+#  uniform vec4 uGlassDeco;          // MiOS: solid decoration extents l,t,r,b (logical px)
+# @@ -1010,7 +1011,7 @@
+#  
+#      // float framebuffers (FP16 under wide-gamut cm) store unbounded values and
+#      // the glass re-samples its own output: unclamped color diverges over frames
+# -    color = clamp(color, 0.0, 1.0);
+# +    color = clamp(color, 0.0, uMiOSHeadroom);
+#      return color;
+#  }
+#  
+# @@ -1410,13 +1411,13 @@
+#              float scan = 1.0 - uCrtScanlineWeight * 0.55 * (0.5 + 0.5 * cos(2.0 * 3.14159265359 * phys_y));
+#              float phys_x = gl_FragCoord.x / uSceneScale;
+#              float dotmask = (mod(floor(phys_x), 2.0) < 1.0) ? (1.0 - uCrtDotmask * 0.6) : (1.0 + 0.35 * uCrtDotmask);
+# -            C.rgb = clamp(C.rgb * scan * dotmask, 0.0, 1.0);
+# +            C.rgb = clamp(C.rgb * scan * dotmask, 0.0, uMiOSHeadroom);
+#          }
+#          vec4 D = C + (1.0 - C.a) * hgColor;
+#          vec4 E = controlTab ? vec4(0.0) : hgEdgePass(edge_coord, sd);
+#          vec4 O = (E + (1.0 - E.a) * D) * coverage;
+#          float a = O.a * uColor.a;
+# -        vec3 rgb = clamp(O.rgb / max(O.a, 1e-4), 0.0, 1.0) * uColor.rgb;
+# +        vec3 rgb = clamp(O.rgb / max(O.a, 1e-4), 0.0, uMiOSHeadroom) * uColor.rgb;
+#          if (uControls.x>.5 && abs(lampP)<=.001) {
+#              for (int i=0;i<3;++i) {
+#                  vec4 geom=uControlStyle[3+i*3];
+# @@ -1857,6 +1858,7 @@
+#      m_glassMetrics = glGetUniformLocation(m_sceneProgram, "uGlassMetrics");
+#      m_glassMirror = glGetUniformLocation(m_sceneProgram, "uGlassMirror");
+#      m_glassLiveMirror = glGetUniformLocation(m_sceneProgram, "uGlassLiveMirror");
+# +    m_headroomLoc = glGetUniformLocation(m_sceneProgram, "uMiOSHeadroom");
+#      m_sceneScaleLoc = glGetUniformLocation(m_sceneProgram, "uSceneScale");
+#      for (size_t i = 0; i < GLASS_PARAMETERS.size(); ++i)
+#          m_glassParameters[i] = glGetUniformLocation(m_sceneProgram, GLASS_PARAMETERS[i].uniform);
+# @@ -2221,6 +2223,12 @@
+#      )
+#          return true;
+#  
+# +    const bool wide = m_outputHeadroom > 1.f && !m_fp16Rejected;
+# +    if (wide != m_fp16) {
+# +        releaseGlassCache();
+# +        m_frostW = m_frostH = 0;
+# +        m_fp16 = wide;
+# +    }
+#      // MiOS: supersampling. The scene is drawn at scale x the output size and
+#      // box-filtered down in the composite, so window textures, rims and glass
+#      // are sampled several times per output pixel (MSAA alone covers geometry
+# @@ -2241,13 +2249,17 @@
+#          if (limW > 0.f) s = std::min(s, limW / static_cast<float>(width));
+#          if (limH > 0.f) s = std::min(s, limH / static_cast<float>(height));
+#          const int samples = std::clamp(m_rq.msaa, 0, static_cast<int>(maxSamplesQ));
+# -        const double bytesPerPixel = 12.0 + (samples >= 2 ? 8.0 * samples : 0.0);
+# +        const double bytesPerPixel = (wide ? 20.0 : 12.0) + (samples >= 2 ? (wide ? 12.0 : 8.0) * samples : 0.0);
+#          const double pixels = static_cast<double>(width) * height * s * s;
+#          if (pixels * bytesPerPixel > kSceneBudgetBytes)
+#              s = static_cast<float>(std::sqrt(kSceneBudgetBytes / (bytesPerPixel * width * height)));
+#          // Never exceed GL limits or the scene budget to force a scale.
+#          if (!std::isfinite(s) || s < floorScale) {
+#              m_msaaDirtyCfg = true;
+# +            if (wide) {
+# +                m_fp16Rejected = true;
+# +                return ensureSceneFramebuffer(width, height, nativeFallback);
+# +            }
+#              return false;
+#          }
+#          width = std::max(1, static_cast<int>(std::floor(width * s)));
+# @@ -2274,12 +2286,12 @@
+#      glTexImage2D(
+#          GL_TEXTURE_2D,
+#          0,
+# -        GL_RGBA8,
+# +        (m_fp16 ? GL_RGBA16F : GL_RGBA8),
+#          width,
+#          height,
+#          0,
+#          GL_RGBA,
+# -        GL_UNSIGNED_BYTE,
+# +        (m_fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE),
+#          nullptr
+#      );
+#  
+# @@ -2292,7 +2304,7 @@
+#      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+#      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+#      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+# -    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+# +    glTexImage2D(GL_TEXTURE_2D, 0, (m_fp16 ? GL_RGBA16F : GL_RGBA8), width, height, 0, GL_RGBA, (m_fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE), nullptr);
+#      glBindTexture(GL_TEXTURE_2D, 0);
+#  
+#      glBindRenderbuffer(GL_RENDERBUFFER, m_sceneDepth);
+# @@ -2342,7 +2354,7 @@
+#              glGenRenderbuffers(1, &m_msaaDepth);
+#          }
+#          glBindRenderbuffer(GL_RENDERBUFFER, m_msaaColor);
+# -        glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_msaaSamples, GL_RGBA8, width, height);
+# +        glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_msaaSamples, (m_fp16 ? GL_RGBA16F : GL_RGBA8), width, height);
+#          glBindRenderbuffer(GL_RENDERBUFFER, m_msaaDepth);
+#          glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_msaaSamples, GL_DEPTH_COMPONENT24, width, height);
+#          glBindRenderbuffer(GL_RENDERBUFFER, 0);
+# @@ -2358,6 +2370,11 @@
+#      glBindFramebuffer(GL_FRAMEBUFFER, 0);
+#  
+#      if (status != GL_FRAMEBUFFER_COMPLETE) {
+# +        if (wide) {
+# +            m_fp16Rejected = true;
+# +            m_msaaDirtyCfg = true;
+# +            return ensureSceneFramebuffer(m_outputWidth, m_outputHeight, nativeFallback);
+# +        }
+#          // Do not cache an incomplete FBO; retry native once if reconstruction fails.
+#          m_msaaDirtyCfg = true;
+#          if (!nativeFallback && sceneSubnative() && m_rq.allowSubnativeScene)
+# @@ -2963,7 +2980,7 @@
+#              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+#              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+#              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+# -            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, TW, TH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+# +            glTexImage2D(GL_TEXTURE_2D, 0, (m_fp16 ? GL_RGBA16F : GL_RGBA8), TW, TH, 0, GL_RGBA, (m_fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE), nullptr);
+#              glBindFramebuffer(GL_FRAMEBUFFER, m_frostFBO[k]);
+#              glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_frostTex[k], 0);
+#              if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+# @@ -3070,8 +3087,8 @@
+#          return 0;
+#      auto it = m_glassSlots.find(key);
+#      if (it == m_glassSlots.end() || it->second.w != w || it->second.h != h) {
+# -        const size_t BYTES = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
+# -        const size_t OLD   = it == m_glassSlots.end() ? 0 : static_cast<size_t>(it->second.w) * static_cast<size_t>(it->second.h) * 4;
+# +        const size_t BYTES = static_cast<size_t>(w) * static_cast<size_t>(h) * (m_fp16 ? 8 : 4);
+# +        const size_t OLD   = it == m_glassSlots.end() ? 0 : static_cast<size_t>(it->second.w) * static_cast<size_t>(it->second.h) * (m_fp16 ? 8 : 4);
+#          if (m_glassSlotBytes - OLD + BYTES > static_cast<size_t>(m_glassCacheMiB) << 20)
+#              return 0;
+#          SGlassSlotTex& slot = m_glassSlots[key];
+# @@ -3084,7 +3101,7 @@
+#          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+#          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+#          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+# -        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+# +        glTexImage2D(GL_TEXTURE_2D, 0, (m_fp16 ? GL_RGBA16F : GL_RGBA8), w, h, 0, GL_RGBA, (m_fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE), nullptr);
+#          GLint oldDraw = 0;
+#          glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDraw);
+#          glBindFramebuffer(GL_DRAW_FRAMEBUFFER, slot.fbo);
+# @@ -3136,7 +3153,7 @@
+#          glBindTexture(GL_TEXTURE_2D, m_glassEnvTex);
+#          for (int k = 0; k < 4; ++k)
+#              glTexParameteri(GL_TEXTURE_2D, NAMES[k], params[k]);
+# -        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+# +        glTexImage2D(GL_TEXTURE_2D, 0, (m_fp16 ? GL_RGBA16F : GL_RGBA8), w, h, 0, GL_RGBA, (m_fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE), nullptr);
+#          GLint oldDraw = 0;
+#          glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDraw);
+#          glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_glassEnvFBO);
+# @@ -3536,6 +3553,7 @@
+#      glActiveTexture(GL_TEXTURE0);
+#      glUniform1i(m_glassBackground, 1);
+#      glUniform2f(m_glassViewport, static_cast<float>(m_sceneWidth), static_cast<float>(m_sceneHeight));
+# +    glUniform1f(m_headroomLoc, hdrHeadroom());
+#      glUniform1f(m_sceneScaleLoc, m_sceneScale);
+#  
+#      // Consecutive polys with the same texture and alpha merge into ONE
+# @@ -3716,7 +3734,7 @@
+#                  ++it;
+#                  continue;
+#              }
+# -            m_glassSlotBytes -= static_cast<size_t>(it->second.w) * static_cast<size_t>(it->second.h) * 4;
+# +            m_glassSlotBytes -= static_cast<size_t>(it->second.w) * static_cast<size_t>(it->second.h) * (m_fp16 ? 8 : 4);
+#              glDeleteTextures(1, &it->second.tex);
+#              glDeleteFramebuffers(1, &it->second.fbo);
+#              it = m_glassSlots.erase(it);
+# @@ -4255,7 +4273,13 @@
+#      if (m_outTransform & 1)
+#          std::swap(width, height);
+#  
+# -    if (!ensureSceneFramebuffer(width, height))
+# +    GLint savedDraw = 0, savedRead = 0;
+# +    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &savedDraw);
+# +    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &savedRead);
+# +    const bool sceneReady = ensureSceneFramebuffer(width, height);
+# +    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, savedDraw);
+# +    glBindFramebuffer(GL_READ_FRAMEBUFFER, savedRead);
+# +    if (!sceneReady)
+#          return false;
+#  
+#      m_time += std::clamp(dt, 0.0f, 0.1f);
+# diff -urN a/src/Render/GLScene.hpp b/src/Render/GLScene.hpp
+# --- a/src/Render/GLScene.hpp	2026-12-31 19:51:30.000000000 -0500
+# +++ b/src/Render/GLScene.hpp	2026-12-31 20:48:22.289347952 -0500
+# @@ -1,3 +1,4 @@
+# +#include <cmath>
+#  #pragma once
+#  
+#  #include "Render/MapModel.hpp"
+# @@ -105,6 +106,16 @@
+#      // MiOS: live wallpaper wrap around the horizon (true = mirrored back half).
+#      void setLiveWrapMirror(bool on) { m_liveWrapMirror = on; }
+#      // Effective supersampling (scene px per output px) after the GL/memory caps.
+# +    void setHdrHeadroom(float ratio) {
+# +        const float next = std::isfinite(ratio) && ratio > 1.f ? ratio : 1.f;
+# +        if (next != m_outputHeadroom) {
+# +            m_outputHeadroom = next;
+# +            m_msaaDirtyCfg = true;
+# +            m_fp16Rejected = false;
+# +        }
+# +    }
+# +    bool sceneFp16() const { return m_fp16; }
+# +    float hdrHeadroom() const { return m_fp16 ? m_outputHeadroom : 1.f; }
+#      float sceneScale() const { return m_sceneScale; }
+#      bool sceneSubnative() const {
+#          return m_sceneWidth < m_outputWidth || m_sceneHeight < m_outputHeight;
+# @@ -475,6 +486,9 @@
+#    private:
+#      bool m_initialized = false;
+#  
+# +    bool m_fp16 = false, m_fp16Rejected = false;
+# +    float m_outputHeadroom = 1.f;
+# +    int m_headroomLoc = -1;
+#      int m_sceneWidth = 0;
+#      int m_sceneHeight = 0;
+#  
+# diff -urN a/src/main.cpp b/src/main.cpp
+# --- a/src/main.cpp	2026-12-31 19:51:30.000000000 -0500
+# +++ b/src/main.cpp	2026-12-31 20:48:22.300597544 -0500
+# @@ -6645,6 +6645,18 @@
+#          // MiOS rotated outputs: the scene renders upright, the composite
+#          // follows the output transform into the buffer.
+#          const auto ROOM_MON = targetMonitor();
+# +        // Match the current working space; Hyprland owns the final output transfer.
+# +        float headroom = 1.f;
+# +        const auto mon = renderData.pMonitor;
+# +        const auto desc = renderData.currentFB->imageDescription();
+# +        if (mon && mon->inHDR() && mon->useFP16() && desc) {
+# +            const auto& v = desc->value();
+# +            if (!v.icc.present && (v.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_LINEAR ||
+# +                v.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_EXT_LINEAR) &&
+# +                v.luminances.reference > 0 && v.luminances.max > v.luminances.reference)
+# +                headroom = static_cast<float>(v.luminances.max) / v.luminances.reference;
+# +        }
+# +        g_scene.setHdrHeadroom(headroom);
+#          const bool result = g_scene.render(
+#              framebufferID,
+#              width,
+# @@ -6807,6 +6819,8 @@
+#      // MiOS render quality: the effective supersampled scene and frame rate.
+#      out << "render: scene=" << g_scene.sceneWidth() << "x" << g_scene.sceneHeight()
+#          << " scale=" << g_scene.sceneScale() << " msaa=" << g_scene.msaaSamples()
+# +        << " scene_format=" << (g_scene.sceneFp16() ? "rgba16f" : "rgba8")
+# +        << " headroom=" << g_scene.hdrHeadroom()
+#          << " resolve=" << (g_scene.sceneSubnative() ? "bilinear" :
+#              (g_scene.sceneScale() > 1.0f ? "ssaa-box" : "native"))
+#          << " fps=" << g_debugFps << "\n";
+# Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-alpha.patch
+# diff -urN a/src/Render/GLScene.cpp b/src/Render/GLScene.cpp
+# --- a/src/Render/GLScene.cpp	2026-12-31 20:48:22.323549114 -0500
+# +++ b/src/Render/GLScene.cpp	2026-12-31 20:56:05.368102633 -0500
+# @@ -1405,7 +1405,12 @@
+#          // holds the client at its own opacity (WindowCapture keeps hyprglass' pane
+#          // and edge pass out of it), so: the pane (hgColor, over the 3D backdrop,
+#          // the preset's frost) under the client, the edge pass over it.
+# +        // Client samples are premultiplied. Limit only excess coverage: a
+# +        // snapshot can already carry active opacity, including at glyph edges.
+#          vec4 C = content;
+# +        float clientLimit = clamp(uGlassWindowAlpha, 0.0, 1.0);
+# +        if (C.a > clientLimit)
+# +            C *= clientLimit / C.a;
+#          if (uCrtScanlines != 0) {
+#              float phys_y = gl_FragCoord.y / uSceneScale;
+#              float scan = 1.0 - uCrtScanlineWeight * 0.55 * (0.5 + 0.5 * cos(2.0 * 3.14159265359 * phys_y));
+# @@ -3180,6 +3185,7 @@
+#              glDeleteFramebuffers(1, &slot.fbo);
+#      }
+#      m_glassSlots.clear();
+# +    m_previousGlassDue = false;
+#      m_glassSlotBytes = 0;
+#      if (m_glassEnvTex)
+#          glDeleteTextures(1, &m_glassEnvTex);
+# @@ -3521,9 +3527,19 @@
+#      const GLuint environment = m_environmentTex ? m_environmentTex : m_panoramaTex;
+#      // MiOS frame rate (render.glass_fps): refraction backdrops and the reflected dome refresh on due frames only.
+#      const bool GLASS_DUE = glassFrameDue();
+# +    // No intervening frame could consume a cached copy. Reuse the
+# +    // current frost target directly until a frame lands within budget.
+# +    const bool storeBackdrop = m_glassFps > 0.f && !(GLASS_DUE && m_previousGlassDue);
+# +    m_previousGlassDue = GLASS_DUE;
+# +    if (!storeBackdrop && m_glassEnvTex) {
+# +        glDeleteTextures(1, &m_glassEnvTex);
+# +        glDeleteFramebuffers(1, &m_glassEnvFBO);
+# +        m_glassEnvTex = m_glassEnvFBO = m_glassEnvSource = 0;
+# +        m_glassEnvW = m_glassEnvH = 0;
+# +    }
+#      ++(GLASS_DUE ? m_glassStats.dueFrames : m_glassStats.keptFrames);
+#      GLuint     glassEnvironment = environment;
+# -    if (m_glassFps > 0.f && m_environmentTex) {
+# +    if (storeBackdrop && m_environmentTex) {
+#          if (GLASS_DUE || !m_glassEnvTex || m_glassEnvSource != m_environmentTex) {
+#              if (const GLuint LATCHED = latchGlassEnvironment(m_environmentTex))
+#                  glassEnvironment = LATCHED;
+# @@ -3676,7 +3692,7 @@
+#              // put back exactly the state this loop draws with.
+#              FROSTED = frostGlassCopy();
+#              ++m_glassStats.refreshes;
+# -            if (m_glassFps > 0.f) {
+# +            if (storeBackdrop) {
+#                  glActiveTexture(GL_TEXTURE1);
+#                  if (const GLuint KEPT = storeGlassSlot(SLOT_KEY, FROSTED))
+#                      FROSTED = KEPT;
+# diff -urN a/src/Render/GLScene.hpp b/src/Render/GLScene.hpp
+# --- a/src/Render/GLScene.hpp	2026-12-31 20:48:22.289347952 -0500
+# +++ b/src/Render/GLScene.hpp	2026-12-31 20:56:05.368396790 -0500
+# @@ -516,7 +516,7 @@
+#      float                                       m_glassFps = 0.f;
+#      int                                         m_glassCacheMiB = 256;
+#      std::chrono::steady_clock::time_point       m_glassNext{};
+# -    bool                                        m_glassDropCache = false;
+# +    bool                                        m_glassDropCache = false, m_previousGlassDue = false;
+#      int                                         m_glassKeyW = 0, m_glassKeyH = 0, m_glassKeyMsaa = -1;
+#      float                                       m_glassKeyScale = 0.f;
+#      size_t                                      m_glassKeyBatches = 0;
+# Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-frost.patch
+# diff -urN '--exclude=hypr3d.so' a/src/Render/GLScene.cpp b/src/Render/GLScene.cpp
+# --- a/src/Render/GLScene.cpp	2026-12-31 20:56:05.368102633 -0500
+# +++ b/src/Render/GLScene.cpp	2026-12-31 21:03:58.289441336 -0500
+# @@ -2968,9 +2968,11 @@
+#      if (!m_frostProgram || !m_fullscreenVAO || SIGMA_SCENE < 0.3f || m_sceneWidth <= 0 || m_sceneHeight <= 0)
+#          return m_glassColor;
+#  
+# -    const int   F  = SIGMA_SCENE >= 2.f ? 2 : 1;
+# -    const int   TW = std::max(1, m_sceneWidth / F), TH = std::max(1, m_sceneHeight / F);
+# -    const float FOLD = F == 2 ? 0.25f : 0.0f; // downsample box (1/12) + read-back tent (1/6), target px^2
+# +    // Bound only the separable filter. Refraction UVs, coverage, edges and clients stay native.
+# +    const float scale = std::min(m_backdropScale, SIGMA_SCENE >= 2.f ? 0.5f : 1.f);
+# +    const float F = 1.f / scale;
+# +    const int TW = std::max(1, int(m_sceneWidth * scale)), TH = std::max(1, int(m_sceneHeight * scale));
+# +    const float FOLD = 0.25f * (F - 1.f); // downsample box (1/12) + read-back tent (1/6), target px^2
+#      const float SIGMA = std::sqrt(std::max((SIGMA_SCENE / F) * (SIGMA_SCENE / F) - FOLD, 0.09f));
+#      const int   RADIUS = std::clamp(static_cast<int>(std::ceil(3.f * SIGMA)), 1, 24);
+#  
+# @@ -3008,9 +3010,9 @@
+#      glUniform1i(m_frostRadius, RADIUS);
+#      glBindVertexArray(m_fullscreenVAO);
+#      glActiveTexture(GL_TEXTURE0);
+# -    // horizontal: the copy (full res) -> target 0; vertical: target 0 -> target 1
+# +    // The scene is resolved and detached before the first sample. No full-resolution copy.
+#      glBindFramebuffer(GL_FRAMEBUFFER, m_frostFBO[0]);
+# -    glBindTexture(GL_TEXTURE_2D, m_glassColor);
+# +    glBindTexture(GL_TEXTURE_2D, m_sceneColor);
+#      glUniform2f(m_frostStep, 1.f / TW, 0.f);
+#      glDrawArrays(GL_TRIANGLES, 0, 6);
+#      glBindFramebuffer(GL_FRAMEBUFFER, m_frostFBO[1]);
+# @@ -3686,11 +3688,14 @@
+#              glActiveTexture(GL_TEXTURE1);
+#              glBindTexture(GL_TEXTURE_2D, m_glassColor);
+#              resolveSceneMsaa();
+# -            glBindFramebuffer(GL_READ_FRAMEBUFFER, m_sceneFBO);
+# -            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_sceneWidth, m_sceneHeight);
+# -            // MiOS: frost the copy once for the whole batch (separable Gaussian), then
+# -            // put back exactly the state this loop draws with.
+#              FROSTED = frostGlassCopy();
+# +            if (FROSTED == m_glassColor) {
+# +                // Disabled filter or failed allocation: never sample the active draw attachment.
+# +                glActiveTexture(GL_TEXTURE1);
+# +                glBindTexture(GL_TEXTURE_2D, m_glassColor);
+# +                glBindFramebuffer(GL_READ_FRAMEBUFFER, m_sceneFBO);
+# +                glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_sceneWidth, m_sceneHeight);
+# +            }
+#              ++m_glassStats.refreshes;
+#              if (storeBackdrop) {
+#                  glActiveTexture(GL_TEXTURE1);
+# diff -urN '--exclude=hypr3d.so' a/src/Render/GLScene.hpp b/src/Render/GLScene.hpp
+# --- a/src/Render/GLScene.hpp	2026-12-31 20:56:05.368396790 -0500
+# +++ b/src/Render/GLScene.hpp	2026-12-31 21:03:58.285429461 -0500
+# @@ -212,6 +212,16 @@
+#          if (m_glassFps <= 0.f)
+#              m_glassDropCache = true;
+#      }
+# +    float backdropScale() const { return m_backdropScale; }
+# +    int frostWidth() const { return m_frostW; }
+# +    int frostHeight() const { return m_frostH; }
+# +    void setBackdropScale(float s) {
+# +        if (m_backdropScale != s) {
+# +            m_backdropScale = s;
+# +            m_glassDropCache = true;
+# +            m_glassNext = {};
+# +        }
+# +    }
+#      float glassFps() const { return m_glassFps; }
+#      int   glassCacheMiB() const { return m_glassCacheMiB; }
+#      struct SGlassPacingStats {
+# @@ -500,6 +510,7 @@
+#      unsigned int m_frostProgram = 0;
+#      int m_frostTexture = -1, m_frostStep = -1, m_frostSigma = -1, m_frostRadius = -1;
+#      std::array<unsigned int, 2> m_frostTex{}, m_frostFBO{};
+# +    float m_backdropScale = 1.f;
+#      int m_frostW = 0, m_frostH = 0;
+#      unsigned int frostGlassCopy(); // returns the texture the glass samples (the copy itself when sigma is ~0)
+#      // MiOS frame rate: the glass refresh cadence and its caches.
+# diff -urN '--exclude=hypr3d.so' a/src/main.cpp b/src/main.cpp
+# --- a/src/main.cpp	2026-12-31 20:56:05.377663930 -0500
+# +++ b/src/main.cpp	2026-12-31 21:03:58.288457557 -0500
+# @@ -6821,6 +6821,7 @@
+#          << " scale=" << g_scene.sceneScale() << " msaa=" << g_scene.msaaSamples()
+#          << " scene_format=" << (g_scene.sceneFp16() ? "rgba16f" : "rgba8")
+#          << " headroom=" << g_scene.hdrHeadroom()
+# +        << " frost=" << g_scene.frostWidth() << "x" << g_scene.frostHeight()
+#          << " resolve=" << (g_scene.sceneSubnative() ? "bilinear" :
+#              (g_scene.sceneScale() > 1.0f ? "ssaa-box" : "native"))
+#          << " fps=" << g_debugFps << "\n";
+# @@ -9354,6 +9355,10 @@
+#                  return luaL_error(L, "hypr3d.config: render.glass_fps must be a number");
+#              if (!SET_NUM(idx, "glass_cache_mib", cacheMiB, "render.glass_cache_mib") || !std::isfinite(cacheMiB))
+#                  return luaL_error(L, "hypr3d.config: render.glass_cache_mib must be a number");
+# +            float backdrop = g_scene.backdropScale();
+# +            if (!SET_NUM(idx, "backdrop_scale", backdrop, "render.backdrop_scale") || !std::isfinite(backdrop) || backdrop < .5f || backdrop > 1.f)
+# +                return luaL_error(L, "hypr3d.config: render.backdrop_scale must be between 0.5 and 1");
+# +            g_scene.setBackdropScale(backdrop);
+#              g_cfgMaxFps = std::clamp(maxFps, 0.f, 1000.f);
+#              g_scene.setGlassPacing(glassFps, static_cast<int>(std::clamp(cacheMiB, 0.f, 4096.f)));
+#              g_pumpNext = {};
+# Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-roi.patch
+# diff -urN '--exclude=hypr3d.so' a/src/Render/GLScene.cpp b/src/Render/GLScene.cpp
+# --- a/src/Render/GLScene.cpp	2026-12-31 21:03:58.289441336 -0500
+# +++ b/src/Render/GLScene.cpp	2026-12-31 21:07:11.422714124 -0500
+# @@ -2959,7 +2959,7 @@
+#  // 2x2 box of the downsample and the bilinear tap that reads the result back are
+#  // folded into sigma), else at full resolution. Leaves the program, VAO, viewport,
+#  // depth/blend state and framebuffer bindings to the caller.
+# -unsigned int GLScene::frostGlassCopy() {
+# +unsigned int GLScene::frostGlassCopy(const std::array<float,4>& dirty) {
+#      size_t sigmaIndex = 0;
+#      for (size_t k = 0; k < GLASS_PARAMETERS.size(); ++k)
+#          if (std::string_view(GLASS_PARAMETERS[k].key) == "blur_sigma")
+# @@ -2976,7 +2976,8 @@
+#      const float SIGMA = std::sqrt(std::max((SIGMA_SCENE / F) * (SIGMA_SCENE / F) - FOLD, 0.09f));
+#      const int   RADIUS = std::clamp(static_cast<int>(std::ceil(3.f * SIGMA)), 1, 24);
+#  
+# -    if (TW != m_frostW || TH != m_frostH || !m_frostTex[0]) {
+# +    const bool resize = TW != m_frostW || TH != m_frostH || !m_frostTex[0];
+# +    if (resize) {
+#          for (int k = 0; k < 2; ++k) {
+#              if (!m_frostTex[k]) {
+#                  glGenTextures(1, &m_frostTex[k]);
+# @@ -3002,7 +3003,26 @@
+#      const GLboolean SCISSOR = glIsEnabled(GL_SCISSOR_TEST);
+#      glDisable(GL_DEPTH_TEST);
+#      glDisable(GL_BLEND);
+# -    glDisable(GL_SCISSOR_TEST);
+# +    GLint previousBox[4]{};
+# +    glGetIntegerv(GL_SCISSOR_BOX, previousBox);
+# +    // Both passes retain unaffected texels within this draw only. Include
+# +    // filter support and a bilinear/rounding guard on every changed edge.
+# +    const int pad = RADIUS + 2;
+# +    const int x0 = resize ? 0 : std::max(0, int(std::floor(dirty[0]*TW)) - pad);
+# +    const int y0 = resize ? 0 : std::max(0, int(std::floor(dirty[1]*TH)) - pad);
+# +    const int x1 = resize ? TW : std::min(TW, int(std::ceil(dirty[2]*TW)) + pad);
+# +    const int y1 = resize ? TH : std::min(TH, int(std::ceil(dirty[3]*TH)) + pad);
+# +    const bool partial = x0 < x1 && y0 < y1 && (x0 || y0 || x1 != TW || y1 != TH);
+# +    m_glassStats.fullPixels += uint64_t(TW)*TH;
+# +    if (partial) {
+# +        ++m_glassStats.partialPasses;
+# +        m_glassStats.frostPixels += uint64_t(x1-x0)*(y1-y0);
+# +        glEnable(GL_SCISSOR_TEST);
+# +        glScissor(x0,y0,x1-x0,y1-y0);
+# +    } else {
+# +        glDisable(GL_SCISSOR_TEST);
+# +        m_glassStats.frostPixels += uint64_t(TW)*TH;
+# +    }
+#      glViewport(0, 0, TW, TH);
+#      glUseProgram(m_frostProgram);
+#      glUniform1i(m_frostTexture, 0);
+# @@ -3019,8 +3039,10 @@
+#      glBindTexture(GL_TEXTURE_2D, m_frostTex[0]);
+#      glUniform2f(m_frostStep, 0.f, 1.f / TH);
+#      glDrawArrays(GL_TRIANGLES, 0, 6);
+# -    if (SCISSOR)
+# -        glEnable(GL_SCISSOR_TEST);
+# +    if (partial || SCISSOR)
+# +        glScissor(previousBox[0],previousBox[1],previousBox[2],previousBox[3]);
+# +    if (SCISSOR) glEnable(GL_SCISSOR_TEST);
+# +    else glDisable(GL_SCISSOR_TEST);
+#      return m_frostTex[1];
+#  }
+#  
+# @@ -3580,7 +3602,8 @@
+#      // group, so the BSP's back-to-front blend order is untouched -- batches
+#      // interleave exactly where windows overlap.
+#      std::vector<float> verts;
+# -
+# +    // Never carry damage across cameras, outputs, or frames.
+# +    std::array<float,4> dirty{0.f,0.f,1.f,1.f};
+#      for (size_t i = 0; i < ordered.size();) {
+#          size_t j = i;
+#          while (j < ordered.size() && ordered[j].tex == ordered[i].tex &&
+# @@ -3619,6 +3642,26 @@
+#              }
+#          }
+#  
+# +        // Project the exact triangle list with the same VP as the vertex shader.
+# +        // If any vertex crosses the eye plane, use full coverage conservatively.
+# +        std::array<float,4> box{1.f,1.f,0.f,0.f};
+# +        for (size_t k=0;k+4<verts.size();k+=5) {
+# +            const auto row = [&](int n) {
+# +                return vp.m[n]*verts[k] + vp.m[n+4]*verts[k+1] + vp.m[n+8]*verts[k+2] + vp.m[n+12];
+# +            };
+# +            const float w=row(3);
+# +            if (!(w>1e-5f) || !std::isfinite(w)) { box={0,0,1,1}; break; }
+# +            const float x=.5f+.5f*row(0)/w, y=.5f+.5f*row(1)/w;
+# +            if (!std::isfinite(x) || !std::isfinite(y)) { box={0,0,1,1}; break; }
+# +            box[0]=std::min(box[0],x); box[1]=std::min(box[1],y);
+# +            box[2]=std::max(box[2],x); box[3]=std::max(box[3],y);
+# +        }
+# +        for (auto& v : box) v=std::clamp(v,0.f,1.f);
+# +        if ((box[0]>=box[2] || box[1]>=box[3]) && GLASS_DUE && !storeBackdrop) {
+# +            ++m_glassStats.culledBatches;
+# +            i=j;
+# +            continue;
+# +        }
+#          glBufferData(GL_ARRAY_BUFFER,
+#                       static_cast<GLsizeiptr>(verts.size() * sizeof(float)),
+#                       verts.data(), GL_DYNAMIC_DRAW);
+# @@ -3688,7 +3731,8 @@
+#              glActiveTexture(GL_TEXTURE1);
+#              glBindTexture(GL_TEXTURE_2D, m_glassColor);
+#              resolveSceneMsaa();
+# -            FROSTED = frostGlassCopy();
+# +            FROSTED = frostGlassCopy(dirty);
+# +            dirty = FROSTED == m_glassColor ? std::array<float,4>{0,0,1,1} : std::array<float,4>{1,1,0,0};
+#              if (FROSTED == m_glassColor) {
+#                  // Disabled filter or failed allocation: never sample the active draw attachment.
+#                  glActiveTexture(GL_TEXTURE1);
+# @@ -3742,6 +3786,8 @@
+#          glDrawArrays(GL_TRIANGLES, 0,
+#                       static_cast<GLint>(verts.size() / 5));
+#  
+# +        dirty[0]=std::min(dirty[0],box[0]); dirty[1]=std::min(dirty[1],box[1]);
+# +        dirty[2]=std::max(dirty[2],box[2]); dirty[3]=std::max(dirty[3],box[3]);
+#          i = j;
+#      }
+#  
+# diff -urN '--exclude=hypr3d.so' a/src/Render/GLScene.hpp b/src/Render/GLScene.hpp
+# --- a/src/Render/GLScene.hpp	2026-12-31 21:03:58.285429461 -0500
+# +++ b/src/Render/GLScene.hpp	2026-12-31 21:07:11.417252385 -0500
+# @@ -225,6 +225,7 @@
+#      float glassFps() const { return m_glassFps; }
+#      int   glassCacheMiB() const { return m_glassCacheMiB; }
+#      struct SGlassPacingStats {
+# +        uint64_t frostPixels = 0, fullPixels = 0, partialPasses = 0, culledBatches = 0;
+#          uint64_t refreshes = 0; // backdrop copies + frosts done
+#          uint64_t reuses    = 0; // batches drawn from a cached slot
+#          uint64_t envLatch  = 0; // dome copies latched for the reflection
+# @@ -512,7 +513,7 @@
+#      std::array<unsigned int, 2> m_frostTex{}, m_frostFBO{};
+#      float m_backdropScale = 1.f;
+#      int m_frostW = 0, m_frostH = 0;
+# -    unsigned int frostGlassCopy(); // returns the texture the glass samples (the copy itself when sigma is ~0)
+# +    unsigned int frostGlassCopy(const std::array<float,4>& dirty); // returns the texture the glass samples (the copy itself when sigma is ~0)
+#      // MiOS frame rate: the glass refresh cadence and its caches.
+#      struct SGlassSlotTex {
+#          unsigned int tex = 0, fbo = 0;
+# diff -urN '--exclude=hypr3d.so' a/src/main.cpp b/src/main.cpp
+# --- a/src/main.cpp	2026-12-31 21:03:58.288457557 -0500
+# +++ b/src/main.cpp	2026-12-31 21:07:11.420252418 -0500
+# @@ -6856,6 +6856,8 @@
+#          out << "pacing: max_fps=" << g_cfgMaxFps << " glass_fps=" << g_scene.glassFps() << " live_fps=" << g_cfgLiveFps
+#              << " glassRefresh/s=" << (G.refreshes - lastRefresh) / DT << " glassReuse/s=" << (G.reuses - lastReuse) / DT
+#              << " domeCapture/s=" << (g_domeCaptures - lastDome) / DT << " domeKept/s=" << (g_domeKept - lastKept) / DT
+# +            << " frostPixels=" << G.frostPixels << " fullPixels=" << G.fullPixels
+# +            << " partialPasses=" << G.partialPasses << " culledBatches=" << G.culledBatches
+#              << " glassSlots=" << G.slots << " glassMiB=" << G.bytes / 1048576.0 << " envLatch=" << G.envLatch
+#              << " glassDue=" << G.dueFrames << " glassKept=" << G.keptFrames << " glassMiss=" << G.misses << "\n";
+#          lastRefresh = G.refreshes;
+# Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch
+# MiOS Hypr3D glass snapshot scope (applies after hypr3d-mios-dock-capture.patch; pairs with hyprglass-mios-glass.patch).
+# The room showed no glass: every window face came out as its own client over black.
+# 
+# - Cause. hyprglass draws its pane UNDER every window and its edge pass over it. Its window decoration skips a
+#   foreign render, but Hyprland 0.57's makeSnapshotFB is not one: it starts a fresh render context whose main
+#   framebuffer IS the snapshot, so only m_renderingSnapshot marks it. The pane frosted the snapshot's cleared
+#   (black) framebuffer at the preset's glass_opacity 1, so every captured window was opaque. The face composites
+#   the pane under the client at the client's own opacity, and an opaque client hides it: no glass anywhere. The
+#   face's fallback (swap a baked pane for the live one) only removed the part above the window's active alpha.
+# - Fix. CForeignSnapshotScope opens hyprglass' plugin snapshot scope (mios_hyprglass_snapshot_scope_v1) around
+#   every window capture. While it is open hyprglass adds no pane, edge pass or shaped glass to a snapshot pass, so
+#   the texture holds the client alone and the face draws the one glass look itself. Hyprland's own snapshots (the
+#   2D close fade) are unchanged. hyprglass is found among the loaded objects by that export (re-resolved when a
+#   plugin loads or unloads); without it the scope is a no-op.
+# 
 
-- Cause. hyprglass draws its pane UNDER every window and its edge pass over it. Its window decoration skips a
-  foreign render, but Hyprland 0.57's makeSnapshotFB is not one: it starts a fresh render context whose main
-  framebuffer IS the snapshot, so only m_renderingSnapshot marks it. The pane frosted the snapshot's cleared
-  (black) framebuffer at the preset's glass_opacity 1, so every captured window was opaque. The face composites
-  the pane under the client at the client's own opacity, and an opaque client hides it: no glass anywhere. The
-  face's fallback (swap a baked pane for the live one) only removed the part above the window's active alpha.
-- Fix. CForeignSnapshotScope opens hyprglass' plugin snapshot scope (mios_hyprglass_snapshot_scope_v1) around
-  every window capture. While it is open hyprglass adds no pane, edge pass or shaped glass to a snapshot pass, so
-  the texture holds the client alone and the face draws the one glass look itself. Hyprland's own snapshots (the
-  2D close fade) are unchanged. hyprglass is found among the loaded objects by that export (re-resolved when a
-  plugin loads or unloads); without it the scope is a no-op.
-
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7225a76..af4c879 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -189,3 +189,16 @@ if(BUILD_TESTING)
+  add_test(NAME mios-pip-geometry COMMAND mios-pip-geometry)
+  set_tests_properties(mios-pip-geometry PROPERTIES TIMEOUT 5)
+ endif()
++
++if(BUILD_TESTING)
++ add_executable(mios-face-viewer tests/mios-face-viewer.cpp)
++ add_test(NAME mios-face-viewer COMMAND mios-face-viewer)
++ set_tests_properties(mios-face-viewer PROPERTIES TIMEOUT 5)
++endif()
++
++if(BUILD_TESTING)
++ target_compile_definitions(mios-bsp-regression PRIVATE MIOS_GL_SCENE_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/src/Render/GLScene.cpp")
++ add_executable(mios-dock-capture-feedback tests/mios-dock-capture-feedback.cpp)
++ add_test(NAME mios-dock-capture-feedback COMMAND mios-dock-capture-feedback)
++ set_tests_properties(mios-dock-capture-feedback PROPERTIES TIMEOUT 5)
++endif()
 diff --git a/src/HyprlandCompat/WindowCapture.cpp b/src/HyprlandCompat/WindowCapture.cpp
 index 78f4d3f..1e0a4df 100644
 --- a/src/HyprlandCompat/WindowCapture.cpp
@@ -85,3 +865,2405 @@ index 78f4d3f..1e0a4df 100644
          if (m_window) {
              auto& pool = opaqueAlphas();
              for (size_t i = 0; i < CHANNELS.size(); ++i) {
+diff --git a/src/HyprlandCompat/WindowsCompat.cpp b/src/HyprlandCompat/WindowsCompat.cpp
+index 6fb7237..56d602e 100644
+--- a/src/HyprlandCompat/WindowsCompat.cpp
++++ b/src/HyprlandCompat/WindowsCompat.cpp
+@@ -153,7 +153,7 @@ std::vector<SWindowInfo> enumerateEligibleWindows(const PHLMONITOR& monitor,
+         for (const auto& LSREF : LAYERLIST) {
+             const auto LS = LSREF.lock();
+ 
+-            if (!LS || !LS->mapped() || LS->m_layer == LAYER_BACKGROUND ||
++            if (!LS || LS->m_namespace=="mios-dock-capture-glow" || !LS->mapped() || LS->m_layer == LAYER_BACKGROUND ||
+                 (underLayers && LS->m_layer != LAYER_BOTTOM))
+                 continue;
+ 
+diff --git a/src/Input/DockCaptureFeedback.hpp b/src/Input/DockCaptureFeedback.hpp
+new file mode 100644
+index 0000000..a77718d
+--- /dev/null
++++ b/src/Input/DockCaptureFeedback.hpp
+@@ -0,0 +1,129 @@
++// AI-hint: Pure monotonic lease and style validation for native room-plane dock capture feedback.
++// AI-related: src/main.cpp dock_capture_feedback, src/Render/GLScene.cpp
++#pragma once
++#include <array>
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace MiosDockCapture {
++using Clock = std::chrono::steady_clock;
++inline bool physicalOutput(std::string_view name) {
++    if (name.empty() || name.size() > 128) return false;
++    for (const unsigned char c : name) if (c < 32 || c > 126) return false;
++    constexpr std::string_view headless = "headless";
++    if (name.size() >= headless.size()) {
++        bool same = true;
++        for (size_t i = 0; i < headless.size(); ++i) {
++            const unsigned char c = name[i];
++            same = same && (c == headless[i] || c == headless[i] - 'a' + 'A');
++        }
++        if (same) return false;
++    }
++    return true;
++}
++inline std::optional<std::array<float,4>> color(std::string_view text) {
++    if ((text.size() != 7 && text.size() != 9) || text[0] != '#') return {};
++    std::array<float,4> result{0.f,0.f,0.f,1.f};
++    const auto digit=[](char c)->int {
++        if (c >= '0' && c <= '9') return c-'0';
++        if (c >= 'a' && c <= 'f') return c-'a'+10;
++        if (c >= 'A' && c <= 'F') return c-'A'+10;
++        return -1;
++    };
++    for (size_t i=0; i<(text.size()-1)/2; ++i) {
++        const int hi=digit(text[1+i*2]), lo=digit(text[2+i*2]);
++        if (hi<0 || lo<0) return {};
++        result[i]=static_cast<float>(hi*16+lo)/255.f;
++    }
++    return result;
++}
++// Entering and leaving morphs are room scenes too; fullscreen native passthrough is flat.
++inline bool sceneVisible(bool active, float transition, bool morphing, bool entering, bool in2D) {
++    return active && !in2D && (transition>0.f || morphing || entering);
++}
++// Evaluated in render.pre before the compositor submits any overlay surfaces.
++inline bool suppressFlatLayer(std::string_view layerNamespace, std::string_view output,
++                              std::string_view roomOutput, bool roomVisible) {
++    return layerNamespace=="mios-dock-capture-glow" && physicalOutput(output) &&
++           output==roomOutput && roomVisible;
++}
++// Remove only our multiplicative factor; preserve fade state and unrelated factors.
++template <class Factors, class Token>
++inline bool removeFactor(Factors& factors,const Token* token) {
++    const auto found=std::find_if(factors.begin(),factors.end(),[&](const auto& factor) {return factor.get()==token;});
++    if (found==factors.end()) return false;
++    factors.erase(found);return true;
++}
++// Coordinates of a padded halo quad in the same normalized capture box and local
++// material UVs as the visible face. No screen-space bounds or picking geometry.
++struct HaloCorner { float x, y, u, v; };
++inline std::optional<std::array<HaloCorner,4>> exteriorQuad(
++    const std::array<float,4>& surface, const std::array<float,4>& metrics, float bloom) {
++    if (!std::isfinite(bloom) || bloom<=0.f || bloom>96.f) return {};
++    for (float n:surface) if (!std::isfinite(n)) return {};
++    if (!std::isfinite(metrics[0]) || !std::isfinite(metrics[1]) ||
++        metrics[0]<1.f || metrics[1]<1.f || surface[2]<=0.f || surface[3]<=0.f) return {};
++    const float bx=bloom/metrics[0], by=bloom/metrics[1];
++    const std::array<float,4> us{-bx,1.f+bx,1.f+bx,-bx};
++    const std::array<float,4> vs{-by,-by,1.f+by,1.f+by};
++    std::array<HaloCorner,4> result{};
++    for (size_t i=0;i<4;++i)
++        result[i]={surface[0]+us[i]*surface[2],surface[1]+vs[i]*surface[3],us[i],vs[i]};
++    return result;
++}
++struct Feedback {
++    bool active = false;
++    std::string output;
++    std::array<float,4> rgba{};
++    float widthPx = 0.f, bloomPx = 0.f, shadowOpacity = 0.28f;
++    std::vector<std::array<float,4>> palette;
++    int periodMs = 0;
++    Clock::time_point deadline{}, phaseOrigin{};
++    bool clear() { const bool was=active; active=false; return was; }
++    bool live(Clock::time_point now) const { return active && now<deadline; }
++    bool expire(Clock::time_point now) { return active && now>=deadline ? clear() : false; }
++    bool update(std::string_view nextOutput, std::string_view nextColor, double width,
++                double period, double lease, Clock::time_point now,
++                const std::vector<std::array<float,4>>& colors = {}, double bloom = 0.0,
++                double alphaPct = 28.0) {
++        const auto parsed=color(nextColor);
++        if (!std::isfinite(bloom) || bloom<0.0 || bloom>96.0 ||
++            !std::isfinite(alphaPct) || alphaPct<0.0 || alphaPct>35.0 ||
++            (!colors.empty() && (colors.size()<2 || colors.size()>32))) {clear();return false;}
++        for (const auto& c:colors) for (float v:c)
++            if (!std::isfinite(v) || v<0.f || v>1.f) {clear();return false;}
++        if (!physicalOutput(nextOutput) || !parsed || !std::isfinite(width) || width<=0.0 || width>32.0
++            || !std::isfinite(period) || period<100.0 || period>20000.0 || std::floor(period)!=period
++            || !std::isfinite(lease) || lease<100.0 || lease>10000.0 || std::floor(lease)!=lease) {
++            clear(); return false;
++        }
++        if (!live(now) || output!=nextOutput) phaseOrigin=now;
++        active=true; output=nextOutput; rgba=*parsed; widthPx=static_cast<float>(width);
++        palette=colors;bloomPx=static_cast<float>(bloom>0.0?bloom:std::min(96.0,6.0*width));
++        shadowOpacity=static_cast<float>(alphaPct/100.0);
++        periodMs=static_cast<int>(period); deadline=now+std::chrono::milliseconds(static_cast<int>(lease));
++        return true;
++    }
++    std::array<float,4> colorAt(Clock::time_point now) const {
++        if (!live(now)) return {};
++        if (palette.empty()) return rgba;
++        const float t=orbitPhase(now)*static_cast<float>(palette.size());
++        const size_t current=std::min(static_cast<size_t>(t),palette.size()-1);
++        const size_t next=(current+1)%palette.size();
++        const float f=t-static_cast<float>(current);
++        std::array<float,4> result{};
++        for (size_t i=0;i<4;++i) result[i]=palette[current][i]+f*(palette[next][i]-palette[current][i]);
++        return result;
++    }
++    float orbitPhase(Clock::time_point now) const {
++        if (!live(now)) return 0.f;
++        const double turns=std::chrono::duration<double,std::milli>(now-phaseOrigin).count()/periodMs;
++        return std::min(static_cast<float>(turns-std::floor(turns)),std::nextafter(1.f,0.f));
++    }
++};
++}
+diff --git a/src/Render/GLScene.cpp b/src/Render/GLScene.cpp
+index 3eb7142..3b0a4f1 100644
+--- a/src/Render/GLScene.cpp
++++ b/src/Render/GLScene.cpp
+@@ -1,4 +1,5 @@
+ #include "GLScene.hpp"
++#include "../Input/DockCaptureFeedback.hpp"
+ 
+ #include "../../third_party/font8x8_basic.h"
+ 
+@@ -133,6 +134,9 @@ struct SWPoly {
+     std::array<float, 4> glassSurface{0.f, 0.f, 1.f, 1.f};
+     std::array<float, 4> glassMetrics{800.f, 600.f, 12.f, 0.f};
+     std::array<float, 4> glassDeco{0.f, 0.f, 0.f, 0.f}; // MiOS: solid decoration extents
++    std::array<float,4> dockCaptureColor{};
++    std::array<float,2> dockCaptureGlow{};
++    float dockCaptureBloom=0.f, dockCaptureOpacity=0.28f;
+     float glassWindowAlpha = 1.0f;                       // MiOS: the client's composite opacity
+ };
+ 
+@@ -160,6 +164,10 @@ static void bspSplitPoly(const SWPoly& poly, const Vec3& pl, const Vec3& n,
+     front.glassMetrics = back.glassMetrics = poly.glassMetrics;
+     front.glassDeco = back.glassDeco = poly.glassDeco;
+     front.glassWindowAlpha = back.glassWindowAlpha = poly.glassWindowAlpha;
++    front.dockCaptureColor = back.dockCaptureColor = poly.dockCaptureColor;
++    front.dockCaptureGlow = back.dockCaptureGlow = poly.dockCaptureGlow;
++    front.dockCaptureBloom = back.dockCaptureBloom = poly.dockCaptureBloom;
++    front.dockCaptureOpacity = back.dockCaptureOpacity = poly.dockCaptureOpacity;
+     hasFront = hasBack = false;
+ 
+     const size_t COUNT = poly.verts.size();
+@@ -255,7 +263,7 @@ static void bspBuild(SBspNode& node, std::vector<SWPoly>& polys, int depth) {
+     const size_t candidates=std::min<size_t>(polys.size(),16);
+     for (size_t k=0;k<candidates;++k) {
+         const size_t index=k*polys.size()/candidates;
+-        if (polys[index].glassWall) continue; // NEVER choose perimeter wall quads as splitting planes
++        if (polys[index].glassWall || polys[index].dockCaptureGlow[0]<0.f) continue; // NEVER choose perimeter wall quads as splitting planes
+         const auto point=polys[index].verts[0].p, normal=planeNormal(polys[index]);
+         if (dot(normal, normal) < 0.5f) continue;
+         size_t front=0,back=0,split=0;
+@@ -273,7 +281,7 @@ static void bspBuild(SBspNode& node, std::vector<SWPoly>& polys, int depth) {
+     }
+     if (bestCost == ~size_t(0)) {
+         for (size_t i = 0; i < polys.size(); ++i) {
+-            if (!polys[i].glassWall && dot(planeNormal(polys[i]), planeNormal(polys[i])) >= 0.5f) {
++            if (!polys[i].glassWall && polys[i].dockCaptureGlow[0]>=0.f && dot(planeNormal(polys[i]), planeNormal(polys[i])) >= 0.5f) {
+                 best = i;
+                 break;
+             }
+@@ -607,9 +615,14 @@ uniform int uGlassFace;
+ uniform int uGlassWall;
+ uniform vec4 uGlassUV;
+ uniform vec2 uGlassViewport;
++uniform highp float uMiOSHeadroom;
+ uniform vec4 uGlassSurface;
+ uniform vec4 uGlassMetrics;
+ uniform vec4 uGlassDeco;          // MiOS: solid decoration extents l,t,r,b (logical px)
++uniform vec4 uDockCaptureColor;
++uniform vec2 uDockCaptureGlow; // negative width marks a padded exterior halo, 1 + phase
++uniform float uDockCaptureBloom;
++uniform float uDockCaptureOpacity;
+ uniform float uGlassWindowAlpha;  // MiOS: the client's composite opacity (desktop transmission = 1 - it)
+ uniform vec2 uControls; // per-window reveal and configured horizontal inset
+ uniform vec4 uControlStyle[12];
+@@ -998,7 +1011,7 @@ vec3 hgTone(vec3 color) {
+ 
+     // float framebuffers (FP16 under wide-gamut cm) store unbounded values and
+     // the glass re-samples its own output: unclamped color diverges over frames
+-    color = clamp(color, 0.0, 1.0);
++    color = clamp(color, 0.0, uMiOSHeadroom);
+     return color;
+ }
+ 
+@@ -1258,7 +1271,43 @@ vec4 hgEdgePass(vec2 uv, float cornerSdf) {
+     return vec4((1.0 - h) * ((1.0 - s) * L * b + F), 1.0 - (1.0 - h) * (1.0 - s) * (1.0 - b));
+ }
+ 
++// The exterior halo is a separate padded world-plane polygon in the same BSP
++// traversal as its content face. This branch does not sample window content.
++vec4 miosDockCaptureHalo(vec2 coord) {
++    fullSize=max(uGlassMetrics.xy,vec2(1.0));
++    invFullSize=1.0/fullSize; glassBoxSizePx=fullSize; radii=vec4(uGlassMetrics.z);
++    vec2 edgeCoord=coord;
++    // Match the visible native CRT-rounded edge without ever sampling its texture.
++    if (uCrtCurvature != 0) {
++        vec2 cc=(coord-0.5)*2.0;
++        float aspect=fullSize.x/max(fullSize.y,1.0);
++        vec2 ca=vec2(cc.x*aspect,cc.y);
++        float r2=dot(ca,ca)/(aspect*aspect);
++        float R=max(uCrtRadius,0.1);
++        edgeCoord=cc*(1.0+r2/(R*R))*0.5+0.5;
++    }
++    float sd=getCornerSDF(edgeCoord);
++    float pixel=max(fwidth(sd),0.001);
++    float width=max(-uDockCaptureGlow.x,pixel);
++    float bloom=max(uDockCaptureBloom,0.001);
++    float innerFade=min(bloom*0.5,max(pixel,min(bloom*0.34,width*1.5)));
++    float outside=smoothstep(0.0,innerFade,sd);
++    float feather=1.0-smoothstep(innerFade,bloom,sd);
++    vec2 edge=(edgeCoord-vec2(0.5))*fullSize;
++    float angle=dot(edge,edge)>0.00000001 ? atan(edge.x,-edge.y)/6.283185307179586 : 0.0;
++    float orbit=fract(angle-(uDockCaptureGlow.y-1.0));
++    float comet=1.0-smoothstep(0.0,0.4,min(orbit,1.0-orbit));
++    float a=clamp(outside*feather*clamp(uDockCaptureOpacity,0.0,0.35)*(0.5+0.5*comet)
++                  *uDockCaptureColor.a*uColor.a,0.0,0.35);
++    if (a<=0.0) return vec4(0.0);
++    return vec4(uPremult!=0?uDockCaptureColor.rgb*a:uDockCaptureColor.rgb,a);
++}
++
+ void main() {
++    if (uDockCaptureGlow.x<0.0 && uDockCaptureGlow.y>0.0) {
++        fragColor=miosDockCaptureHalo(vUV);
++        return;
++    }
+     if (uTextured != 0 && uGlassWall != 0) {
+         vec4 t=texSS(uTexture, vUV);
+         vec3 surface=t.rgb/max(t.a,0.001);
+@@ -1356,19 +1405,24 @@ void main() {
+         // holds the client at its own opacity (WindowCapture keeps hyprglass' pane
+         // and edge pass out of it), so: the pane (hgColor, over the 3D backdrop,
+         // the preset's frost) under the client, the edge pass over it.
++        // Client samples are premultiplied. Limit only excess coverage: a
++        // snapshot can already carry active opacity, including at glyph edges.
+         vec4 C = content;
++        float clientLimit = clamp(uGlassWindowAlpha, 0.0, 1.0);
++        if (C.a > clientLimit)
++            C *= clientLimit / C.a;
+         if (uCrtScanlines != 0) {
+             float phys_y = gl_FragCoord.y / uSceneScale;
+             float scan = 1.0 - uCrtScanlineWeight * 0.55 * (0.5 + 0.5 * cos(2.0 * 3.14159265359 * phys_y));
+             float phys_x = gl_FragCoord.x / uSceneScale;
+             float dotmask = (mod(floor(phys_x), 2.0) < 1.0) ? (1.0 - uCrtDotmask * 0.6) : (1.0 + 0.35 * uCrtDotmask);
+-            C.rgb = clamp(C.rgb * scan * dotmask, 0.0, 1.0);
++            C.rgb = clamp(C.rgb * scan * dotmask, 0.0, uMiOSHeadroom);
+         }
+         vec4 D = C + (1.0 - C.a) * hgColor;
+         vec4 E = controlTab ? vec4(0.0) : hgEdgePass(edge_coord, sd);
+         vec4 O = (E + (1.0 - E.a) * D) * coverage;
+         float a = O.a * uColor.a;
+-        vec3 rgb = clamp(O.rgb / max(O.a, 1e-4), 0.0, 1.0) * uColor.rgb;
++        vec3 rgb = clamp(O.rgb / max(O.a, 1e-4), 0.0, uMiOSHeadroom) * uColor.rgb;
+         if (uControls.x>.5 && abs(lampP)<=.001) {
+             for (int i=0;i<3;++i) {
+                 vec4 geom=uControlStyle[3+i*3];
+@@ -1771,6 +1825,10 @@ void main() {
+     m_sceneTexSharp = glGetUniformLocation(m_sceneProgram, "uTexSharp");
+     m_glassDeco = glGetUniformLocation(m_sceneProgram, "uGlassDeco");
+     m_glassWindowAlpha = glGetUniformLocation(m_sceneProgram, "uGlassWindowAlpha");
++    m_dockCaptureColor = glGetUniformLocation(m_sceneProgram, "uDockCaptureColor");
++    m_dockCaptureGlow = glGetUniformLocation(m_sceneProgram, "uDockCaptureGlow");
++    m_dockCaptureBloom = glGetUniformLocation(m_sceneProgram, "uDockCaptureBloom");
++    m_dockCaptureOpacity = glGetUniformLocation(m_sceneProgram, "uDockCaptureOpacity");
+     m_controls = glGetUniformLocation(m_sceneProgram, "uControls");
+     m_controlStyle = glGetUniformLocation(m_sceneProgram, "uControlStyle[0]");
+     m_crtCurvature = glGetUniformLocation(m_sceneProgram, "uCrtCurvature");
+@@ -1805,6 +1863,7 @@ void main() {
+     m_glassMetrics = glGetUniformLocation(m_sceneProgram, "uGlassMetrics");
+     m_glassMirror = glGetUniformLocation(m_sceneProgram, "uGlassMirror");
+     m_glassLiveMirror = glGetUniformLocation(m_sceneProgram, "uGlassLiveMirror");
++    m_headroomLoc = glGetUniformLocation(m_sceneProgram, "uMiOSHeadroom");
+     m_sceneScaleLoc = glGetUniformLocation(m_sceneProgram, "uSceneScale");
+     for (size_t i = 0; i < GLASS_PARAMETERS.size(); ++i)
+         m_glassParameters[i] = glGetUniformLocation(m_sceneProgram, GLASS_PARAMETERS[i].uniform);
+@@ -2156,8 +2215,11 @@ void GLScene::resolveSceneMsaa() {
+ 
+ bool GLScene::ensureSceneFramebuffer(
+     int width,
+-    int height
++    int height,
++    bool nativeFallback
+ ) {
++    if (width <= 0 || height <= 0)
++        return false;
+     if (
+         m_sceneFBO &&
+         m_outputWidth == width &&
+@@ -2166,6 +2228,12 @@ bool GLScene::ensureSceneFramebuffer(
+     )
+         return true;
+ 
++    const bool wide = m_outputHeadroom > 1.f && !m_fp16Rejected;
++    if (wide != m_fp16) {
++        releaseGlassCache();
++        m_frostW = m_frostH = 0;
++        m_fp16 = wide;
++    }
+     // MiOS: supersampling. The scene is drawn at scale x the output size and
+     // box-filtered down in the composite, so window textures, rims and glass
+     // are sampled several times per output pixel (MSAA alone covers geometry
+@@ -2179,19 +2247,28 @@ bool GLScene::ensureSceneFramebuffer(
+         glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRb);
+         glGetIntegerv(GL_MAX_VIEWPORT_DIMS, maxVp);
+         glGetIntegerv(GL_MAX_SAMPLES, &maxSamplesQ);
+-        float s = std::clamp(m_rq.scale, 1.0f, 4.0f);
++        const float floorScale = m_rq.allowSubnativeScene && !nativeFallback ? 0.5f : 1.0f;
++        float s = nativeFallback ? 1.0f : std::clamp(m_rq.scale, floorScale, 4.0f);
+         const float limW = static_cast<float>(std::min({maxTex, maxRb, maxVp[0]}));
+         const float limH = static_cast<float>(std::min({maxTex, maxRb, maxVp[1]}));
+         if (limW > 0.f) s = std::min(s, limW / static_cast<float>(width));
+         if (limH > 0.f) s = std::min(s, limH / static_cast<float>(height));
+         const int samples = std::clamp(m_rq.msaa, 0, static_cast<int>(maxSamplesQ));
+-        const double bytesPerPixel = 12.0 + (samples >= 2 ? 8.0 * samples : 0.0);
++        const double bytesPerPixel = (wide ? 20.0 : 12.0) + (samples >= 2 ? (wide ? 12.0 : 8.0) * samples : 0.0);
+         const double pixels = static_cast<double>(width) * height * s * s;
+         if (pixels * bytesPerPixel > kSceneBudgetBytes)
+             s = static_cast<float>(std::sqrt(kSceneBudgetBytes / (bytesPerPixel * width * height)));
+-        s = std::max(s, 1.0f);
+-        width = std::max(1, static_cast<int>(std::lround(width * s)));
+-        height = std::max(1, static_cast<int>(std::lround(height * s)));
++        // Never exceed GL limits or the scene budget to force a scale.
++        if (!std::isfinite(s) || s < floorScale) {
++            m_msaaDirtyCfg = true;
++            if (wide) {
++                m_fp16Rejected = true;
++                return ensureSceneFramebuffer(width, height, nativeFallback);
++            }
++            return false;
++        }
++        width = std::max(1, static_cast<int>(std::floor(width * s)));
++        height = std::max(1, static_cast<int>(std::floor(height * s)));
+         m_sceneScale = static_cast<float>(width) / static_cast<float>(m_outputWidth);
+     }
+ 
+@@ -2214,12 +2291,12 @@ bool GLScene::ensureSceneFramebuffer(
+     glTexImage2D(
+         GL_TEXTURE_2D,
+         0,
+-        GL_RGBA8,
++        (m_fp16 ? GL_RGBA16F : GL_RGBA8),
+         width,
+         height,
+         0,
+         GL_RGBA,
+-        GL_UNSIGNED_BYTE,
++        (m_fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE),
+         nullptr
+     );
+ 
+@@ -2232,7 +2309,7 @@ bool GLScene::ensureSceneFramebuffer(
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    glTexImage2D(GL_TEXTURE_2D, 0, (m_fp16 ? GL_RGBA16F : GL_RGBA8), width, height, 0, GL_RGBA, (m_fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE), nullptr);
+     glBindTexture(GL_TEXTURE_2D, 0);
+ 
+     glBindRenderbuffer(GL_RENDERBUFFER, m_sceneDepth);
+@@ -2282,7 +2359,7 @@ bool GLScene::ensureSceneFramebuffer(
+             glGenRenderbuffers(1, &m_msaaDepth);
+         }
+         glBindRenderbuffer(GL_RENDERBUFFER, m_msaaColor);
+-        glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_msaaSamples, GL_RGBA8, width, height);
++        glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_msaaSamples, (m_fp16 ? GL_RGBA16F : GL_RGBA8), width, height);
+         glBindRenderbuffer(GL_RENDERBUFFER, m_msaaDepth);
+         glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_msaaSamples, GL_DEPTH_COMPONENT24, width, height);
+         glBindRenderbuffer(GL_RENDERBUFFER, 0);
+@@ -2297,7 +2374,19 @@ bool GLScene::ensureSceneFramebuffer(
+ 
+     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+ 
+-    return status == GL_FRAMEBUFFER_COMPLETE;
++    if (status != GL_FRAMEBUFFER_COMPLETE) {
++        if (wide) {
++            m_fp16Rejected = true;
++            m_msaaDirtyCfg = true;
++            return ensureSceneFramebuffer(m_outputWidth, m_outputHeight, nativeFallback);
++        }
++        // Do not cache an incomplete FBO; retry native once if reconstruction fails.
++        m_msaaDirtyCfg = true;
++        if (!nativeFallback && sceneSubnative() && m_rq.allowSubnativeScene)
++            return ensureSceneFramebuffer(m_outputWidth, m_outputHeight, true);
++        return false;
++    }
++    return true;
+ }
+ 
+ void GLScene::drawQuad(
+@@ -2309,6 +2398,7 @@ void GLScene::drawQuad(
+     float r, float g, float b, float a
+ ) {
+     glUseProgram(m_sceneProgram);
++    glUniform2f(m_dockCaptureGlow,0.f,0.f);
+ 
+     glUniformMatrix4fv(
+         m_sceneMVP,
+@@ -2842,6 +2932,7 @@ void GLScene::drawGrid(
+     // Lines, not triangles, and translucent: the grid is the visual floor and
+     // sits just above the solid ground quad so the two never z-fight.
+     glUseProgram(m_sceneProgram);
++    glUniform2f(m_dockCaptureGlow,0.f,0.f);
+ 
+     glUniformMatrix4fv(
+         m_sceneMVP,
+@@ -2868,7 +2959,7 @@ void GLScene::drawGrid(
+ // 2x2 box of the downsample and the bilinear tap that reads the result back are
+ // folded into sigma), else at full resolution. Leaves the program, VAO, viewport,
+ // depth/blend state and framebuffer bindings to the caller.
+-unsigned int GLScene::frostGlassCopy() {
++unsigned int GLScene::frostGlassCopy(const std::array<float,4>& dirty) {
+     size_t sigmaIndex = 0;
+     for (size_t k = 0; k < GLASS_PARAMETERS.size(); ++k)
+         if (std::string_view(GLASS_PARAMETERS[k].key) == "blur_sigma")
+@@ -2877,13 +2968,16 @@ unsigned int GLScene::frostGlassCopy() {
+     if (!m_frostProgram || !m_fullscreenVAO || SIGMA_SCENE < 0.3f || m_sceneWidth <= 0 || m_sceneHeight <= 0)
+         return m_glassColor;
+ 
+-    const int   F  = SIGMA_SCENE >= 2.f ? 2 : 1;
+-    const int   TW = std::max(1, m_sceneWidth / F), TH = std::max(1, m_sceneHeight / F);
+-    const float FOLD = F == 2 ? 0.25f : 0.0f; // downsample box (1/12) + read-back tent (1/6), target px^2
++    // Bound only the separable filter. Refraction UVs, coverage, edges and clients stay native.
++    const float scale = std::min(m_backdropScale, SIGMA_SCENE >= 2.f ? 0.5f : 1.f);
++    const float F = 1.f / scale;
++    const int TW = std::max(1, int(m_sceneWidth * scale)), TH = std::max(1, int(m_sceneHeight * scale));
++    const float FOLD = 0.25f * (F - 1.f); // downsample box (1/12) + read-back tent (1/6), target px^2
+     const float SIGMA = std::sqrt(std::max((SIGMA_SCENE / F) * (SIGMA_SCENE / F) - FOLD, 0.09f));
+     const int   RADIUS = std::clamp(static_cast<int>(std::ceil(3.f * SIGMA)), 1, 24);
+ 
+-    if (TW != m_frostW || TH != m_frostH || !m_frostTex[0]) {
++    const bool resize = TW != m_frostW || TH != m_frostH || !m_frostTex[0];
++    if (resize) {
+         for (int k = 0; k < 2; ++k) {
+             if (!m_frostTex[k]) {
+                 glGenTextures(1, &m_frostTex[k]);
+@@ -2894,7 +2988,7 @@ unsigned int GLScene::frostGlassCopy() {
+             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, TW, TH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++            glTexImage2D(GL_TEXTURE_2D, 0, (m_fp16 ? GL_RGBA16F : GL_RGBA8), TW, TH, 0, GL_RGBA, (m_fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE), nullptr);
+             glBindFramebuffer(GL_FRAMEBUFFER, m_frostFBO[k]);
+             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_frostTex[k], 0);
+             if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+@@ -2909,7 +3003,26 @@ unsigned int GLScene::frostGlassCopy() {
+     const GLboolean SCISSOR = glIsEnabled(GL_SCISSOR_TEST);
+     glDisable(GL_DEPTH_TEST);
+     glDisable(GL_BLEND);
+-    glDisable(GL_SCISSOR_TEST);
++    GLint previousBox[4]{};
++    glGetIntegerv(GL_SCISSOR_BOX, previousBox);
++    // Both passes retain unaffected texels within this draw only. Include
++    // filter support and a bilinear/rounding guard on every changed edge.
++    const int pad = RADIUS + 2;
++    const int x0 = resize ? 0 : std::max(0, int(std::floor(dirty[0]*TW)) - pad);
++    const int y0 = resize ? 0 : std::max(0, int(std::floor(dirty[1]*TH)) - pad);
++    const int x1 = resize ? TW : std::min(TW, int(std::ceil(dirty[2]*TW)) + pad);
++    const int y1 = resize ? TH : std::min(TH, int(std::ceil(dirty[3]*TH)) + pad);
++    const bool partial = x0 < x1 && y0 < y1 && (x0 || y0 || x1 != TW || y1 != TH);
++    m_glassStats.fullPixels += uint64_t(TW)*TH;
++    if (partial) {
++        ++m_glassStats.partialPasses;
++        m_glassStats.frostPixels += uint64_t(x1-x0)*(y1-y0);
++        glEnable(GL_SCISSOR_TEST);
++        glScissor(x0,y0,x1-x0,y1-y0);
++    } else {
++        glDisable(GL_SCISSOR_TEST);
++        m_glassStats.frostPixels += uint64_t(TW)*TH;
++    }
+     glViewport(0, 0, TW, TH);
+     glUseProgram(m_frostProgram);
+     glUniform1i(m_frostTexture, 0);
+@@ -2917,17 +3030,19 @@ unsigned int GLScene::frostGlassCopy() {
+     glUniform1i(m_frostRadius, RADIUS);
+     glBindVertexArray(m_fullscreenVAO);
+     glActiveTexture(GL_TEXTURE0);
+-    // horizontal: the copy (full res) -> target 0; vertical: target 0 -> target 1
++    // The scene is resolved and detached before the first sample. No full-resolution copy.
+     glBindFramebuffer(GL_FRAMEBUFFER, m_frostFBO[0]);
+-    glBindTexture(GL_TEXTURE_2D, m_glassColor);
++    glBindTexture(GL_TEXTURE_2D, m_sceneColor);
+     glUniform2f(m_frostStep, 1.f / TW, 0.f);
+     glDrawArrays(GL_TRIANGLES, 0, 6);
+     glBindFramebuffer(GL_FRAMEBUFFER, m_frostFBO[1]);
+     glBindTexture(GL_TEXTURE_2D, m_frostTex[0]);
+     glUniform2f(m_frostStep, 0.f, 1.f / TH);
+     glDrawArrays(GL_TRIANGLES, 0, 6);
+-    if (SCISSOR)
+-        glEnable(GL_SCISSOR_TEST);
++    if (partial || SCISSOR)
++        glScissor(previousBox[0],previousBox[1],previousBox[2],previousBox[3]);
++    if (SCISSOR) glEnable(GL_SCISSOR_TEST);
++    else glDisable(GL_SCISSOR_TEST);
+     return m_frostTex[1];
+ }
+ 
+@@ -3001,8 +3116,8 @@ unsigned int GLScene::storeGlassSlot(uint64_t key, unsigned int source) {
+         return 0;
+     auto it = m_glassSlots.find(key);
+     if (it == m_glassSlots.end() || it->second.w != w || it->second.h != h) {
+-        const size_t BYTES = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
+-        const size_t OLD   = it == m_glassSlots.end() ? 0 : static_cast<size_t>(it->second.w) * static_cast<size_t>(it->second.h) * 4;
++        const size_t BYTES = static_cast<size_t>(w) * static_cast<size_t>(h) * (m_fp16 ? 8 : 4);
++        const size_t OLD   = it == m_glassSlots.end() ? 0 : static_cast<size_t>(it->second.w) * static_cast<size_t>(it->second.h) * (m_fp16 ? 8 : 4);
+         if (m_glassSlotBytes - OLD + BYTES > static_cast<size_t>(m_glassCacheMiB) << 20)
+             return 0;
+         SGlassSlotTex& slot = m_glassSlots[key];
+@@ -3015,7 +3130,7 @@ unsigned int GLScene::storeGlassSlot(uint64_t key, unsigned int source) {
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glTexImage2D(GL_TEXTURE_2D, 0, (m_fp16 ? GL_RGBA16F : GL_RGBA8), w, h, 0, GL_RGBA, (m_fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE), nullptr);
+         GLint oldDraw = 0;
+         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDraw);
+         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, slot.fbo);
+@@ -3067,7 +3182,7 @@ unsigned int GLScene::latchGlassEnvironment(unsigned int environment) {
+         glBindTexture(GL_TEXTURE_2D, m_glassEnvTex);
+         for (int k = 0; k < 4; ++k)
+             glTexParameteri(GL_TEXTURE_2D, NAMES[k], params[k]);
+-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glTexImage2D(GL_TEXTURE_2D, 0, (m_fp16 ? GL_RGBA16F : GL_RGBA8), w, h, 0, GL_RGBA, (m_fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE), nullptr);
+         GLint oldDraw = 0;
+         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDraw);
+         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_glassEnvFBO);
+@@ -3094,6 +3209,7 @@ void GLScene::releaseGlassCache() {
+             glDeleteFramebuffers(1, &slot.fbo);
+     }
+     m_glassSlots.clear();
++    m_previousGlassDue = false;
+     m_glassSlotBytes = 0;
+     if (m_glassEnvTex)
+         glDeleteTextures(1, &m_glassEnvTex);
+@@ -3119,6 +3235,7 @@ void GLScene::drawWindows(
+     struct SWinSlab {
+         SWPoly              front{}; // the content face
+         SWPoly              back{};  // the mirrored content face
++        SWPoly              halo{};  // padded exterior, same visible plane
+         std::vector<SWPoly> inner;   // the walls
+         float               dist = 0.f;
+         bool                fromBehind = false; // eye on the back side
+@@ -3307,6 +3424,26 @@ void GLScene::drawWindows(
+             }
+         }
+ 
++        // Match the actual glass surface coordinates, not the potentially larger capture
++        // texture. Extend only rendering geometry; never change the pickable slab.
++        if (slab.front.glassFace && window.dockCaptureGlow[0]>0.f &&
++            window.dockCaptureGlow[1]>0.f && window.dockCaptureOpacity>0.f && std::abs(window.glassDeco[3])<0.001f) {
++            if (const auto quad=MiosDockCapture::exteriorQuad(window.glassSurface,window.glassMetrics,
++                                                              window.dockCaptureBloom)) {
++                slab.halo=slab.front;
++                slab.halo.verts.clear();
++                slab.halo.glassFace=false; // no extra frost/snapshot pass
++                slab.halo.controls={};   // do not paint any captured controls; face draws over the halo
++                slab.halo.dockCaptureColor=window.dockCaptureColor;
++                slab.halo.dockCaptureGlow={-window.dockCaptureGlow[0],window.dockCaptureGlow[1]};
++                slab.halo.dockCaptureBloom=window.dockCaptureBloom;
++                slab.halo.dockCaptureOpacity=window.dockCaptureOpacity;
++                const Vec3 offset=slab.fromBehind && window.depth>0.f ? NORMAL * window.depth : Vec3{};
++                for (const auto& c:*quad)
++                    slab.halo.verts.push_back(SWVert{WORLD(c.x-.5f,.5f-c.y,0.f)-offset,c.u,c.v});
++            }
++        }
++
+         const float DX = slab.front.verts[0].p.x - eye.x;
+         const float DY = slab.front.verts[0].p.y - eye.y;
+         const float DZ = slab.front.verts[0].p.z - eye.z;
+@@ -3342,6 +3479,8 @@ void GLScene::drawWindows(
+         for (auto& P : S.inner)
+             polys.push_back(std::move(P));
+ 
++        if (!S.halo.verts.empty())
++            polys.push_back(std::move(S.halo)); // exterior behind own face, other windows use BSP order
+         polys.push_back(std::move(S.fromBehind && !S.back.verts.empty() ? S.back : S.front));
+     }
+ 
+@@ -3378,6 +3517,7 @@ void GLScene::drawWindows(
+     }
+ 
+     glUseProgram(m_sceneProgram);
++    glUniform2f(m_dockCaptureGlow,0.f,0.f);
+     glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, vp.m.data());
+     glUniform4f(m_sceneUVRect, 0.f, 0.f, 1.f, 1.f);
+     glUniform1i(m_sceneTexture, 0);
+@@ -3411,9 +3551,19 @@ void GLScene::drawWindows(
+     const GLuint environment = m_environmentTex ? m_environmentTex : m_panoramaTex;
+     // MiOS frame rate (render.glass_fps): refraction backdrops and the reflected dome refresh on due frames only.
+     const bool GLASS_DUE = glassFrameDue();
++    // No intervening frame could consume a cached copy. Reuse the
++    // current frost target directly until a frame lands within budget.
++    const bool storeBackdrop = m_glassFps > 0.f && !(GLASS_DUE && m_previousGlassDue);
++    m_previousGlassDue = GLASS_DUE;
++    if (!storeBackdrop && m_glassEnvTex) {
++        glDeleteTextures(1, &m_glassEnvTex);
++        glDeleteFramebuffers(1, &m_glassEnvFBO);
++        m_glassEnvTex = m_glassEnvFBO = m_glassEnvSource = 0;
++        m_glassEnvW = m_glassEnvH = 0;
++    }
+     ++(GLASS_DUE ? m_glassStats.dueFrames : m_glassStats.keptFrames);
+     GLuint     glassEnvironment = environment;
+-    if (m_glassFps > 0.f && m_environmentTex) {
++    if (storeBackdrop && m_environmentTex) {
+         if (GLASS_DUE || !m_glassEnvTex || m_glassEnvSource != m_environmentTex) {
+             if (const GLuint LATCHED = latchGlassEnvironment(m_environmentTex))
+                 glassEnvironment = LATCHED;
+@@ -3443,6 +3593,7 @@ void GLScene::drawWindows(
+     glActiveTexture(GL_TEXTURE0);
+     glUniform1i(m_glassBackground, 1);
+     glUniform2f(m_glassViewport, static_cast<float>(m_sceneWidth), static_cast<float>(m_sceneHeight));
++    glUniform1f(m_headroomLoc, hdrHeadroom());
+     glUniform1f(m_sceneScaleLoc, m_sceneScale);
+ 
+     // Consecutive polys with the same texture and alpha merge into ONE
+@@ -3451,7 +3602,8 @@ void GLScene::drawWindows(
+     // group, so the BSP's back-to-front blend order is untouched -- batches
+     // interleave exactly where windows overlap.
+     std::vector<float> verts;
+-
++    // Never carry damage across cameras, outputs, or frames.
++    std::array<float,4> dirty{0.f,0.f,1.f,1.f};
+     for (size_t i = 0; i < ordered.size();) {
+         size_t j = i;
+         while (j < ordered.size() && ordered[j].tex == ordered[i].tex &&
+@@ -3463,6 +3615,10 @@ void GLScene::drawWindows(
+                ordered[j].glassMetrics == ordered[i].glassMetrics &&
+                ordered[j].glassDeco == ordered[i].glassDeco &&
+                ordered[j].glassWindowAlpha == ordered[i].glassWindowAlpha &&
++               ordered[j].dockCaptureColor == ordered[i].dockCaptureColor &&
++               ordered[j].dockCaptureGlow == ordered[i].dockCaptureGlow &&
++               ordered[j].dockCaptureBloom == ordered[i].dockCaptureBloom &&
++               ordered[j].dockCaptureOpacity == ordered[i].dockCaptureOpacity &&
+                ordered[j].crtEnabled == ordered[i].crtEnabled &&
+                ordered[j].controls == ordered[i].controls &&
+                ordered[j].controlStyle == ordered[i].controlStyle)
+@@ -3486,6 +3642,26 @@ void GLScene::drawWindows(
+             }
+         }
+ 
++        // Project the exact triangle list with the same VP as the vertex shader.
++        // If any vertex crosses the eye plane, use full coverage conservatively.
++        std::array<float,4> box{1.f,1.f,0.f,0.f};
++        for (size_t k=0;k+4<verts.size();k+=5) {
++            const auto row = [&](int n) {
++                return vp.m[n]*verts[k] + vp.m[n+4]*verts[k+1] + vp.m[n+8]*verts[k+2] + vp.m[n+12];
++            };
++            const float w=row(3);
++            if (!(w>1e-5f) || !std::isfinite(w)) { box={0,0,1,1}; break; }
++            const float x=.5f+.5f*row(0)/w, y=.5f+.5f*row(1)/w;
++            if (!std::isfinite(x) || !std::isfinite(y)) { box={0,0,1,1}; break; }
++            box[0]=std::min(box[0],x); box[1]=std::min(box[1],y);
++            box[2]=std::max(box[2],x); box[3]=std::max(box[3],y);
++        }
++        for (auto& v : box) v=std::clamp(v,0.f,1.f);
++        if ((box[0]>=box[2] || box[1]>=box[3]) && GLASS_DUE && !storeBackdrop) {
++            ++m_glassStats.culledBatches;
++            i=j;
++            continue;
++        }
+         glBufferData(GL_ARRAY_BUFFER,
+                      static_cast<GLsizeiptr>(verts.size() * sizeof(float)),
+                      verts.data(), GL_DYNAMIC_DRAW);
+@@ -3555,19 +3731,24 @@ void GLScene::drawWindows(
+             glActiveTexture(GL_TEXTURE1);
+             glBindTexture(GL_TEXTURE_2D, m_glassColor);
+             resolveSceneMsaa();
+-            glBindFramebuffer(GL_READ_FRAMEBUFFER, m_sceneFBO);
+-            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_sceneWidth, m_sceneHeight);
+-            // MiOS: frost the copy once for the whole batch (separable Gaussian), then
+-            // put back exactly the state this loop draws with.
+-            FROSTED = frostGlassCopy();
++            FROSTED = frostGlassCopy(dirty);
++            dirty = FROSTED == m_glassColor ? std::array<float,4>{0,0,1,1} : std::array<float,4>{1,1,0,0};
++            if (FROSTED == m_glassColor) {
++                // Disabled filter or failed allocation: never sample the active draw attachment.
++                glActiveTexture(GL_TEXTURE1);
++                glBindTexture(GL_TEXTURE_2D, m_glassColor);
++                glBindFramebuffer(GL_READ_FRAMEBUFFER, m_sceneFBO);
++                glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_sceneWidth, m_sceneHeight);
++            }
+             ++m_glassStats.refreshes;
+-            if (m_glassFps > 0.f) {
++            if (storeBackdrop) {
+                 glActiveTexture(GL_TEXTURE1);
+                 if (const GLuint KEPT = storeGlassSlot(SLOT_KEY, FROSTED))
+                     FROSTED = KEPT;
+             }
+             }
+             glUseProgram(m_sceneProgram);
++            glUniform2f(m_dockCaptureGlow,0.f,0.f);
+             glBindVertexArray(m_polyVAO);
+             glBindBuffer(GL_ARRAY_BUFFER, m_polyVBO);
+             glViewport(0, 0, m_sceneWidth, m_sceneHeight);
+@@ -3580,14 +3761,39 @@ void GLScene::drawWindows(
+             glActiveTexture(GL_TEXTURE0);
+             glBindTexture(GL_TEXTURE_2D, ordered[i].tex);
+         }
++        const auto& feedback=ordered[i];
++        const bool captureFeedback=feedback.owner!=0 && !feedback.glassWall &&
++            feedback.glassMetrics[3]>.5f && feedback.dockCaptureGlow[0]<0.f && feedback.dockCaptureGlow[1]>0.f &&
++            std::abs(uv[2])>1e-6f && std::abs(uv[3])>1e-6f &&
++            feedback.glassSurface[2]>0.f && feedback.glassSurface[3]>0.f;
++        if (captureFeedback) {
++            glUniform4f(m_glassUV,uv[0],uv[1],uv[2],uv[3]);
++            const auto& surface=feedback.glassSurface;
++            const auto& metrics=feedback.glassMetrics;
++            glUniform4f(m_glassSurface,surface[0],surface[1],surface[2],surface[3]);
++            glUniform4f(m_glassMetrics,metrics[0],metrics[1],metrics[2],metrics[3]);
++            glUniform2f(m_controls,feedback.controls[0],feedback.controls[1]);
++            glUniform4fv(m_controlStyle,12,feedback.controlStyle.data());
++            const auto& deco=feedback.glassDeco;
++            glUniform4f(m_glassDeco,deco[0],deco[1],deco[2],deco[3]);
++            glUniform1i(m_crtCurvature, (feedback.crtEnabled && m_rq.crtCurvature) ? 1 : 0);
++            glUniform1f(m_crtRadius, m_rq.crtRadius);
++            glUniform4fv(m_dockCaptureColor,1,feedback.dockCaptureColor.data());
++            glUniform1f(m_dockCaptureBloom,feedback.dockCaptureBloom);
++            glUniform1f(m_dockCaptureOpacity,feedback.dockCaptureOpacity);
++            glUniform2f(m_dockCaptureGlow,feedback.dockCaptureGlow[0],feedback.dockCaptureGlow[1]);
++        } else glUniform2f(m_dockCaptureGlow,0.f,0.f);
+         glDrawArrays(GL_TRIANGLES, 0,
+                      static_cast<GLint>(verts.size() / 5));
+ 
++        dirty[0]=std::min(dirty[0],box[0]); dirty[1]=std::min(dirty[1],box[1]);
++        dirty[2]=std::max(dirty[2],box[2]); dirty[3]=std::max(dirty[3],box[3]);
+         i = j;
+     }
+ 
+     glUniform1i(m_glassFace, 0);
+     glUniform1i(m_glassWall, 0);
++    glUniform2f(m_dockCaptureGlow,0.f,0.f);
+     // MiOS frame rate: a due frame drops the slots no batch used (closed or hidden windows).
+     if (GLASS_DUE && m_glassFps > 0.f) {
+         for (auto it = m_glassSlots.begin(); it != m_glassSlots.end();) {
+@@ -3595,7 +3801,7 @@ void GLScene::drawWindows(
+                 ++it;
+                 continue;
+             }
+-            m_glassSlotBytes -= static_cast<size_t>(it->second.w) * static_cast<size_t>(it->second.h) * 4;
++            m_glassSlotBytes -= static_cast<size_t>(it->second.w) * static_cast<size_t>(it->second.h) * (m_fp16 ? 8 : 4);
+             glDeleteTextures(1, &it->second.tex);
+             glDeleteFramebuffers(1, &it->second.fbo);
+             it = m_glassSlots.erase(it);
+@@ -3665,6 +3871,7 @@ void GLScene::drawCrosshair(int width, int height) {
+         addRect(verts, -halfTX, -outerY, halfTX, -innerY);
+ 
+         glUseProgram(m_sceneProgram);
++    glUniform2f(m_dockCaptureGlow,0.f,0.f);
+ 
+         const Mat4 IDENTITY = Mat4::identity();
+         glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, IDENTITY.m.data());
+@@ -3768,6 +3975,7 @@ void GLScene::drawPointer(const Mat4& vp, int width, int height) {
+         }
+ 
+         glUseProgram(m_sceneProgram);
++    glUniform2f(m_dockCaptureGlow,0.f,0.f);
+ 
+         const Mat4 IDENTITY = Mat4::identity();
+         glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, IDENTITY.m.data());
+@@ -3812,6 +4020,7 @@ void GLScene::drawPointer(const Mat4& vp, int width, int height) {
+         }
+ 
+         glUseProgram(m_sceneProgram);
++    glUniform2f(m_dockCaptureGlow,0.f,0.f);
+ 
+         const Mat4 IDENTITY = Mat4::identity();
+         glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, IDENTITY.m.data());
+@@ -3885,14 +4094,15 @@ void GLScene::drawFullscreen(
+     glUniform2f(m_blitSrcTexel, m_sceneWidth > 0 ? 1.0f / m_sceneWidth : 0.0f,
+                 m_sceneHeight > 0 ? 1.0f / m_sceneHeight : 0.0f);
+     glUniform1f(m_blitScale, m_sceneScale);
+-    // 1x and 2x: one bilinear tap is the exact box; even 4x: 2x2 bilinear taps;
+-    // otherwise ceil(scale) taps per axis.
++    // Subnative scenes resolve on the native grid with a single linear sample.
++    // Existing native/SSAA paths retain their box and post-process filters.
++    const bool reconstruct = sceneSubnative();
+     int taps = 1;
+-    if (std::fabs(m_sceneScale - 1.0f) > 0.01f && std::fabs(m_sceneScale - 2.0f) > 0.01f)
++    if (!reconstruct && std::fabs(m_sceneScale - 1.0f) > 0.01f && std::fabs(m_sceneScale - 2.0f) > 0.01f)
+         taps = std::fabs(m_sceneScale - 4.0f) <= 0.01f ? 2 : std::clamp(static_cast<int>(std::ceil(m_sceneScale - 0.01f)), 1, 4);
+     glUniform1i(m_blitBoxTaps, taps);
+-    glUniform1i(m_blitFxaa, m_rq.fxaa ? 1 : 0);
+-    glUniform1f(m_blitSharpen, std::clamp(m_rq.sharpen, 0.0f, 1.0f));
++    glUniform1i(m_blitFxaa, !reconstruct && m_rq.fxaa ? 1 : 0);
++    glUniform1f(m_blitSharpen, reconstruct ? 0.0f : std::clamp(m_rq.sharpen, 0.0f, 1.0f));
+ 
+     glBindVertexArray(m_fullscreenVAO);
+ 
+@@ -3938,6 +4148,7 @@ void GLScene::drawEnvFade(float a) {
+     }
+ 
+     glUseProgram(m_sceneProgram);
++    glUniform2f(m_dockCaptureGlow,0.f,0.f);
+ 
+     const Mat4 IDENTITY = Mat4::identity();
+     glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, IDENTITY.m.data());
+@@ -4075,6 +4286,7 @@ void GLScene::drawDebugOverlay(int width, int height) {
+         Mat4::scale(Vec3{2.0f / width, -2.0f / height, 1.0f});
+ 
+     glUseProgram(m_sceneProgram);
++    glUniform2f(m_dockCaptureGlow,0.f,0.f);
+     glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, ORTHO.m.data());
+     glUniform4f(m_sceneUVRect, 0.f, 0.f, 1.f, 1.f);
+     glUniform1i(m_sceneTextured, 0);
+@@ -4128,7 +4340,13 @@ bool GLScene::render(
+     if (m_outTransform & 1)
+         std::swap(width, height);
+ 
+-    if (!ensureSceneFramebuffer(width, height))
++    GLint savedDraw = 0, savedRead = 0;
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &savedDraw);
++    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &savedRead);
++    const bool sceneReady = ensureSceneFramebuffer(width, height);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, savedDraw);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, savedRead);
++    if (!sceneReady)
+         return false;
+ 
+     m_time += std::clamp(dt, 0.0f, 0.1f);
+@@ -4313,6 +4531,7 @@ bool GLScene::render(
+ 
+     // Everything after the windows (F3 HUD text) draws straight again.
+     glUseProgram(m_sceneProgram);
++    glUniform2f(m_dockCaptureGlow,0.f,0.f);
+     glUniform1i(m_scenePremult, 0);
+ 
+     glDepthMask(GL_TRUE);
+diff --git a/src/Render/GLScene.hpp b/src/Render/GLScene.hpp
+index 06921e9..fcb369a 100644
+--- a/src/Render/GLScene.hpp
++++ b/src/Render/GLScene.hpp
+@@ -1,3 +1,4 @@
++#include <cmath>
+ #pragma once
+ 
+ #include "Render/MapModel.hpp"
+@@ -105,7 +106,20 @@ class GLScene {
+     // MiOS: live wallpaper wrap around the horizon (true = mirrored back half).
+     void setLiveWrapMirror(bool on) { m_liveWrapMirror = on; }
+     // Effective supersampling (scene px per output px) after the GL/memory caps.
++    void setHdrHeadroom(float ratio) {
++        const float next = std::isfinite(ratio) && ratio > 1.f ? ratio : 1.f;
++        if (next != m_outputHeadroom) {
++            m_outputHeadroom = next;
++            m_msaaDirtyCfg = true;
++            m_fp16Rejected = false;
++        }
++    }
++    bool sceneFp16() const { return m_fp16; }
++    float hdrHeadroom() const { return m_fp16 ? m_outputHeadroom : 1.f; }
+     float sceneScale() const { return m_sceneScale; }
++    bool sceneSubnative() const {
++        return m_sceneWidth < m_outputWidth || m_sceneHeight < m_outputHeight;
++    }
+     int sceneWidth() const { return m_sceneWidth; }
+     int sceneHeight() const { return m_sceneHeight; }
+     int msaaSamples() const { return m_msaaSamples; }
+@@ -141,6 +155,9 @@ class GLScene {
+         // logical px l/t/r/b -- the 3D face keeps these and drops the drop shadow) and
+         // the opacity the client was composited with (the desktop's transmission).
+         std::array<float,4> glassDeco{0.f,0.f,0.f,0.f};
++        std::array<float,4> dockCaptureColor{};
++        std::array<float,2> dockCaptureGlow{}; // logical width, 1 + lease orbit phase (0 disables)
++        float dockCaptureBloom=0.f, dockCaptureOpacity=0.28f;
+         float glassWindowAlpha = 1.0f;
+         float alpha = 1.0f;
+         bool crtEnabled = false;
+@@ -195,9 +212,20 @@ class GLScene {
+         if (m_glassFps <= 0.f)
+             m_glassDropCache = true;
+     }
++    float backdropScale() const { return m_backdropScale; }
++    int frostWidth() const { return m_frostW; }
++    int frostHeight() const { return m_frostH; }
++    void setBackdropScale(float s) {
++        if (m_backdropScale != s) {
++            m_backdropScale = s;
++            m_glassDropCache = true;
++            m_glassNext = {};
++        }
++    }
+     float glassFps() const { return m_glassFps; }
+     int   glassCacheMiB() const { return m_glassCacheMiB; }
+     struct SGlassPacingStats {
++        uint64_t frostPixels = 0, fullPixels = 0, partialPasses = 0, culledBatches = 0;
+         uint64_t refreshes = 0; // backdrop copies + frosts done
+         uint64_t reuses    = 0; // batches drawn from a cached slot
+         uint64_t envLatch  = 0; // dome copies latched for the reflection
+@@ -233,7 +261,8 @@ class GLScene {
+         float sharpen            = 0.25f; // AMD CAS strength 0..1 (0 = off)
+         bool  textureSupersample = true;  // mipmapped + anisotropic window textures (4-tap RGSS fallback)
+         int   anisotropy         = 16;    // MiOS: max anisotropic samples (1 = trilinear only)
+-        float scale              = 2.0f;  // supersampling: scene size / output size (1..4)
++        float scale              = 2.0f;  // scene size / output size
++        bool allowSubnativeScene = false; // M3 opt-in bilinear reconstruction
+         bool  texelSharp         = false; // MiOS retina spawn: texel-sharp 1:1 / magnified window textures
+         bool  crtCurvature      = false;
+         float crtRadius         = 3.2f;
+@@ -244,7 +273,7 @@ class GLScene {
+     };
+     const SRenderQuality& renderQuality() const { return m_rq; }
+     void setRenderQuality(const SRenderQuality& q) {
+-        if (q.msaa != m_rq.msaa || q.scale != m_rq.scale)
++        if (q.msaa != m_rq.msaa || q.scale != m_rq.scale || q.allowSubnativeScene != m_rq.allowSubnativeScene)
+             m_msaaDirtyCfg = true;
+         m_rq = q;
+     }
+@@ -431,7 +460,7 @@ class GLScene {
+     bool initialize();
+     bool createPrograms();
+     bool createMeshes();
+-    bool ensureSceneFramebuffer(int width, int height);
++    bool ensureSceneFramebuffer(int width, int height, bool nativeFallback = false);
+ 
+     void refreshScene();
+     void refreshPlayer();
+@@ -468,6 +497,9 @@ class GLScene {
+   private:
+     bool m_initialized = false;
+ 
++    bool m_fp16 = false, m_fp16Rejected = false;
++    float m_outputHeadroom = 1.f;
++    int m_headroomLoc = -1;
+     int m_sceneWidth = 0;
+     int m_sceneHeight = 0;
+ 
+@@ -479,8 +511,9 @@ class GLScene {
+     unsigned int m_frostProgram = 0;
+     int m_frostTexture = -1, m_frostStep = -1, m_frostSigma = -1, m_frostRadius = -1;
+     std::array<unsigned int, 2> m_frostTex{}, m_frostFBO{};
++    float m_backdropScale = 1.f;
+     int m_frostW = 0, m_frostH = 0;
+-    unsigned int frostGlassCopy(); // returns the texture the glass samples (the copy itself when sigma is ~0)
++    unsigned int frostGlassCopy(const std::array<float,4>& dirty); // returns the texture the glass samples (the copy itself when sigma is ~0)
+     // MiOS frame rate: the glass refresh cadence and its caches.
+     struct SGlassSlotTex {
+         unsigned int tex = 0, fbo = 0;
+@@ -495,7 +528,7 @@ class GLScene {
+     float                                       m_glassFps = 0.f;
+     int                                         m_glassCacheMiB = 256;
+     std::chrono::steady_clock::time_point       m_glassNext{};
+-    bool                                        m_glassDropCache = false;
++    bool                                        m_glassDropCache = false, m_previousGlassDue = false;
+     int                                         m_glassKeyW = 0, m_glassKeyH = 0, m_glassKeyMsaa = -1;
+     float                                       m_glassKeyScale = 0.f;
+     size_t                                      m_glassKeyBatches = 0;
+@@ -564,6 +597,7 @@ class GLScene {
+     int m_glassLiveWallpaper = -1, m_panoramaLiveWallpaper = -1;
+     int m_glassUV = -1, m_glassViewport = -1;
+     int m_glassSurface = -1, m_glassMetrics = -1;
++    int m_dockCaptureColor = -1, m_dockCaptureGlow = -1, m_dockCaptureBloom = -1, m_dockCaptureOpacity = -1;
+     int m_glassDeco = -1, m_glassWindowAlpha = -1, m_sceneTexMip = -1; // MiOS edge quality
+     int m_sceneTexSharp = -1; // MiOS retina spawn
+     int m_outTransform = 0, m_blitOutTransform = -1; // MiOS rotated outputs
+diff --git a/src/World/FaceViewer.hpp b/src/World/FaceViewer.hpp
+new file mode 100644
+index 0000000..8407429
+--- /dev/null
++++ b/src/World/FaceViewer.hpp
+@@ -0,0 +1,146 @@
++#pragma once
++
++// MiOS room input (hypr3d-mios-room-input.patch): the pure math behind
++//  * PiP face-the-viewer: a PiP within its viewing distance of the camera (windows.face_distance, Theatre:
++//    windows.theatre_face_distance) turns its plane normal toward the camera POSITION and follows it as the camera
++//    moves; outside it eases back to the pose it was placed with. Every change is an exponential ease
++//    (windows.face_seconds), so nothing snaps, and a hysteresis band (windows.face_hysteresis) keeps a viewer
++//    standing on the boundary from flapping between the two targets.
++//  * the room's recenter verb: the camera eases to look at a point.
++// Conventions (World3D.cpp / ScreenProject.cpp / Camera.cpp): a window's normal is
++// (sin yaw cos p, -sin p, cos yaw cos p); the camera's forward is (sin yaw cos p, sin p, -cos yaw cos p).
++// No Hyprland dependency: tests/mios-face-viewer.cpp checks it in ctest.
++
++#include <algorithm>
++#include <cmath>
++
++namespace H3D::FaceViewer {
++
++constexpr float kPi  = 3.14159265358979323846f;
++constexpr float kTau = 6.28318530717958647692f;
++// The plugin clamps every window pitch to this (World3D::updateDrag): a window never lies flat.
++constexpr float kPitchLimit = 1.5f;
++
++struct SAngles {
++    float yaw = 0.f, pitch = 0.f;
++};
++
++inline float wrapPi(float a) {
++    if (!std::isfinite(a))
++        return 0.f;
++    a = std::remainder(a, kTau);
++    return a;
++}
++
++// The yaw/pitch whose window normal points from `cx,cy,cz` (window centre) toward `ex,ey,ez` (the eye).
++// A degenerate offset (the eye inside the centre) keeps `fallback`.
++inline SAngles faceToward(float cx, float cy, float cz, float ex, float ey, float ez, SAngles fallback) {
++    const float dx = ex - cx, dy = ey - cy, dz = ez - cz;
++    const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
++    if (!std::isfinite(len) || len < 1e-4f)
++        return fallback;
++    SAngles out;
++    out.yaw   = std::atan2(dx / len, dz / len);
++    out.pitch = std::clamp(std::asin(std::clamp(-dy / len, -1.f, 1.f)), -kPitchLimit, kPitchLimit);
++    return out;
++}
++
++// The camera yaw/pitch that looks from the eye at a point (Camera::forward inverted).
++inline SAngles lookAt(float ex, float ey, float ez, float px, float py, float pz, float pitchLimit, SAngles fallback) {
++    const float dx = px - ex, dy = py - ey, dz = pz - ez;
++    const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
++    if (!std::isfinite(len) || len < 1e-4f)
++        return fallback;
++    SAngles out;
++    out.yaw   = std::atan2(dx / len, -dz / len);
++    out.pitch = std::clamp(std::asin(std::clamp(dy / len, -1.f, 1.f)), -pitchLimit, pitchLimit);
++    return out;
++}
++
++// Inside the viewing distance? `wasFacing` applies the hysteresis band: facing starts at <= limit and ends only
++// beyond limit + hysteresis. A non-positive limit disables facing.
++inline bool withinViewingDistance(float distance, float limit, float hysteresis, bool wasFacing) {
++    if (!std::isfinite(distance) || !std::isfinite(limit) || limit <= 0.f)
++        return false;
++    const float band = std::max(0.f, std::isfinite(hysteresis) ? hysteresis : 0.f);
++    return wasFacing ? distance <= limit + band : distance <= limit;
++}
++
++// The fraction of the remaining angle one frame of `dt` seconds covers with time constant `seconds`
++// (1 - e^(-dt/seconds)). dt is clamped to 0.1 s, so a long frame never jumps; seconds <= 0 is clamped to 1 ms.
++inline float easeAlpha(float dt, float seconds) {
++    if (!std::isfinite(dt) || dt <= 0.f)
++        return 0.f;
++    const float tau = std::isfinite(seconds) ? std::max(seconds, 0.001f) : 0.2f;
++    return 1.f - std::exp(-std::min(dt, 0.1f) / tau);
++}
++
++// Ease an angle toward a target along the shorter way round.
++inline float easeAngle(float current, float target, float alpha) {
++    return wrapPi(current + wrapPi(target - current) * std::clamp(alpha, 0.f, 1.f));
++}
++
++struct SPose {
++    float yaw = 0.f, pitch = 0.f, roll = 0.f;
++};
++
++// Per-window face-the-viewer state. `base` is the pose the window was placed with (by the operator, the spawn,
++// Theatre or a restore); `applied` is what this module last wrote into the entity.
++struct SState {
++    bool  init = false, facing = false;
++    SPose base{}, applied{};
++};
++
++inline bool samePose(const SPose& a, const SPose& b) {
++    return std::fabs(wrapPi(a.yaw - b.yaw)) < 1e-6f && std::fabs(a.pitch - b.pitch) < 1e-6f &&
++        std::fabs(wrapPi(a.roll - b.roll)) < 1e-6f;
++}
++
++// Another owner (a grab, a resize, the view morph, the fullscreen passthrough) drives the pose this frame: adopt it
++// as the placed pose and stop facing until the window is free again (the hysteresis restarts from outside).
++inline void adopt(SState& s, const SPose& current) {
++    s.init = true;
++    s.facing = false;
++    s.base = s.applied = current;
++}
++
++// One frame. `pose` is the entity's pose as the frame built it (normally exactly what this module wrote last frame;
++// anything else means another writer placed the window, and that becomes its new base). `limit` is the viewing
++// distance for this window (<= 0 = never face). Returns true while the pose is still easing (the caller keeps
++// damaging the output so the motion completes).
++inline bool step(SState& s, SPose& pose, float cx, float cy, float cz, float ex, float ey, float ez, float limit,
++                 float hysteresis, float seconds, float dt) {
++    if (!s.init) {
++        s.init = true;
++        s.base = s.applied = pose;
++    } else if (!samePose(pose, s.applied)) {
++        s.base = pose;
++    }
++    const float dx = ex - cx, dy = ey - cy, dz = ez - cz;
++    s.facing = withinViewingDistance(std::sqrt(dx * dx + dy * dy + dz * dz), limit, hysteresis, s.facing);
++    SPose target = s.base;
++    if (s.facing) {
++        const SAngles a = faceToward(cx, cy, cz, ex, ey, ez, SAngles{s.base.yaw, s.base.pitch});
++        target = SPose{a.yaw, a.pitch, 0.f};
++    }
++    // Ease from what is on screen (the last applied pose): a new base from another writer (Theatre's per-frame
++    // placement, a restore) is approached smoothly too, never jumped to.
++    const SPose from = s.applied;
++    const float alpha = easeAlpha(dt, seconds);
++    SPose next;
++    next.yaw   = easeAngle(from.yaw, target.yaw, alpha);
++    next.pitch = std::clamp(from.pitch + (target.pitch - from.pitch) * alpha, -kPitchLimit, kPitchLimit);
++    next.roll  = easeAngle(from.roll, target.roll, alpha);
++    pose = s.applied = next;
++    return std::fabs(wrapPi(target.yaw - next.yaw)) > 1e-4f || std::fabs(target.pitch - next.pitch) > 1e-4f ||
++        std::fabs(wrapPi(target.roll - next.roll)) > 1e-4f;
++}
++
++// The window normal for a yaw/pitch (the plugin's convention), for tests and the live probe.
++inline void normalOf(float yaw, float pitch, float& nx, float& ny, float& nz) {
++    nx = std::sin(yaw) * std::cos(pitch);
++    ny = -std::sin(pitch);
++    nz = std::cos(yaw) * std::cos(pitch);
++}
++
++} // namespace H3D::FaceViewer
+diff --git a/src/main.cpp b/src/main.cpp
+index 747f037..8cac8e0 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1,6 +1,12 @@
++#include "Input/DockCaptureFeedback.hpp"
+ #include "World/PipGeometry.hpp"
++#include "World/FaceViewer.hpp"
++#include <sys/wait.h>
++#include <cerrno>
+ #include <hyprland/src/plugins/PluginAPI.hpp>
+ #include <hyprland/src/plugins/PluginSystem.hpp>
++#include <hyprland/src/animation/AnimationManager.hpp>
++#include <hyprland/src/desktop/view/LayerSurface.hpp>
+ #include <dlfcn.h>
+ #include <spawn.h>
+ #include <cstring>
+@@ -43,6 +49,7 @@
+ #include <hyprland/src/config/shared/actions/ConfigActions.hpp>
+ #include <hyprland/src/config/values/ConfigValues.hpp>
+ #include <hyprland/src/desktop/state/WindowState.hpp>
++#include <hyprland/src/desktop/history/WindowHistoryTracker.hpp>
+ #include <hyprland/src/config/ConfigValue.hpp>
+ #include <hyprland/src/devices/IKeyboard.hpp>
+ #include <hyprland/src/devices/IPointer.hpp>
+@@ -112,6 +119,8 @@ static std::unordered_set<std::uintptr_t> g_shaderComposited;
+ static Compat::CWindowCapture g_environmentCapture;
+ 
+ static bool g_active = false;
++static MiosDockCapture::Feedback g_dockCaptureFeedback;
++static bool g_dockCapturePainted = false;
+ 
+ static float g_transition = 0.0f;
+ static float g_transitionTarget = 0.0f;
+@@ -215,6 +224,29 @@ static SPiPTheatre g_pipTheatre;
+ static float g_cfgTheatreDistance=4.f, g_cfgTheatreWidth=4.f, g_cfgTheatreFill=0.9f;
+ static float g_cfgTheatreSeconds=0.25f, g_cfgPiPRasterMax=2048.f;
+ 
++// MiOS room input (hypr3d-mios-room-input.patch). [desktop.hyprland.hypr3d.config.windows]:
++// face_viewer = "pip" | "all" | "off": which room windows turn to face the camera POSITION while it is within their
++// viewing distance (face_distance; a Theatre PiP: theatre_face_distance), following it as it moves and easing back
++// to the pose they were placed with outside it (face_seconds time constant, face_hysteresis band). The placed pose
++// stays the remembered room pose (saved poses never record a facing turn).
++enum class EFaceViewer : uint8_t { Off, PiP, All };
++static EFaceViewer g_cfgFaceViewer=EFaceViewer::PiP;
++static float g_cfgFaceDistance=2.f, g_cfgTheatreFaceDistance=4.f, g_cfgFaceSeconds=0.2f, g_cfgFaceHysteresis=0.1f;
++static std::unordered_map<std::uintptr_t, FaceViewer::SState> g_faceViewer;
++// [keybindings.global.controller.room] verbs (spec P1, C-14a): hl.plugin.hypr3d.sprint() latches the run speed
++// until toggled off or the room closes; recenter() eases the camera onto the room's windows over
++// [desktop.hyprland.hypr3d.config.player].recenter_seconds; cancel() backs out one level (grab/resize, then the
++// CRT window picker, then the room cursor).
++static bool g_sprintLatched=false;
++static float g_cfgRecenterSeconds=0.3f;
++struct SRecenter { bool active=false; float yaw=0.f, pitch=0.f, left=0.f; };
++static SRecenter g_recenter;
++static std::uintptr_t g_recenterAnchor=0; // the last window aim focus gave focus to
++static pid_t g_crtPickerPid=0;
++static void recenterStep(float dt);
++static void reapCrtPicker();
++static void faceViewerBase(std::uintptr_t id, SViewPose& pose);
++
+ static std::unordered_map<std::uintptr_t, Vec3>      g_entryPoses3D;
+ // The room centre buildEnterMorph gave each window (the spawn path rewrites g_entryPoses3D with its
+ // own default, so the exit's "moved in the room?" test needs this separate record).
+@@ -282,6 +314,11 @@ static std::uintptr_t g_skirtFinalRefreshId = 0;
+ // The window that currently owns keyboard focus, as the aim logic last set it.
+ static std::uintptr_t g_lastFocusId = 0;
+ 
++// MiOS input transitions: the window that had the keyboard in 2D when the
++// room opened (enter3D clears focus; the aim owns it in the room). Leaving the
++// room hands the keyboard back to it when the room itself has no focus.
++static PHLWINDOWREF g_preRoomFocus;
++
+ // 3D FPS-style mouse gestures. Super is the modifier: LMB moves the aimed
+ // window in the 3D room, RMB resizes its real Hyprland/Wayland geometry.
+ enum class EPointerGesture : uint8_t {
+@@ -1482,6 +1519,84 @@ static PHLMONITOR targetMonitor() {
+     return g_monitor;
+ }
+ 
++// Per-output room visibility includes both transition directions, not only input ownership.
++static bool dockCaptureSceneVisible(std::string_view output = {}) {
++    if (g_pSessionLockManager && g_pSessionLockManager->isSessionLocked()) return false;
++    const auto mon=targetMonitor();
++    return mon && MiosDockCapture::physicalOutput(mon->m_name) &&
++        (output.empty() || output==mon->m_name) &&
++        MiosDockCapture::sceneVisible(g_active,g_transition,g_viewMorph!=EViewMorph::None,
++                                     g_transitionTarget>0.f,g_fsPhase==EFullscreenPhase::In2D);
++}
++// A separate multiplicative alpha factor hides only the flat feedback layer.
++// Native fade values, goals and callbacks are never modified. Weak references
++// prevent this bookkeeping from extending a layer's Wayland lifetime.
++struct DockCaptureLayerFactor {PHLLSREF layer;CAnimatedVariable<float>* factor=nullptr;};
++static std::vector<DockCaptureLayerFactor> g_dockCaptureLayerFactors;
++static void clearDockCaptureLayerFactors() {
++    for (auto& item:g_dockCaptureLayerFactors)
++        if (const auto layer=item.layer.lock()) {
++            if (MiosDockCapture::removeFactor(layer->alpha().all(),item.factor) && g_pHyprRenderer)
++                if (const auto mon=layer->m_monitor.lock();mon && MiosDockCapture::physicalOutput(mon->m_name))
++                    g_pHyprRenderer->damageMonitor(mon);
++        }
++    g_dockCaptureLayerFactors.clear();
++}
++static void syncDockCaptureLayerFactors(const PHLMONITOR& mon) {
++    const auto room=targetMonitor();
++    std::erase_if(g_dockCaptureLayerFactors,[&](auto& item) {
++        const auto layer=item.layer.lock();
++        const auto output=layer?layer->m_monitor.lock():nullptr;
++        const bool keep=layer && output && room &&
++            MiosDockCapture::suppressFlatLayer(layer->m_namespace,output->m_name,room->m_name,
++                                               dockCaptureSceneVisible(output->m_name));
++        if (keep) {
++            const auto& factors=layer->alpha().all();
++            if (std::any_of(factors.begin(),factors.end(),[&](const auto& f){return f.get()==item.factor;})) return false;
++        }
++        if (layer) MiosDockCapture::removeFactor(layer->alpha().all(),item.factor);
++        return true;
++    });
++    if (!mon || !room || !dockCaptureSceneVisible(mon->m_name) || !Animation::mgr()) return;
++    for (const auto& list:mon->m_layerSurfaceLayers) for (const auto& ref:list) {
++        const auto layer=ref.lock();
++        if (!layer || !layer->mapped() || layer->m_monitor.lock()!=mon ||
++            !MiosDockCapture::suppressFlatLayer(layer->m_namespace,mon->m_name,room->m_name,true)) continue;
++        if (std::any_of(g_dockCaptureLayerFactors.begin(),g_dockCaptureLayerFactors.end(),
++            [&](const auto& item){return item.layer.lock()==layer;})) continue;
++        auto& factors=layer->alpha().all();
++        if (factors.empty() || !factors.front()) continue;
++        PHLANIMVAR<float> zero;
++        Animation::mgr()->createAnimation(0.f,zero,factors.front()->getConfig().lock(),AVARDAMAGE_NONE);
++        // Allocate bookkeeping first: a failed vector growth cannot leave an unowned factor.
++        g_dockCaptureLayerFactors.push_back({layer,zero.get()});
++        factors.push_back(std::move(zero));
++    }
++}
++static void clearDockCaptureFeedback() {
++    g_dockCaptureFeedback.clear();
++    if (g_dockCapturePainted) damageCurrentMonitor();
++    g_dockCapturePainted=false;
++}
++static void applyDockCaptureFeedback(const PHLMONITOR& mon) {
++    const auto now=MiosDockCapture::Clock::now();
++    const bool expired=g_dockCaptureFeedback.expire(now);
++    if (expired && g_dockCapturePainted) damageCurrentMonitor();
++    const bool visible=mon && mon->m_name==g_dockCaptureFeedback.output &&
++        dockCaptureSceneVisible(g_dockCaptureFeedback.output) && g_dockCaptureFeedback.live(now);
++    bool painted=false;
++    for (auto& window:g_renderWindows) {
++        window.dockCaptureColor={};window.dockCaptureGlow={};window.dockCaptureBloom=0.f;window.dockCaptureOpacity=0.f;
++        if (!visible || !window.texture || window.alpha<=0.f || window.glassMetrics[3]<=.5f) continue;
++        window.dockCaptureColor=g_dockCaptureFeedback.colorAt(now);
++        window.dockCaptureBloom=g_dockCaptureFeedback.bloomPx;
++        window.dockCaptureOpacity=g_dockCaptureFeedback.shadowOpacity;
++        window.dockCaptureGlow={g_dockCaptureFeedback.widthPx,1.f+g_dockCaptureFeedback.orbitPhase(now)};
++        painted=true;
++    }
++    g_dockCapturePainted=painted;
++}
++
+ // Where the crosshair sits in logical coordinates: the centre of the monitor
+ // the view is built for. The pointer is pinned around this point, and the
+ // picking ray is independent of the cursor and comes from the camera.
+@@ -1498,6 +1613,8 @@ static Vector2D crosshairLogical() {
+ static void resetMovementKeys() {
+     g_keyFwd = g_keyBack = g_keyLeft = g_keyRight = false;
+     g_keyUp = g_keyDown = g_keySprint = false;
++    g_sprintLatched = false;
++    g_recenter = {};
+     g_superHeld = false;
+     g_altHeld = false;
+     g_shiftHeld = false;
+@@ -1770,6 +1887,9 @@ static void startFramePump() {
+         g_framePump = makeShared<CEventLoopTimer>(
+             std::nullopt,
+             [](SP<CEventLoopTimer> self, void*) {
++                if (g_dockCaptureFeedback.expire(MiosDockCapture::Clock::now()) && g_dockCapturePainted) {
++                    damageCurrentMonitor();g_dockCapturePainted=false;
++                }
+                 if (!g_active) {
+                     self->updateTimeout(std::nullopt);
+                     return;
+@@ -2195,6 +2315,7 @@ static void updateAimFocus(float dt) {
+     if (WINDOW) {
+         Compat::focusWindow(WINDOW);
+         g_lastFocusId = FOCUS;
++        g_recenterAnchor = FOCUS; // MiOS room input: recenter returns here after the view leaves every window
+     }
+     else {
+         Compat::clearFocus();
+@@ -2289,7 +2410,7 @@ static void pollPiPTheatre(const PHLMONITOR& mon,const PHLWINDOW& w) {
+  }
+  const auto* e=g_world.find(id);if(!e) return;
+  g_pipTheatre.id=id;g_pipTheatre.window=w;
+- g_pipTheatre.saved=SViewPose{e->center,e->yaw,e->pitch,e->roll};
++ g_pipTheatre.saved=SViewPose{e->center,e->yaw,e->pitch,e->roll};faceViewerBase(id,g_pipTheatre.saved); // MiOS room input: the placed pose, not a facing turn
+  g_pipTheatre.saved.scaleMul=retinaMul(id);
+  const auto previous=g_fsStableBoxes.find(id);
+  g_pipTheatre.sourceBox=previous!=g_fsStableBoxes.end() ? previous->second : CBox{e->logicalLeft+mon->m_position.x,e->logicalTop+mon->m_position.y,e->logicalWidth,e->logicalHeight};
+@@ -2301,7 +2422,7 @@ static void pollPiPTheatre(const PHLMONITOR& mon,const PHLWINDOW& w) {
+  g_pipTheatre.rasterBox=CBox{mon->m_position.x+fit.x+(fit.w-source.w*sized->rasterFactor)*.5,mon->m_position.y+fit.y+(fit.h-source.h*sized->rasterFactor)*.5,source.w*sized->rasterFactor,source.h*sized->rasterFactor};
+  const auto& cam=g_scene.camera();
+  g_pipTheatre.id=id;g_pipTheatre.window=w;
+- g_pipTheatre.saved=SViewPose{e->center,e->yaw,e->pitch,e->roll};
++ g_pipTheatre.saved=SViewPose{e->center,e->yaw,e->pitch,e->roll};faceViewerBase(id,g_pipTheatre.saved); // MiOS room input: the placed pose, not a facing turn
+  const auto area=retinaFitArea(mon);
+  const auto up=cross(cam.right(),cam.forward());
+  const float offset=static_cast<float>((mon->m_size.y*0.5-(area.y+area.h*0.5))/mon->m_size.y)*2*g_cfgTheatreDistance*retinaTan();
+@@ -2331,6 +2452,30 @@ static void placePiPTheatre(World3D::SEntity& e,const PHLMONITOR& mon,const CBox
+ 
+ // Keep the optical/depth multiplier separate from extra room magnification.
+ // Reversing a large resize can then recover the original native pixel density.
++// MiOS room input: face-the-viewer (g_cfgFaceViewer). Runs on the entity the frame just built, after Theatre placed
++// it, so attached popups and menus inherit the turned pose. A grab, a resize, the view morph and the fullscreen
++// passthrough own the pose while they run: the window adopts their result as its placed pose.
++static bool g_faceViewerMoving=false;
++static void faceViewer(World3D::SEntity& e,const Compat::SWindowInfo& info,float dt) {
++ if(info.attached || info.isLayer || !info.window) return;
++ if(g_cfgFaceViewer==EFaceViewer::Off || (g_cfgFaceViewer==EFaceViewer::PiP && !managedPiP(info.window))) {g_faceViewer.erase(e.id);return;}
++ auto& st=g_faceViewer[e.id];
++ const FaceViewer::SPose cur{e.yaw,e.pitch,e.roll};
++ if(g_viewMorph!=EViewMorph::None || g_fsPhase!=EFullscreenPhase::None ||
++    (g_world.dragActive() && g_world.draggedId()==e.id) || (g_resize.active && g_resize.id==e.id)) {FaceViewer::adopt(st,cur);return;}
++ const float limit=e.id==g_pipTheatre.id ? g_cfgTheatreFaceDistance : g_cfgFaceDistance;
++ const auto& eye=g_scene.camera().position;
++ FaceViewer::SPose pose=cur;
++ if(FaceViewer::step(st,pose,e.center.x,e.center.y,e.center.z,eye.x,eye.y,eye.z,limit,g_cfgFaceHysteresis,g_cfgFaceSeconds,dt))
++  g_faceViewerMoving=true;
++ e.yaw=pose.yaw;e.pitch=pose.pitch;e.roll=pose.roll;
++}
++// The placed (un-turned) pose of a window, for the room memory: a facing turn is a view of the window, not a move.
++static void faceViewerBase(std::uintptr_t id,SViewPose& pose) {
++ const auto it=g_faceViewer.find(id);
++ if(it==g_faceViewer.end() || !it->second.init) return;
++ pose.yaw=it->second.base.yaw;pose.pitch=it->second.base.pitch;pose.roll=it->second.base.roll;
++}
+ struct SPiPRasterOptics { PHLWINDOWREF window; float baseMul=1.f; };
+ static std::unordered_map<std::uintptr_t,SPiPRasterOptics> g_pipRasterOptics;
+ static bool resizePiPRaster(const PHLWINDOW& w,const CBox& start,float startMul,double wanted,CBox& out) {
+@@ -2994,6 +3139,7 @@ static void syncWorld(const PHLMONITOR& mon, float dt) {
+         }
+ 
+         placePiPTheatre(entity, mon, BOX);
++        faceViewer(entity, info, dt);
+         ENTITIES.push_back(entity);
+     }
+ 
+@@ -3020,6 +3166,9 @@ static void syncWorld(const PHLMONITOR& mon, float dt) {
+     }
+ 
+     g_world.setEntities(std::move(ENTITIES), false);
++    // MiOS room input: forget closed windows; keep the frames coming while a facing turn eases.
++    std::erase_if(g_faceViewer,[](const auto& kv){return !g_world.find(kv.first);});
++    if(g_faceViewerMoving) {g_faceViewerMoving=false;damageCurrentMonitor();}
+ 
+     // --- build the draw list from world + snapshot ---
+     g_renderWindows.clear();
+@@ -4066,13 +4215,17 @@ static void buildEnterMorph(
+                         U * (World3D::toWorld(dyPx) * S);
+                 }
+             }
++            // A changed tile owns its current client extent. Keep a custom room
++            // size only when the tile is unchanged or the client is floating.
++            const auto previousTile = MW.roomPose.box2D;
++            const bool resizedTile = info.window && !info.floating && !info.isLayer &&
++                MW.box2D.w > 1.0 && MW.box2D.h > 1.0 &&
++                (std::fabs(previousTile.w - MW.box2D.w) > 0.5 ||
++                 std::fabs(previousTile.h - MW.box2D.h) > 0.5);
+             MW.roomPose.box2D = MW.box2D;
+-
+-            // Sizes are per-mode: the room keeps the real box the window
+-            // had here last time. The morph drives the real box there (the
+-            // client re-renders -- crisp content at the room's size); the
+-            // layout tree underneath is untouched.
+-            if (MW.roomPose.box.w > 1.0 && MW.roomPose.box.h > 1.0)
++            if (resizedTile)
++                MW.roomPose.box = MW.box2D;
++            else if (MW.roomPose.box.w > 1.0 && MW.roomPose.box.h > 1.0)
+                 MW.boxRoom = MW.roomPose.box;
+             g_retinaMul[info.id] = MW.roomPose.scaleMul;
+             OBSTACLE(MW.roomPose, MW.boxRoom, MW.roomPose.scaleMul);
+@@ -4317,6 +4470,7 @@ static void beginExit3D() {
+             }
+             MW.roomPose.box2D       = MW.box2D;
+             g_savedPoses[ENTITY.id] = MW.roomPose;
++            faceViewerBase(ENTITY.id, g_savedPoses[ENTITY.id]);
+             MW.stack                = static_cast<float>(i) * kMorphStackEps;
+             ++i;
+             g_viewMorphWins[ENTITY.id] = MW;
+@@ -4382,6 +4536,7 @@ static void beginExit3D() {
+ 
+         MW.roomPose.box2D       = MW.box2D;
+         g_savedPoses[ENTITY.id] = MW.roomPose;
++        faceViewerBase(ENTITY.id, g_savedPoses[ENTITY.id]);
+ 
+         MW.stack = static_cast<float>(i) * kMorphStackEps;
+         ++i;
+@@ -4551,6 +4706,7 @@ static void saveViewPoses() {
+             }
+         }
+ 
++        faceViewerBase(E.id, POSE);
+         g_savedPoses[E.id] = POSE;
+     }
+ }
+@@ -4867,6 +5023,54 @@ static CHyprSignalListener g_pipFullscreenListener;
+ 
+ // --- lifecycle --------------------------------------------------------------
+ 
++// MiOS input transitions: leaving the room always hands the keyboard to a
++// window. In order: the window the room had focused at exit, the window that
++// had the keyboard before the room opened (back to what you were doing in 2D),
++// the newest still-shown window in Hyprland's focus history (the 2D window was
++// closed in the room), then the newest window on the room's monitor. Only a window still shown on a visible workspace
++// (refocusing must never switch the operator's workspace), and nothing under
++// a session lock (the lock surface owns the keyboard; a lock is also how a
++// room can end). Without it a room exit with no aim focus -- a quick
++// re-toggle, or the crosshair on the floor -- left keys going nowhere.
++static bool roomExitFocusable(const PHLWINDOW& W) {
++    return W && W->mapped() && !W->isHidden() && W->m_workspace && W->m_workspace->visible() &&
++        !(W->m_ruleApplicator && W->m_ruleApplicator->noFocus().valueOrDefault());
++}
++
++static PHLWINDOW roomExitFocusTarget(const PHLWINDOWREF& exitFocus) {
++    if (const auto W = exitFocus.lock(); roomExitFocusable(W))
++        return W;
++    if (const auto W = g_preRoomFocus.lock(); roomExitFocusable(W))
++        return W;
++    if (const auto TRACKER = Desktop::History::windowTracker()) {
++        const auto& HISTORY = TRACKER->fullHistory();
++        for (auto it = HISTORY.rbegin(); it != HISTORY.rend(); ++it)
++            if (const auto W = it->lock(); roomExitFocusable(W))
++                return W;
++    }
++    if (!Desktop::windowState())
++        return nullptr;
++    const auto MON = targetMonitor();
++    PHLWINDOW any;
++    for (const auto& W : Desktop::windowState()->windows()) {
++        if (!roomExitFocusable(W))
++            continue;
++        if (MON && W->m_monitor.lock() == MON)
++            any = W;
++        else if (!any)
++            any = W;
++    }
++    return any;
++}
++
++static void restoreFocusAfterRoom(const PHLWINDOWREF& exitFocus) {
++    const bool LOCKED = g_pSessionLockManager && g_pSessionLockManager->isSessionLocked();
++    const auto W      = LOCKED ? nullptr : roomExitFocusTarget(exitFocus);
++    g_preRoomFocus.reset();
++    if (W)
++        Compat::focusWindow(W);
++}
++
+ static void deactivate3D() {
+     finishClientButton(0);
+     resetPointerGesture();
+@@ -4921,8 +5125,13 @@ static void deactivate3D() {
+     if (Compat::setCursorHidden(false) && g_pHyprRenderer)
+         g_pHyprRenderer->setCursorFromName("default", true);
+ 
++    // MiOS input transitions: clearAimFocus() drops the seat's keyboard focus
++    // (the aim is a room-only state). Remember who should get it back.
++    const PHLWINDOWREF exitFocus = Compat::focusedWindow();
+     clearAimFocus();
+     g_world.clear();
++    g_faceViewer.clear();
++    g_recenterAnchor = 0;
+     g_retinaMul.clear();    // MiOS retina spawn: the poses remember it
+     g_retinaSettle.clear();
+     g_winAnims3D.clear();
+@@ -4939,6 +5148,9 @@ static void deactivate3D() {
+     unghostWindows();
+     g_renderedOnce = false;
+ 
++    // After the layout restore, so the window is back in its 2D place first.
++    restoreFocusAfterRoom(exitFocus);
++
+     HyprlandAPI::invokeHyprctlCommand("eval", "hl.config({plugin = {hyprbars = {tab_yield = true}}})");
+     applyGlobalShaderGlassState(false);
+ 
+@@ -4978,6 +5190,12 @@ static void requestDeactivate3D() {
+ }
+ 
+ static void enter3D() {
++    // MiOS input transitions: remember the 2D keyboard owner before the room
++    // clears focus. A re-entry while the exit is still finishing (g_active is
++    // still set) keeps the original 2D window: the focus now is the room's.
++    if (!g_active || !g_preRoomFocus.lock())
++        g_preRoomFocus = Compat::focusedWindow();
++
+     // Without this the render stage bails out immediately and the toggle does
+     // nothing at all.
+     g_active = true;
+@@ -5331,7 +5549,7 @@ static void applyCameraMovement(float dt) {
+         const float postureMult =
+             (g_playerPosture == EPlayerPosture::Crouch) ? 0.55f :
+             (g_playerPosture == EPlayerPosture::Sit)    ? 0.25f : 1.0f;
+-        const float SPEED = CAM.moveSpeed * (g_keySprint ? 2.5f : 1.0f) * postureMult;
++        const float SPEED = CAM.moveSpeed * ((g_keySprint || g_sprintLatched) ? 2.5f : 1.0f) * postureMult;
+         const Vec3  TARGET =
+             CAM.flatForward() * (FORWARD * SPEED) +
+             CAM.right() * (STRAFE * SPEED);
+@@ -5349,7 +5567,7 @@ static void applyCameraMovement(float dt) {
+ 
+     // --- flying: all three axes are key-driven ---
+     const float SPEED =
+-        CAM.moveSpeed * (g_keySprint ? 2.5f : 1.0f) * (MOVING ? 1.0f : 0.0f);
++        CAM.moveSpeed * ((g_keySprint || g_sprintLatched) ? 2.5f : 1.0f) * (MOVING ? 1.0f : 0.0f);
+     const Vec3 TARGET =
+         CAM.flatForward() * (FORWARD * SPEED) +
+         CAM.right() * (STRAFE * SPEED) +
+@@ -5698,6 +5916,8 @@ static void update3D(float dt) {
+         g_input.reset();
+     }
+     pollGamepadState(dt);
++    recenterStep(dt);
++    reapCrtPicker();
+ 
+     // Release capture unconditionally when the view no longer owns input, so
+     // a disappearing monitor or a closing transition can never strand the
+@@ -5891,7 +6111,7 @@ static void update3D(float dt) {
+                                             VEL.GetZ() * VEL.GetZ());
+                 const auto ST = !g_grounded
+                     ? CPlayerModel::EState::Jump
+-                    : HSP > 0.4f ? (g_keySprint ? CPlayerModel::EState::Run
++                    : HSP > 0.4f ? ((g_keySprint || g_sprintLatched) ? CPlayerModel::EState::Run
+                                                 : CPlayerModel::EState::Walk)
+                                  : CPlayerModel::EState::Idle;
+                 g_scene.player()->setState(ST);
+@@ -6359,6 +6579,7 @@ static void update3D(float dt) {
+     // poses (same slot the fullscreen animation occupies -- the two never
+     // run together, applyViewMorph lands instantly when a FS phase starts).
+     applyViewMorph(MON);
++    applyDockCaptureFeedback(MON);
+ 
+     // Normal client interaction is a virtual pointer located exactly at the
+     // crosshair. It is updated every frame after camera motion, so buttons,
+@@ -6428,6 +6649,18 @@ class CHypr3DPassElement final : public IPassElement {
+         // MiOS rotated outputs: the scene renders upright, the composite
+         // follows the output transform into the buffer.
+         const auto ROOM_MON = targetMonitor();
++        // Match the current working space; Hyprland owns the final output transfer.
++        float headroom = 1.f;
++        const auto mon = renderData.pMonitor;
++        const auto desc = renderData.currentFB->imageDescription();
++        if (mon && mon->inHDR() && mon->useFP16() && desc) {
++            const auto& v = desc->value();
++            if (!v.icc.present && (v.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_LINEAR ||
++                v.transferFunction == NColorManagement::CM_TRANSFER_FUNCTION_EXT_LINEAR) &&
++                v.luminances.reference > 0 && v.luminances.max > v.luminances.reference)
++                headroom = static_cast<float>(v.luminances.max) / v.luminances.reference;
++        }
++        g_scene.setHdrHeadroom(headroom);
+         const bool result = g_scene.render(
+             framebufferID,
+             width,
+@@ -6590,6 +6823,11 @@ static void dumpStatus() {
+     // MiOS render quality: the effective supersampled scene and frame rate.
+     out << "render: scene=" << g_scene.sceneWidth() << "x" << g_scene.sceneHeight()
+         << " scale=" << g_scene.sceneScale() << " msaa=" << g_scene.msaaSamples()
++        << " scene_format=" << (g_scene.sceneFp16() ? "rgba16f" : "rgba8")
++        << " headroom=" << g_scene.hdrHeadroom()
++        << " frost=" << g_scene.frostWidth() << "x" << g_scene.frostHeight()
++        << " resolve=" << (g_scene.sceneSubnative() ? "bilinear" :
++            (g_scene.sceneScale() > 1.0f ? "ssaa-box" : "native"))
+         << " fps=" << g_debugFps << "\n";
+     // MiOS retina spawn: the placement policy and the last window placed.
+     if (MON) {
+@@ -6622,6 +6860,8 @@ static void dumpStatus() {
+         out << "pacing: max_fps=" << g_cfgMaxFps << " glass_fps=" << g_scene.glassFps() << " live_fps=" << g_cfgLiveFps
+             << " glassRefresh/s=" << (G.refreshes - lastRefresh) / DT << " glassReuse/s=" << (G.reuses - lastReuse) / DT
+             << " domeCapture/s=" << (g_domeCaptures - lastDome) / DT << " domeKept/s=" << (g_domeKept - lastKept) / DT
++            << " frostPixels=" << G.frostPixels << " fullPixels=" << G.fullPixels
++            << " partialPasses=" << G.partialPasses << " culledBatches=" << G.culledBatches
+             << " glassSlots=" << G.slots << " glassMiB=" << G.bytes / 1048576.0 << " envLatch=" << G.envLatch
+             << " glassDue=" << G.dueFrames << " glassKept=" << G.keptFrames << " glassMiss=" << G.misses << "\n";
+         lastRefresh = G.refreshes;
+@@ -8326,12 +8566,30 @@ static void selectWindowCrt() {
+     }
+ 
+     if (hasMenu) {
+-        std::string inputList;
+-        for (const auto& entry : entries) {
+-            inputList += entry.second + "\\n";
+-        }
+-        std::string cmd = "sh -c 'CHOICE=$(printf \"" + inputList + "\" | (wofi --dmenu -p \"Hypr3D ShaderGlass Window\" 2>/dev/null || rofi -dmenu -p \"Hypr3D ShaderGlass Window\" 2>/dev/null || zenity --list --column=\"Windows\" --title=\"Hypr3D ShaderGlass Window\" 2>/dev/null) | awk \"{print \\$1}\"); if [ -n \"$CHOICE\" ]; then hyprctl dispatch hypr3d:crt \"$CHOICE\"; fi' &";
+-        system(cmd.c_str());
++        // MiOS room input: the picker is a tracked child (its own process group), so the room's cancel verb can
++        // close it. Window titles reach it as argv, never as shell source.
++        static const char* SCRIPT =
++            "CHOICE=$(printf '%s\\n' \"$@\" | (wofi --dmenu -p 'Hypr3D ShaderGlass Window' 2>/dev/null || "
++            "rofi -dmenu -p 'Hypr3D ShaderGlass Window' 2>/dev/null || "
++            "zenity --list --column=Windows --title='Hypr3D ShaderGlass Window' 2>/dev/null) | awk '{print $1}'); "
++            "if [ -n \"$CHOICE\" ]; then exec hyprctl dispatch hypr3d:crt \"$CHOICE\"; fi";
++        std::vector<std::string> args{"/bin/sh", "-c", SCRIPT, "hypr3d-crt-picker"};
++        for (const auto& entry : entries)
++            args.push_back(entry.second);
++        std::vector<char*> argv;
++        for (auto& a : args)
++            argv.push_back(a.data());
++        argv.push_back(nullptr);
++        if (g_crtPickerPid > 0)
++            kill(-g_crtPickerPid, SIGTERM);
++        posix_spawnattr_t attr;
++        posix_spawnattr_init(&attr);
++        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
++        posix_spawnattr_setpgroup(&attr, 0);
++        pid_t pid = 0;
++        if (posix_spawn(&pid, "/bin/sh", nullptr, &attr, argv.data(), ::environ) == 0)
++            g_crtPickerPid = pid;
++        posix_spawnattr_destroy(&attr);
+     } else {
+         cycleCrtPreset();
+     }
+@@ -8573,6 +8831,86 @@ static int luaFirstPersonBody(lua_State* L) {
+ 
+ // Whether the effect pane is currently represented by a room capture. Native
+ // fullscreen passthrough owns 2D composition and needs its real overlay visible.
++// A minimal false clears before validating any other payload field.
++static int luaDockCaptureFeedback(lua_State* L) {
++    const auto fail=[&](const char* message)->int {
++        clearDockCaptureFeedback();
++        return luaL_error(L,"hypr3d.dock_capture_feedback: %s",message);
++    };
++    if (lua_gettop(L)!=1 || lua_type(L,1)!=LUA_TTABLE) return fail("expected one options table");
++    const auto field=[&](const char* key) {lua_pushstring(L,key);lua_rawget(L,1);};
++    field("active");
++    if (lua_type(L,-1)!=LUA_TBOOLEAN) {lua_pop(L,1);return fail("active must be boolean");}
++    const bool active=lua_toboolean(L,-1);lua_pop(L,1);
++    if (!active) {
++        clearDockCaptureFeedback();
++        lua_pushboolean(L,dockCaptureSceneVisible());return 1;
++    }
++    std::string_view output,color;
++    for (auto pair:{std::pair{"output",&output},std::pair{"color",&color}}) {
++        field(pair.first);
++        if (lua_type(L,-1)!=LUA_TSTRING) {lua_pop(L,1);return fail("output and color must be strings");}
++        size_t size=0;const char* text=lua_tolstring(L,-1,&size);
++        const bool outputField=pair.second==&output;
++        if ((outputField && (size==0 || size>128)) || (!outputField && size!=7 && size!=9)) {
++            lua_pop(L,1);return fail("invalid output or color length");
++        }
++        *pair.second=std::string_view(text,size);lua_pop(L,1);
++    }
++    field("width_px");
++    if (lua_type(L,-1)!=LUA_TNUMBER) {lua_pop(L,1);return fail("width_px must be finite");}
++    const double width=lua_tonumber(L,-1);lua_pop(L,1);
++    field("period_ms");
++    if (!lua_isinteger(L,-1)) {lua_pop(L,1);return fail("period_ms must be integer");}
++    const double period=static_cast<double>(lua_tointeger(L,-1));lua_pop(L,1);
++    field("lease_ms");
++    if (!lua_isinteger(L,-1)) {lua_pop(L,1);return fail("lease_ms must be integer");}
++    const double lease=static_cast<double>(lua_tointeger(L,-1));lua_pop(L,1);
++    // Optional fields keep older shell clients compatible; malformed new payloads fail closed.
++    std::vector<std::array<float,4>> colors;
++    field("palette");
++    if (lua_type(L,-1)!=LUA_TNIL) {
++        if (lua_type(L,-1)!=LUA_TTABLE) {lua_pop(L,1);return fail("palette must be a list");}
++        const auto n=lua_rawlen(L,-1);
++        if (n<2 || n>32) {lua_pop(L,1);return fail("palette must have 2..32 colors");}
++        for (size_t i=1;i<=n;++i) {
++            lua_rawgeti(L,-1,static_cast<lua_Integer>(i));
++            if (lua_type(L,-1)!=LUA_TSTRING) {lua_pop(L,2);return fail("palette colors must be strings");}
++            size_t sz=0; const char* value=lua_tolstring(L,-1,&sz);
++            const auto parsed=MiosDockCapture::color(std::string_view(value,sz));
++            lua_pop(L,1);
++            if (!parsed) {lua_pop(L,1);return fail("invalid palette color");}
++            colors.push_back(*parsed);
++        }
++    }
++    lua_pop(L,1);
++    field("bloom_px");
++    double bloom=0.0;
++    if (lua_type(L,-1)!=LUA_TNIL) {
++        if (lua_type(L,-1)!=LUA_TNUMBER) {lua_pop(L,1);return fail("bloom_px must be finite");}
++        bloom=lua_tonumber(L,-1);
++    }
++    lua_pop(L,1);
++    field("shadow_alpha_pct");
++    double alphaPct=28.0;
++    if (lua_type(L,-1)!=LUA_TNIL) {
++        if (lua_type(L,-1)!=LUA_TNUMBER) {lua_pop(L,1);return fail("shadow_alpha_pct must be finite");}
++        alphaPct=lua_tonumber(L,-1);
++    }
++    lua_pop(L,1);
++    bool present=false;
++    if (State::monitorState()) for (const auto& mon:State::monitorState()->monitors())
++        if (mon && mon->m_name==output && MiosDockCapture::physicalOutput(mon->m_name)) {present=true;break;}
++    if (!present || !g_dockCaptureFeedback.update(output,color,width,period,lease,MiosDockCapture::Clock::now(),colors,bloom,alphaPct))
++        return fail("invalid output, color, width (0..32], period (100..20000), or lease (100..10000)");
++    bool visibleWindow=false;
++    if (dockCaptureSceneVisible(output))
++        for (const auto& window:g_renderWindows)
++            visibleWindow=visibleWindow || (window.texture && window.alpha>0.f && window.glassMetrics[3]>.5f);
++    if (g_dockCapturePainted || visibleWindow) damageCurrentMonitor();
++    lua_pushboolean(L,dockCaptureSceneVisible(output));return 1;
++}
++
+ static int luaEffectInRoom(lua_State* L) {
+     lua_pushboolean(L,g_active && g_transition>0.f && g_fsPhase!=EFullscreenPhase::In2D);
+     return 1;
+@@ -8984,10 +9322,12 @@ static int luaConfig(lua_State* L) {
+             q.anisotropy = std::clamp(static_cast<int>(aniso + 0.5f), 1, 16);
+         }
+         g_capture.setMipmaps(q.textureSupersample);
+-        // MiOS supersampling: scene size / output size, 1..4 (capped by GL limits + memory).
++        // M3 is opt-in; normal supersampling remains 1..4.
++        if (!SET_BOOL(idx, "allow_subnative_scene", q.allowSubnativeScene, "render.allow_subnative_scene"))
++            return luaL_error(L, "hypr3d.config: render.allow_subnative_scene must be a boolean");
+         if (!SET_NUM(idx, "scale", q.scale, "render.scale") || !std::isfinite(q.scale))
+             return luaL_error(L, "hypr3d.config: render.scale must be a number");
+-        q.scale = std::clamp(q.scale, 1.0f, 4.0f);
++        q.scale = std::clamp(q.scale, q.allowSubnativeScene ? 0.5f : 1.0f, 4.0f);
+         q.msaa = std::clamp(static_cast<int>(msaa + 0.5f), 0, 16);
+         q.sharpen = std::clamp(q.sharpen, 0.0f, 1.0f);
+         // MiOS CRT: barrel curvature, radius, scanlines, scanline weight, dotmask.
+@@ -9021,6 +9361,10 @@ static int luaConfig(lua_State* L) {
+                 return luaL_error(L, "hypr3d.config: render.glass_fps must be a number");
+             if (!SET_NUM(idx, "glass_cache_mib", cacheMiB, "render.glass_cache_mib") || !std::isfinite(cacheMiB))
+                 return luaL_error(L, "hypr3d.config: render.glass_cache_mib must be a number");
++            float backdrop = g_scene.backdropScale();
++            if (!SET_NUM(idx, "backdrop_scale", backdrop, "render.backdrop_scale") || !std::isfinite(backdrop) || backdrop < .5f || backdrop > 1.f)
++                return luaL_error(L, "hypr3d.config: render.backdrop_scale must be between 0.5 and 1");
++            g_scene.setBackdropScale(backdrop);
+             g_cfgMaxFps = std::clamp(maxFps, 0.f, 1000.f);
+             g_scene.setGlassPacing(glassFps, static_cast<int>(std::clamp(cacheMiB, 0.f, 4096.f)));
+             g_pumpNext = {};
+@@ -9042,6 +9386,22 @@ static int luaConfig(lua_State* L) {
+           return luaL_error(L,"hypr3d.config: invalid PiP Theatre settings");
+          g_cfgTheatreDistance=distance;g_cfgTheatreWidth=width;g_cfgTheatreFill=fill;g_cfgTheatreSeconds=seconds;g_cfgPiPRasterMax=budget;
+         }
++        {
++         // MiOS room input: face-the-viewer. Validated as one group; a partial table keeps the other values.
++         std::string scope;
++         float nearM=g_cfgFaceDistance,theatre=g_cfgTheatreFaceDistance,ease=g_cfgFaceSeconds,band=g_cfgFaceHysteresis;
++         if(!SET_STRING(idx,"face_viewer",scope,"windows.face_viewer") ||
++            !SET_NUM(idx,"face_distance",nearM,"windows.face_distance") || !std::isfinite(nearM) || nearM<0 || nearM>100 ||
++            !SET_NUM(idx,"theatre_face_distance",theatre,"windows.theatre_face_distance") || !std::isfinite(theatre) || theatre<0 || theatre>100 ||
++            !SET_NUM(idx,"face_seconds",ease,"windows.face_seconds") || !std::isfinite(ease) || ease<0.01f || ease>5 ||
++            !SET_NUM(idx,"face_hysteresis",band,"windows.face_hysteresis") || !std::isfinite(band) || band<0 || band>10)
++          return luaL_error(L,"hypr3d.config: invalid face-the-viewer settings (face_viewer pip|all|off, face_distance/theatre_face_distance 0..100 m, face_seconds 0.01..5, face_hysteresis 0..10 m)");
++         if(scope=="pip") g_cfgFaceViewer=EFaceViewer::PiP;
++         else if(scope=="all") g_cfgFaceViewer=EFaceViewer::All;
++         else if(scope=="off") g_cfgFaceViewer=EFaceViewer::Off;
++         else if(!scope.empty()) return luaL_error(L,"hypr3d.config: windows.face_viewer must be \"pip\", \"all\" or \"off\"");
++         g_cfgFaceDistance=nearM;g_cfgTheatreFaceDistance=theatre;g_cfgFaceSeconds=ease;g_cfgFaceHysteresis=band;
++        }
+         if (!SET_NUM(idx, "window_scale", g_cfgWindowScale,
+                      "windows.window_scale"))
+             return luaL_error(L, "hypr3d.config: windows.window_scale must be a number");
+@@ -9223,6 +9583,13 @@ static int luaConfig(lua_State* L) {
+         if (!SET_NUM(idx, "first_person_offset", g_cfgFpBodyBack,
+                      "player.first_person_offset"))
+             return luaL_error(L, "hypr3d.config: player.first_person_offset must be a number");
++        {
++            // MiOS room input: the recenter verb's ease time constant (seconds).
++            float rs = g_cfgRecenterSeconds;
++            if (!SET_NUM(idx, "recenter_seconds", rs, "player.recenter_seconds") || !std::isfinite(rs) || rs < 0.01f || rs > 5.f)
++                return luaL_error(L, "hypr3d.config: player.recenter_seconds must be a number in 0.01..5");
++            g_cfgRecenterSeconds = rs;
++        }
+         if (!SET_BOOL(idx, "collision", g_playerCollision, "player.collision"))
+             return luaL_error(L, "hypr3d.config: player.collision must be a boolean");
+         {
+@@ -10595,6 +10962,152 @@ static SDispatchResult dispatchClick(std::string args) {
+     return {};
+ }
+ 
++// MiOS room input: [keybindings.global.controller.room] verbs (spec P1, C-14a). Room-only: while the room does not
++// own input, or a captured app does (the ownership contract), they change nothing.
++static void reapCrtPicker() {
++    if (g_crtPickerPid <= 0)
++        return;
++    int status = 0;
++    const pid_t r = waitpid(g_crtPickerPid, &status, WNOHANG);
++    if (r == g_crtPickerPid || (r < 0 && errno == ECHILD))
++        g_crtPickerPid = 0;
++}
++
++// cancel: back out ONE level, innermost first -- an active grab or resize, then the CRT window picker, then the
++// room cursor (typing mode back to the camera). Returns what it cancelled ("grab", "resize", "picker", "cursor",
++// "none").
++static std::string roomCancel() {
++    if (!ownsInput() || appOwnsInput())
++        return "none";
++    if (g_resize.active || (g_pointerDown && g_pointerGesture == EPointerGesture::ResizeReal)) {
++        resetPointerGesture();
++        damageCurrentMonitor();
++        return "resize";
++    }
++    if (g_world.dragActive() || (g_pointerDown && g_pointerGesture != EPointerGesture::None)) {
++        resetPointerGesture();
++        damageCurrentMonitor();
++        return "grab";
++    }
++    reapCrtPicker();
++    if (g_crtPickerPid > 0) {
++        kill(-g_crtPickerPid, SIGTERM);
++        reapCrtPicker();
++        g_crtPickerPid = 0; // reaped later by the frame pump if still exiting
++        return "picker";
++    }
++    if (g_keyboardMode == EKeyboardMode::Window) {
++        setKeyboardMode(EKeyboardMode::Space);
++        damageCurrentMonitor();
++        return "cursor";
++    }
++    return "none";
++}
++
++// sprint: "toggle" (default), "on" or "off". The latch runs at the keyboard sprint speed until it is turned off or
++// the room closes. Returns the new state.
++static bool roomSprint(const std::string& arg) {
++    if (!ownsInput() || appOwnsInput())
++        return g_sprintLatched;
++    if (arg == "on" || arg == "1" || arg == "true")
++        g_sprintLatched = true;
++    else if (arg == "off" || arg == "0" || arg == "false")
++        g_sprintLatched = false;
++    else
++        g_sprintLatched = !g_sprintLatched;
++    notify(std::string("[hypr3d] sprint ") + (g_sprintLatched ? "on" : "off"), CHyprColor{0.2f, 0.8f, 0.4f, 1.0f});
++    damageCurrentMonitor();
++    return g_sprintLatched;
++}
++
++// recenter: ease the camera onto the room -- the focused room window, else the window aim focus last selected
++// (looking away clears focus), else the nearest room window, else the room's group frame, else just level the view.
++// Returns false when the room does not own input.
++static bool roomRecenter() {
++    if (!ownsInput() || appOwnsInput())
++        return false;
++    auto& cam = g_scene.camera();
++    const FaceViewer::SAngles now{cam.yaw, cam.pitch};
++    FaceViewer::SAngles target{cam.yaw, 0.f};
++    const World3D::SEntity* E = nullptr;
++    if (const auto W = Compat::focusedWindow())
++        E = g_world.find(Compat::windowId(W));
++    // Looking away clears aim focus: then the window aim focus last selected, else the nearest room window.
++    if (!E && g_recenterAnchor)
++        E = g_world.find(g_recenterAnchor);
++    if (!E) {
++        float best = INFINITY;
++        for (const auto& e : g_world.entities()) {
++            const auto W = Compat::findWindowById(e.id);
++            if (!W || !W->mapped())
++                continue;
++            const Vec3 d = e.center - cam.position;
++            const float dist = d.x * d.x + d.y * d.y + d.z * d.z;
++            if (dist < best) {
++                best = dist;
++                E = &e;
++            }
++        }
++    }
++    if (E)
++        target = FaceViewer::lookAt(cam.position.x, cam.position.y, cam.position.z, E->center.x, E->center.y, E->center.z,
++                                    Camera::kPitchLimit, target);
++    else if (g_groupFrame.valid)
++        target = FaceViewer::lookAt(cam.position.x, cam.position.y, cam.position.z, g_groupFrame.P0.x, g_groupFrame.P0.y,
++                                    g_groupFrame.P0.z, Camera::kPitchLimit, target);
++    (void)now;
++    g_recenter = SRecenter{true, target.yaw, target.pitch, 6.f * g_cfgRecenterSeconds + 0.5f};
++    damageCurrentMonitor();
++    return true;
++}
++
++static void recenterStep(float dt) {
++    if (!g_recenter.active)
++        return;
++    if (!ownsInput() || appOwnsInput()) {
++        g_recenter = {};
++        return;
++    }
++    auto& cam = g_scene.camera();
++    const float alpha = FaceViewer::easeAlpha(dt, g_cfgRecenterSeconds);
++    const float dyaw = FaceViewer::wrapPi(g_recenter.yaw - cam.yaw), dpitch = g_recenter.pitch - cam.pitch;
++    cam.applyLook(dyaw * alpha, dpitch * alpha);
++    g_recenter.left -= std::clamp(dt, 0.f, 0.1f);
++    if ((std::fabs(dyaw) < 1e-3f && std::fabs(dpitch) < 1e-3f) || g_recenter.left <= 0.f)
++        g_recenter.active = false;
++    damageCurrentMonitor();
++}
++
++static std::string trimArg(std::string args) {
++    while (!args.empty() && std::isspace(static_cast<unsigned char>(args.front())))
++        args.erase(args.begin());
++    while (!args.empty() && std::isspace(static_cast<unsigned char>(args.back())))
++        args.pop_back();
++    return args;
++}
++
++static SDispatchResult dispatchCancel(std::string) {
++    if (!ownsInput())
++        return {.success = false, .error = "hypr3d not active or not owning input"};
++    roomCancel();
++    return {};
++}
++
++static SDispatchResult dispatchSprint(std::string args) {
++    if (!ownsInput())
++        return {.success = false, .error = "hypr3d not active or not owning input"};
++    const auto arg = trimArg(args);
++    roomSprint(arg.empty() ? "toggle" : arg);
++    return {};
++}
++
++static SDispatchResult dispatchRecenter(std::string) {
++    if (!ownsInput())
++        return {.success = false, .error = "hypr3d not active or not owning input"};
++    roomRecenter();
++    return {};
++}
++
+ static SDispatchResult dispatchView(std::string args) {
+     while (!args.empty() && std::isspace(static_cast<unsigned char>(args.front())))
+         args.erase(args.begin());
+@@ -10658,7 +11171,14 @@ static int luaExportLayout(lua_State* L) {
+         << "\",\"fullscreen_phase\":" << static_cast<int>(g_fsPhase) << ",\"view_morph\":" << static_cast<int>(g_viewMorph) << ",\"owns_input\":" << (ownsInput()?"true":"false") << ",\"camera\":{\"x\":" << cam.position.x
+         << ",\"y\":" << cam.position.y << ",\"z\":" << cam.position.z
+         << ",\"yaw\":" << cam.yaw << ",\"pitch\":" << cam.pitch
+-        << ",\"mode\":" << g_viewMode << "},\"windows\":[";
++        << ",\"mode\":" << g_viewMode << "},\"room_input\":{\"sprint\":" << (g_sprintLatched?"true":"false")
++        << ",\"gesture\":" << static_cast<int>(g_pointerDown ? g_pointerGesture : EPointerGesture::None)
++        << ",\"resize\":" << (g_resize.active?"true":"false") << ",\"drag\":" << (g_world.dragActive()?"true":"false")
++        << ",\"cursor\":" << (g_keyboardMode==EKeyboardMode::Window?"true":"false") << ",\"picker\":" << (g_crtPickerPid>0?"true":"false")
++        << ",\"recentering\":" << (g_recenter.active?"true":"false")
++        << ",\"face_viewer\":\"" << (g_cfgFaceViewer==EFaceViewer::Off?"off":g_cfgFaceViewer==EFaceViewer::All?"all":"pip")
++        << "\",\"face_distance\":" << g_cfgFaceDistance << ",\"theatre_face_distance\":" << g_cfgTheatreFaceDistance
++        << ",\"face_seconds\":" << g_cfgFaceSeconds << ",\"face_hysteresis\":" << g_cfgFaceHysteresis << "},\"windows\":[";
+     bool first=true;
+     for (const auto& e:g_world.entities()) {
+         if (!first) out << ',';
+@@ -10670,7 +11190,16 @@ static int luaExportLayout(lua_State* L) {
+             << ",\"scale\":" << e.spawnScale << ",\"left\":" << box.x
+             << ",\"top\":" << box.y << ",\"width\":" << box.w
+             << ",\"height\":" << box.h << ",\"rendered_width\":" << e.width << ",\"rendered_height\":" << e.height
+-            << ",\"shader_composited\":" << (g_shaderComposited.contains(e.id)?"true":"false") << '}';
++            << ",\"shader_composited\":" << (g_shaderComposited.contains(e.id)?"true":"false");
++        {
++            const auto W=Compat::findWindowById(e.id);
++            const auto F=g_faceViewer.find(e.id);
++            out << ",\"pip\":" << (W && managedPiP(W)?"true":"false")
++                << ",\"facing\":" << (F!=g_faceViewer.end() && F->second.facing?"true":"false");
++            if (F!=g_faceViewer.end() && F->second.init)
++                out << ",\"base_yaw\":" << F->second.base.yaw << ",\"base_pitch\":" << F->second.base.pitch;
++        }
++        out << '}';
+     }
+     out << "]}";
+     const auto json=out.str();lua_pushlstring(L,json.data(),json.size());return 1;
+@@ -10796,6 +11325,27 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+ 
+     HyprlandAPI::addDispatcherV2(PHANDLE, "hypr3d:click", dispatchClick);
+ 
++    // MiOS room input: the [keybindings.global.controller.room] verbs, as dispatchers and Lua functions
++    // (the dispatchers best-effort like the rest: a Lua-config compositor refuses them).
++    HyprlandAPI::addDispatcherV2(PHANDLE, "hypr3d:cancel", dispatchCancel);
++    HyprlandAPI::addDispatcherV2(PHANDLE, "hypr3d:sprint", dispatchSprint);
++    HyprlandAPI::addDispatcherV2(PHANDLE, "hypr3d:recenter", dispatchRecenter);
++    if (!HyprlandAPI::addLuaFunction(PHANDLE, "hypr3d", "cancel", [](lua_State* L) -> int {
++            const auto what = roomCancel();
++            lua_pushlstring(L, what.data(), what.size());
++            return 1;
++        }) ||
++        !HyprlandAPI::addLuaFunction(PHANDLE, "hypr3d", "sprint", [](lua_State* L) -> int {
++            const std::string arg = lua_gettop(L) >= 1 && lua_isstring(L, 1) ? trimArg(lua_tostring(L, 1)) : "toggle";
++            lua_pushboolean(L, roomSprint(arg.empty() ? "toggle" : arg));
++            return 1;
++        }) ||
++        !HyprlandAPI::addLuaFunction(PHANDLE, "hypr3d", "recenter", [](lua_State* L) -> int {
++            lua_pushboolean(L, roomRecenter());
++            return 1;
++        }))
++        throw std::runtime_error("[hypr3d] failed to register Lua room input verbs");
++
+     if (!HyprlandAPI::addLuaFunction(PHANDLE, "hypr3d", "jump", [](lua_State* L) -> int {
+         std::string arg;
+         if (lua_gettop(L) >= 1 && lua_isstring(L, 1))
+@@ -10823,6 +11373,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+     }))
+         throw std::runtime_error("[hypr3d] failed to register Lua posture");
+ 
++    if (!HyprlandAPI::addLuaFunction(PHANDLE, "hypr3d", "dock_capture_feedback", luaDockCaptureFeedback))
++        throw std::runtime_error("[hypr3d] failed to register Lua dock_capture_feedback");
++
+     if (!HyprlandAPI::addLuaFunction(PHANDLE, "hypr3d", "input_owner", [](lua_State* L) -> int {
+         const auto W=g_appInputWindow.lock();
+         lua_pushinteger(L,appOwnsInput() ? static_cast<lua_Integer>(Compat::windowId(W)) : 0);
+@@ -10981,6 +11534,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+             [](PHLMONITOR mon) {
+                 try {
+                     onRenderPre(mon);
++                    if (!g_capturing) syncDockCaptureLayerFactors(mon);
+                 } catch (const std::exception& e) {
+                     dumpErrorNow(std::string{"renderPre: "} + e.what());
+                 } catch (...) {
+@@ -11091,7 +11645,10 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+ }
+ 
+ APICALL EXPORT void PLUGIN_EXIT() {
++    clearDockCaptureLayerFactors();
+     // No event may call back into an unmapped plugin, even after a failed reload.
++    if (g_crtPickerPid > 0) // MiOS room input: the picker child never outlives the plugin
++        kill(-g_crtPickerPid, SIGTERM);
+     g_pipFullscreenListener.reset();
+     g_renderPreListener.reset();
+     g_renderStageListener.reset();
+diff --git a/tests/mios-bsp-regression.cpp b/tests/mios-bsp-regression.cpp
+index d227755..69bbb13 100644
+--- a/tests/mios-bsp-regression.cpp
++++ b/tests/mios-bsp-regression.cpp
+@@ -3,6 +3,8 @@
+ #include "../src/Render/GLScene.cpp"
+ 
+ #include <stdexcept>
++#include <fstream>
++#include <iterator>
+ #include <EGL/egl.h>
+ #include <EGL/eglext.h>
+ 
+@@ -146,6 +148,74 @@ void main() {
+     glDeleteProgram(program);
+     glDeleteShader(vs);
+     glDeleteShader(fs);
++    // Exercise the actual material shader, including rounded clipping and resets.
++    const GLuint captureVS=compileShader(GL_VERTEX_SHADER,R"GLSL(#version 300 es
++precision highp float;
++uniform vec2 coord;
++out vec2 vUV;
++out vec3 vWorldPosition;
++void main() {
++ vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
++ gl_Position=vec4(p*2.0-1.0,0.0,1.0);
++ vUV=coord;vWorldPosition=vec3(0.0);
++}
++)GLSL");
++    std::ifstream materialSource(MIOS_GL_SCENE_SOURCE);
++    require(materialSource.good());
++    const std::string materialText{std::istreambuf_iterator<char>(materialSource),std::istreambuf_iterator<char>()};
++    const std::string marker="sceneFragmentShader = R\"GLSL(";
++    const auto shaderBegin=materialText.find(marker);
++    require(shaderBegin!=std::string::npos);
++    const auto shaderStart=shaderBegin+marker.size();
++    const auto shaderEnd=materialText.find(")GLSL\";",shaderStart);
++    require(shaderEnd!=std::string::npos);
++    const auto materialShader=materialText.substr(shaderStart,shaderEnd-shaderStart);
++    const GLuint captureFS=compileShader(GL_FRAGMENT_SHADER,materialShader.c_str());
++    require(captureVS && captureFS);
++    const GLuint captureProgram=linkProgram(captureVS,captureFS);
++    require(captureProgram);
++    glUseProgram(captureProgram);
++    GLuint blackTexture=0;glGenTextures(1,&blackTexture);glBindTexture(GL_TEXTURE_2D,blackTexture);
++    const std::array<unsigned char,4> black{0,0,0,255};
++    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,black.data());
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++    const auto uniform=[&](const char* name) {return glGetUniformLocation(captureProgram,name);};
++    glUniform1i(uniform("uTexture"),0);glUniform1i(uniform("uTextured"),1);
++    glUniform4f(uniform("uColor"),1,1,1,1);
++    glUniform4f(uniform("uGlassUV"),0,0,1,1);glUniform4f(uniform("uGlassSurface"),0,0,1,1);
++    glUniform4f(uniform("uGlassMetrics"),640,400,24,1);
++    glUniform4f(uniform("uDockCaptureColor"),1,0,0,1);
++    glUniform2f(uniform("uDockCaptureGlow"),-4,1.75f);
++    glUniform1f(uniform("uDockCaptureBloom"),24.f);
++    glUniform1f(uniform("uDockCaptureOpacity"),.28f);
++    const auto capturePixel=[&](float x,float y) {
++        glUniform2f(uniform("coord"),x,y);glDrawArrays(GL_TRIANGLES,0,3);
++        std::array<unsigned char,4> pixel{};
++        glReadPixels(0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel.data());
++        require(glGetError()==GL_NO_ERROR);return pixel;
++    };
++    const auto near=capturePixel(-6.f/640.f,.5f);
++    const auto far=capturePixel(-16.f/640.f,.5f);
++    require(near[3]>far[3] && far[3]>0 && near[3]<=72); // actual outward translucent alpha feather
++    require(capturePixel(-.5f/640.f,.5f)[3]<near[3]); // smooth inner fade, no solid rim
++    require(capturePixel(-25.f/640.f,.5f)[3]==0); // zero alpha beyond padding
++    require(capturePixel(.5f,.5f)[3]==0); // exact interior content remains untouched
++    require(capturePixel(.001f,.5f)[3]==0); // no inward colored line
++    require(capturePixel(-.04f,-.04f)[3]==0); // rounded corner distance exceeds feather
++    // Change orbit phase: same pixel has a brighter passing comet, with no interior fill.
++    glUniform2f(uniform("uDockCaptureGlow"),-4,1.25f);
++    require(capturePixel(-6.f/640.f,.5f)[3]<near[3]); // orbit moves to opposite side
++    glUniform4f(uniform("uDockCaptureColor"),1,0,0,0);
++    require(capturePixel(-2.f/640.f,.5f)[3]==0); // transparent operator style
++    glUniform4f(uniform("uDockCaptureColor"),1,0,0,1);
++    glUniform2f(uniform("uDockCaptureGlow"),0,0);
++    require(capturePixel(.001f,.5f)[0]<2); // clearing frame has no residual uniforms
++    glUniform1i(uniform("uTextured"),0);glUniform4f(uniform("uColor"),0,0,1,1);
++    glUniform2f(uniform("uDockCaptureGlow"),4,1);
++    require(capturePixel(.001f,.5f)==std::array<unsigned char,4>{0,0,255,255}); // HUD/background unaffected
++    glDeleteTextures(1,&blackTexture);glDeleteProgram(captureProgram);
++    glDeleteShader(captureVS);glDeleteShader(captureFS);
+     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+     eglDestroyContext(display, context);
+     eglDestroySurface(display, surface);
+@@ -199,6 +269,10 @@ int main() {
+     warped.glassUV = {0.1f, 0.2f, 0.8f, 0.6f};
+     warped.glassSurface = {0.05f, 0.05f, 0.9f, 0.9f};
+     warped.glassMetrics = {640.f, 400.f, 24.f, 1.f};
++    warped.dockCaptureColor={1.f,.5f,0.f,1.f};
++    warped.dockCaptureGlow={-3.f,1.7f};
++    warped.dockCaptureBloom=24.f;
++    warped.dockCaptureOpacity=.28f;
+     // Rounding/clipping can leave the fourth vertex off the plane selected
+     // from the first triangle. The splitter must still leave the input set.
+     warped.verts = {{{0,0,0},0,0}, {{1,0,0},1,0},
+@@ -234,6 +308,10 @@ int main() {
+         require(p->glassSurface == warped.glassSurface);
+         require(p->glassMetrics == warped.glassMetrics);
+         require(p->controlStyle == warped.controlStyle);
++        require(p->dockCaptureColor == warped.dockCaptureColor);
++        require(p->dockCaptureGlow == warped.dockCaptureGlow);
++        require(p->dockCaptureBloom == warped.dockCaptureBloom);
++        require(p->dockCaptureOpacity == warped.dockCaptureOpacity);
+         for (const auto& v : p->verts)
+             require(v.u >= 0.f && v.u <= 1.f && v.v >= 0.f && v.v <= 1.f);
+     }
+diff --git a/tests/mios-dock-capture-feedback.cpp b/tests/mios-dock-capture-feedback.cpp
+new file mode 100644
+index 0000000..439a4d2
+--- /dev/null
++++ b/tests/mios-dock-capture-feedback.cpp
+@@ -0,0 +1,102 @@
++// AI-hint: Deterministic clock, fail-closed validation and enter/exit visibility regression tests.
++// AI-related: src/Input/DockCaptureFeedback.hpp, src/main.cpp dock_capture_feedback
++#include "../src/Input/DockCaptureFeedback.hpp"
++#include <iostream>
++#include <limits>
++#include <memory>
++#include <vector>
++#include <stdexcept>
++using namespace MiosDockCapture;
++static void require(bool ok,const char* label) {if (!ok) throw std::runtime_error(label);}
++int main() {
++    const auto t=Clock::time_point{}+std::chrono::seconds(100);
++    Feedback f;
++    const auto valid=[&](Clock::time_point now=Clock::time_point{}) {return f.update("DP-1","#Ff8000",2,1000,1000,now==Clock::time_point{}?t:now);};
++    require(valid(),"valid style");
++    require(f.rgba[0]==1.f && f.rgba[3]==1.f,"RGB defaults opaque");
++    require(f.live(t+std::chrono::milliseconds(999)),"lease before deadline");
++    require(!f.live(t+std::chrono::milliseconds(1000)),"deadline exclusive");
++    const auto origin=f.phaseOrigin;
++    const auto quarter=t+std::chrono::milliseconds(250);
++    const float phase=f.orbitPhase(quarter);
++    require(valid(quarter),"heartbeat");
++    require(f.phaseOrigin==origin && std::abs(f.orbitPhase(quarter)-phase)<0.00001f,"heartbeat preserves phase");
++    require(f.live(t+std::chrono::milliseconds(1249)),"heartbeat extends lease");
++    require(f.expire(t+std::chrono::milliseconds(1250)) && !f.active,"lease clears at deadline");
++    require(!f.expire(t+std::chrono::milliseconds(1251)),"expiry idempotent");
++    require(valid() && f.clear() && !f.live(t),"explicit clear");
++    require(!f.clear(),"clear idempotent");
++    require(valid() && f.update("HDMI-A-1","#11223380",32,20000,10000,quarter),"upper bounds");
++    require(f.phaseOrigin==quarter && std::abs(f.rgba[3]-128.f/255.f)<0.00001f,"output change resets phase RGBA");
++    require(f.update("DP-1","#00000000",0.001,100,100,t),"lower bounds transparent valid");
++    for (const auto output:{"","HEADLESS-1","headless-2","HeAdLeSs","DP\n1"}) {
++        require(valid(),"restore output");require(!f.update(output,"#ffffff",2,1000,1000,t) && !f.active,"invalid output clears");
++    }
++    require(!physicalOutput(std::string(129,'X')) && !physicalOutput(std::string("DP-1\0X",6)),"bounded printable output");
++    for (const auto style:{"ffffff","#fff","#gg0000","#fffffffff","#12345z","#112233xx"}) {
++        require(valid(),"restore color");require(!f.update("DP-1",style,2,1000,1000,t) && !f.active,"invalid color clears");
++    }
++    for (const double width:{0.,-1.,32.001,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN()}) {
++        require(valid(),"restore width");require(!f.update("DP-1","#ffffff",width,1000,1000,t) && !f.active,"invalid width clears");
++    }
++    for (const double period:{99.,20001.,100.5,std::numeric_limits<double>::infinity()}) {
++        require(valid(),"restore period");require(!f.update("DP-1","#ffffff",2,period,1000,t) && !f.active,"invalid period clears");
++    }
++    for (const double lease:{99.,10001.,100.5,std::numeric_limits<double>::quiet_NaN()}) {
++        require(valid(),"restore lease");require(!f.update("DP-1","#ffffff",2,1000,lease,t) && !f.active,"invalid lease clears");
++    }
++    require(sceneVisible(true,1.f,false,false,false),"room visible");
++    require(sceneVisible(true,0.f,true,false,false),"exit morph visible");
++    require(sceneVisible(true,0.f,false,true,false),"enter before first frame visible");
++    require(!sceneVisible(true,1.f,true,true,true),"native fullscreen flat");
++    require(!sceneVisible(false,1.f,true,true,false),"inactive flat");
++    require(!sceneVisible(true,0.f,false,false,false),"closed transition flat");
++    require(valid(),"restore phase");
++    require(f.orbitPhase(t+std::chrono::milliseconds(1000))==0.f,"expired phase zero");
++    require(f.update("DP-1","#ffffff",2,1000,10000,t),"long lease");
++    require(std::abs(f.orbitPhase(t)-f.orbitPhase(t+std::chrono::milliseconds(1000)))<0.00001f,"periodic orbit phase");
++    require(std::abs(f.orbitPhase(t+std::chrono::milliseconds(250))-.25f)<0.00001f,"quarter orbit");
++    require(std::abs(f.orbitPhase(t+std::chrono::milliseconds(1250))-.25f)<0.00001f,"phase wraps after full orbit");
++    require(f.orbitPhase(t+std::chrono::milliseconds(999))>=0.f && f.orbitPhase(t+std::chrono::milliseconds(999))<1.f,"normalized phase before wrap");
++    const auto continued=t+std::chrono::milliseconds(1250);
++    const float beforeHeartbeat=f.orbitPhase(continued);
++    require(f.update("DP-1","#ffffff",2,1000,10000,continued),"renew orbit lease");
++    require(std::abs(f.orbitPhase(continued)-beforeHeartbeat)<0.00001f,"heartbeat preserves wrapped orbit phase");
++    // The old heartbeat-only path does not suppress this first render frame.
++    require(suppressFlatLayer("mios-dock-capture-glow","DP-1","DP-1",true),"same-frame layer suppression before shell heartbeat");
++    require(!suppressFlatLayer("mios-dock","DP-1","DP-1",true),"other layers preserved");
++    require(!suppressFlatLayer("mios-dock-capture-glow","DP-2","DP-1",true),"foreign output preserved");
++    require(!suppressFlatLayer("mios-dock-capture-glow","DP-1","DP-1",false),"native fullscreen preserved");
++    require(!suppressFlatLayer("mios-dock-capture-glow","HEADLESS-1","HEADLESS-1",true),"headless excluded");
++    require(suppressFlatLayer("mios-dock-capture-glow","DP-1","DP-1",sceneVisible(true,0,true,false,false)),"exit morph suppresses flat layer");
++    require(suppressFlatLayer("mios-dock-capture-glow","DP-1","DP-1",sceneVisible(true,0,false,true,false)),"enter morph suppresses flat layer");
++    std::vector<std::unique_ptr<float>> factors;
++    factors.push_back(std::make_unique<float>(.6f));const auto* fade=factors.back().get();
++    factors.push_back(std::make_unique<float>(0.f));const auto* ours=factors.back().get();
++    factors.push_back(std::make_unique<float>(.8f));const auto* other=factors.back().get();
++    require(removeFactor(factors,ours),"owned zero factor removed");
++    require(factors.size()==2 && factors[0].get()==fade && factors[1].get()==other,"factor identity preserves native fade and later foreign factors");
++    require(*factors[0]==.6f && *factors[1]==.8f,"no native fade goal/value changes");
++    require(!removeFactor(factors,ours) && factors.size()==2,"stale factor token harmless");
++    *factors[0]=0.f; // native unmap/fade is never restored to an earlier alpha.
++    require(!removeFactor(factors,ours) && *factors[0]==0.f,"unmapped layer never revived");
++    f.clear();
++    const std::vector<std::array<float,4>> colors{{1.f,0.f,0.f,1.f},{0.f,0.f,1.f,1.f}};
++    require(f.update("DP-1","#ffffff",4,1000,1000,t,colors,20),"shared palette and bloom");
++    require(f.bloomPx==20.f && std::abs(f.shadowOpacity-.28f)<.001f,"explicit shared bloom and soft opacity");
++    const auto midway=f.colorAt(t+std::chrono::milliseconds(250));
++    require(std::abs(midway[0]-.5f)<.001f && std::abs(midway[2]-.5f)<.001f,"interpolated cyclic palette");
++    require(f.colorAt(t+std::chrono::milliseconds(500))[2]==1.f,"blue palette phase");
++    require(f.colorAt(t+std::chrono::milliseconds(1000))[3]==0.f,"expired palette transparent");
++    require(!f.update("DP-1","#ffffff",4,1000,1000,t,colors,97),"unsafe bloom refused");
++    require(!f.update("DP-1","#ffffff",4,1000,1000,t,colors,20,36),"opaque rim refused");
++    const auto halo=exteriorQuad({.1f,.2f,.8f,.6f},{160.f,80.f,12.f,1.f},20.f);
++    require(halo.has_value(),"padded normalized quad");
++    require(std::abs((*halo)[0].x-0.f)<.001f && std::abs((*halo)[0].y-.05f)<.001f,
++             "padded geometry follows surface rect instead of screen-space box");
++    require((*halo)[0].u<0.f && (*halo)[2].u>1.f && (*halo)[0].v<0.f && (*halo)[2].v>1.f,
++             "halo outer UVs extend beyond content");
++    require(!exteriorQuad({0.f,0.f,0.f,1.f},{160.f,80.f,12.f,1.f},20.f),
++             "invalid geometry refused");
++    std::cout<<"dock capture validation, lease, circling phase and morph regressions passed\n";
++}
+diff --git a/tests/mios-face-viewer.cpp b/tests/mios-face-viewer.cpp
+new file mode 100644
+index 0000000..ba303b4
+--- /dev/null
++++ b/tests/mios-face-viewer.cpp
+@@ -0,0 +1,127 @@
++// AI-hint: Executable positive/negative controls for PiP face-the-viewer (viewing distance, hysteresis, eased follow, return to the placed pose) and the room recenter look-at.
++// AI-related: src/World/FaceViewer.hpp, usr/share/mios/mios.toml [desktop.hyprland.hypr3d.config.windows]
++#include "../src/World/FaceViewer.hpp"
++#include <cmath>
++#include <iostream>
++#include <stdexcept>
++#include <string>
++
++using namespace H3D::FaceViewer;
++
++static void check(bool v, const std::string& what) {
++    if (!v)
++        throw std::runtime_error("face-viewer regression: " + what);
++}
++
++// Angle (degrees) between the window normal and the direction from the window centre to the eye.
++static float offAxisDeg(const SPose& p, float cx, float cy, float cz, float ex, float ey, float ez) {
++    float nx, ny, nz;
++    normalOf(p.yaw, p.pitch, nx, ny, nz);
++    float dx = ex - cx, dy = ey - cy, dz = ez - cz;
++    const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
++    dx /= len; dy /= len; dz /= len;
++    return std::acos(std::clamp(nx * dx + ny * dy + nz * dz, -1.f, 1.f)) * 180.f / kPi;
++}
++
++static float poseDeltaDeg(const SPose& a, const SPose& b) {
++    float ax, ay, az, bx, by, bz;
++    normalOf(a.yaw, a.pitch, ax, ay, az);
++    normalOf(b.yaw, b.pitch, bx, by, bz);
++    return std::acos(std::clamp(ax * bx + ay * by + az * bz, -1.f, 1.f)) * 180.f / kPi;
++}
++
++int main() {
++    const float dt = 1.f / 60.f, tau = 0.2f, hyst = 0.1f;
++    // faceToward points the normal at the eye, for every direction (including straight up / down: pitch clamp).
++    for (float ex : {-3.f, 0.f, 2.f})
++        for (float ey : {-1.f, 0.f, 1.5f})
++            for (float ez : {-2.f, 0.5f, 4.f}) {
++                const auto a = faceToward(0, 0, 0, ex, ey, ez, {});
++                const float off = offAxisDeg({a.yaw, a.pitch, 0}, 0, 0, 0, ex, ey, ez);
++                const float elev = std::asin(std::fabs(ey) / std::sqrt(ex * ex + ey * ey + ez * ez));
++                check(elev > kPitchLimit || off < 0.1f, "faceToward aims the normal at the eye");
++            }
++    // lookAt is the camera convention: forward = (sin y cos p, sin p, -cos y cos p)
++    {
++        const auto l = lookAt(1, 2, 3, 4, 1, -1, 1.5f, {});
++        const float fx = std::sin(l.yaw) * std::cos(l.pitch), fy = std::sin(l.pitch), fz = -std::cos(l.yaw) * std::cos(l.pitch);
++        const float dx = 3, dy = -1, dz = -4, len = std::sqrt(dx * dx + dy * dy + dz * dz);
++        check(std::fabs(fx - dx / len) < 1e-5f && std::fabs(fy - dy / len) < 1e-5f && std::fabs(fz - dz / len) < 1e-5f, "lookAt");
++    }
++    // hysteresis: starts at <= limit, ends only beyond limit + band; limit <= 0 never faces
++    check(withinViewingDistance(2.0f, 2.f, hyst, false), "facing starts at the limit");
++    check(!withinViewingDistance(2.05f, 2.f, hyst, false), "not inside before it starts");
++    check(withinViewingDistance(2.05f, 2.f, hyst, true), "the band keeps it facing");
++    check(!withinViewingDistance(2.11f, 2.f, hyst, true), "facing ends beyond the band");
++    check(!withinViewingDistance(0.1f, 0.f, hyst, false) && !withinViewingDistance(NAN, 2.f, hyst, false), "disabled / invalid");
++
++    // A PiP placed at the origin facing +Z (the room's spawn pose), the viewer walks around it.
++    const SPose placed{0.f, 0.f, 0.f};
++    SState s;
++    SPose p = placed;
++    float maxStep = 0.f;
++    // 1) viewer 1.5 m away, 60 degrees to the side: inside 2 m -> the PiP turns to face the eye, smoothly
++    float ex = 1.5f * std::sin(60.f * kPi / 180.f), ey = 0.3f, ez = 1.5f * std::cos(60.f * kPi / 180.f);
++    check(offAxisDeg(p, 0, 0, 0, ex, ey, ez) > 55.f, "precondition: the placed pose does not face the side viewer");
++    for (int i = 0; i < 120; ++i) {
++        const SPose before = p;
++        step(s, p, 0, 0, 0, ex, ey, ez, 2.f, hyst, tau, dt);
++        maxStep = std::max(maxStep, poseDeltaDeg(before, p));
++    }
++    check(offAxisDeg(p, 0, 0, 0, ex, ey, ez) < 0.5f, "inside the viewing distance the normal faces the camera");
++    check(maxStep < 6.f, "no snapping: <= 6 deg per 60 Hz frame for a 61 deg turn (tau 0.2 s)");
++    // 2) the viewer keeps moving (orbiting at 1.2 m): the PiP follows, lagging only by the ease
++    float worstFollow = 0.f;
++    for (int i = 0; i < 240; ++i) {
++        const float ang = (60.f - i * 0.25f) * kPi / 180.f;
++        ex = 1.2f * std::sin(ang); ez = 1.2f * std::cos(ang); ey = 0.2f;
++        step(s, p, 0, 0, 0, ex, ey, ez, 2.f, hyst, tau, dt);
++        if (i > 60)
++            worstFollow = std::max(worstFollow, offAxisDeg(p, 0, 0, 0, ex, ey, ez));
++    }
++    check(worstFollow < 4.f, "follows the moving camera (steady-state lag < 4 deg at 15 deg/s)");
++    // 3) the viewer leaves (3 m, outside 2 m + band): the PiP eases back to the pose it was placed with
++    ex = 3.f * std::sin(1.f); ez = 3.f * std::cos(1.f); ey = 0.f;
++    maxStep = 0.f;
++    for (int i = 0; i < 180; ++i) {
++        const SPose before = p;
++        step(s, p, 0, 0, 0, ex, ey, ez, 2.f, hyst, tau, dt);
++        maxStep = std::max(maxStep, poseDeltaDeg(before, p));
++    }
++    check(poseDeltaDeg(p, placed) < 0.05f, "outside the viewing distance it returns to its placed pose");
++    check(offAxisDeg(p, 0, 0, 0, ex, ey, ez) > 50.f, "NEGATIVE: outside the distance it does not face the camera");
++    check(maxStep < 6.f, "the return is eased too");
++    // 4) Theatre distance: 3 m faces with a 4 m limit, not with the 2 m one
++    {
++        SState a, b;
++        SPose pa = placed, pb = placed;
++        for (int i = 0; i < 240; ++i) {
++            step(a, pa, 0, 0, 0, ex, ey, ez, 4.f, hyst, tau, dt);
++            step(b, pb, 0, 0, 0, ex, ey, ez, 2.f, hyst, tau, dt);
++        }
++        check(offAxisDeg(pa, 0, 0, 0, ex, ey, ez) < 0.5f, "Theatre 4 m: faces a viewer at 3 m");
++        check(poseDeltaDeg(pb, placed) < 1e-3f, "regular 2 m: a viewer at 3 m leaves the PiP as placed");
++    }
++    // 5) another writer re-places the window (Theatre / restore): it becomes the new base, approached smoothly
++    {
++        SState c;
++        SPose pc = placed;
++        step(c, pc, 0, 0, 0, 0, 0, 5, 2.f, hyst, tau, dt); // far viewer: settles on the placed pose
++        SPose moved{1.0f, 0.2f, 0.f};
++        pc = moved;
++        step(c, pc, 0, 0, 0, 0, 0, 5, 2.f, hyst, tau, dt);
++        check(poseDeltaDeg(pc, placed) < 6.f, "a new base is eased toward, not jumped to");
++        for (int i = 0; i < 200; ++i)
++            step(c, pc, 0, 0, 0, 0, 0, 5, 2.f, hyst, tau, dt);
++        check(poseDeltaDeg(pc, moved) < 0.05f, "and becomes the rest pose");
++        // adopt(): a drag owns the pose; it becomes the base and facing restarts from outside
++        c.facing = true;
++        adopt(c, SPose{0.5f, 0.f, 0.f});
++        check(!c.facing && samePose(c.base, SPose{0.5f, 0.f, 0.f}), "adopt");
++    }
++    // 6) NEGATIVE control of the smoothing itself: an un-eased (snapping) follow fails the per-frame bound
++    check(easeAlpha(dt, tau) < 0.1f && easeAlpha(1.0f, tau) < 0.40f && easeAlpha(0.f, tau) == 0.f,
++          "eased: a 60 Hz frame covers < 10 % of the gap; a 1 s stall is clamped to one 0.1 s step");
++    std::cout << "face-viewer: facing inside the distance, follow, eased return, Theatre limit, hysteresis, look-at passed\n";
++    return 0;
++}

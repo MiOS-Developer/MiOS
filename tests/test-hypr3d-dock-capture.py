@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Native room capture patch ordering and regression coverage gate; actual shader pixels and deterministic lease tests run through CTest in the private builder.
-# AI-related: usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch, usr/share/mios/mios.toml
+# AI-related: usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch, usr/share/mios/mios.toml
 # AI-functions: added, DockCapture
 import pathlib
 import re
@@ -8,7 +8,7 @@ import tomllib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PATCH = "usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch"
+PATCH = "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"
 
 
 def added(path):
@@ -24,13 +24,8 @@ class DockCapture(unittest.TestCase):
         patches = config["desktop"]["hyprland"]["hypr3d"]["patches"]
         self.assertEqual(patches.count(PATCH), 1)
         i = patches.index(PATCH)
-        self.assertEqual(patches[i - 2:i + 1], [
-            "usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch",
-            "usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch",
-            PATCH,
-        ])
-        # only the glass snapshot scope (it wraps the capture this patch's context ends on) follows it
-        self.assertEqual(patches[i + 1:], ["usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"])
+        self.assertEqual(patches[i - 1:i + 1], ["usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", PATCH])
+        self.assertEqual(patches[i + 1:], [])
 
     def test_native_regressions_are_built(self):
         cmake = added("CMakeLists.txt")

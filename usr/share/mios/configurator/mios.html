@@ -6979,8 +6979,8 @@ windowshade_open = "none-open"
 hide_hyprbars = true
 remote = "same"
 [desktop.hyprland.compositor]
-patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch", "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch", "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch", "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch"]
-release_tag = "mios8"
+patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch", "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch", "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch", "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch", "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch"]
+release_tag = "mios9"
 [desktop.hyprland.hyprglass]
 layer_blur_fallback = false
 enabled = true
@@ -6990,7 +6990,7 @@ hyprland_repository = "https://github.com/hyprwm/Hyprland.git"
 source_repository = "https://github.com/hyprnux/hyprglass.git"
 build_jobs = 4
 path = "/usr/lib64/mios/hyprglass.so"
-patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch", "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch", "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch"]
+patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch", "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch", "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprglass-adaptive-budget.patch"]
 layers = []
 [desktop.hyprland.hyprglass.config]
 fade_gamma = 6.0
@@ -7072,7 +7072,7 @@ enabled = true
 source_repository = "https://github.com/samine825/Hypr3D.git"
 build_system = "cmake"
 path = "/usr/lib64/mios/hypr3d.so"
-patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"]
+patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"]
 [desktop.hyprland.hypr3d.compatibility]
 hyprland_version = "0.57.2"
 revision = "1e9559cc039947fa632477dcea11e10f823a5ccc"
@@ -7094,12 +7094,14 @@ face_hysteresis = 0.1
 panorama_mirror = false
 live_wrap = "mirror"
 [desktop.hyprland.hypr3d.config.render]
-msaa = 4
+backdrop_scale = 1.0
+msaa = 0
 fxaa = false
 sharpen = 0.25
 texture_supersample = true
 anisotropy = 16
-scale = 2.0
+allow_subnative_scene = false
+scale = 1.0
 stills = false
 texel_sharp = true
 crt_curvature = true
@@ -7166,7 +7168,6 @@ pci_file = "/etc/mios/hyprland/igpu-pci"
 include_other_devices = false
 greeter_display = "vt"
 nested_render = "igpu"
-hypr3d_render_scale = 1.5
 [desktop.hyprland.hardware_profiles.dgpu]
 name = "MiOS dGPU"
 session_file = "mios-desktop-dgpu.desktop"
@@ -7180,7 +7181,6 @@ include_other_devices = false
 greeter_display = "compositor"
 nested_render = "igpu"
 handoff_fallback = "igpu"
-hypr3d_render_scale = 2.0
 [desktop.hyprland.environment]
 AQ_DRM_DEVICES = "/dev/dri/igpu"
 WLR_DRM_DEVICES = "/dev/dri/igpu"
@@ -7393,6 +7393,7 @@ BTN_TR = "layer-next"
 BTN_TL2 = "view-prev"
 BTN_TR2 = "view-next"
 [desktop.shaderglass]
+native_enabled = false
 enabled = true
 binary = "/usr/bin/mios-shaderglass"
 source_repository = "https://github.com/mausimus/ShaderGlass"

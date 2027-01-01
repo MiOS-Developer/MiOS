@@ -9900,7 +9900,7 @@ cell_px = [8, 16]                    # evdev source: pointer pixels per characte
 keymap_argv = ["/usr/bin/less", "-R", "{file}"]   # tmux:keymap popup; {file} = the rendered `map --text`
 
 # --- Room additions (desktop-3d, not captured). The rest of the room map is [desktop.hyprland.hypr3d.controller]. ---
-# Step P1 (mios-inputd router room table + hypr3d-mios-room-input.patch). Same value grammar as nav: "ns:action" fires on
+# Step P1 (mios-inputd router room table + hypr3d-mios-glass-snapshot-scope.patch). Same value grammar as nav: "ns:action" fires on
 # press, except on the toggle_chord buttons (L3/R3), which fire on a clean release (any L3+R3 overlap cancels both
 # singles; R3 is ignored while the right stick is deflected; L3 is not, so sprint works while walking); Guide (BTN_MODE)
 # fires on a tap (released before capture_hold_ms, no other button between); ["tap", "hold"] resolves on release or at
@@ -17212,7 +17212,7 @@ enabled = true
 source_repository = "https://github.com/samine825/Hypr3D.git"
 build_system = "cmake"
 path = "/usr/lib64/mios/hypr3d.so"
-patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-scene-reconstruction.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hdr.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-alpha.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frost.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-roi.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"]
+patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"]
 # The 3D-mode chord is the hypr3d-toggle row of [[keybindings.global.bindings]]. The pre-registry key toggle_key is no
 # longer set here: a tier that still sets it must name a chord that row declares.
 
@@ -17238,7 +17238,7 @@ theatre_width = 4.0                 # target screen width in metres; aspect pres
 theatre_fill = 0.9                  # fraction of the available HUD workarea in the camera frustum
 theatre_seconds = 0.25              # room-pose transition; native maximize/restore owns the OS state
 pip_raster_max_px = 2048            # render surface budget per axis; room magnification stays independent
-# Face the viewer (hypr3d-mios-room-input.patch): a PiP whose centre is within face_distance metres of the camera turns
+# Face the viewer (hypr3d-mios-glass-snapshot-scope.patch): a PiP whose centre is within face_distance metres of the camera turns
 # its plane to face the camera POSITION and follows it as the camera moves; a Theatre PiP uses theatre_face_distance.
 # Outside the distance it eases back to the pose it was placed with (that placed pose is what the room remembers).
 # Every turn is an exponential ease with time constant face_seconds (no snapping); face_hysteresis metres beyond the
