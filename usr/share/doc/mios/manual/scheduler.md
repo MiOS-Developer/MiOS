@@ -507,9 +507,8 @@ SAFETY -- the operator's hard-won lessons baked in:
     never the cores."
   * RAMPED concurrency: starts low, climbs toward the target only while healthy.
 
-The pure helpers (percentile/aggregate/ramp/throttle/scenarios/verdict) are
-stdlib-only + unit-tested (test_mios_stress.py); the async runner uses httpx
-(already an agent-pipe dep) and is exercised live by the operator via
-`mios-stresstest`.
+The command is `mios-stresstest`, built into `mios-agent-relay`
+(`src/mios-rs/mios-agent-pipe/src/scheduler/stress.rs`). It prints the report as
+JSON and ends with 0 when the run is within its limits, 1 when not.
 
 <!-- mios-src:8f5d4ac44379 from usr/lib/mios/agent-pipe/mios_pipe/scheduler/stress.py:5-27 -->

@@ -1039,6 +1039,10 @@ process.stdout.write(JSON.stringify({ shown, kind: field.kind, options: field.op
         "the context patch fits the web UI image that runs, and the unpatched one fails",
         preload,
     ),
+    (
+        "the stress tool asks whole chats and judges the answers",
+        stress_tool,
+    ),
 ];
 
 /// GET from a loopback server.
@@ -1225,6 +1229,67 @@ fn preload() -> Check {
     };
     contract(&patched).ok()?;
     contract(&at("before.py")).refused("FAILED")?;
+    Ok(())
+}
+
+fn stress_tool() -> Check {
+    let relay = super::relay()?;
+    let ended = |url: &str, more: &[&str]| -> Result<(i32, Value), Box<dyn Error>> {
+        let done = run("bash")
+            .args(["-c", "exec -a mios-stresstest \"$0\" \"$@\""])
+            .args([&relay])
+            .args(["--endpoint", url, "--count", "5"])
+            .args(more)
+            .env("MIOS_TOML_ROOT", repo())
+            .env("NO_PROXY", "*")
+            .done()?;
+        let report = serde_json::from_str(&done.out).unwrap_or(json!(done.err));
+        Ok((done.code, report))
+    };
+    let server = Server::new(|_| Some((200, "{}".into())));
+    let (code, report) = ended(&format!("{}/v1", server.url), &["--model", "mine"])?;
+    assert_eq!(
+        (code, &report["verdict"]["pass"]),
+        (0, &json!(true)),
+        "{report}"
+    );
+    assert_eq!(report["agg"]["count"], 5, "{report}");
+    let mut chats = 0;
+    for asked in server
+        .asked()
+        .iter()
+        .filter(|a| a.path == "/v1/chat/completions")
+    {
+        chats += 1;
+        let body = &asked.body;
+        assert_eq!(
+            (&body["model"], &body["stream"]),
+            (&json!("mine"), &json!(false))
+        );
+        assert_ne!(body["messages"][0]["content"].as_str().unwrap_or(""), "");
+    }
+    assert_eq!(chats, 5);
+    // One failed chat of five is over the usual rate, and under the one asked for.
+    for (rate, code) in [("0.02", 1), ("0.5", 0)] {
+        let mut chat = 0;
+        let server = Server::new(move |asked| {
+            chat += usize::from(asked.path.ends_with("/completions"));
+            let failed = chat == 2 && asked.path.ends_with("/completions");
+            Some((if failed { 500 } else { 200 }, "{}".into()))
+        });
+        let (got, report) = ended(&server.url, &["--max-error-rate", rate])?;
+        assert_eq!(
+            (got, &report["agg"]["errors"]),
+            (code, &json!(1)),
+            "{report}"
+        );
+    }
+    assert_eq!(ended("http://127.0.0.1:1/v1", &[])?.0, 1);
+    let (code, why) = ended(&server.url, &["--concurrency", "many"])?;
+    assert_eq!(code, 2);
+    has(why.as_str().unwrap_or(""), &["invalid int value: 'many'"])?;
+    let link = fs::read_link(repo().join("usr/libexec/mios/mios-stresstest"))?;
+    assert_eq!(link.to_str(), Some("mios-agent-relay"));
     Ok(())
 }
 
