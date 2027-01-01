@@ -99,9 +99,15 @@ async fn read_config(State(app): State<Arc<App>>, request: Parts) -> Response {
             .await
             .unwrap_or_else(|| refusal(StatusCode::INTERNAL_SERVER_ERROR, "unavailable"));
     }
+    let read = off_thread(&app, portal_settings::in_use).await;
+    shown(read.and_then(Result::ok))
+}
+
+/// The settings with their mark; None when they could not be read.
+fn shown(read: Option<(String, String)>) -> Response {
     const TEXT: &str = "text/plain; charset=utf-8";
-    match off_thread(&app, portal_settings::in_use).await {
-        Some(Ok((text, mark))) => {
+    match read {
+        Some((text, mark)) => {
             let headers = [
                 (CONTENT_TYPE, TEXT),
                 (ETAG, mark.as_str()),
@@ -109,7 +115,7 @@ async fn read_config(State(app): State<Arc<App>>, request: Parts) -> Response {
             ];
             (headers, text).into_response()
         }
-        _ => {
+        None => {
             crate::error!("Failed to load/serialize layered config");
             let text = "Unable to load configuration";
             (StatusCode::INTERNAL_SERVER_ERROR, text).into_response()
@@ -295,8 +301,12 @@ mod tests {
 
     /// An App that reads and writes the settings below `dir`.
     fn app(dir: &Path, more: &[(&str, &str)]) -> Arc<App> {
+        app_of(dir, VENDOR, more)
+    }
+
+    fn app_of(dir: &Path, shipped: &str, more: &[(&str, &str)]) -> Arc<App> {
         let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
-        std::fs::write(at("vendor.toml"), VENDOR).unwrap();
+        std::fs::write(at("vendor.toml"), shipped).unwrap();
         let (vendor, user, none) = (at("vendor.toml"), at("user.toml"), at("none"));
         let env = [
             ("MIOS_VENDOR_TOML", vendor.as_str()),
@@ -308,7 +318,7 @@ mod tests {
             ("MIOS_SEED_DB_CONFIG", "/nonexistent"),
             ("MIOS_PORTAL_REQUIRE_LOGIN", "no"),
         ];
-        App::for_test(VENDOR, &[&env[..], more].concat())
+        App::for_test(shipped, &[&env[..], more].concat())
     }
 
     async fn ask(
@@ -433,7 +443,13 @@ mod tests {
     #[tokio::test]
     async fn a_refused_save_says_why_and_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let app = app(dir.path(), &[]);
+        let seeded = dir.path().join("seeded");
+        let seeder = stub(
+            &dir.path().join("seed"),
+            &format!("echo > {}", seeded.display()),
+        );
+        let seeder = [("MIOS_SEED_DB_CONFIG", seeder.as_str())];
+        let app = app(dir.path(), &seeder);
         let json = [("content-type", "application/json")];
         let stale = [("if-match", "\"old\"")];
         let field = |name: &str, line: u8, why: &str| {
@@ -448,9 +464,14 @@ mod tests {
             "must be a boolean, not a string",
         );
         let user = "[identity]\nmios_user = \"mios\"\n[ports]\n";
+        let envelope = r#"{"error":"Invalid JSON envelope: expected {\"toml\": \"<text>\"}"}"#;
         #[rustfmt::skip]
         let rows = [
-            ("envelope", &json[..], "{\"toml\": 1}".to_owned(), 400, r#"{"error":"Invalid JSON envelope: expected {\"toml\": \"<text>\"}"}"#.to_owned()),
+            ("envelope", &json[..], "{\"toml\": 1}".to_owned(), 400, envelope.to_owned()),
+            ("no JSON", &json, "not json".into(), 400, envelope.into()),
+            ("another envelope", &json, r#"{"config": {"ai": {"n": 4}}}"#.into(), 400, envelope.into()),
+            ("a list", &json, json!(["toml", VENDOR]).to_string(), 400, envelope.into()),
+            ("syntax in an envelope", &json, json!({"toml": "[broken_section\nx = 1\n"}).to_string(), 400, r#"{"error":"Invalid TOML syntax"}"#.into()),
             ("syntax", &[], "invalid = [toml".into(), 400, r#"{"error":"Invalid TOML syntax"}"#.into()),
             ("stale page", &stale, VENDOR.into(), 412, r#"{"error":"The settings changed while this was being saved; nothing was written."}"#.into()),
             ("large port", &[], format!("{VENDOR}[ports]\nweb = 70000\n"), 422, "errors\":[\"[ports].web is out of the valid 1-65535 range.\"]".into()),
@@ -467,6 +488,54 @@ mod tests {
         }
         let user = dir.path().join("user.toml");
         assert!(!user.exists());
+
+        // Nor do a file that cannot be written, a hidden value somewhere else, and a person who is not signed in.
+        let nowhere = [seeder[0], ("MIOS_USER_TOML", "/proc/none/user.toml")];
+        let hidden = format!(
+            "{VENDOR}[security.secret_keys]\nkeys = [\"MIOS_GITHUB_TOKEN\"]\n\
+             [[remotes]]\nname = \"a\"\ngithub_token = \"array-token\"\n"
+        );
+        let (one, two, three) = (
+            dir.path().join("1"),
+            dir.path().join("2"),
+            dir.path().join("3"),
+        );
+        for folder in [&one, &two, &three] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let changed = |text: &str| text.replace("name = \"a\"", "name = \"b\"");
+        let edited = app_of(&two, &hidden, &seeder);
+        let (_, _, echo) = ask(&edited, "GET", "/portal/config", &[], "").await;
+        assert!(
+            echo.contains("<redacted>") && !echo.contains("array-token"),
+            "{echo}"
+        );
+        std::fs::write(two.join("user.toml"), "[ai]\nn = 3\n").unwrap();
+        let login = [seeder[0], ("MIOS_PORTAL_REQUIRE_LOGIN", "yes")];
+        #[rustfmt::skip]
+        let rows = [
+            ("a file that cannot be written", app_of(&one, VENDOR, &nowhere), VENDOR.replace("n = 3", "n = 4"), 500, r#"{"error":"Unable to save configuration"}"#),
+            ("an edited array with a hidden value", edited, changed(&echo), 409, "nothing was written"),
+            ("nobody signed in", app_of(&three, VENDOR, &login), "key = 'val'".into(), 401, r#"{"error":"auth required"}"#),
+        ];
+        for (row, app, body, status, says) in rows {
+            let got = ask(&app, "POST", "/portal/config", &[], body).await;
+            assert_eq!(got.0, status, "{row}: {}", got.2);
+            assert!(
+                got.2.contains(says) && !got.2.contains("array-token"),
+                "{row}: {}",
+                got.2
+            );
+        }
+        let own = std::fs::read_to_string(two.join("user.toml")).unwrap();
+        assert_eq!(own, "[ai]\nn = 3\n", "an edited array with a hidden value");
+        for (folder, files) in [(&one, 1), (&two, 2), (&three, 1)] {
+            let left = std::fs::read_dir(folder).unwrap().count();
+            assert_eq!(left, files, "files left in {}", folder.display());
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!seeded.exists(), "a refused save seeds nothing");
+
         let fits = "[identity]\nmios_user = \"mios\"\n[ports]\na = 8\n[ai]\nenabled = false\n";
         let got = ask(&app, "POST", "/portal/config", &[], fits).await;
         assert_eq!(
@@ -474,7 +543,26 @@ mod tests {
             (200, r#"{"status":"ok"}"#),
             "a save that fits"
         );
+        written(&seeded).await;
+        std::fs::remove_file(&seeded).unwrap();
         std::fs::remove_file(&user).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let (unseeded, own) = (self::app(other.path(), &[]), other.path().join("user.toml"));
+        for kind in ["application/toml", "text/plain"] {
+            let raw = VENDOR.replace("\"mios\"", "\"raw\"");
+            let got = ask(
+                &unseeded,
+                "POST",
+                "/portal/config",
+                &[("content-type", kind)],
+                raw,
+            )
+            .await;
+            assert_eq!(got.0, 200, "{kind}: {}", got.2);
+            let saved = std::fs::read_to_string(&own).unwrap();
+            assert_eq!(saved.trim(), "[identity]\nhostname = \"raw\"", "{kind}");
+            std::fs::remove_file(&own).unwrap();
+        }
 
         // The settings below did not resolve: the save is refused rather than copied over them.
         std::fs::write(dir.path().join("vendor.toml"), "= =").unwrap();
@@ -486,5 +574,117 @@ mod tests {
         assert!(!user.exists());
         let (status, _, _) = ask(&app, "GET", "/portal/config?about=1", &[], "").await;
         assert_eq!(status, 500, "about these settings");
+        let unread = shown(None);
+        assert_eq!(unread.status(), 500, "settings that could not be read");
+        let text = axum::body::to_bytes(unread.into_body(), 99).await.unwrap();
+        assert_eq!(text, "Unable to load configuration");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!seeded.exists(), "an unresolved save seeds nothing");
+    }
+
+    /// A credential goes to the root helper with the password of the Portal as its proof, and not at all without a login.
+    #[tokio::test]
+    async fn a_credential_is_queued_with_the_password_of_the_portal() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("inbox");
+        std::fs::create_dir(&inbox).unwrap();
+        let text = format!(
+            "{VENDOR}[security.operator_tier]\nvalues = [\"identity.default_password\"]\n\
+             [paths]\nrun_credential_inbox_dir = {inbox:?}\n"
+        );
+        let text = text.replace("[identity]", "[identity]\ndefault_password = \"shipped\"");
+        let typed = text.replace("\"shipped\"", "\"typed\"");
+        for (login, status, want) in [
+            // The request the Python queues for the password "login".
+            ("yes", 200, "identity.default_password = \"typed\"\nrequest.proof = \"ef67a482bf80d7da8ab90a6c61b0eed0391356589475258334b4c7a921d64fca\"\n"),
+            ("no", 500, ""),
+        ] {
+            let env = [
+                ("MIOS_PORTAL_REQUIRE_LOGIN", login),
+                ("MIOS_PORTAL_USER", "op"),
+                ("MIOS_PORTAL_PASSWORD", "login"),
+            ];
+            let app = app_of(dir.path(), &text, &env);
+            let token = crate::routing::portal::portal_make_token(&app, "op", None);
+            let signed_in = format!("Bearer {token}");
+            let headers = [("authorization", signed_in.as_str())];
+            let got = ask(&app, "POST", "/portal/config", &headers, typed.clone()).await;
+            assert_eq!(got.0, status, "login {login}: {}", got.2);
+            let mut queued = String::new();
+            for entry in std::fs::read_dir(&inbox).unwrap() {
+                let file = entry.unwrap().path();
+                queued += &std::fs::read_to_string(&file).unwrap();
+                std::fs::remove_file(file).unwrap();
+            }
+            assert_eq!(queued, want, "login {login}");
+        }
+    }
+
+    /// In a process of its own: the files are found by the environment of the process.
+    #[tokio::test]
+    async fn a_save_does_not_undo_what_was_written_meanwhile() {
+        let Some(dir) = std::env::var_os("MIOS_TEST_SETTINGS") else {
+            let dir = tempfile::tempdir().unwrap();
+            let at = |name: &str| dir.path().join(name);
+            std::fs::write(at("vendor.toml"), VENDOR).unwrap();
+            let name =
+                "routing::portal_config::tests::a_save_does_not_undo_what_was_written_meanwhile";
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .env("HOME", dir.path())
+                .env("MIOS_TEST_SETTINGS", dir.path())
+                .env("MIOS_VENDOR_TOML", at("vendor.toml"))
+                .env("MIOS_USER_TOML", at("user.toml"))
+                .env("MIOS_HOST_TOML", at("none"))
+                .env("MIOS_VENDOR_TOML_D", at("none"))
+                .env("MIOS_HOST_TOML_D", at("none"))
+                .env("MIOS_USER_TOML_D", at("none"))
+                .env("MIOS_DB_AUTHORITATIVE", "0")
+                .env("MIOS_SEED_DB_CONFIG", "/nonexistent")
+                .env("MIOS_PORTAL_REQUIRE_LOGIN", "no")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&done.stdout);
+            assert!(done.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        };
+        let user = Path::new(&dir).join("user.toml");
+        let own = || std::fs::read_to_string(&user).unwrap();
+        let app = App::from_process();
+        let address = "/portal/config";
+        let load = || async {
+            let (status, headers, text) = ask(&app, "GET", address, &[], "").await;
+            assert_eq!(status, 200, "{text}");
+            (headers[ETAG].to_str().unwrap().to_owned(), text)
+        };
+        let save = |mark: String, text: String| {
+            let app = &app;
+            async move {
+                ask(app, "POST", address, &[("if-match", &mark)], text)
+                    .await
+                    .0
+            }
+        };
+        let late = |text: &str| text.replace("n = 3", "n = 4");
+        let (mark, text) = load().await;
+        let first = text.replace("hostname = \"mios\"", "hostname = \"first\"");
+        assert_eq!(save(mark.clone(), first).await, 200, "the first");
+        assert_eq!(save(mark, late(&text)).await, 412, "the late one");
+        assert_eq!(own().trim(), "[identity]\nhostname = \"first\"");
+        let (mark, text) = load().await;
+        assert_eq!(save(mark, late(&text)).await, 200, "loaded again");
+        let both = json!({"identity": {"hostname": "first"}, "ai": {"n": 4}});
+        assert_eq!(config::parse_toml(&own()), Some(both));
+
+        let (mark, text) = load().await;
+        std::fs::write(&user, "[identity]\nhostname = \"by-hand\"\n").unwrap();
+        assert_eq!(save(mark, late(&text)).await, 412, "another program wrote");
+        assert_eq!(own(), "[identity]\nhostname = \"by-hand\"\n");
+        assert!(
+            load().await.1.contains("hostname = \"by-hand\""),
+            "and it is seen"
+        );
     }
 }

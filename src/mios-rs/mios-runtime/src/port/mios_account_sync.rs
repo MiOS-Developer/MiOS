@@ -1093,7 +1093,13 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../../usr/share/mios/mios.toml"
         );
-        let shipped = rules(&fs::read_to_string(path).unwrap());
+        let text = fs::read_to_string(path).unwrap();
+        let settings: toml::Value = toml::from_str(&text).unwrap();
+        for key in ["apply", "groups"] {
+            let list = settings["accounts"][key].as_array().unwrap();
+            assert!(list.is_empty(), "the shipped [accounts].{key}: {list:?}");
+        }
+        let shipped = rules(&text);
         assert!(!shipped.apply);
         assert_eq!(shipped.uids, 2000..=29999);
         assert!(shipped.kept.contains("mios-editor"));

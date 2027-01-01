@@ -910,6 +910,19 @@ mod tests {
                 ],
                 r#"[{"id": "a", "enabled": false}, {"id": "b", "url": "http://b"}]"#,
             ),
+            (
+                "a server without its command beside a whole one",
+                r#"
+                [mcp.servers.incomplete]
+                transport = "stdio"
+                enabled = true
+                [mcp.servers.http_server]
+                transport = "http"
+                url = "http://127.0.0.1:9999/mcp"
+                allowed_tools = ["tool_a", "tool_b"]"#,
+                ["{}"; 3],
+                r#"[{"id": "incomplete", "transport": "stdio", "enabled": true, "tier": "common", "namespace": "", "taint": "", "label": "incomplete"}, {"id": "http_server", "transport": "http", "enabled": true, "tier": "common", "namespace": "", "taint": "", "url": "http://127.0.0.1:9999/mcp", "allowed_tools": ["tool_a", "tool_b"], "label": "http_server"}]"#,
+            ),
             ("no server", "", ["[1]", r#"{"servers": 5}"#, "{}"], "[]"),
             (
                 "what JSON has no form for",

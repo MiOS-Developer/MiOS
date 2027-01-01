@@ -242,6 +242,48 @@ mod tests {
     /// Apart from the others because it needs a real PostgreSQL.
     #[tokio::test]
     #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn no_broadcast_carries_a_password_hash() {
+        let database = Database::with_schema("pg_broadcast").await;
+        let app = database.app("", &[]);
+        let config: tokio_postgres::Config = pg::dsn(&app).unwrap().parse().unwrap();
+        let (client, mut connection) = config.connect(NoTls).await.unwrap();
+        let heard = tokio::spawn(async move {
+            let mut heard = Vec::new();
+            while let Some(Ok(message)) = poll_fn(|cx| connection.poll_message(cx)).await {
+                if let AsyncMessage::Notification(change) = message {
+                    if change.payload() == "end" {
+                        break;
+                    }
+                    heard.push(change.payload().to_owned());
+                }
+            }
+            heard
+        });
+        client
+            .batch_execute("LISTEN mios_agent_events")
+            .await
+            .unwrap();
+        // The second write has the shared trigger function on the table of the logins, where the shipped schema has none.
+        let hash = "$6$salt$hunter2";
+        let write = format!(
+            "INSERT INTO account (name, uid, password_hash) VALUES ('anna', 2001, '{hash}'); \
+             CREATE TRIGGER told AFTER UPDATE ON account FOR EACH ROW \
+               EXECUTE FUNCTION mios_notify_table_change(''); \
+             UPDATE account SET password_hash = '{hash}2'; NOTIFY mios_agent_events, 'end'"
+        );
+        database.client.batch_execute(&write).await.unwrap();
+        let heard = heard.await.unwrap();
+        assert_eq!(heard.len(), 1, "one broadcast for the update: {heard:?}");
+        let sent: Value = serde_json::from_str(&heard[0]).unwrap();
+        let keys: Vec<_> = sent.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["table", "op", "id", "status", "ts"]);
+        assert_eq!(sent["table"], "account");
+        assert!(!heard[0].contains("$6$"), "{heard:?}");
+    }
+
+    /// Apart from the others because it needs a real PostgreSQL.
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
     async fn each_change_gets_one_receipt_and_a_lost_session_is_replaced() {
         let database = Database::with_schema("pg_events").await;
         let run = async |sql: &str| database.client.batch_execute(sql).await.expect(sql);

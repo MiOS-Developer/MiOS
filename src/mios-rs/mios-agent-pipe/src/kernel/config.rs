@@ -2347,6 +2347,17 @@ mod tests {
             assert!(said.starts_with(&format!("error: {wrong}\n  --> {path} {line}")), "{host_text} {own_text}: {said}");
         }
 
+        for (toml, said) in [
+            (
+                "[ports]\nagent_pipe = 1\nmcp = 'abc'",
+                Err("error: mcp = 'abc' is not a valid int\n  --> mios.toml [ports].mcp\n  help: set [ports].mcp to a int or remove it"),
+            ),
+            ("[ports]\nagent_pipe = 1", Ok(())),
+        ] {
+            let checked = App::for_test(toml, &[]).part::<Config>().check();
+            assert_eq!(checked, said.map_err(str::to_owned), "{toml}");
+        }
+
         // The database decides unless somebody says no.
         for (toml, env, decides) in [
             ("", None, true),

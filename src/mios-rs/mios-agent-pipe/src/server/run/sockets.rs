@@ -323,6 +323,52 @@ mod tests {
         }
     }
 
+    /// In a process of its own, because it changes the environment.
+    #[test]
+    fn the_variables_are_taken_also_when_they_are_refused() {
+        if std::env::var_os("MIOS_TEST_LISTEN").is_none() {
+            let name =
+                "server::run::sockets::tests::the_variables_are_taken_also_when_they_are_refused";
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env("MIOS_TEST_LISTEN", "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&done.stdout);
+            assert!(done.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let me = std::process::id();
+        for (row, pid, fds, id, refused) in [
+            ("another process", me + 1, "1", "1", false),
+            ("no such pid", 0, "1", "1", true),
+            ("no count", me, "invalid", "", true),
+            ("a bad pidfd id", me, "1", "x", true),
+        ] {
+            std::env::set_var("LISTEN_PID", pid.to_string());
+            std::env::set_var("LISTEN_FDS", fds);
+            std::env::set_var("LISTEN_FDNAMES", "a:b");
+            match id {
+                "" => std::env::remove_var("LISTEN_PIDFDID"),
+                id => std::env::set_var("LISTEN_PIDFDID", id),
+            }
+            let taken = systemd_sockets();
+            assert_eq!(taken.is_err(), refused, "{row}: {taken:?}");
+            assert!(
+                taken.map_or(true, |taken| taken.listeners.is_empty()),
+                "{row}"
+            );
+            for name in [
+                "LISTEN_PID",
+                "LISTEN_FDS",
+                "LISTEN_PIDFDID",
+                "LISTEN_FDNAMES",
+            ] {
+                assert_eq!(std::env::var_os(name), None, "{row}: {name}");
+            }
+        }
+    }
+
     /// Puts copies of these at consecutive high numbers, as systemd does from 3 on.
     fn passed(start: RawFd, given: &[&dyn AsRawFd]) {
         for (at, fd) in given.iter().enumerate() {
@@ -353,7 +399,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(found.listeners.len(), 2);
-        assert!(!is_unix(&found.listeners[0]) && is_unix(&found.listeners[1]));
+        let [first, second] = [0, 1].map(|at| found.listeners[at].try_clone().unwrap());
+        assert!(!is_unix(&first) && is_unix(&second));
+        let (first, second) = (
+            std::net::TcpListener::from(first).local_addr().unwrap(),
+            std::os::unix::net::UnixListener::from(second),
+        );
+        assert_eq!(first, tcp.local_addr().unwrap(), "the first passed");
+        let path = second
+            .local_addr()
+            .unwrap()
+            .as_pathname()
+            .map(Path::to_owned);
+        assert_eq!(path, Some(dir.path().join("s")), "the second passed");
         assert!((700..703).all(|fd| !is_open(fd)));
         for fd in &found.listeners {
             // SAFETY: only reads the descriptor's flags.

@@ -130,11 +130,14 @@ async fn system_psi(State(app): State<Arc<App>>) -> Response {
 
 // CephFS
 
+fn ceph_probe_timeout(app: &App) -> f64 {
+    py::float(&env_str(app, "MIOS_CEPH_PROBE_TIMEOUT", "5").into())
+        .filter(|seconds| *seconds > 0.0)
+        .unwrap_or(5.0)
+}
+
 /// What `ceph <args>` prints, as JSON; None when it exits with an error.
 async fn ceph_json(app: &App, args: &[&str]) -> Result<Option<Value>, String> {
-    let limit = py::float(&env_str(app, "MIOS_CEPH_PROBE_TIMEOUT", "5").into())
-        .filter(|seconds| *seconds > 0.0)
-        .unwrap_or(5.0);
     let child = tokio::process::Command::new("ceph")
         .args(args)
         .envs(app.env())
@@ -144,7 +147,7 @@ async fn ceph_json(app: &App, args: &[&str]) -> Result<Option<Value>, String> {
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("cannot run ceph: {e}"))?;
-    let limit = Duration::try_from_secs_f64(limit).unwrap_or(Duration::MAX);
+    let limit = Duration::try_from_secs_f64(ceph_probe_timeout(app)).unwrap_or(Duration::MAX);
     let done = tokio::time::timeout(limit, child.wait_with_output())
         .await
         .map_err(|_| "ceph did not answer in time")?
@@ -1223,7 +1226,10 @@ pub fn router() -> axum::Router<Arc<App>> {
 mod tests {
     use super::*;
     use futures_util::{SinkExt, StreamExt};
-    use std::os::unix::fs::symlink;
+    use std::{
+        os::unix::fs::symlink,
+        sync::atomic::{AtomicUsize, Ordering::SeqCst},
+    };
     use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
     use tower::ServiceExt;
 
@@ -1235,8 +1241,12 @@ mod tests {
     async fn read(answer: Response) -> (u16, Value) {
         let status = answer.status().as_u16();
         let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
-        let body = serde_json::from_slice(&body.unwrap());
-        (status, body.unwrap_or_default())
+        let body = body.unwrap();
+        let text = || String::from_utf8_lossy(&body).into();
+        (
+            status,
+            serde_json::from_slice(&body).unwrap_or_else(|_| text()),
+        )
     }
 
     async fn ask(app: &Arc<App>, asked: &str) -> (u16, Value) {
@@ -1335,7 +1345,10 @@ mod tests {
             {"id": "adapter-coding", "parent": "base-model"},
             {"id": "adapter-reasoning", "parent": "", "root": "base-model"},
         ]});
-        let load = post(|body: String| async {
+        let loads = Arc::new(AtomicUsize::new(0));
+        let loaded = loads.clone();
+        let load = post(move |body: String| async move {
+            loaded.fetch_add(1, SeqCst);
             let kind = [(header::CONTENT_TYPE, "text/plain")];
             (StatusCode::CONFLICT, kind, body)
         });
@@ -1343,14 +1356,34 @@ mod tests {
         let heavy = axum::Router::new()
             .route("/v1/models", get(|| async { Json(models) }))
             .route("/odd/models", odd)
-            .route("/v1/load_lora_adapter", load);
+            .route("/v1/load_lora_adapter", load.clone())
+            .route("/dual/load_lora_adapter", load)
+            .route(
+                "/new/load_lora_adapter",
+                post(|| async { (StatusCode::CREATED, "ok") }),
+            );
         let heavy = format!("http://{}", listen(heavy).await);
-        let single = |base: &str| {
-            let url = format!("{heavy}{base}");
-            let mode = ("MIOS_CONVERGE_INFERENCE_HEAVY_ENGINE_MODE", "single");
-            App::for_test("", &[mode, ("MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY", &url)])
+        let lane = |mode: &str, url: &str| {
+            let mode = ("MIOS_CONVERGE_INFERENCE_HEAVY_ENGINE_MODE", mode);
+            App::for_test("", &[mode, ("MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY", url)])
+        };
+        let single = |base: &str| lane("single", &format!("{heavy}{base}"));
+        let adapter = r#"{"lora_name": "adapter", "lora_path": "/adapter"}"#;
+        let load = |answer: Value| {
+            let asked = format!("POST /v1/inference/lora/load {adapter}");
+            json!({ asked: answer })
         };
         let none = json!({"GET /v1/inference/lora/list": [200, {"adapters": [], "enabled": true}]});
+
+        // The record of the one review, by who approved it and who still has to answer.
+        let reviewed = |approvals: Value, pending: Value| {
+            json!({"review_id": "p", "title": "t", "language": "python",
+                "diff_result": {"language": "python", "has_semantic_diff": true, "is_purely_cosmetic": false,
+                    "is_textually_identical": false, "mutations_count": 1, "security_risks": [],
+                    "has_security_risks": false, "ast_orig_nodes": 5, "ast_mod_nodes": 5},
+                "approvals": approvals, "rejections": {}, "status": "pending", "can_merge": false,
+                "pending_roles": pending})
+        };
 
         // Retrieval over a tree of two branches: the model finds every question to be of the class "tree" and
         // answered by the branch b, of a class there is not when asked "odd", or fails when asked "down". No database,
@@ -1495,6 +1528,43 @@ mod tests {
             ("odd heavy lane", single("/odd"), none.clone()),
             ("absent heavy lane", single("/absent"), none),
             (
+                "heavy lane that loads",
+                single("/new"),
+                load(json!([201, "ok"])),
+            ),
+            (
+                "unreachable heavy lane",
+                lane("single", "http://127.0.0.1:1/v1"),
+                load(json!([500, {"error": "Failed to load LoRA adapter"}])),
+            ),
+            (
+                "two heavy engines",
+                lane("dual", &format!("{heavy}/dual")),
+                load(
+                    json!([400, {"error": "LoRA loading is only supported when heavy_engine_mode is 'single'"}]),
+                ),
+            ),
+            (
+                "one review",
+                App::for_test("", &[]),
+                json!({
+                    "POST /v1/ast/diff {\"original\": \"x = 1\\n\", \"modified\": \"x = 1\\n\"}": [200,
+                        {"language": "python", "has_semantic_diff": false, "is_purely_cosmetic": false,
+                         "is_textually_identical": true, "mutations_count": 0, "security_risks": [],
+                         "has_security_risks": false, "ast_orig_nodes": 5, "ast_mod_nodes": 5}],
+                    "POST /v1/ast/review {\"original\": \"x = 1\\n\", \"modified\": \"x = 2\\n\", \"title\": \"t\", \"patch_id\": \"p\"}":
+                        [200, reviewed(json!({}), json!(["reviewer", "security_auditor"]))],
+                    "POST /v1/ast/review {\"action\": \"vote\", \"review_id\": \"p\", \"role\": \"reviewer\", \"decision\": \"approve\", \"comment\": \"c\"}":
+                        [200, reviewed(json!({"reviewer": "c"}), json!(["security_auditor"]))],
+                    "POST /v1/ast/review {\"action\": \"status\", \"review_id\": \"p\"}":
+                        [200, reviewed(json!({"reviewer": "c"}), json!(["security_auditor"]))],
+                    "POST /v1/ast/review {\"action\": \"vote\", \"review_id\": \"no\", \"role\": \"reviewer\", \"decision\": \"approve\"}":
+                        [400, {"error": "Invalid AST review request"}],
+                    "POST /v1/ast/review {\"action\": \"status\", \"review_id\": \"no\"}":
+                        [400, {"error": "Invalid AST review request"}],
+                }),
+            ),
+            (
                 "retrieval off",
                 App::for_test("", &[]),
                 json!({"POST /v1/retrieval/manifest {}": disabled}),
@@ -1586,6 +1656,15 @@ mod tests {
                 same(&format!("{label}: {asked}"), &json!([status, answer]), want);
             }
         }
+        same("with two engines no lane is asked", loads.load(SeqCst), 0);
+        for (limit, want) in [("abc", 5.0), ("-1", 5.0), ("2.5", 2.5)] {
+            let app = App::for_test("", &[("MIOS_CEPH_PROBE_TIMEOUT", limit)]);
+            same(
+                &format!("ceph limit {limit}"),
+                ceph_probe_timeout(&app),
+                want,
+            );
+        }
         // What the model was asked: the branches three times, and the class before the branches once.
         let asked = std::mem::take(&mut *asked.lock().unwrap());
         let schema = |name: &str, field: &str, kind: Value| {
@@ -1674,9 +1753,14 @@ mod tests {
             json!({"kind": null, "payload": {"refine_intent": "web"}}),
             json!({"kind": "x", "payload": "nope"}),
             json!({"kind": 3, "payload": [1]}),
+            json!({"kind": "no intent", "payload": {"refine_intent": ""}}),
+            json!({"kind": "no payload"}),
         ];
         for (axis, want) in [
-            ("verdict", &["satisfied", "x", "3"][..]),
+            (
+                "verdict",
+                &["satisfied", "x", "3", "no intent", "no payload"][..],
+            ),
             ("intent", &["chat", "web"]),
             ("other", &[]),
         ] {

@@ -1756,11 +1756,16 @@ mod tests {
             ),
             (
                 "thinking off",
-                vec![delta.clone(), end, done.clone()],
+                vec![delta.clone(), end.clone(), done.clone()],
                 Some(&no_thinking),
                 "done",
             ),
-            ("no finish", vec![delta.clone(), done], None, "error"),
+            (
+                "no finish",
+                vec![delta.clone(), done.clone()],
+                None,
+                "error",
+            ),
             ("a cut connection", vec![delta.clone(), Cut], None, "error"),
         ] {
             let lane = Lane::new(200, pieces);
@@ -1845,6 +1850,29 @@ mod tests {
             };
             let ended = tokio::time::timeout(Duration::from_secs(5), wait).await;
             assert!(ended.is_ok(), "{label}: the connection stays open");
+        }
+
+        // A receiver that stopped reading holds neither the turn nor the lane, however the lane ends.
+        for (label, pieces) in [
+            ("stall", vec![delta.clone(), Hang]),
+            ("done", vec![delta.clone(), end.clone(), done.clone()]),
+            ("error", vec![Cut]),
+        ] {
+            let lane = Lane::new(200, pieces);
+            let app = lane.app(&limit).await;
+            let plan = refine_intent(&app, "hello", &[], Some(sse::stopped_sink()), None);
+            let plan = tokio::time::timeout(Duration::from_secs(3), plan).await;
+            assert_eq!(plan, Ok(Ok(None)), "a stopped receiver: {label}");
+            let wait = async {
+                while lane.closed.load(Ordering::SeqCst) < 1 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            let ended = tokio::time::timeout(Duration::from_secs(5), wait).await;
+            assert!(
+                ended.is_ok(),
+                "a stopped receiver: {label}: the connection stays open"
+            );
         }
 
         // A dead lane is tried again.

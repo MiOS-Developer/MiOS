@@ -390,4 +390,28 @@ mod tests {
         }
         assert_eq!(tool_pref_block(&app, "read a file").await, "");
     }
+
+    #[tokio::test]
+    async fn a_worker_is_offered_the_verbs_its_scope_allows() {
+        let toml = r#"
+            [verbs]
+            _defaults.section = "Test"
+            read_file = {description = "Read a file", cmd = "x", permission = "read"}
+            run_cmd = {description = "Run a command", cmd = "x", permission = "exec"}
+            "#;
+        for (scope, offered) in [
+            ("all", &["read_file", "run_cmd"][..]),
+            ("read", &["read_file"]),
+        ] {
+            let env = [
+                ("MIOS_WORKER_TOOLS_SCOPE", scope),
+                ("MIOS_PGVECTOR_ENABLE", "false"),
+                ("MIOS_DB_URL", "http://127.0.0.1:1"),
+            ];
+            let app = App::for_test(toml, &env);
+            let tools = worker_tools_surface_async(&app, 0, "").await;
+            let names: Vec<_> = tools.iter().map(name).collect();
+            assert_eq!(names, offered, "scope {scope}");
+        }
+    }
 }

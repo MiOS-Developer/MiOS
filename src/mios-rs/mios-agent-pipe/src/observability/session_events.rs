@@ -78,6 +78,9 @@ mod tests {
                 "red\tab\n[2Jé\x7f\u{200d}",
             ),
             ("", ""),
+            ("Hello\x07\tWorld\r\n", "Hello\tWorld\r\n"),
+            ("\u{202a}LeftToRight\u{202c}", "LeftToRight"),
+            ("\x1b[31mRed\x1b[0m", "Red"),
         ] {
             assert_eq!(sanitize_tool_text(text), clean, "{text:?}");
         }

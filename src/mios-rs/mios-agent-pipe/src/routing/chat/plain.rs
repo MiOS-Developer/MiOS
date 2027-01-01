@@ -218,8 +218,20 @@ mod tests {
 
         let messages = json!([{"role": "system", "content": "You are MiOS local assistant."},
                               {"role": "user", "content": "Explain what bootc is."}]);
-        let tools = json!([{"type": "function", "function": {"name": "browse_web"}}]);
+        let tools: Vec<_> = (0..169)
+            .map(|n| json!({"type": "function", "function": {"name": format!("mcp_tool_{n:03}")}}))
+            .collect();
         for (label, chosen, sent) in [
+            (
+                "no tool, in capitals",
+                json!({"model": "m", "tool_choice": "NONE"}),
+                json!({"model": "m", "stream": false}),
+            ),
+            (
+                "no tool, with spaces",
+                json!({"model": "m", "tool_choice": " None "}),
+                json!({"model": "m", "stream": false}),
+            ),
             (
                 "no model named",
                 json!({}),

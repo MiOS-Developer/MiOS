@@ -401,6 +401,14 @@ PersistentKeepalive = 25
         let rendered = shown("--render-config --json --output=");
         let head = "{\n  \"status\": \"success\",\n  \"action\": \"render_config\",\n  \"output_path\": \"\",\n  \"peers_count\": 0,\n";
         assert!(rendered.starts_with(head), "{rendered}");
+        let alone = shown("--render-config --node-id=standalone-node --json --output=");
+        let alone = Json::parse(&alone).unwrap();
+        let interface = MOCK_CONF.split_once("\n# Peer").unwrap().0;
+        assert_eq!(
+            alone.get("config"),
+            Some(&text(interface)),
+            "no peers: only the interface"
+        );
 
         let found = Json::parse(&shown("--mock --json")).unwrap();
         assert_eq!(found.get("peers_found"), Some(&Json::Int(2)));

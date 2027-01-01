@@ -414,6 +414,8 @@ async fn requests() {
     let harness =
         |n: usize| -> Vec<String> { (0..n).map(|n| format!("harness_tool_{n}")).collect() };
     let all = json!(["f1", ADDED[0], ADDED[1]]);
+    let twice = |own: usize, again: usize| [harness(own), harness(again)].concat();
+    let named = |name: &str| json!({"type": "function", "function": {"name": name}});
     let below = [harness(23), ADDED.map(String::from).to_vec()].concat();
     for row in rows(&json!([
         ["nothing", ["f1"], {}, all,
@@ -429,12 +431,21 @@ async fn requests() {
         ["thinking as a number", ["f1"], {"chat_template_kwargs": {"enable_thinking": 1}}, all, {"chat_template_kwargs": null}],
         ["a list", ["f1"], {"chat_template_kwargs": [true]}, all, {"chat_template_kwargs": null}],
         ["no tools", ["f1"], {"tool_choice": "none"}, [], {"tools": null, "tool_choice": null}],
+        ["no tools, in capitals", ["f1"], {"tool_choice": "NONE"}, [], {"tools": null, "tool_choice": null}],
+        ["no tools, with spaces", ["f1"], {"tool_choice": " None "}, [], {"tools": null, "tool_choice": null}],
+        ["none of 169 tools", harness(169), {"tool_choice": "none"}, [], {"tools": null, "tool_choice": null}],
         ["any tool", ["f1"], {"tool_choice": "auto"}, all, {"tool_choice": "auto"}],
         ["a verb of the host", ["system_status", "client_extra"], {}, ["system_status", "client_extra"], {}],
         ["one tool below the cap", harness(23), {}, below, {}],
         ["as many tools as the cap", harness(24), {}, harness(24), {}],
         ["more tools than the cap", harness(25), {}, harness(25), {}],
         ["the tools of many servers", harness(169), {"tool_choice": "auto"}, harness(169), {"tool_choice": "auto"}],
+        ["175 tools", harness(175), {}, harness(175), {}],
+        ["193 tools", harness(193), {}, harness(193), {}],
+        ["50 of 193 tools twice", twice(143, 50), {}, harness(143), {}],
+        ["35 of 175 tools twice", twice(140, 35), {"tool_choice": "auto"}, harness(140), {"tool_choice": "auto"}],
+        ["entries that are no tools", [], {"tools": ["not-a-dict", null, named("f1")]}, all, {}],
+        ["two verbs of the host", ["open_app", "system_status"], {}, ["open_app", "system_status"], {}],
         ["no tool of the caller's", [], {}, ADDED, {}],
         ["a tool without a name", [""], {}, ["", ADDED[0], ADDED[1]], {}],
         ["a tool twice", ["dup_fn", "dup_fn", "other_fn"], {}, ["dup_fn", "other_fn", ADDED[0], ADDED[1]], {}]
@@ -1490,7 +1501,20 @@ fn text_and_requests_are_read_as_python_reads_them() {
         (json!("None"), false),
         (json!(" none "), false),
         (json!(" None "), false),
+        (json!("NONE"), false),
+        (json!("nOnE"), false),
+        (json!("\t\n NONE \r\n"), false),
+        (json!("  none  "), false),
         (json!("auto"), true),
+        (json!("AUTO"), true),
+        (json!(" Auto "), true),
+        (json!("required"), true),
+        (json!(""), true),
+        (json!("   "), true),
+        (
+            json!({"type": "function", "function": {"name": "none"}}),
+            true,
+        ),
         (Value::Null, true),
     ] {
         let mut body = turn("x", &["f"]);
@@ -1500,7 +1524,14 @@ fn text_and_requests_are_read_as_python_reads_them() {
         assert_eq!(has_client_tools(&body), wanted, "{choice}");
     }
     let act = json!([{"name": "act"}]);
+    let many: Vec<_> = (0..193).map(|n| format!("tool_{n}")).collect();
+    let many: Vec<_> = many.iter().map(String::as_str).collect();
     for (body, wanted) in [
+        (turn("193 tools", &many), true),
+        (
+            json!({"tools": [{}, {"type": "function"}, {"type": "function", "function": {"name": null}}]}),
+            true,
+        ),
         (json!(null), false),
         (json!([]), false),
         (json!("invalid"), false),

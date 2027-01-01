@@ -790,6 +790,34 @@ async fn calls_are_shared_give_way_and_end_with_their_callers() {
         until(label, || endpoint_sem(&app, &at).available() == 2).await;
     }
 
+    // ---- equal calls of two callers are never shared: each sends its own authorization and gets its own answer
+    let said = |text: &str| whole(json!({ "content": text }), json!("stop"));
+    let (one, two) = (said("response 1"), said("response 2"));
+    let (script, hold) = Script::held(&[(200, &one), (200, &two)], ASK);
+    let (server, at) = script.serve().await;
+    let app = App::for_test(PLAIN, &[]);
+    let cfg = json!({"endpoint": at, "model": "m"});
+    let mut callers = vec![start(&app, "a", &cfg, request())];
+    until("the first caller", || server.lines().len() == 1).await;
+    callers.push(ctx::spawn({
+        let (app, cfg) = (app.clone(), cfg.clone());
+        async move {
+            let headers = [("Authorization".to_owned(), "fixture".to_owned())];
+            call_agent_complete(&app, "a", &cfg, &request(), &headers, true).await
+        }
+    }));
+    until("the second caller", || server.lines().len() == 2).await;
+    let sent = lock(&server.asked)
+        .iter()
+        .map(|asked| asked.1.get("authorization").cloned())
+        .collect::<Vec<_>>();
+    assert_eq!(sent, [None, Some("fixture".to_owned())]);
+    for (caller, wanted) in callers.into_iter().zip(["response 1", "response 2"]) {
+        hold.add_permits(1);
+        let answer = timeout(SOON, caller).await.expect(wanted).unwrap();
+        assert_eq!(answer.unwrap().1, wanted);
+    }
+
     // ---- a call that is given up closes its connection, and only a running snapshot was ever begun
     let raw = r#"{"choices":[{"message":{"content":"<tool_call>{\"name\":\"read\",\"arguments\":{}}</tool_call>"},"finish_reason":"stop"}]}"#;
     for (label, line, before, times_out) in [

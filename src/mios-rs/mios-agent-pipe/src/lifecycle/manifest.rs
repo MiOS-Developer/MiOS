@@ -447,8 +447,29 @@ label = "a configurator button"
 
     #[test]
     fn the_agent_manifest_is_served_as_in_python_or_refused() {
-        let served = build(&[], &card(), json!("garbage")).unwrap();
-        assert_eq!(py::dumps(&served), SERVED);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let text = std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
+        let shipped = py::from_toml(&text.parse::<toml::Table>().unwrap()["agntcy"]);
+        for cfg in [shipped, json!(null), json!({}), json!("garbage")] {
+            let served = build(&[], &card(), cfg.clone()).unwrap();
+            assert_eq!(py::dumps(&served), SERVED, "{cfg}");
+        }
+        let cfg = json!({"oasf_version": "9.9", "mcp_protocol_version": "2030-01-01"});
+        let made = build(&[], &card(), cfg).unwrap();
+        for (at, value) in [
+            (
+                "/$schema",
+                "https://github.com/agntcy/oasf/blob/main/schema/v9.9/agent.json",
+            ),
+            ("/oasf_version", "9.9"),
+            ("/protocols/1/version", "2030-01-01"),
+        ] {
+            assert_eq!(
+                made.pointer(at),
+                Some(&json!(value)),
+                "other versions: {at}"
+            );
+        }
         let cfg = json!({"vendor": "Other", "license": "Apache-2.0", "agent_id": "", "oasf_version": 1.5});
         let made = build(&[("MIOS_AGNTCY_LICENSE", "\"GPL\"")], &card(), cfg).unwrap();
         for (key, value) in [

@@ -1320,6 +1320,8 @@ mod tests {
                 json!({"role": "assistant", "content": answer, "annotations": []}),
                 "{label}"
             );
+            let run_id = body["run_id"].as_str().unwrap_or_default();
+            assert_eq!(run_id.len(), 32, "{label}: {run_id}");
             let mut order = models.asked();
             // The tool loop asks as often as it needs to.
             order.dedup_by(|next, last| next == last && next == "native");

@@ -1347,15 +1347,18 @@ mod tests {
                 open.insert(path);
                 continue;
             }
-            for client in ["proxy", "100.64.0.10"] {
-                if !is_websocket_only(&path) {
-                    let (status, _, text) = ask(&servers[0].1, from(client, method, &path)).await;
-                    let refused = r#"{"error":"sign in to the MiOS Portal first"}"#;
-                    let got = (status, &*text);
-                    assert_eq!(got, (401, refused), "{client}: {method} {path}");
+            // Whatever the server accepts from other machines.
+            for (accepts, server) in &servers[..3] {
+                for client in ["proxy", "100.64.0.10"] {
+                    if !is_websocket_only(&path) {
+                        let (status, _, text) = ask(server, from(client, method, &path)).await;
+                        let refused = r#"{"error":"sign in to the MiOS Portal first"}"#;
+                        let got = (status, &*text);
+                        assert_eq!(got, (401, refused), "{accepts}, {client}: {method} {path}");
+                    }
+                    let status = ask(server, from(client, "UPGRADE", &path)).await.0;
+                    assert_eq!(status, 403, "{accepts}, {client}: websocket {path}");
                 }
-                let status = ask(&servers[0].1, from(client, "UPGRADE", &path)).await.0;
-                assert_eq!(status, 403, "{client}: websocket {path}");
             }
         }
         assert_eq!(open, auth::SIGN_IN_PATHS.map(String::from).into());
@@ -1495,7 +1498,7 @@ mod tests {
             Json(
                 json!({"unix": scope.is_unix_socket, "tailnet": scope.tailnet, "client": scope.client,
                 "port": scope.server.map(|s| s.port()), "peer": scope.peer.is_some(),
-                "uid": scope.peercred.map(|p| p.1), "pid": scope.peercred.map(|p| p.0)}),
+                "uid": scope.peercred.map(|p| p.1), "gid": scope.peercred.map(|p| p.2), "pid": scope.peercred.map(|p| p.0)}),
             )
         };
         let at = |request: Request| async move {
@@ -1524,12 +1527,12 @@ mod tests {
         let mode = std::fs::metadata(&plain.socket).unwrap().permissions();
         assert_eq!(mode.mode() & 0o777, 0o666);
 
-        // SAFETY: getuid only returns a number.
-        let uid = unsafe { libc::getuid() };
+        // SAFETY: both only return a number.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         let tcp = json!({"unix": false, "tailnet": false, "client": "127.0.0.1",
-            "port": plain.address.port(), "peer": true, "uid": null, "pid": null});
+            "port": plain.address.port(), "peer": true, "uid": null, "gid": null, "pid": null});
         let unix = json!({"unix": true, "tailnet": false, "client": "", "port": null, "peer": false,
-            "uid": uid, "pid": std::process::id()});
+            "uid": uid, "gid": gid, "pid": std::process::id()});
         // A header for each word: one of these, or as it stands with "_" for a space.
         let word = |word: &str| match word {
             "HOST" => "Host: x\r\n".into(),
@@ -1616,6 +1619,38 @@ mod tests {
         }
         plain.stop().await;
         shut.stop().await;
+
+        // Listeners that systemd opened serve alike.
+        let dir = tempfile::tempdir().unwrap();
+        let passed = (
+            std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+            std::os::unix::net::UnixListener::bind(dir.path().join("s")).unwrap(),
+        );
+        let address = passed.0.local_addr().unwrap();
+        let adopted = [passed.0.into(), passed.1.into()].map(|fd| Listener::adopt(fd).unwrap());
+        let (stop, stopped) = oneshot::channel();
+        let options = Options::of(&App::for_test("", &[]));
+        let router = Router::new().route("/who", get(who));
+        let served = tokio::spawn(serve(router, adopted.into(), options, stopped));
+        let text = "GET /who HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+        let mut tcp = tcp;
+        tcp["port"] = address.port().into();
+        let by_tcp = exchange(TcpStream::connect(address).await.unwrap(), text).await;
+        let by_unix = UnixStream::connect(dir.path().join("s")).await.unwrap();
+        let by_unix = exchange(by_unix, text).await;
+        for (what, answer, want) in [("TCP", by_tcp, tcp), ("unix", by_unix, unix)] {
+            assert!(
+                answer.starts_with("HTTP/1.1 200 "),
+                "adopted {what}: {answer}"
+            );
+            let (_, got) = answer.split_once("\r\n\r\n").unwrap();
+            assert_eq!(got, want.to_string(), "adopted {what}");
+        }
+        stop.send(()).unwrap();
+        timeout(Duration::from_secs(10), served)
+            .await
+            .unwrap()
+            .unwrap();
 
         // A guarded server reads nothing from strangers.
         for (allowed, expected) in [(uid, true), (uid + 1, false)] {

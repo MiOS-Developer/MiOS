@@ -549,6 +549,10 @@ mod tests {
         }
         let listed = r#"{"kind": "dir", "entries": ["new/", "new/deep/"]}"#;
         assert_eq!(edit(view, &dir, &[]), (true, listed.into()));
+        fs::write(dir.join("one"), "1").unwrap();
+        let listed = r#"{"kind": "dir", "entries": ["new/", "one"]}"#;
+        let got = edit(view, &dir, &[("--depth", "1")]);
+        assert_eq!(got, (true, listed.into()), "depth 1 listing");
         let got = edit(str_replace, &binary, &[("--old", "a"), ("--new", "b")]);
         let refusal = r#"{"error": "binary_file_not_supported"}"#;
         assert_eq!(got, (false, refusal.into()));

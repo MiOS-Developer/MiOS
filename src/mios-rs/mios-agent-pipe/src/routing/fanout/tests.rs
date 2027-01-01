@@ -521,6 +521,27 @@ async fn every_member_is_closed_with_its_reason() {
     );
 }
 
+/// A receiver that stopped reading holds neither the council nor its lanes.
+async fn a_stopped_receiver_does_not_hold_the_council() {
+    let (app, servers) = mesh(&council_toml(0.5, 0.1, 0.0, 0.0), &["good", "silent"]).await;
+    let (_answer, answered) = watch::channel(false);
+    let emit = Emit::Events(crate::routing::sse::stopped_sink());
+    let asked = question();
+    let council = tools_council(&app, &asked, turn(emit, false, Some(answered)));
+    let ended = tokio::time::timeout(Duration::from_secs(2), council).await;
+    assert!(ended.is_ok(), "the council waits for the receiver");
+    let wait = async {
+        while servers
+            .iter()
+            .any(|lane| lane.closed() < lane.asked().len())
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let closed = tokio::time::timeout(Duration::from_secs(5), wait).await;
+    assert!(closed.is_ok(), "a lane stays open");
+}
+
 /// Asking which lanes are live counts, and every member is still closed by the council itself.
 async fn a_slow_look_at_the_lanes_costs_council_time() {
     let app = App::for_test(&council_toml(2.5, 0.3, 0.0, 0.0), &[]);
@@ -718,6 +739,7 @@ async fn the_council_asks_every_other_lane_and_closes_each_in_time() {
     let shared = tokio::task::spawn_blocking(a_shared_permit_goes_round_by_name);
     tokio::join!(
         every_member_is_closed_with_its_reason(),
+        a_stopped_receiver_does_not_hold_the_council(),
         a_slow_look_at_the_lanes_costs_council_time(),
         a_lane_that_talks_is_not_cut_off(),
         talking_ends_at_council_talk_max_s(),

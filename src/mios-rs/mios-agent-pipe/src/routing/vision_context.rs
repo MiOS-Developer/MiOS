@@ -704,6 +704,241 @@ mod tests {
                "tools": [{"type": "function", "function": {"name": "t1"}}], "tool_choice": "auto"})
     }
 
+    fn ask(text: String) -> Value {
+        json!({"role": "user", "content": text})
+    }
+
+    fn hundred_turns() -> Value {
+        let say = |text: String| json!({"role": "assistant", "content": text});
+        let mut messages =
+            vec![json!({"role": "system", "content": "You are the canonical MiOS agent."})];
+        for i in 0..50 {
+            messages.push(ask(format!("Turn {i} question: {}", "data ".repeat(200))));
+            messages.push(say(format!("Turn {i} answer: {}", "response ".repeat(200))));
+        }
+        messages.extend([
+            ask("Giant artifact dump: ".to_owned() + &"x".repeat(160_000)),
+            say("Acknowledged artifact dump.".into()),
+            ask("Urgent final instructions: solve problem now.".into()),
+        ]);
+        json!({"messages": messages, "max_tokens": 2048})
+    }
+
+    fn huge_tools() -> Value {
+        let fields = (0..10).map(|i| {
+            (
+                format!("param_{i}"),
+                json!({"type": "string", "description": "desc"}),
+            )
+        });
+        let fields: Value = fields.collect();
+        let about =
+            "Massive schema parameter specification: ".to_owned() + &"prop_desc ".repeat(200);
+        let tool = |i| {
+            json!({"type": "function", "function": {"name": format!("huge_tool_{i:03}"), "description": about,
+                              "parameters": {"type": "object", "properties": fields}}})
+        };
+        json!({"messages": [ask("run task".into())], "tools": (0..193).map(tool).collect::<Vec<_>>(), "max_tokens": 1024})
+    }
+
+    fn fat(count: usize, demanded: Option<&str>) -> Value {
+        let tool = |i| {
+            json!({"type": "function", "function": {"name": format!("t{i}"), "description": "d ".repeat(3800),
+                              "parameters": {"type": "object", "properties": {"q": {"type": "string", "description": "x ".repeat(3800)}}}}})
+        };
+        let (messages, choice) = match demanded {
+            Some(name) => (
+                json!([ask("go".into())]),
+                json!({"type": "function", "function": {"name": name}}),
+            ),
+            None => (
+                json!([{"role": "system", "content": "s"}, ask("hello".into())]),
+                json!("auto"),
+            ),
+        };
+        json!({"messages": messages, "tools": (0..count).map(tool).collect::<Vec<_>>(), "tool_choice": choice})
+    }
+
+    fn tool_history() -> Value {
+        let mut messages = vec![json!({"role": "system", "content": "You are MiOS."})];
+        for i in 0..6 {
+            messages.extend([
+                ask(format!("step {i}: {}", "u".repeat(2000))),
+                json!({"role": "assistant", "content": "", "tool_calls": [
+                    {"id": format!("c{i}"), "type": "function", "function": {"name": "read", "arguments": "{}"}}]}),
+                json!({"role": "tool", "tool_call_id": format!("c{i}"), "content": "r".repeat(40_000)}),
+            ]);
+        }
+        messages.push(ask("final question".into()));
+        json!({"messages": messages, "tools": [], "max_tokens": 1024})
+    }
+
+    /// What is sent, as a digest of the Python's JSON; each row is also held against what the model takes.
+    #[test]
+    fn requests_far_over_the_context_are_cut_as_the_python_cuts_them() {
+        let app = app("", &[]);
+        for (label, request, messages, tools, max_tokens, digest) in [
+            (
+                "a question of 50000 tokens",
+                json!({"messages": [ask("Adversarial stress test user input with high entropy: ".to_owned() + &"abcdefghij ".repeat(18_000))], "max_tokens": 4096}),
+                1,
+                0,
+                4096,
+                "aaf7c2ab8dd66c3b",
+            ),
+            ("100 turns", hundred_turns(), 4, 0, 2048, "e6975c03cf289974"),
+            (
+                "a system prompt of 50000 tokens",
+                json!({"messages": [{"role": "system", "content": "System directive: ".to_owned() + &"rules and constraints ".repeat(10_000)}], "max_tokens": 1024}),
+                1,
+                0,
+                1024,
+                "4574757829999e1f",
+            ),
+            (
+                "text of other scripts",
+                json!({"messages": [ask("\u{1f680} 操作系统 MiOS 深度测试 \u{1f3af} ".repeat(10_000))], "max_tokens": 2048}),
+                1,
+                0,
+                2048,
+                "972987fc1202ad43",
+            ),
+            (
+                "193 tools with huge schemas",
+                huge_tools(),
+                1,
+                97,
+                1024,
+                "a1f7441a4cf1af80",
+            ),
+            (
+                "23 tools that alone do not fit",
+                fat(23, None),
+                2,
+                23,
+                29506,
+                "258ed33ee4781263",
+            ),
+            (
+                "a demanded tool among 193",
+                fat(193, Some("t150")),
+                1,
+                193,
+                13015,
+                "2f1f3d8978914a08",
+            ),
+            (
+                "malformed tools",
+                json!({"messages": [ask("test".into())], "tools": [{}, {"type": "function"}, {"type": "function", "function": {}}, {"type": "custom", "name": "custom_name"}, {"type": "function", "function": {"name": null}}]}),
+                1,
+                5,
+                31693,
+                "02043448330e49cc",
+            ),
+            (
+                "169 forbidden tools",
+                json!({"messages": [ask("plain chat".into())], "tool_choice": "none", "tools": (0..169).map(|i| json!({"type": "function", "function": {"name": format!("mcp_tool_{i:03}"), "description": "mcp function"}})).collect::<Vec<_>>()}),
+                1,
+                0,
+                31736,
+                "52dbae1b79a52c25",
+            ),
+            (
+                "messages that are no objects",
+                json!({"messages": [null, 123, "raw string", ask("valid turn".into())]}),
+                1,
+                0,
+                31736,
+                "c3e0fe373def6038",
+            ),
+            (
+                "messages without text",
+                json!({"messages": [{"role": "user", "content": null}, {"role": "assistant", "content": ""}, ask("hello".into())]}),
+                3,
+                0,
+                31725,
+                "5e282fb02f610a17",
+            ),
+            (
+                "tools that are text",
+                json!({"messages": [ask("hi".into())], "tools": "not a list"}),
+                1,
+                0,
+                31738,
+                "04e9ab50524432ed",
+            ),
+            (
+                "a long history with tools",
+                tool_history(),
+                14,
+                0,
+                1024,
+                "8e0d2eed88fc10bb",
+            ),
+            (
+                "text and a picture",
+                json!({"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": [{"type": "text", "text": "t".repeat(150_000)}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,".to_owned() + &"A".repeat(200_000)}}]}]}),
+                2,
+                0,
+                1088,
+                "a2b0635dfcfb845d",
+            ),
+        ] {
+            let out = prune_request_to_context_budget(&app, request, 32768, 0).unwrap();
+            let sizes = (rows(&out["messages"]).len(), rows(&out["tools"]).len());
+            assert_eq!(
+                (sizes, &out["max_tokens"]),
+                ((messages, tools), &json!(max_tokens)),
+                "{label}"
+            );
+            let size = count_messages(&app, rows(&out["messages"]), Some(&out["tools"]));
+            assert!(
+                size <= 31744 && size + max_tokens <= 32768,
+                "{label}: {size}"
+            );
+            let text = py::dumps(&out);
+            let sum = format!("{:x}", Sha256::digest(&text));
+            assert_eq!(&sum[..16], digest, "{label}: {}", py::head(&text, 2000));
+        }
+        let calc = json!({"type": "function", "function": {"name": "calc"}});
+        for (choice, kept) in [
+            (json!("none"), false),
+            (json!("NONE"), false),
+            (json!("None"), false),
+            (json!("nOnE"), false),
+            (json!(" None "), false),
+            (json!("\t\n NONE \r\n"), false),
+            (json!("  none  "), false),
+            (json!("auto"), true),
+            (json!("AUTO"), true),
+            (json!(" Auto "), true),
+            (json!("required"), true),
+            (json!(""), true),
+            (json!("   "), true),
+            (Value::Null, true),
+            (calc.clone(), true),
+            (
+                json!({"type": "function", "function": {"name": "none"}}),
+                true,
+            ),
+        ] {
+            let mut request = json!({"messages": [ask("hello".into())], "tools": [calc, tool(1)]});
+            if !choice.is_null() {
+                request["tool_choice"] = choice.clone();
+            }
+            let out = prune_request_to_context_budget(&app, request.clone(), 32768, 0).unwrap();
+            for key in ["tools", "tool_choice"] {
+                let wanted = request.get(key).filter(|_| kept).is_some();
+                assert_eq!(out.get(key).is_some(), wanted, "{choice}: {key}");
+            }
+            assert_eq!(
+                rows(&out["tools"]).len(),
+                if kept { 2 } else { 0 },
+                "{choice}"
+            );
+        }
+    }
+
     #[test]
     fn requests_errors_and_pages_are_read_as_the_python_reads_them() {
         let app = app("", &[]);
@@ -950,10 +1185,9 @@ mod tests {
         ] {
             assert_eq!(effective_tool_ctx(&app(toml, env), ""), size, "{env:?}");
         }
-        assert_eq!(
-            tool_ctx(&app("", &[(TOOL_CTX_ENV, "-5")])),
-            DEFAULT_TOOL_CTX
-        );
+        for (set, size) in [("-5", DEFAULT_TOOL_CTX), ("abc", 32768), ("8192", 8192)] {
+            assert_eq!(tool_ctx(&app("", &[(TOOL_CTX_ENV, set)])), size, "{set}");
+        }
 
         let models =
             r#"{"data": ["x", {"id": "a"}, {"meta": {"n_ctx": 12288}}, {"context_length": 7}]}"#;

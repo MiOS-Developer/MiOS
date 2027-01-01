@@ -219,6 +219,18 @@ fn session_secret(app: &App, toml: &Value, password: &str) -> Result<Vec<u8>, St
     if is_published(app, password) {
         return Ok(machine_key(Path::new(SESSION_KEY)).unwrap_or_else(|_| random_key()));
     }
+    match kdf_iterations(app, toml) {
+        Some(n) => Ok(pbkdf2(
+            password.as_bytes(),
+            b"mios-portal-session|v2",
+            n as u64,
+        )),
+        None => Err("portal.session_kdf_iterations must be an integer >= 600000".into()),
+    }
+}
+
+/// How often the password is stretched; None for a setting that is no whole number or too low.
+fn kdf_iterations(app: &App, toml: &Value) -> Option<i64> {
     let wanted = env_set(app, "MIOS_PORTAL_SESSION_KDF_ITERATIONS")
         .map(Value::String)
         .or_else(|| {
@@ -229,14 +241,7 @@ fn session_secret(app: &App, toml: &Value, password: &str) -> Result<Vec<u8>, St
         Value::String(_) => py::int(&wanted),
         whole => whole.as_i64(), // neither a switch nor a fraction
     };
-    match iterations.filter(|n| *n >= KDF_ITERATIONS) {
-        Some(n) => Ok(pbkdf2(
-            password.as_bytes(),
-            b"mios-portal-session|v2",
-            n as u64,
-        )),
-        None => Err("portal.session_kdf_iterations must be an integer >= 600000".into()),
-    }
+    iterations.filter(|n| *n >= KDF_ITERATIONS)
 }
 
 /// Whether the shipped configuration names this password, or once did.

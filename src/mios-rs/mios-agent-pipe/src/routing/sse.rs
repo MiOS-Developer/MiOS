@@ -71,6 +71,18 @@ impl fmt::Debug for ChatStreamError {
 /// Receives one event of a stream; the producer waits for it. The one owner of this type for every module.
 pub type EventSink = Arc<dyn Fn(Value) -> BoxFuture<'static, ()> + Send + Sync>;
 
+/// Takes one event and never another, as a receiver that stopped reading.
+#[cfg(test)]
+pub(crate) fn stopped_sink() -> EventSink {
+    let open = std::sync::atomic::AtomicBool::new(true);
+    Arc::new(
+        move |_| match open.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            true => Box::pin(async {}),
+            false => Box::pin(std::future::pending()),
+        },
+    )
+}
+
 /// Hand `value` to the callback, if there is one.
 pub fn emit_stream_event<'a>(callback: Option<&'a EventSink>, value: Value) -> BoxFuture<'a, ()> {
     Box::pin(async move {
@@ -2011,6 +2023,11 @@ mod tests {
             (
                 "a body cut short",
                 read_chat_request(&locked, &unsigned, br#"{"messages": [{"role": "user""#).await,
+                Err(no_messages),
+            ),
+            (
+                "an empty object",
+                read_chat_request(&locked, &unsigned, b"{}").await,
                 Err(no_messages),
             ),
             (

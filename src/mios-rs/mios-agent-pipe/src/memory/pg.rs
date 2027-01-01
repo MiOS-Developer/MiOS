@@ -2069,4 +2069,128 @@ mod tests {
             assert_eq!(state.is_down(), down, "{sql}");
         }
     }
+    /// Apart from the others because it needs a real PostgreSQL.
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn the_schema_hides_secrets_in_its_history_and_tells_of_changed_rows() {
+        let database = Database::with_schema("schema_events").await;
+        let run = async |sql: &str| database.client.batch_execute(sql).await.expect(sql);
+        let schema = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/postgres/schema-init.sql"
+        );
+        run(&std::fs::read_to_string(schema).unwrap()).await;
+
+        let hidden = json!("[REDACTED_SECRET]");
+        let container = json!({"Container": {"ContainerName": "test-container",
+            "Environment": ["PORT=8080", "K3S_TOKEN=mysecret-token-value", "DATABASE_PASSWORD=secretpassword123"],
+            "SecretConfig": {"some_value": "nested-value"}, "OtherConfig": {"api_key": "some-value-to-redact"}}});
+        let shown = json!({"Container": {"ContainerName": "test-container",
+            "Environment": ["PORT=8080", "K3S_TOKEN=[REDACTED_SECRET]", "DATABASE_PASSWORD=[REDACTED_SECRET]"],
+            "SecretConfig": hidden, "OtherConfig": {"api_key": hidden}}});
+        #[rustfmt::skip]
+        let settings = [
+            ("test_audit_scope", "normal_key", json!("normal_value"), json!("normal_value")),
+            ("test_audit_scope", "github_api_key", json!("ghp_abcdef123456"), hidden.clone()),
+            ("security", "default_password", json!("mypass123"), hidden.clone()),
+            // Hidden for its scope alone.
+            ("security", "greeting", json!("hello"), hidden.clone()),
+            ("test_audit_scope", "container_cfg", container, shown),
+        ];
+        for (scope, key, value, kept) in settings {
+            run(&format!("INSERT INTO config_kv (scope, key, value, layer) VALUES ('{scope}', '{key}', '{value}', 3)")).await;
+            let history = format!("SELECT new_value v FROM config_event WHERE scope = 'config_kv' AND key = '{scope}.{key}'");
+            assert_eq!(
+                database.rows(&history).await,
+                [json!({ "v": kept })],
+                "{scope}.{key}"
+            );
+        }
+        let bearer =
+            "curl -H \"Authorization: Bearer my_secret_token_123\" https://api.example.invalid";
+        for (name, cmd, kept) in [
+            ("clean", "git status", json!("git status")),
+            ("secret", bearer, hidden.clone()),
+            // Nothing but the word Bearer gives it away.
+            ("bearer", "curl -H \"Authorization: Bearer abc123\"", hidden),
+        ] {
+            run(&format!(
+                "INSERT INTO verb (name, sig, desc_default, tier, permission, cmd) \
+                          VALUES ('{name}', '()', 'd', 'common', 'read', '{cmd}')"
+            ))
+            .await;
+            let history = format!("SELECT new_value -> 'cmd' v FROM config_event WHERE scope = 'verb' AND key = '{name}'");
+            assert_eq!(
+                database.rows(&history).await,
+                [json!({ "v": kept })],
+                "verb {name}"
+            );
+        }
+
+        let url = dsn(&database.app("", &[])).unwrap();
+        let (listener, mut connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        let (told, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(message)) =
+                std::future::poll_fn(|cx| connection.poll_message(cx)).await
+            {
+                if let tokio_postgres::AsyncMessage::Notification(change) = message {
+                    let _ = told.send((change.channel().to_owned(), change.payload().to_owned()));
+                }
+            }
+        });
+        listener
+            .batch_execute("LISTEN mios_tasks_changed; LISTEN mios_pending_action_changed; LISTEN mios_agent_events")
+            .await
+            .unwrap();
+        #[rustfmt::skip]
+        let cases = [
+            ("tasks", "INSERT", "INSERT INTO tasks (title, status, notes) VALUES ('t', 'backlog', 'SECRET')", "backlog"),
+            ("tasks", "UPDATE", "UPDATE tasks SET status = 'done'", "done"),
+            ("tasks", "DELETE", "DELETE FROM tasks", "done"),
+            ("pending_action", "INSERT", "INSERT INTO pending_action (tool, args, passport) VALUES ('x', '{\"password\": \"SECRET\"}', '{\"key\": \"SECRET\"}')", "pending"),
+            ("pending_action", "UPDATE", "UPDATE pending_action SET status = 'approved'", "approved"),
+            ("pending_action", "DELETE", "DELETE FROM pending_action", "approved"),
+        ];
+        for (table, op, sql, status) in cases {
+            let label = format!("{op} {table}");
+            let id = match op {
+                "DELETE" => Some(
+                    database
+                        .rows(&format!("SELECT id::text FROM {table}"))
+                        .await[0]["id"]
+                        .clone(),
+                ),
+                _ => None,
+            };
+            run(sql).await;
+            let id = match id {
+                Some(id) => id,
+                None => database
+                    .rows(&format!("SELECT id::text FROM {table}"))
+                    .await[0]["id"]
+                    .clone(),
+            };
+            for channel in [format!("mios_{table}_changed"), "mios_agent_events".into()] {
+                let next = tokio::time::timeout(Duration::from_secs(5), changes.recv()).await;
+                let (on, payload) = next.expect(&label).unwrap();
+                assert_eq!(on, channel, "{label}");
+                assert!(!payload.contains("SECRET"), "{label}: {payload}");
+                let mut payload: Value = serde_json::from_str(&payload).unwrap();
+                let ts = payload.as_object_mut().unwrap().shift_remove("ts");
+                assert!(
+                    ts.is_some_and(|ts| ts.as_str().unwrap().ends_with('Z')),
+                    "{label}"
+                );
+                assert_eq!(
+                    payload,
+                    json!({"table": table, "op": op, "id": id, "status": status}),
+                    "{label}"
+                );
+            }
+        }
+        assert!(changes.try_recv().is_err(), "one of each");
+    }
 }

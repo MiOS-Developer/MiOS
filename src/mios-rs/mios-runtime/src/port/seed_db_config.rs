@@ -716,6 +716,76 @@ mod tests {
     }
 
     #[test]
+    fn package_sets_and_build_phases_become_the_rows_of_the_python() {
+        let root = tempfile::tempdir().unwrap();
+        let scripts = root.path().join("automation/firstboot");
+        std::fs::create_dir_all(&scripts).unwrap();
+        for name in ["10-a.sh", "note.txt"] {
+            std::fs::write(scripts.join(name), "").unwrap();
+        }
+        let data: Table = r#"
+            [packages]
+            note = "x"
+            desktop = { pkgs = ["b", "a"], section = "Desktop", enable = false, layer = "3", base_image_ref = "q" }
+            plain = { pkgs = [] }
+            switch = { enable = false }
+            "#
+        .parse()
+        .unwrap();
+        let phases: Vec<Phase> = serde_json::from_value(
+            json!([{"ordinal": 5, "script": "05-x.sh", "deps": ["01-a.sh"]}]),
+        )
+        .unwrap();
+        let mut written = Vec::new();
+        let mut store = |sql: &str, values: &[Param]| {
+            let (head, tail) = sql.split_once(" VALUES ").unwrap();
+            let key = tail.split_once(" ON CONFLICT ").unwrap().1;
+            let values = values.iter().map(|value| match value {
+                Param::Text(text) => json!(text),
+                Param::Json(value) => json!(value),
+                Param::Flag(flag) => json!(flag),
+                Param::Whole(number) => json!(number),
+            });
+            let key = key.split_once(" DO UPDATE SET ").unwrap().0;
+            written.push((format!("{head} {key}"), Json::Array(values.collect())));
+            Ok(())
+        };
+        packages(&mut store, &data).unwrap();
+        phases_of(&mut store, &phases, root.path(), &mut |_, _| {}).unwrap();
+        let sets =
+            "INSERT INTO package_set (name, section, pkgs, enable, layer, base_image_ref) (name)";
+        let steps = "INSERT INTO build_phase (ordinal, script, stage, deps) (script)";
+        for (at, (label, statement, values)) in [
+            (
+                "a whole set",
+                sets,
+                json!(["desktop", "Desktop", ["b", "a"], false, 3, "q"]),
+            ),
+            (
+                "a set with defaults",
+                sets,
+                json!(["plain", "Misc", [], true, 0, ""]),
+            ),
+            (
+                "a build phase",
+                steps,
+                json!([5, "05-x.sh", "container", ["01-a.sh"]]),
+            ),
+            (
+                "a first boot script",
+                steps,
+                json!([null, "firstboot/10-a.sh", "firstboot", []]),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(written[at], (statement.to_owned(), values), "{label}");
+        }
+        assert_eq!(written.len(), 4);
+    }
+
+    #[test]
     fn from_test_mios_firstboot_seeders() {
         let shipped = concat!(
             env!("CARGO_MANIFEST_DIR"),

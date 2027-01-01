@@ -20,8 +20,8 @@
   "verdicts": [{"kind": "user_query_satisfied", "payload": {"n": [1, null, 1e-07], "note": "plain", "score": 1.0}, "summary": "done, password=[REDACTED_SECRET] é"}],
   "rows": {
     "agent_memory": [
-      {"emb": "baba238446ecf68a8fb719ed62f94c5d", "emb_version": "nomic-768-v1", "fact": "my dog sleeps upstairs", "id": 2, "importance": 1.0, "logical_clock": 0, "logical_ts": 0, "origin_node": "local", "scope": "conversation:chat-1", "source": "agent", "ts": "now", "valid_from": "now"},
-      {"emb": "0519f2ed00088adc58f660620fdc3774", "emb_version": "nomic-768-v1", "fact": "my dog is called Rex", "id": 1, "importance": 1.0, "logical_clock": 0, "logical_ts": 0, "mem_key": "dog", "origin_node": "local", "owner_user": "ana", "scope": "global", "source": "agent", "ts": "now", "valid_from": "now"}
+      {"emb": "baba238446ecf68a8fb719ed62f94c5d", "emb_version": "nomic-768-v1", "fact": "my dog sleeps upstairs", "id": 2, "importance": 1.0, "logical_clock": 0, "logical_ts": 0, "metadata": {}, "origin_node": "local", "scope": "conversation:chat-1", "source": "agent", "ts": "now", "valid_from": "now"},
+      {"emb": "0519f2ed00088adc58f660620fdc3774", "emb_version": "nomic-768-v1", "fact": "my dog is called Rex", "id": 1, "importance": 1.0, "logical_clock": 0, "logical_ts": 0, "mem_key": "dog", "metadata": {}, "origin_node": "local", "owner_user": "ana", "scope": "global", "source": "agent", "ts": "now", "valid_from": "now"}
     ],
     "event": [
       {"chain_hash": "381f1111ee53038b4a8c6691d0ee937161f8755133dfe4d505dee9294e22acb4", "chain_seq": 2, "emb": "f35e7d66128651addc9035bb3aa10a8c", "emb_model": "nomic-embed-text", "emb_version": "nomic-768-v1", "id": 2, "kind": "plain", "logical_clock": 0, "logical_ts": 0, "origin_node": "local", "payload": {"a": "☃", "b": 1}, "prev_hash": "eccf00f3cfedcb1738fe966bb6bd85d34f79ed7aa39afba5ae94241f228614ea", "source": "agent-pipe", "span_id": "span-1", "trace_id": "trace-1", "ts": "now"},
