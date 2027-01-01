@@ -362,11 +362,11 @@ pub const FAULTS: &[Fault] = &[
         rows: &[(
             "a value of the wrong type",
             &[Append(
-                "usr/lib/mios/agent-pipe/mios_pipe/access/quota.py",
+                "usr/lib/mios/agent-pipe/mios_pipe/context/kvgc.py",
                 "\n_bad_type_probe: int = \"text\"\n",
             )],
             &[
-                "mios_pipe/access/quota.py:",
+                "mios_pipe/context/kvgc.py:",
                 "Incompatible types in assignment",
             ],
         )],
