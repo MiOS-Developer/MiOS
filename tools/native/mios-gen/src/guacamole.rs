@@ -508,7 +508,10 @@ pub fn settings(data: &Value) -> Result<Settings, String> {
             && get(data, "remote.vnc.capture_dmabuf").and_then(Value::as_bool) == Some(false),
         host_glob,
         peer_tags: texts(g.get("peer_tags")),
-        skip_offline: g.get("skip_offline").and_then(Value::as_bool).unwrap_or(false),
+        skip_offline: g
+            .get("skip_offline")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         local_vnc_hostname: text(g.get("local_vnc_hostname")),
         etc_dir: required(data, "paths.etc_dir")?,
         service,
@@ -613,10 +616,11 @@ pub fn hosts_seen(
                     continue;
                 }
                 if !st.peer_tags.is_empty() {
-                    let tagged = peer
-                        .get("Tags")
-                        .and_then(Json::as_array)
-                        .is_some_and(|t| t.iter().filter_map(Json::as_str).any(|t| st.peer_tags.iter().any(|w| w == t)));
+                    let tagged = peer.get("Tags").and_then(Json::as_array).is_some_and(|t| {
+                        t.iter()
+                            .filter_map(Json::as_str)
+                            .any(|t| st.peer_tags.iter().any(|w| w == t))
+                    });
                     if !tagged {
                         notes.push(format!("tailnet peer {name}: no MiOS host tag -- skipped"));
                         continue;
@@ -1793,16 +1797,15 @@ capture_dmabuf = false
 
     #[test]
     fn local_vnc_hostname_names_every_local_vnc_connection_and_nothing_else() {
-        let ssot = SSOT
-            .replace(
+        let ssot =
+            SSOT.replace(
                 "guacamole_web = 8220",
                 "guacamole_web = 8220\nvnc = 8350\nvnc_shared = 8360",
             )
             .replace(
                 r#"blade = ["mios", "gnome", "tmux-os"]"#,
                 r#"blade = ["mios", "gnome", "tmux-os", "shared"]"#,
-            )
-            + r#"
+            ) + r#"
 [guacamole.sessions.shared]
 protocol = "vnc"
 port_key = "vnc_shared"
@@ -1820,7 +1823,10 @@ port_key = "vnc_shared"
         assert_eq!(host(&xml, "mios@b550"), "127.0.0.1");
         assert_eq!(host(&xml, "shared@b550"), "127.0.0.1");
         // Set: both local VNC listeners use the name; other protocols and peers do not.
-        let named = ssot.replace("[guacamole]\n", "[guacamole]\nlocal_vnc_hostname = \"mios-4ae60\"\n");
+        let named = ssot.replace(
+            "[guacamole]\n",
+            "[guacamole]\nlocal_vnc_hostname = \"mios-4ae60\"\n",
+        );
         assert_ne!(named, ssot, "fixture has a [guacamole] table");
         let st = settings(&toml::from_str::<Value>(&named).unwrap()).unwrap();
         let (xml, _, _) = rendered(&st, &peers, &secrets);
@@ -2026,7 +2032,9 @@ port_key = "vnc_shared"
                             for own in tag.attributes() {
                                 let own = own?;
                                 if own.key.as_ref() == name.as_bytes() {
-                                    return Ok(Some(own.normalized_value(XmlVersion::Implicit1_0)?.into_owned()));
+                                    return Ok(Some(
+                                        own.normalized_value(XmlVersion::Implicit1_0)?.into_owned(),
+                                    ));
                                 }
                             }
                             Ok(None)
@@ -2091,25 +2099,53 @@ port_key = "vnc_shared"
         peers.insert("k3".into(), json!({"HostName": "claude-cloud", "OS": "linux", "TailscaleIPs": ["100.64.0.4"], "Online": true}));
         peers.insert("k4".into(), json!({"HostName": "mios-x870e", "OS": "linux", "TailscaleIPs": ["100.64.0.5"], "Tags": ["tag:mios-blade"], "Online": false}));
         let mut st = st();
-        st.peer_tags = vec!["tag:mios-blade".into(), "tag:mios-full".into(), "tag:mios-dev".into()];
+        st.peer_tags = vec![
+            "tag:mios-blade".into(),
+            "tag:mios-full".into(),
+            "tag:mios-dev".into(),
+        ];
         let names = |st: &Settings| {
             let mut notes = Vec::new();
-            let got: Vec<String> = hosts(st, Some(&status), "b550", &mut notes).into_iter().map(|h| h.name).collect();
+            let got: Vec<String> = hosts(st, Some(&status), "b550", &mut notes)
+                .into_iter()
+                .map(|h| h.name)
+                .collect();
             (got, notes)
         };
         let (got, notes) = names(&st);
-        assert!(got.contains(&"mios-x570".to_string()) && got.contains(&"mios-x570-dev".to_string()), "{got:?}");
-        assert!(got.contains(&"mios-x870e".to_string()), "offline kept while skip_offline is off: {got:?}");
-        assert!(!got.iter().any(|n| n.starts_with("codex") || n.starts_with("claude")), "{got:?}");
-        assert!(notes.iter().any(|n| n.contains("codex-environment-1: no MiOS host tag")), "{notes:?}");
+        assert!(
+            got.contains(&"mios-x570".to_string()) && got.contains(&"mios-x570-dev".to_string()),
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&"mios-x870e".to_string()),
+            "offline kept while skip_offline is off: {got:?}"
+        );
+        assert!(
+            !got.iter()
+                .any(|n| n.starts_with("codex") || n.starts_with("claude")),
+            "{got:?}"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("codex-environment-1: no MiOS host tag")),
+            "{notes:?}"
+        );
         st.skip_offline = true;
         let (got, notes) = names(&st);
         assert!(!got.contains(&"mios-x870e".to_string()), "{got:?}");
-        assert!(notes.iter().any(|n| n.contains("mios-x870e: offline")), "{notes:?}");
+        assert!(
+            notes.iter().any(|n| n.contains("mios-x870e: offline")),
+            "{notes:?}"
+        );
         st.peer_tags.clear();
         st.skip_offline = false;
         let (got, _) = names(&st);
-        assert!(got.contains(&"codex-environment-1".to_string()), "no tag list = no tag filter: {got:?}");
+        assert!(
+            got.contains(&"codex-environment-1".to_string()),
+            "no tag list = no tag filter: {got:?}"
+        );
     }
 
     #[test]

@@ -330,7 +330,12 @@ fn client(sock: UnixStream, s: &Screenless) -> Result<(), String> {
         let n = match recv(&sock, &mut buf, &mut VecDeque::new()) {
             Ok(0) => return Ok(()),
             Ok(n) => n,
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
                 continue
             }
             Err(e) => return Err(e.to_string()),
@@ -364,7 +369,11 @@ pub fn serve(listener: UnixListener, s: Arc<Screenless>) -> thread::JoinHandle<(
 mod tests {
     use super::*;
 
-    fn read_until(sock: &UnixStream, got: &mut Vec<u8>, want: impl Fn(&[(u32, u16, Vec<u8>)]) -> bool) -> Vec<(u32, u16, Vec<u8>)> {
+    fn read_until(
+        sock: &UnixStream,
+        got: &mut Vec<u8>,
+        want: impl Fn(&[(u32, u16, Vec<u8>)]) -> bool,
+    ) -> Vec<(u32, u16, Vec<u8>)> {
         let mut buf = vec![0u8; 65536];
         let mut fds = VecDeque::new();
         sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -388,7 +397,10 @@ mod tests {
     fn a_compositor_gets_a_render_node_a_size_and_paced_frames_but_no_input() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wl");
-        let s = Arc::new(Screenless { rdev: 0xe280, size: (1600, 900) });
+        let s = Arc::new(Screenless {
+            rdev: 0xe280,
+            size: (1600, 900),
+        });
         serve(UnixListener::bind(&path).unwrap(), s.clone());
         let sock = UnixStream::connect(&path).unwrap();
         let mut req = message(1, 1, &words(&[2]));
@@ -399,7 +411,12 @@ mod tests {
         let names: HashMap<String, u32> = m
             .iter()
             .filter(|x| x.0 == 2)
-            .map(|x| (string_at(&x.2, 4).unwrap().0.to_owned(), u32_at(&x.2, 0).unwrap()))
+            .map(|x| {
+                (
+                    string_at(&x.2, 4).unwrap().0.to_owned(),
+                    u32_at(&x.2, 0).unwrap(),
+                )
+            })
             .collect();
         assert_eq!(names.len(), GLOBALS.len());
         let bind = |name: &str, version: u32, id: u32| {
@@ -438,6 +455,10 @@ mod tests {
             });
             assert!(m.iter().any(|x| x.0 == 50 + i && x.1 == 0), "{m:?}");
         }
-        assert!(t.elapsed() >= Duration::from_millis(16), "{:?}", t.elapsed());
+        assert!(
+            t.elapsed() >= Duration::from_millis(16),
+            "{:?}",
+            t.elapsed()
+        );
     }
 }

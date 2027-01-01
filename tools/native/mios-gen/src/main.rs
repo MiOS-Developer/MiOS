@@ -19,8 +19,8 @@ mod display_scale;
 mod distributed_inference;
 mod dock;
 mod docs;
-mod egress_firewall;
 mod dotfiles_sync;
+mod egress_firewall;
 mod env_snapshot;
 mod flatpak_overrides;
 mod gpu_topology;
@@ -35,7 +35,10 @@ mod rpm_artifacts;
 mod tuigreet_build;
 mod usb_storage;
 use render::desktop_boot;
+mod atlas;
 mod device_forwarding;
+#[cfg(any(target_os = "linux", windows))]
+mod folded;
 mod global_bindings;
 mod gnome_login;
 mod image;
@@ -43,7 +46,6 @@ mod indexes;
 mod light_tiers;
 mod mem_admit;
 mod metal_vs_hosted;
-mod atlas;
 mod nested_devices;
 mod nested_headless;
 mod nested_session;
@@ -52,11 +54,11 @@ mod port;
 mod pyfmt;
 mod remote_desktop;
 mod render;
+mod runtime_render;
 mod session_scale;
 mod shaderglass_scanlines;
 mod stream_hosts;
 mod sync;
-mod runtime_render;
 mod terminal;
 mod tmux_desktop;
 mod tmux_desktop_build;
@@ -64,8 +66,6 @@ mod tmux_os;
 mod wl_device_proxy;
 mod wl_screenless;
 mod wsl_kernel;
-#[cfg(any(target_os = "linux", windows))]
-mod folded;
 
 use ai::{ai_manifest, pipe_boundaries};
 use docs::{standardize_docs, sync_wiki};
@@ -1751,7 +1751,11 @@ fn get_agent_user(root: &Path) -> String {
     "mios-ai".to_string()
 }
 
-fn build_egress_ruleset(mode: &str, allow: &[egress_firewall::AllowNet], user: &str) -> (String, &'static str) {
+fn build_egress_ruleset(
+    mode: &str,
+    allow: &[egress_firewall::AllowNet],
+    user: &str,
+) -> (String, &'static str) {
     let (final_rule, note, normalized_mode) = match mode {
         "enforce" => (
             "        log prefix \"mios-egress-drop \" drop",
@@ -2818,10 +2822,12 @@ fn main() -> ExitCode {
                     dry_run,
                 )
                 .map(|v| println!("{v}")),
-                DockAction::Receive { root, app, check } => {
-                    dock::receive(&root.unwrap_or_else(|| PathBuf::from("/")), app.as_deref(), check)
-                        .map(|v| println!("{v}"))
-                }
+                DockAction::Receive { root, app, check } => dock::receive(
+                    &root.unwrap_or_else(|| PathBuf::from("/")),
+                    app.as_deref(),
+                    check,
+                )
+                .map(|v| println!("{v}")),
                 DockAction::MeshProbe { root } => {
                     dock::mesh_probe(&root.unwrap_or_else(|| PathBuf::from("/")))
                         .map(|v| println!("{v}"))

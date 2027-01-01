@@ -4861,7 +4861,7 @@ ttyd        = "the login shell of the Blade it runs on, behind that host's own P
 #   listen_env        the Environment entry of that Quadlet that sets its listen port (Open WebUI:
 #                     PORT). It is copied into the Pod with MIOS_PORTS_* expanded, its port is the
 #                     containerPort, and the Quadlet's Exec, if any, becomes the container args.
-#   env               extra workload environment, with MIOS_PORTS_* and MIOS_PATHS_* expanded.
+#   env               extra workload environment, with MIOS_PORTS_* and the string keys of a top table expanded.
 #   sidecars.<name>   additional Pod containers, each with an image_key, port_key and memory_mib;
 #                     container names also bind their [pods.*] members to the rendered workload.
 #   command / args    explicit entrypoint for a workload with no [containers.*] Quadlet.

@@ -251,7 +251,11 @@ fn rewrite_event(
 }
 
 #[cfg(unix)]
-pub(crate) fn recv(sock: &UnixStream, buf: &mut [u8], fds: &mut VecDeque<OwnedFd>) -> io::Result<usize> {
+pub(crate) fn recv(
+    sock: &UnixStream,
+    buf: &mut [u8],
+    fds: &mut VecDeque<OwnedFd>,
+) -> io::Result<usize> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(64))];
     let mut cmsg = RecvAncillaryBuffer::new(&mut space);
     loop {
