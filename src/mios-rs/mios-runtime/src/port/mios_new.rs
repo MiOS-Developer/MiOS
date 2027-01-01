@@ -521,7 +521,7 @@ emit = "directory"
         }
         let [plain, taken] =
             ["d", "x/../adr/0002-taken.md"].map(|name| root.join(name).display().to_string());
-        // In order: an unnumbered adr takes the number after the highest the rows above it made.
+        // In order: an unnumbered adr takes the lowest number the rows above it left free.
         for (args, file, want) in [
             (
                 &["adr", "0002-taken"][..],
@@ -530,13 +530,13 @@ emit = "directory"
             ),
             (
                 &["adr", "My_New-thing"],
-                "adr/0003-My_New-thing.md",
-                "0003|My new thing|accepted|2026-01-02|/adr/0003-My_New-thing.md|1000\n",
+                "adr/0001-My_New-thing.md",
+                "0001|My new thing|accepted|2026-01-02|/adr/0001-My_New-thing.md|1000\n",
             ),
             (
                 &["adr", "--desc=q", "-z", "--", "-y"],
-                "adr/0004--y.md",
-                "0004|Y|accepted|2026-01-02|/adr/0004--y.md|1000\n",
+                "adr/0003--y.md",
+                "0003|Y|accepted|2026-01-02|/adr/0003--y.md|1000\n",
             ),
             // --out may replace a file.
             (
