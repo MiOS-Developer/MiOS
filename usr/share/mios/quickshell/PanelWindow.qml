@@ -561,6 +561,7 @@ QS.PanelWindow {
 
     function run(key) {
         const command = pill.commands[key]
+        if (command && key === "logout") NotifModel.cue("logout")
         pill.popup = ""
         if (command) QS.Quickshell.execDetached(["sh", "-c", command])
     }
