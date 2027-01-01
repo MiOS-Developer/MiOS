@@ -74,6 +74,21 @@ class ScopeUse(unittest.TestCase):
         self.assertIsNotNone(ctor, "the constructor opens the scope")
         self.assertRegex(h, r"~CForeignSnapshotScope\(\) \{\n\+\s*hyprglassSnapshotScope\(0\);", "the destructor closes it")
 
+    def test_native_shaderglass_has_one_owner_and_one_material_pass(self):
+        source = added(H3D, "src/main.cpp")
+        renderer = added(H3D, "src/Render/GLScene.cpp")
+        self.assertIn("Compat::findWindowById(entity.id)", source)
+        self.assertIn("render.nativeGlass = !paneAttached && ::Render::MiosShaderGlass::requested(nativeOwner)", source)
+        self.assertIn("render.crtEnabled = !render.nativeGlass && !paneAttached", source)
+        self.assertIn("slab.front.nativeGlass = window.nativeGlass", renderer)
+        self.assertIn("front.nativeGlass = back.nativeGlass = poly.nativeGlass", renderer)
+        self.assertIn("ordered[j].nativeGlass == ordered[i].nativeGlass", renderer)
+        self.assertIn("glUniform1i(m_nativeGlass, ordered[i].nativeGlass ? 1 : 0)", renderer)
+        self.assertIn("uNativeGlass && !tex_outside", renderer)
+        self.assertIn("C.rgb = corrected * C.a", renderer)
+        self.assertIn("/usr/share/mios/shaderglass/crt/crt-geom.frag", renderer)
+        self.assertRegex(renderer, r"if \(!sceneFS\)\s+sceneFS = compileShader\(GL_FRAGMENT_SHADER, sceneFragmentShader\)")
+
     def test_header_names_the_cause(self):
         head = (ROOT / H3D).read_text().split("\ndiff --git", 1)[0]
         self.assertIn("m_renderingSnapshot", head)
