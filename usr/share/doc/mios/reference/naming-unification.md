@@ -277,15 +277,14 @@ distinct capabilities, and each is defined once.
 | `rust` | `MIOS_RUST_` |
 | `tools` | `MIOS_TOOLS_` |
 | `generation` | `MIOS_GENERATION_` |
-| `user_preset` | `MIOS_USER_PRESET_` |
 | `system` | `MIOS_SYSTEM_` |
 | `mons_install` | `MIOS_MONS_INSTALL_` |
 | `mons` | `MIOS_MONS_` |
+| `mons_verify` | `MIOS_MONS_VERIFY_` |
 | `mons_persistence` | `MIOS_MONS_PERSISTENCE_` |
 | `node` | `MIOS_NODE_` |
 | `diff_accrual` | `MIOS_DIFF_ACCRUAL_` |
 | `open_terminal` | `MIOS_OPEN_TERMINAL_` |
-| `windows_quadlets` | `MIOS_WINDOWS_QUADLETS_` |
 | `testlib` | `MIOS_TESTLIB_` |
 | `repro_gate` | `MIOS_REPRO_GATE_` |
 | `namespace_bijection` | `MIOS_NAMESPACE_BIJECTION_` |
