@@ -5,6 +5,8 @@
 #include "../gpu_timer.hpp"
 
 #include <cstdio>
+#include <format>
+#include <numeric>
 #include <unordered_map>
 
 using namespace MiosGpu;
@@ -23,7 +25,7 @@ struct SFake final : IBackend {
     std::uintptr_t                         ctx = 1;
     SProbe                                 offer{.context = true, .extension = true, .functions = true, .bits = 64};
     uint64_t                               gpu = 1000;
-    int64_t                                cpu = 1000;
+    int64_t                                cpu = 1000, readCost = 0;
     bool                                   done = true, event = false;
     uint32_t                               next  = 1;
     int                                    calls = 0, early = 0, created = 0, destroyed = 0;
@@ -51,6 +53,7 @@ struct SFake final : IBackend {
     }
     uint64_t result(uint32_t q) override {
         ++calls;
+        cpu += readCost;
         early += !done; // reading an unfinished query would wait for the GPU
         return value[q];
     }
@@ -201,12 +204,18 @@ int main() {
         const auto* h = t.history("DP-1", EKind::Render);
         CHECK(h && h->size() == 6 && h->front().frame == 1 && h->back().frame == 6, "the six kept frames, in order");
         const int CREATED = gl.created;
-        for (int i = 0; i < 200; ++i) {
+        for (int i = 0; i < 300; ++i) {
             frame(t, gl, 10);
             t.poll();
         }
         CHECK(gl.created == CREATED, "slots reuse their queries");
-        CHECK(h->size() == CTimer::HISTORY && h->back().frame == 220, "bounded history; frame numbers count the dropped ones");
+        CHECK(h->size() == CTimer::HISTORY && h->back().frame == 321, "bounded history; frame numbers count the dropped ones and are never reused on another output");
+        CHECK(t.gpuNs("DP-1", EKind::Render, 321) == t.gpuNs("DP-1", EKind::Render, 320) && t.gpuNs("DP-1", EKind::Render, 321).value_or(0) > 0, "GPU time by frame");
+        CHECK(!t.gpuNs("DP-1", EKind::Render, 21) && !t.gpuNs("DP-1", EKind::Export, 321), "no time for another output's frame or another kind");
+        CHECK(!t.open(), "no frame is open");
+        t.begin("DP-1", EKind::Render);
+        CHECK(t.open() && t.open()->frame == 322 && t.open()->output == "DP-1" && t.open()->kind == EKind::Render, "the open frame");
+        t.finish();
         t.release();
         CHECK(gl.destroyed == gl.created, "every query is deleted");
     }
@@ -324,6 +333,31 @@ int main() {
         CHECK(t.outputJson("DP-1", EKind::Render) != "null", "a fresh frame is shown");
         gl.cpu += CTimer::STALE + 1;
         CHECK(t.outputJson("DP-1", EKind::Render) == "null", "a stale one is not");
+    }
+
+    // 3895: bounded summaries, and the CPU cost of reading the timers
+    {
+        SFake  gl;
+        CTimer t{gl};
+        for (uint64_t i = 1; i <= 100; ++i) {
+            frame(t, gl, i * 1'000'000);
+            t.poll();
+        }
+        const auto H = t.history("DP-1", EKind::Render);
+        CHECK(H && H->size() == 100, "a hundred frames");
+        std::vector<double> ms;
+        for (const auto& r : *H)
+            ms.push_back(static_cast<double>(std::accumulate(r.gpuNs.begin() + 1, r.gpuNs.end(), uint64_t{0})) / 1e6);
+        const auto J = t.outputJson("DP-1", EKind::Render);
+        CHECK(J.find(std::format("\"total\":{{\"p50_ms\":{:.3f},\"p95_ms\":{:.3f},\"p99_ms\":{:.3f}}}", ms[49], ms[94], ms[98])) != std::string::npos, "nearest-rank percentiles of the whole frame");
+        CHECK(t.summaryJson(true).find("\"poll_cpu_mean_ms\":0.0000,\"poll_cpu_max_ms\":0.0000,\"poll_over_budget\":false") != std::string::npos, "free reads");
+        t.resetStats();
+        gl.readCost = 200'000;
+        frame(t, gl, 10);
+        t.poll();
+        CHECK(t.pollTooSlow() && t.summaryJson(true).find("\"poll_over_budget\":true") != std::string::npos, "slow reads are flagged");
+        t.resetStats();
+        CHECK(!t.pollTooSlow(), "a reset starts again");
     }
 
     std::printf("%s gpu_timer_test (%d failures)\n", g_fail ? "FAIL" : "PASS", g_fail);

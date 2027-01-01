@@ -17,7 +17,7 @@ INCLUDES ?= `pkg-config --cflags pixman-1 libdrm hyprland libinput libudev wayla
 LIBS     ?= `pkg-config --libs egl glesv2`
 
 SRC    = main.cpp
-HDR    = pacing.hpp capture_guard.hpp gpu_timer.hpp gpu_timer_gl.hpp
+HDR    = pacing.hpp capture_guard.hpp gpu_timer.hpp gpu_timer_gl.hpp timeline.hpp
 TARGET = mios-pacing.so
 # Hypr3D finds the loaded plugin by this name to time its passes (mios_gpu_pass_enter), wherever it is installed
 SONAME = -Wl,-soname,mios-pacing.so
@@ -25,6 +25,7 @@ SONAME = -Wl,-soname,mios-pacing.so
 TEST  ?= $(or $(TMPDIR),/tmp)/mios-pacing-test
 GUARD_TEST ?= $(or $(TMPDIR),/tmp)/mios-capture-guard-test
 TIMER_TEST ?= $(or $(TMPDIR),/tmp)/mios-gpu-timer-test
+TIMELINE_TEST ?= $(or $(TMPDIR),/tmp)/mios-timeline-test
 TIMER_GL_TEST ?= $(or $(TMPDIR),/tmp)/mios-gpu-timer-gl-test
 
 all: $(TARGET)
@@ -41,19 +42,23 @@ $(GUARD_TEST): tests/capture_guard_test.cpp capture_guard.hpp
 $(TIMER_TEST): tests/gpu_timer_test.cpp gpu_timer.hpp
 	$(CXX) -O2 -std=c++2b -Wall -Wextra tests/gpu_timer_test.cpp -o $@
 
+$(TIMELINE_TEST): tests/timeline_test.cpp timeline.hpp
+	$(CXX) -O2 -std=c++2b -Wall -Wextra tests/timeline_test.cpp -o $@
+
 $(TIMER_GL_TEST): tests/gpu_timer_gl_test.cpp gpu_timer.hpp gpu_timer_gl.hpp
 	$(CXX) -O2 -std=c++2b -Wall -Wextra tests/gpu_timer_gl_test.cpp -o $@ -lEGL -lGLESv2
 
-test: $(TEST) $(GUARD_TEST) $(TIMER_TEST)
+test: $(TEST) $(GUARD_TEST) $(TIMER_TEST) $(TIMELINE_TEST)
 	$(TEST)
 	$(GUARD_TEST)
 	$(TIMER_TEST)
+	$(TIMELINE_TEST)
 
 # the real GL calls on a headless context (a software driver is enough); needs the EGL and GLES development files
 test-gl: $(TIMER_GL_TEST)
 	$(TIMER_GL_TEST)
 
 clean:
-	rm -f ./$(TARGET) $(TEST) $(GUARD_TEST) $(TIMER_TEST) $(TIMER_GL_TEST)
+	rm -f ./$(TARGET) $(TEST) $(GUARD_TEST) $(TIMER_TEST) $(TIMELINE_TEST) $(TIMER_GL_TEST)
 
 .PHONY: all clean test test-gl

@@ -360,10 +360,11 @@ class SsotAndSource(unittest.TestCase):
             self.assertIn(f'"plugin:mios_pacing:{opt}"', main)
         if shutil.which("g++") and shutil.which("make"):
             with tempfile.TemporaryDirectory() as t:
-                r = run(["make", "-C", PACING, "test", f"TEST={t}/gate", f"GUARD_TEST={t}/guard", f"TIMER_TEST={t}/timer"])
+                r = run(["make", "-C", PACING, "test", f"TEST={t}/gate", f"GUARD_TEST={t}/guard", f"TIMER_TEST={t}/timer", f"TIMELINE_TEST={t}/timeline"])
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn("all tests passed", r.stdout)
                 self.assertIn("PASS gpu_timer_test", r.stdout)
+                self.assertIn("PASS timeline_test", r.stdout)
 
     def test_gpu_pass_names_match_the_one_timer(self) -> None:
         # The room names its passes across a plugin boundary: a name the timer does not know is silently untimed.

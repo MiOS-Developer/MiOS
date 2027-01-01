@@ -17,6 +17,8 @@
 #include <deque>
 #include <format>
 #include <map>
+#include <numeric>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -112,9 +114,10 @@ namespace MiosGpu {
       public:
         static constexpr std::size_t SLOTS     = 6;
         static constexpr std::size_t MAX_MARKS = 512;
-        static constexpr std::size_t HISTORY   = 64;
+        static constexpr std::size_t HISTORY   = 256;
         static constexpr uint64_t    MAX_SPAN  = 1'000'000'000; // one frame of GPU work; longer is not a frame time
         static constexpr int64_t     STALE     = 2'000'000'000;
+        static constexpr uint64_t    POLL_BUDGET = 50'000; // CPU ns per frame
 
         struct SCounters {
             uint64_t accepted = 0, full = 0, overflow = 0, unbalanced = 0, invalid = 0, disjoint = 0, contextLost = 0;
@@ -147,8 +150,28 @@ namespace MiosGpu {
             abandon();
             if (!prepare())
                 return;
-            m_ring = &m_rings[{output, kind}];
-            ++m_ring->frame;
+            m_ring        = &m_rings[{output, kind}];
+            m_ring->frame = ++m_frames;
+            m_open        = {.output = output, .kind = kind, .frame = m_frames, .beganNs = m_gl.nowNs()};
+        }
+
+        // The frame being timed, null when there is none (never begun, or given up for want of a free slot).
+        struct SOpen {
+            std::string output;
+            EKind       kind    = EKind::Render;
+            uint64_t    frame   = 0; // never reused, also across outputs and contexts
+            int64_t     beganNs = 0;
+        };
+        const SOpen* open() const {
+            return m_ring ? &m_open : nullptr;
+        }
+
+        // All GPU time of an accepted frame, while it is in the history.
+        std::optional<uint64_t> gpuNs(const std::string& output, EKind kind, uint64_t frame) const {
+            if (const auto* H = history(output, kind))
+                if (const auto IT = std::ranges::find(*H, frame, &SRecord::frame); IT != H->end())
+                    return std::accumulate(IT->gpuNs.begin() + 1, IT->gpuNs.end(), uint64_t{0});
+            return std::nullopt;
         }
 
         // Returns a token for leave(); 0 = not timed.
@@ -188,8 +211,23 @@ namespace MiosGpu {
             abandon();
         }
 
-        // Read what is ready, without waiting. Needs the context current.
+        // Read what is ready, without waiting. Needs the context current. Its own CPU time is measured.
         void poll() {
+            const auto START = m_gl.nowNs();
+            collect();
+            const auto SPENT = static_cast<uint64_t>(std::max<int64_t>(0, m_gl.nowNs() - START));
+            m_pollNs += SPENT;
+            m_pollMax = std::max(m_pollMax, SPENT);
+            ++m_polls;
+        }
+
+        // The mean CPU time of one poll (one per frame) exceeds what measuring may cost.
+        bool pollTooSlow() const {
+            return m_polls && m_pollNs / m_polls > POLL_BUDGET;
+        }
+
+      private:
+        void collect() {
             if (!m_context || m_gl.context() != m_context || !m_reason.empty())
                 return;
             std::vector<std::pair<SRing*, std::size_t>> ready;
@@ -232,6 +270,7 @@ namespace MiosGpu {
             }
         }
 
+      public:
         // Delete the queries (context current) and forget everything.
         void release() {
             if (m_context && m_gl.context() == m_context)
@@ -245,6 +284,7 @@ namespace MiosGpu {
 
         void resetStats() {
             counters = {};
+            m_pollNs = m_pollMax = m_polls = 0;
             for (auto& [key, ring] : m_rings)
                 ring.history.clear();
         }
@@ -260,12 +300,19 @@ namespace MiosGpu {
 
         std::string summaryJson(bool enabled) const {
             return std::format("{{\"enabled\":{},\"supported\":{},\"reason\":\"{}\",\"counter_bits\":{},\"accepted\":{},\"dropped_ring_full\":{},"
-                               "\"dropped_too_many_passes\":{},\"rejected_unbalanced\":{},\"rejected_interval\":{},\"disjoint_events\":{},\"context_changes\":{}}}",
+                               "\"dropped_too_many_passes\":{},\"rejected_unbalanced\":{},\"rejected_interval\":{},\"disjoint_events\":{},\"context_changes\":{},"
+                               "\"poll_cpu_mean_ms\":{:.4f},\"poll_cpu_max_ms\":{:.4f},\"poll_over_budget\":{}}}",
                                enabled, m_reason.empty(), m_reason, m_bits, counters.accepted, counters.full, counters.overflow, counters.unbalanced, counters.invalid,
-                               counters.disjoint, counters.contextLost);
+                               counters.disjoint, counters.contextLost, m_polls ? static_cast<double>(m_pollNs) / static_cast<double>(m_polls) / 1e6 : 0.0,
+                               static_cast<double>(m_pollMax) / 1e6, pollTooSlow());
         }
 
-        // One output's passes over its recent frames. A pass that did not run has runs 0 and no time.
+        // Nearest-rank percentile of a sorted, non-empty list, in ms.
+        static double percentileMs(const std::vector<uint64_t>& sorted, std::size_t percent) {
+            return static_cast<double>(sorted[(sorted.size() * percent + 99) / 100 - 1]) / 1e6;
+        }
+
+        // One output's passes over its recent frames, and the whole frame as "total". A pass that did not run has runs 0 and no time.
         std::string outputJson(const std::string& output, EKind kind) const {
             const auto* H   = history(output, kind);
             const auto  NOW = m_gl.nowNs();
@@ -275,9 +322,14 @@ namespace MiosGpu {
             for (const auto& r : *H)
                 if (NOW - r.atNs <= STALE)
                     fresh.push_back(&r);
+            std::vector<uint64_t> totals;
+            for (const auto* r : fresh)
+                totals.push_back(std::accumulate(r->gpuNs.begin() + 1, r->gpuNs.end(), uint64_t{0}));
+            std::ranges::sort(totals);
             const double N   = static_cast<double>(fresh.size());
-            std::string  out = std::format("{{\"frame\":{},\"age_ms\":{:.1f},\"frames\":{},\"passes\":{{", fresh.back()->frame, static_cast<double>(NOW - fresh.back()->atNs) / 1e6,
-                                           fresh.size());
+            std::string  out = std::format("{{\"frame\":{},\"age_ms\":{:.1f},\"frames\":{},\"total\":{{\"p50_ms\":{:.3f},\"p95_ms\":{:.3f},\"p99_ms\":{:.3f}}},\"passes\":{{",
+                                           fresh.back()->frame, static_cast<double>(NOW - fresh.back()->atNs) / 1e6, fresh.size(), percentileMs(totals, 50),
+                                           percentileMs(totals, 95), percentileMs(totals, 99));
             bool         first = true;
             for (std::size_t p = 1; p < PASSES; ++p) {
                 uint64_t              gpu = 0, cpu = 0, runs = 0;
@@ -289,9 +341,9 @@ namespace MiosGpu {
                     sorted.push_back(r->gpuNs[p]);
                 }
                 std::ranges::sort(sorted);
-                const auto P95 = sorted[(sorted.size() * 95 + 99) / 100 - 1];
-                out += std::format("{}\"{}\":{{\"runs\":{},\"last_runs\":{},\"last_ms\":{:.3f},\"mean_ms\":{:.3f},\"p95_ms\":{:.3f},\"cpu_mean_ms\":{:.3f}}}", first ? "" : ",", NAMES[p],
-                                   runs, fresh.back()->runs[p], static_cast<double>(fresh.back()->gpuNs[p]) / 1e6, static_cast<double>(gpu) / N / 1e6, static_cast<double>(P95) / 1e6,
+                out += std::format("{}\"{}\":{{\"runs\":{},\"last_runs\":{},\"last_ms\":{:.3f},\"mean_ms\":{:.3f},\"p50_ms\":{:.3f},\"p95_ms\":{:.3f},\"p99_ms\":{:.3f},\"cpu_mean_ms\":{:.3f}}}", first ? "" : ",", NAMES[p],
+                                   runs, fresh.back()->runs[p], static_cast<double>(fresh.back()->gpuNs[p]) / 1e6, static_cast<double>(gpu) / N / 1e6, percentileMs(sorted, 50), percentileMs(sorted, 95),
+                                   percentileMs(sorted, 99),
                                    static_cast<double>(cpu) / N / 1e6);
                 first = false;
             }
@@ -405,6 +457,8 @@ namespace MiosGpu {
         std::string_view                                m_reason  = "not-probed";
         int                                             m_bits    = 0;
         std::map<std::pair<std::string, EKind>, SRing>  m_rings; // node based: m_ring and m_slot stay valid
+        uint64_t                                        m_frames = 0, m_pollNs = 0, m_pollMax = 0, m_polls = 0;
+        SOpen                                           m_open;
         SRing*                                          m_ring = nullptr;
         SSlot*                                          m_slot = nullptr;
         std::vector<EPass>                              m_stack;

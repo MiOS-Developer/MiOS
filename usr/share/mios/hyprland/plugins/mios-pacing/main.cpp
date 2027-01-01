@@ -29,7 +29,8 @@
 // frame (colour conversion), the extra copy a mirror or screen share needs and each capture copy, per output. Hypr3D
 // times its own passes in the same frame through mios_gpu_pass_enter / mios_gpu_pass_leave (hypr3d-mios-glass-snapshot-scope.patch).
 // `hyprctl mios-pacing status` reports them as "gpu" and, per output, "gpu": {"render", "export"}. Nothing steers on
-// them yet. A function that cannot be hooked leaves only its own pass untimed ("hooks" in the status).
+// them yet. "timeline" joins each timed frame to its own presentation and says why a late one was late (timeline.hpp).
+// A function that cannot be hooked leaves only its own pass untimed ("hooks" in the status).
 // AI-related: usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer.hpp, usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer_gl.hpp,
 // AI-related: usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp, usr/share/mios/hyprland/plugins/mios-pacing/Makefile,
 // AI-related: usr/share/mios/mios.toml [desktop.framerate] [desktop.hyprland.mios-pacing], src/mios-rs/miosd/src/framerate.rs
@@ -75,6 +76,7 @@
 #include "pacing.hpp"
 #include "capture_guard.hpp"
 #include "gpu_timer_gl.hpp"
+#include "timeline.hpp"
 
 #include <dlfcn.h>
 
@@ -367,6 +369,7 @@ namespace {
         MiosPacing::SGate    gate;
         MiosPacing::SMeter   rendered;
         MiosPacing::SPresentationMeter presentation;
+        MiosTimeline::CJoin            timeline;
         const Aquamarine::IOutput* feedbackOutput = nullptr;
         std::vector<CHyprSignalListener> presentationListeners;
         SP<CEventLoopTimer>  timer;
@@ -421,6 +424,7 @@ namespace {
         if (o.feedbackOutput != OUTPUT) {
             o.presentationListeners.clear();
             o.presentation.reset();
+            o.timeline       = {};
             o.feedbackOutput = OUTPUT;
             if (OUTPUT) {
                 o.presentationListeners.push_back(m->m_output->events.present.listen(
@@ -433,8 +437,10 @@ namespace {
                         const auto it = g_outputs.find(mon->m_name);
                         if (it == g_outputs.end() || it->second.feedbackOutput != OUTPUT)
                             return;
-                        auto& meter = it->second.presentation;
+                        auto& meter    = it->second.presentation;
+                        auto& timeline = it->second.timeline;
                         if (!ev.presented) {
+                            timeline.presented(ev.commitID, false, 0, g_gpuGl.nowNs(), 0, false);
                             meter.clearBurst();
                             meter.reason = "discarded-presentation";
                             return;
@@ -448,10 +454,41 @@ namespace {
                         meter.event(MiosPacing::Clock::now(), stamp, ev.flags & AQ::AQ_OUTPUT_PRESENT_HW_CLOCK,
                                     ev.flags & AQ::AQ_OUTPUT_PRESENT_HW_COMPLETION, ev.flags & AQ::AQ_OUTPUT_PRESENT_VSYNC,
                                     vrr, mon->m_refreshRate);
+                        const bool HARDWARE = (ev.flags & AQ::AQ_OUTPUT_PRESENT_HW_CLOCK) && (ev.flags & AQ::AQ_OUTPUT_PRESENT_HW_COMPLETION) &&
+                            (ev.flags & AQ::AQ_OUTPUT_PRESENT_VSYNC);
+                        timeline.presented(ev.commitID, true, HARDWARE ? stamp.value_or(0) : 0, g_gpuGl.nowNs(), mon->m_refreshRate, vrr);
                     }));
+                // The frame a commit carries (timeline.hpp).
+                const auto TIMELINE = [ref = PHLMONITORREF{m}, OUTPUT]() -> MiosTimeline::CJoin* {
+                    const auto MON = g_exiting ? nullptr : ref.lock();
+                    const auto IT  = MON && MON->m_output.get() == OUTPUT ? g_outputs.find(MON->m_name) : g_outputs.end();
+                    return IT != g_outputs.end() && IT->second.feedbackOutput == OUTPUT ? &IT->second.timeline : nullptr;
+                };
+                o.presentationListeners.push_back(m->m_output->events.commit.listen([TIMELINE] {
+                    if (auto* const T = TIMELINE())
+                        T->committed();
+                }));
+                o.presentationListeners.push_back(m->m_output->events.commitResult.listen([TIMELINE](const Aquamarine::IOutput::SCommitResult& r) {
+                    if (auto* const T = TIMELINE())
+                        T->result(r.id, r.status == Aquamarine::IOutput::AQ_OUTPUT_COMMIT_SUBMITTED);
+                }));
             }
         }
         return o;
+    }
+
+    // The render ended: its commit follows.
+    void gpuRendered() {
+        if (const auto* const OPEN = g_gpu.open(); OPEN && OPEN->kind == MiosGpu::EKind::Render)
+            if (const auto IT = g_outputs.find(OPEN->output); IT != g_outputs.end())
+                IT->second.timeline.rendered(OPEN->frame, OPEN->beganNs);
+        g_gpu.finish();
+    }
+
+    std::string timelineJson(const SOutput& o, const std::string& output) {
+        const auto* const H      = g_gpu.history(output, MiosGpu::EKind::Render);
+        const auto        NEWEST = H && !H->empty() ? H->back().frame : 0;
+        return o.timeline.json(g_gpuGl.nowNs(), NEWEST, [&](uint64_t frame) { return g_gpu.gpuNs(output, MiosGpu::EKind::Render, frame); });
     }
 
     bool vrrActive(const PHLMONITOR& m) {
@@ -854,9 +891,9 @@ namespace {
             auto&       o = outputOf(m);
             std::string reason;
             const int   CAP = capFor(m, reason);
-            out += std::format("{}{{\"name\":\"{}\",\"cap\":{},\"uncapped\":\"{}\",\"vrr_active\":{},\"refresh\":{:.3f},\"rendered_fps\":{:.2f},\"admitted\":{},\"deferred\":{},\"rescheduled\":{},\"presentation\":{},\"gpu\":{}}}",
+            out += std::format("{}{{\"name\":\"{}\",\"cap\":{},\"uncapped\":\"{}\",\"vrr_active\":{},\"refresh\":{:.3f},\"rendered_fps\":{:.2f},\"admitted\":{},\"deferred\":{},\"rescheduled\":{},\"presentation\":{},\"gpu\":{},\"timeline\":{}}}",
                                first ? "" : ",", jsonEscape(m->m_name), CAP, jsonEscape(reason), vrrActive(m) ? "true" : "false", m->m_refreshRate, o.rendered.fps(NOW),
-                               o.admitted, o.deferred, o.rescheduled, presentationJson(o, m, NOW), gpuOutputJson(m->m_name));
+                               o.admitted, o.deferred, o.rescheduled, presentationJson(o, m, NOW), gpuOutputJson(m->m_name), timelineJson(o, m->m_name));
             first = false;
         }
         out += std::format("],\"wallpaper_fps\":{},\"wallpaper_namespaces\":\"{}\",\"wallpaper_hooked\":{},\"wallpapers\":[", g_cfg.wallpaperFps->value(),
@@ -893,6 +930,7 @@ namespace {
                 o.admitted = o.deferred = o.rescheduled = 0;
                 o.rendered.t.clear();
                 o.presentation.reset();
+                o.timeline.resetStats();
             }
             for (auto& [ptr, w] : g_wallpapers) {
                 w.sent = w.held = w.released = 0;
@@ -1052,7 +1090,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     g_listeners.push_back(Event::bus()->m_events.render.preChecks.listen([](PHLMONITOR mon) { gpuBegin(mon, MiosGpu::EKind::Render); }));
     g_listeners.push_back(Event::bus()->m_events.render.stage.listen([](Event::SRenderStageEvent ev) {
         if (ev.stage == RENDER_POST)
-            g_gpu.finish();
+            gpuRendered();
     }));
     g_listeners.push_back(Event::bus()->m_events.render.pre.listen([](PHLMONITOR mon) {
         if (g_exiting || !mon)

@@ -37,6 +37,9 @@ A new size, rotation, format or transport starts a new generation, and an update
   the last confirmed value, or `unconfirmed`, because the plugin's status file is shared by the whole host.
 - **Capabilities:** an unmeasured field is left out. Reconstruction needs the format, GPU timer, memory limit and shader
   probes, so a view without them renders at native resolution.
+- **Requests:** `miosd framerate negotiate '{"version":2,"scale":1.0,"scope":{"scope":"canvas"}}' --output DP-1` prints
+  what that view would get, with a reason for each field that differs. It changes nothing. A request without `version` is
+  protocol 1 (`scale`, `msaa`). A window scope whose window is closed, or now belongs to another process, answers `off`.
 
 While `[desktop.framerate.adaptive]` runs, a separate thread also reads GPU engine time and the CPU, memory and disk stall
 counters every `sample_ms` (500 by default, 0 = never). Each value is a share of that interval. The latest reading is in
@@ -108,6 +111,14 @@ its own frame and `gpu.export` the capture copies made after it for screen shari
   are not timed.
 - Results are read on later frames. When six frames of an output are still waiting, the next one goes untimed.
   GPU resets, clock changes and impossible intervals are discarded and counted in `gpu.timer`.
+- Each pass and the whole frame (`total`) report p50, p95 and p99 over the last two seconds, with `age_ms` of the newest
+  sample. `gpu.timer` counts the lost samples and the CPU time spent reading them. `poll_over_budget` is true when that
+  reading averages more than 0.05 ms per frame.
+- `timeline` joins each timed frame to its own presentation by commit ID and counts the last two seconds.
+  `gpu_late` is a late frame whose GPU work alone is longer than the refresh interval. `other_late` had GPU time to
+  spare. `not_demanded` was started a full interval after the last presentation (idle, or a frame cap), and
+  `adaptive_sync`, `no_clock` and `unsampled` frames are not judged. Two commits that cannot be told apart are
+  counted in `ambiguous` and not joined.
 - A driver without `GL_EXT_disjoint_timer_query` reports `supported` false with the reason. The room's passes need
   both plugins. Nothing steers on these times yet. `gpu_timers = false` in `[desktop.hyprland.mios-pacing.config]`
   writes no queries.
