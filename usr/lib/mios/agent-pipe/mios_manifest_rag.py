@@ -409,23 +409,6 @@ class ManifestRAG:
 
         candidates.extend(self._leaf_candidates(node))
 
-def _keyword_pruner(query: str,
-                    candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """
-    Simple keyword-match pruner for unit tests.
-    Keeps candidates whose summary contains any token from the query.
-    Falls back to all candidates when nothing matches.
-    """
-    tokens = set(query.lower().split())
-    scored = []
-    for c in candidates:
-        summary_tokens = set(c.get("summary", "").lower().split())
-        score = len(tokens & summary_tokens)
-        scored.append((score, c))
-    scored.sort(key=lambda x: -x[0])
-    relevant = [c for sc, c in scored if sc > 0]
-    return relevant or candidates
-
 async def aretrieve(rag: ManifestRAG, query: str, embed: AsyncEmbedder | None,
                     *, flat: bool = False, max_leaf_embeds: int = 64,
                     llm_pruner: AsyncNodePruner | None = None,

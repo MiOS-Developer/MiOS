@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
     fs,
-    os::unix::fs::{symlink, PermissionsExt},
+    os::unix::fs::symlink,
     path::Path,
 };
 
@@ -291,19 +291,6 @@ pub const CASES: &[Case] = &[
             .iter()
             .any(|(files, r)| files.contains("test") && s108(r)));
         assert!(!ignores.keys().any(|files| files.starts_with("usr/libexec")));
-
-        let dir = tempfile::tempdir()?;
-        let code = "from git.lfs_pull import LFSSparseCacheManager as M\nfor _ in 'ab': print(M(dry_run=True).cache_root)";
-        let made = run("python3")
-            .args(["-c", code])
-            .env("PYTHONPATH", repo().join("usr/libexec/mios"))
-            .env("TMPDIR", dir.path())
-            .ok()?;
-        let made: BTreeSet<_> = made.lines().collect();
-        assert_eq!(made.len(), 2, "each cache has its own directory");
-        for path in made {
-            assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o700);
-        }
         Ok(())
     }),
     ("every listed tool answers --help and --version", || {
@@ -367,7 +354,7 @@ pub const CASES: &[Case] = &[
             write(&dir.path().join(path), body);
         }
         let root = dir.path().to_str().unwrap();
-        let code = "import sys\nfrom mios_tools import ai_tag as t, a2a_mdns\nassert callable(a2a_mdns.browse) and callable(a2a_mdns.main)\nd = sys.argv[1]\nps = list(t.walk([d]))\nprint(len(ps), *sorted(p[len(d) + 1:] for p in ps if not t.hint_for(p, open(p).read(), d)))";
+        let code = "import sys\nfrom mios_tools import ai_tag as t\nd = sys.argv[1]\nps = list(t.walk([d]))\nprint(len(ps), *sorted(p[len(d) + 1:] for p in ps if not t.hint_for(p, open(p).read(), d)))";
         let found = run("python3")
             .args(["-c", code, root])
             .env("PYTHONPATH", repo().join("usr/lib/mios"))
@@ -702,11 +689,7 @@ pub const CASES: &[Case] = &[
         assert!(repeats_set(&text(&verbs[0]).replacen(strict, again, 1)));
 
         let log = "usr/lib/mios/log.sh";
-        let audited = [
-            tool("capability-audit.sh"),
-            tool("system-summary.sh"),
-            log.into(),
-        ];
+        let audited = [tool("capability-audit.sh"), log.into()];
         for path in &audited {
             // Helpers nothing calls.
             lacks(

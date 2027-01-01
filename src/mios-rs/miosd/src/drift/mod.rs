@@ -496,18 +496,13 @@ impl Registry {
     }
 }
 
-pub fn run_checks_cli(root: &str, soft: bool, list: bool, only: Option<&str>, parity: bool) {
+pub fn run_checks_cli(root: &str, soft: bool, list: bool, only: Option<&str>) {
     let ctx = DriftCtx::new(PathBuf::from(root), soft);
     let reg = Registry::new();
 
     if list {
         reg.list();
         return;
-    }
-
-    if parity {
-        eprintln!("[miosd:drift] [MISSING] Differential parity requires comparing independent check receipts; running one implementation cannot certify parity");
-        std::process::exit(2);
     }
 
     if !reg.run_all(&ctx, only) && !soft {

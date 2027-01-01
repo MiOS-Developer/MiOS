@@ -1,5 +1,5 @@
 // AI-hint: mios-first-password: a person mios.toml declares types their own first password, once, at the owner's unlocked desktop; only its hash reaches the login database.
-// AI-related: usr/libexec/mios/mios-first-password, usr/lib/mios/mios_people.py, usr/libexec/mios/mios-account-sync, usr/share/mios/mios.toml [accounts.people]
+// AI-related: usr/libexec/mios/mios-first-password, usr/libexec/mios/mios-account-sync, usr/share/mios/mios.toml [accounts.people]
 use crate::{
     shared::{mios_credentials, mios_people},
     support::{at, quiet_pipe, run, standard_flags, Json},

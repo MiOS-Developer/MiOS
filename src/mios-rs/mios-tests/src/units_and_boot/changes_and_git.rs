@@ -176,7 +176,7 @@ fn review(root: &Path, backend: &Value) -> Result<Option<Value>, Box<dyn std::er
 
 fn root_merge(target: &Path, source: &Path, branch: &str) -> Run {
     // sudo hands an operator's umask on.
-    let script = r#"umask 077; . automation/lib/root-merge.sh; mios_root_merge "$@""#;
+    let script = r#"umask 077; . installation/mios-common.sh; mios_root_merge "$@""#;
     run("bash")
         .args(["-c", script, "merge"])
         .args([target, source])

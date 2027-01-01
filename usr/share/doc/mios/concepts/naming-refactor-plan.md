@@ -162,4 +162,4 @@ canonical — the model to copy). Persona strings Title-case `MiOS <Role>`.
 - `[services.webtools]` user `mios-crawl4ai`/824 skew — rename user (chown) or section.
 
 ## Validation + deploy (every phase)
-`py_compile` server.py + siblings; run the sibling unit suites; `tomllib` mios.toml + kargs; `bash -n` touched scripts; deploy via `automation/support/deploy-agent-pipe.sh` (import-check-before-restart gate). Live changes are reversible (`.bak` + git). No external-contract string is renamed without changing every consumer atomically.
+`py_compile` server.py + siblings; run the sibling unit suites; `tomllib` mios.toml + kargs; `bash -n` touched scripts; deploy via `mios-sync-to-root`. Live changes are reversible (`.bak` + git). No external-contract string is renamed without changing every consumer atomically.

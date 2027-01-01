@@ -1,5 +1,5 @@
 // AI-hint: Renders, checks, captures and applies every theme and settings file that mios.toml [dotfiles.registry.*] declares.
-// AI-related: usr/lib/mios/mios_theme_bridge.py, usr/libexec/mios/mios-dotfiles-render, usr/share/mios/mios.toml [dotfiles.registry]
+// AI-related: usr/libexec/mios/mios-dotfiles-render, usr/share/mios/mios.toml [dotfiles.registry]
 use crate::{
     shared::mios_people,
     support::{at, float_repr, repr, run, standard_flags, Json},

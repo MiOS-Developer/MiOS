@@ -129,6 +129,3 @@ mios_ok "Virtualization stack ready"
 mkdir -p /etc/mios
 /usr/libexec/mios/mios-metal-vfio-gen > /etc/mios/metal-vfio.env
 mios_ok "Materialized metal-vfio.env"
-
-/usr/libexec/mios/mios-metal-mesh-gen > /etc/mios/metal-mesh.env
-mios_ok "Materialized metal-mesh.env"

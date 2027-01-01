@@ -1,4 +1,4 @@
-# AI-hint: WS-A2 embedding-version hygiene -- the pure decision core for an off-hot-path re-embed (backfill) job.
+# AI-hint: WS-A2 embedding-version hygiene -- the off-hot-path job that embeds rows with no vector or an older embedding version.
 # AI-doc: usr/share/doc/mios/manual/memory.md
 
 from __future__ import annotations
@@ -9,14 +9,13 @@ import logging
 import math
 import time
 from collections.abc import Mapping, Sequence
-from typing import Any, Optional, Protocol, TypeVar, cast
+from typing import Any, Optional, Protocol, cast
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import mios_pg as _mios_pg
 from mios_pipe.kernel.config import env_str
 
-RowKey = TypeVar("RowKey")
 Row = Mapping[str, Any]
 PrimaryKey = str | tuple[str, ...]
 EMBEDDING_DIMENSIONS = 768
@@ -41,49 +40,6 @@ def validate_embedding(
 ) -> bool:
     """True iff `vec` has exact expected dimension and all finite numeric entries."""
     return len(vec) == expected_dim and all(math.isfinite(x) for x in vec)
-
-def needs_reembed(has_emb: bool, row_version: Optional[str],
-                  current_version: str) -> bool:
-    """True if a row should be re-embedded: it HAS a vector but its emb_version
-    differs from (or predates -- NULL) the current identity. A row with no
-    vector is left for the normal embed-on-write path, not the backfill."""
-    if not has_emb:
-        return False
-    rv = (row_version or "").strip()
-    cur = (current_version or "").strip()
-    return rv != cur
-
-def select_candidates_sql(table: str, current_version: str,
-                          limit: int = BACKFILL_BATCH_SIZE) -> tuple[str, dict[str, str | int]]:
-    """Parameterized SELECT for rows whose vector is stale under the current
-    emb_version (emb present AND emb_version IS DISTINCT FROM current). Returns
-    (sql, params). `table` is validated against a small allow-list by the caller;
-    here it is interpolated as an identifier ONLY after that check (never user
-    input)."""
-    lim = max(1, int(limit))
-    sql = (
-        f"SELECT id FROM {table} "
-        f"WHERE emb IS NOT NULL "
-        f"AND (emb_version IS DISTINCT FROM %(ver)s) "
-        f"ORDER BY id "
-        f"LIMIT %(lim)s"
-    )
-    return sql, {"ver": str(current_version), "lim": lim}
-
-def stamp_version_sql(table: str) -> str:
-    """Parameterized UPDATE that writes a freshly-computed vector + the current
-    identity onto one row. Caller binds %(emb)s/%(model)s/%(ver)s/%(id)s."""
-    return (
-        f"UPDATE {table} "
-        f"SET emb = %(emb)s, emb_model = %(model)s, emb_version = %(ver)s "
-        f"WHERE id = %(id)s"
-    )
-
-def plan_batches(ids: Sequence[RowKey], batch_size: int = 50) -> list[list[RowKey]]:
-    """Split a candidate id list into bounded batches so the backfill embeds +
-    writes in chunks (never one giant transaction, never one-at-a-time)."""
-    bs = max(1, int(batch_size))
-    return [list(ids[i:i + bs]) for i in range(0, len(ids), bs)]
 
 def summarize(candidate_count: int, batch_size: int = 50) -> dict[str, int]:
     """A cheap plan summary for logging / the /v1/scheduler diagnostics."""

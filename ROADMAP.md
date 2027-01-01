@@ -1629,7 +1629,6 @@ deny/cosign/SLSA supply-chain, policy-as-code governance. Full task text in the 
 
 ## WS-HCI · Sovereign Hyper-Converged Infrastructure & Self-Replication Fabric
 <!-- AI-hint: Sovereign Hyper-Converged Infrastructure (HCI) and autonomous self-replication fabric. -->
-<!-- AI-related: usr/libexec/mios/deploy/self_replicate.py, usr/libexec/mios/virt/microvm_migrate.py, usr/lib/mios/ai/tensor_pipeline.py -->
 
 Converges compute, storage, networking, and virtualization into an immutable, self-building, and self-replicating Fedora bootc AI operating system.
 

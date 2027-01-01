@@ -11,16 +11,6 @@ cross-platform theme sync: no reload needed when the user toggles Windows (or a 
 
 <!-- mios-src:68ee939e6bbc from usr/share/mios/windows/Set-MiOSWallpaper.ps1:69-72 -->
 
-### resolve the WSL distro generatively from the registry...
-
----- resolve the WSL distro generatively from the registry -------------------
-(wsl.exe -l emits UTF-16 that mangles under the default console encoding ->
-"p" instead of "podman-MiOS-DEV"; the Lxss registry is clean + null-free.)
-Prefer a distro whose name carries the MiOS product (that's where the MiOS
-MCP server lives), else the WSL default distro, else the first registered.
-
-<!-- mios-src:961276c4a03d from usr/share/mios/windows/mios-claude-mcp-setup.ps1:31-35 -->
-
 ### The iGPU's ROLE is the ALWAYS-ON LIGHT-COMPUTE BRAIN (...
 
 The iGPU's ROLE is the ALWAYS-ON LIGHT-COMPUTE BRAIN (
@@ -303,30 +293,6 @@ directive chat showed agent running
 right window is the correct verb every time.
 
 <!-- mios-src:87d75c0a1540 from usr/share/mios/windows/mios-pc-control.ps1:384-399 -->
-
-### Liveness is checked IN THE VM, not on Windows 127.0.0.1....
-
-Liveness is checked IN THE VM, not on Windows 127.0.0.1. The services run in the
-WSL2 VM; a Windows-side TCP probe false-positives when a Windows process shadows
-a port (e.g. http.sys holds :8443, so a Windows probe "sees" it but it forwards to
-nothing real). We count only ports the VM binds on 0.0.0.0 / * / [::] (loopback-
-only VM ports aren't WSL-forwarded to Windows, so Tailscale can't reach them).
-
-SearXNG is named, never served: its one listener is loopback-only, at
-mios.toml [ports].searxng, and serving a loopback-only VM socket to the
-tailnet is unverified, so tailnet serving it is unsupported. Direct LAN
-forwarding to it (the Windows LAN rule and the portproxy) is unsupported too.
-
-<!-- mios-src:fbe05fbcd2d8 from usr/share/mios/windows/mios-tailscale-serve.ps1:101-105 -->
-### resolve the WSL distro generatively from the registry...
-
----- resolve the WSL distro generatively from the registry -------------------
-(wsl.exe -l emits UTF-16 that mangles under the default console encoding ->
-"p" instead of "podman-MiOS-DEV"; the Lxss registry is clean + null-free.)
-Prefer a distro whose name carries the MiOS product (that's where the MiOS
-MCP server lives). A non-MiOS default distro cannot serve the native component.
-
-<!-- mios-src:ac481736771e from usr/share/mios/windows/mios-claude-mcp-setup.ps1:29-33 -->
 
 ### resolve the MiOS WSL distro generatively...
 

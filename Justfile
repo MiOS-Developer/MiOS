@@ -173,13 +173,8 @@ refresh-pins *args:
 prove-bake-registry:
     MIOS_BAKE_REGISTRY_PROOF=1 python3 tools/check-bake-registry.py --root "{{justfile_directory()}}"
 
-# Run the CI/CD pipeline automation suite (01-ingest, 02-distill, 03-build, 04-deploy, 05-run-agy-pipeline-agent).
+# Start the pipeline agent: it runs the standing gates and brings the generated files up to date.
 cicd:
-    @echo "[cicd] Executing full MiOS CI/CD pipeline automation suite..."
-    bash ./automation/cicd/01-ingest-daily-telemetry.sh
-    python3 ./automation/cicd/02-distill-agent-weights.py
-    bash ./automation/cicd/03-build-bootc-oci.sh
-    bash ./automation/cicd/04-deploy-atomic-switch.sh
     bash ./automation/cicd/05-run-agy-pipeline-agent.sh
 
 # Template toolchain in strangler-fig order (compile, scaffold, conformance, parity) with the

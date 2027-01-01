@@ -6,12 +6,9 @@ use std::fmt;
 
 pub mod artifacts;
 pub mod field_hypervisor;
-pub mod masking;
 pub mod monitor;
-pub mod phase_cli;
 pub mod phase_log;
 pub mod postcheck;
-pub mod root_merge;
 pub mod version_manifest;
 pub mod images {
     use serde::Serialize;

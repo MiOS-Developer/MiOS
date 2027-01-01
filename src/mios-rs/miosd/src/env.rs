@@ -1,7 +1,7 @@
-// AI-hint: `miosd env`: lists the layered MIOS_* environment (process env, env layer files, then the mios-resolver TOML projection). Port of usr/libexec/mios/system-env.sh (task 1683); output shapes match the bash verb.
-// AI-related: usr/libexec/mios/system-env.sh, tools/native/mios-resolver/src/lib.rs, usr/lib/mios/userenv.sh, src/mios-rs/miosd/src/cli.rs
+// AI-hint: `miosd env`: lists the layered MIOS_* environment (process env, env layer files, then the mios-resolver TOML projection).
+// AI-related: tools/native/mios-resolver/src/lib.rs, usr/lib/mios/userenv.sh, src/mios-rs/miosd/src/cli.rs
 //
-// Layer order (later wins), as system-env.sh sourced them: ~/.env.mios, /etc/mios/env.d/*.env (sorted),
+// Layer order (later wins): ~/.env.mios, /etc/mios/env.d/*.env (sorted),
 // /etc/mios/install.env, ~/.config/mios/env; the resolved mios.toml projection is applied last.
 
 use std::collections::BTreeMap;

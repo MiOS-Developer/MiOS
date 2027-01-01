@@ -863,8 +863,6 @@ class TestMiosDbConfig(unittest.TestCase):
             vendor_data.get("ai", {}).get("kernel_dispatch")
         )
 
-        self.assertIsNotNone(mios_db_config.colors())
-
         toml_cat = vc._load_verb_catalog()
         db_cat = vc._load_verb_catalog_from_db()
         self.assertEqual(vc._compare_catalogs(toml_cat, db_cat), set())

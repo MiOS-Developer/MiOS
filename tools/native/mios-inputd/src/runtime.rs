@@ -5295,11 +5295,6 @@ pub fn run(
                 missing.join(", ")
             ));
         }
-        if legacy_owner_running() {
-            return Err(
-                "legacy controller daemon is still running; refuse duplicate ownership".into(),
-            );
-        }
     }
     if let Some(e) = &global.controller.nav.app_error {
         // Backward compatibility: the base navigation runs; only the app layer is off.
@@ -7062,23 +7057,6 @@ pub fn run(
     }
     drop(sinks);
     result
-}
-fn legacy_owner_running() -> bool {
-    let uid = unsafe { libc::geteuid() };
-    std::fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .any(|entry| {
-            use std::os::unix::fs::MetadataExt;
-            if entry.metadata().is_ok_and(|m| m.uid() != uid) {
-                return false;
-            }
-            std::fs::read(entry.path().join("cmdline")).is_ok_and(|b| {
-                b.split(|c| *c == 0)
-                    .any(|s| s == b"/usr/libexec/mios/mios-gamepad-hypr3d")
-            })
-        })
 }
 
 fn config_fingerprint(root: Option<&Path>) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {

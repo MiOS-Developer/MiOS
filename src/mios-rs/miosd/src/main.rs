@@ -67,7 +67,6 @@ mod sessions;
 mod shaderglass;
 #[cfg(target_os = "linux")]
 mod shell_watchdog;
-mod ssot_regen;
 mod stateful_backup;
 #[cfg(target_os = "linux")]
 mod stream_pair;
@@ -573,18 +572,8 @@ enum Commands {
         #[arg(long)]
         status: bool,
     },
-    /// Phase-runtime primitives for the bash shims: log, mask, root-merge.
-    PhaseRt {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
     /// Append one validated row to the build version manifest (TSV + JSON sidecar).
     RecordVersion {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
-    /// Capture registry digests for every Quadlet image into the version manifest.
-    CaptureQuadletDigests {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -652,13 +641,7 @@ enum Commands {
         #[command(subcommand)]
         action: head_feed::HeadFeedCommand,
     },
-    /// Regenerate every mios.toml-derived projection; exit non-zero if any generator fails
-    SsotRegen {
-        /// Repository / system root (default: MIOS_ROOT, else /)
-        #[arg(long)]
-        root: Option<std::path::PathBuf>,
-    },
-    /// Root-as-git-tree machinery: verify | git-init | sync (port of verify-root.sh, git-root-init.sh, mios-sync-to-root)
+    /// Root-as-git-tree machinery: verify | git-init | sync
     #[cfg(target_os = "linux")]
     Root {
         #[command(subcommand)]
@@ -1024,9 +1007,6 @@ enum Commands {
         /// Run only a specific drift check ID
         #[arg(long)]
         only: Option<String>,
-        /// Run differential parity check vs bash twin
-        #[arg(long)]
-        parity: bool,
     },
     /// Build-time gate for [dotfiles.registry.*]: tracked paths, HOME-relative apply.target (task 2037)
     DotfilesCheckRegistry {
@@ -2419,10 +2399,9 @@ async fn run(args: Vec<String>) {
             soft,
             list,
             only,
-            parity,
         } => {
             let root_dir = root.as_deref().unwrap_or(".");
-            drift::run_checks_cli(root_dir, *soft, *list, only.as_deref(), *parity);
+            drift::run_checks_cli(root_dir, *soft, *list, only.as_deref());
         }
         Commands::DotfilesCheckRegistry { root } => {
             std::process::exit(miosd::dotfiles::gate::run_cli(root));
@@ -2683,12 +2662,6 @@ async fn run(args: Vec<String>) {
         Commands::HeadFeed { action } => {
             if let Err(error) = head_feed::run(action).await {
                 eprintln!("[miosd] head-feed: {error}");
-                std::process::exit(1);
-            }
-        }
-        Commands::SsotRegen { root } => {
-            if let Err(error) = ssot_regen::run(root.clone()) {
-                eprintln!("[miosd] ssot-regen: {error}");
                 std::process::exit(1);
             }
         }
@@ -3209,10 +3182,6 @@ async fn run(args: Vec<String>) {
         Commands::RecordVersion { args } => {
             std::process::exit(mios_build::version_manifest::run_record(args))
         }
-        Commands::CaptureQuadletDigests { args } => {
-            std::process::exit(mios_build::version_manifest::run_capture(args))
-        }
-        Commands::PhaseRt { args } => std::process::exit(mios_build::phase_cli::run(args)),
         Commands::BuildProgress {
             root,
             state,

@@ -1,7 +1,7 @@
-# AI-hint: Open Agent Passport and AGNTCY/OASF manifest builders, extracted from federation/a2a.py.
+# AI-hint: Open Agent Passport builder, extracted from federation/a2a.py.
 # AI-related: mios_pipe/federation/a2a.py, mios_pipe/federation/agentcard.py
-"""Pure document builders: SSOT values in, JSON document out. a2a.py injects the
-canonicaliser, protocol version and registries, and keeps the route handlers."""
+"""Pure document builder: SSOT values in, JSON document out. a2a.py injects the
+canonicaliser and keeps the route handlers."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from mios_pipe.kernel.config import env_str
 import time
 from typing import Any
 
-from mios_config import PORT, MCP_SERVER_PORT, _toml_section
+from mios_config import PORT, _toml_section
 from mios_pipe.federation import payload_negotiation as _pn
 
 log = logging.getLogger("mios-agent-pipe")
@@ -157,101 +157,3 @@ def build_agent_passport(canonical_json) -> dict:
             "(v=ap1; kid=<keyId>; alg=ed25519; pk=<base64url-public-key>) to make this "
             "passport verifiable. The document is schema-valid as-is.")
     return doc
-
-def build_agntcy_manifest(card: dict, *, protocol_version: str, verb_catalog: dict,
-                          agent_registry: dict) -> dict:
-    """Render the MiOS agent in OASF shape. SSOT-derived (no hardcoded
-    features); skills come from agent_registry [[mios.toml [agents.*]]],
-    tools come from verb_catalog, protocols from the live A2A/MCP surfaces.
- 'true ACP/A2A/MCP + AGNTCY layer'."""
-    base = f"http://localhost:{PORT}"
-    features = []
-    for sk in (card.get("skills") or []):
-        tags = list(sk.get("tags") or [])
-        features.append({
-            "name": sk.get("id"),
-            "display_name": sk.get("name"),
-            "description": sk.get("description"),
-            "category": (tags[0] if tags else "general"),
-            "tags": tags,
-            "input_modes": sk.get("inputModes") or [],
-            "output_modes": sk.get("outputModes") or [],
-        })
-    resources = []
-    for vname, vcfg in (verb_catalog or {}).items():
-        if not isinstance(vcfg, dict):
-            continue
-        if str(vcfg.get("tier", "")).lower() == "rare":
-            continue
-        resources.append({
-            "name": vname,
-            "kind": "tool",
-            "section": vcfg.get("section"),
-            "description": vcfg.get("desc"),
-            "permission": vcfg.get("permission", "read"),
-        })
-    return {
-        "$schema": ("https://github.com/agntcy/oasf/blob/main/"
-                    f"schema/v{AGNTCY_OASF_SCHEMA_VERSION}/agent.json"),
-        "oasf_version": AGNTCY_OASF_SCHEMA_VERSION,
-        "id": env_str("MIOS_AGNTCY_AGENT_ID",
-                             "agent.mios.local-mios"),
-        "name": card.get("name"),
-        "description": card.get("description"),
-        "version": card.get("version"),
-        "vendor": "MiOS",
-        "homepage": (card.get("provider") or {}).get("url"),
-        "license": env_str("MIOS_AGNTCY_LICENSE", "MIT"),
-        "protocols": [
-            {
-                "name": "A2A",
-                "version": protocol_version,
-                "endpoints": {
-                    "agent_card": f"{base}/.well-known/agent-card.json",
-                    "task_rpc":   f"{base}/a2a",
-                    "context":    f"{base}/a2a/contexts/{{contextId}}",
-                    "peers":      f"{base}/v1/a2a/peers",
-                    "skills":     f"{base}/v1/a2a/skills",
-                    "dispatch":   f"{base}/v1/a2a/dispatch",
-                },
-            },
-            {
-                "name": "MCP",
-                "version": "2025-06-18",
-                "transport": "streamable-http",
-                "endpoints": {
-                    "server":     f"http://127.0.0.1:{MCP_SERVER_PORT}/",
-                    "clients":    f"{base}/v1/mcp/clients",
-                    "tools":      f"{base}/v1/mcp/tools",
-                    "dispatch":   f"{base}/v1/mcp/dispatch",
-                },
-            },
-            {
-                "name": "OpenAI",
-                "version": "v1",
-                "endpoints": {
-                    "chat_completions":
-                        f"{base}/v1/chat/completions",
-                    "verbs":      f"{base}/v1/verbs",
-                    "tool_search": f"{base}/v1/tool-search",
-                },
-            },
-        ],
-        "capabilities": {
-            "streaming": (card.get("capabilities") or {}).get("streaming", False),
-            "tool_use": True,
-            "shared_context": (card.get("x-mios") or {})
-                              .get("contextSharing", False),
-            "federated_discovery": True,   # P1.1+P1.2 client halves are live
-            "agent_to_agent_delegation": True,  # P2.2 a2a_delegate verb
-            "push_notifications": (card.get("capabilities") or {})
-                                  .get("pushNotifications", False),
-        },
-        "features": features,
-        "resources": resources,
-        "x-mios": {
-            "source": "agent-pipe SSOT (mios.toml [agents.*] + [verbs.*])",
-            "verb_catalog_size": len(verb_catalog or {}),
-            "agents_in_registry": len(agent_registry or {}),
-        },
-    }

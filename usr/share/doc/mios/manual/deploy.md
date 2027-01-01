@@ -2,30 +2,6 @@
 
 # deploy
 
-### MiOS Bare-Metal Direct Installer & Hardware Discovery...
-
-MiOS Bare-Metal Direct Installer & Hardware Discovery Engine.
-
-Orchestrates rapid bare-metal installation of MiOS to physical NVMe/SATA storage in under 3 minutes:
-- Auto-discovers and ranks candidate block devices (prioritizing NVMe SSDs > SATA SSDs > HDDs).
-- Asserts UEFI boot firmware support (/sys/firmware/efi).
-- Enforces strict safety gates preventing accidental destruction of live/booted drives.
-- Invokes 'bootc install to-disk' with container rootfs materialization and systemd-boot setup.
-
-<!-- mios-src:1d8cdf6e791c from usr/libexec/mios/deploy/baremetal_install.py:5-13 -->
-
-### Scoring algorithm
-
-Scoring algorithm:
-NVMe SSD: +1000
-SATA SSD: +700
-SATA HDD: +300
-Size bonus: +1 per 10GB up to +100
-Boot device penalty: score = 0, ineligible
-< 32GB penalty: ineligible
-
-<!-- mios-src:bd6ce2ef7258 from usr/libexec/mios/deploy/baremetal_install.py:166-172 -->
-
 ### WS-DIFFCYCLE (task_411): Boot Cycle Diff Accrual & Risk...
 
 WS-DIFFCYCLE (task_411): Boot Cycle Diff Accrual & Risk Classifier.
@@ -35,15 +11,6 @@ and atomically exports structured audit ledgers for operator inspection and imag
 
 <!-- mios-src:b4f7a62b9844 from usr/libexec/mios/deploy/diff_accrual.py:5-10 -->
 
-### WS-DIFFCYCLE (task_410): Pre-Poweroff Diff Snapshot Hook....
-
-WS-DIFFCYCLE (task_410): Pre-Poweroff Diff Snapshot Hook.
-Captures all filesystem and configuration modifications across system root (.git == /)
-before shutdown, reboot, or kexec events with a strict sub-3s timeout SLA,
-redacting all sensitive tokens and writing immutable JSON records.
-
-<!-- mios-src:0ba1d7f4b109 from usr/libexec/mios/deploy/diff_snapshot.py:5-10 -->
-
 ### WS-DIFFCYCLE (task_413): Autonomous Background OCI Image...
 
 WS-DIFFCYCLE (task_413): Autonomous Background OCI Image Synthesis Service.
@@ -52,60 +19,6 @@ creates structured git commits at repo root (.git == /), builds updated containe
 inside podman-MiOS-DEV with low CPU/IO priority, and stages images via bootc switch --staged.
 
 <!-- mios-src:a92d2540f8bc from usr/libexec/mios/deploy/image_bake.py:5-10 -->
-
-### MiOS Bootable Live Hybrid ISO Generator. Produces hybrid...
-
-MiOS Bootable Live Hybrid ISO Generator.
-
-Produces hybrid ISO images supporting dual UEFI (x86_64) and Legacy BIOS firmware boot,
-featuring mandatory serial console redirection (console=ttyS0,115200n8) for headless
-rackmount servers, BMC/IPMI SoL (Serial-over-LAN), and edge micro-nodes.
-
-Constructs El Torito multi-boot headers and executes/simulates xorriso image mastering.
-
-<!-- mios-src:23def7029b7f from usr/libexec/mios/deploy/iso_generate.py:5-13 -->
-
-### MiOS OCI Image Layer Streaming Extractor. Extracts...
-
-MiOS OCI Image Layer Streaming Extractor.
-
-Extracts multi-gigabyte OCI container image layers directly into the destination
-rootfs without 2x disk space overhead. Implements full OCI Image Specification v1
-whiteout handling (.wh.<filename> deletions and .wh..wh..opq opaque directory masking),
-extended attributes, hardlinks, symlinks, and permission retention.
-
-<!-- mios-src:5b4e0c9a7209 from usr/libexec/mios/deploy/oci_extractor.py:5-12 -->
-
-### MiOS Non-Destructive Dual-Boot Partition & Resize...
-
-MiOS Non-Destructive Dual-Boot Partition & Resize Orchestrator.
-
-Safely audits Windows NTFS volume health (dirty bit check), calculates safe shrink boundaries,
-provisions dedicated MiOS XBOOTLDR (if existing ESP < 512MB) and Root partitions (Btrfs/XFS),
-and generates systemd-boot loader entries chainloading Windows Boot Manager.
-
-<!-- mios-src:bec987e028f7 from usr/libexec/mios/deploy/partition_dualboot.py:5-11 -->
-
-### quadlet_prewarm.py — task_693 WS-BUILD Build-time Quadlet...
-
-quadlet_prewarm.py — task_693 WS-BUILD
-Build-time Quadlet container image pre-warmer and zstd chunked layer optimizer.
-
-Pulls and unpacks enabled Quadlet containers directly into /var/lib/containers/storage
-during build time, ensuring sub-100ms offline Day-0 container startup.
-
-<!-- mios-src:4ec661685fc6 from usr/libexec/mios/deploy/quadlet_prewarm.py:4-10 -->
-
-### self_replicate.py — task_910 WS-HCI Autonomous...
-
-self_replicate.py — task_910 WS-HCI
-Autonomous self-replication daemon and podman-MiOS-DEV build pipeline trigger.
-
-Inspects local git tree changes, triggers containerized bootc-image-builder (BIB)
-compilation in podman-MiOS-DEV, verifies cryptographic image digest signatures,
-and stages hot-swapped OCI artifacts for atomic bootc switch.
-
-<!-- mios-src:0c9d52dd3663 from usr/libexec/mios/deploy/self_replicate.py:5-12 -->
 
 ### MiOS Storage Health, Alignment & Integrity Verification...
 
@@ -202,11 +115,3 @@ greps the whole file for the FIRST `key = "value"` match).
 ----------------------------------------------------------------------------
 
 <!-- mios-src:10aee412f81d from docs/agy/w10-live-boot/g3__C____mios-bootstrap__mios.toml:16-24 -->
-### This CLI's flags as `mios-install disk` flags. --force used...
-
-This CLI's flags as `mios-install disk` flags.
-
-    --force used to confirm the erase as well; it still does (--yes), and
-    otherwise only skips the UEFI check. A boot disk is always refused.
-
-<!-- mios-src:bd8e3dfec622 from usr/libexec/mios/deploy/baremetal_install.py:25-29 -->

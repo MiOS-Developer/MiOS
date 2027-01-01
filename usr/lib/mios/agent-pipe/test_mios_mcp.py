@@ -271,10 +271,10 @@ def test_dispatch_uses_inventory_and_drops_stale_result_without_retry():
             tools.clear()
             return {"result": {"content": ["stale"]}}
     with patch.dict(mc._MCP_HTTP_CLIENTS, {"probe": Fake()}, clear=True):
-        result = _run(mc.dispatch_tool_call("probe", "hidden", {}))
-        assert result["code"] == -32601
+        result = _run(mc._mcp_call_tool("mcp.probe.hidden", {}))
+        assert "unknown MCP tool" in result["error"]
         assert calls == []
-        result = _run(mc.dispatch_tool_call("probe", "ok", {}, timeout_s=2.0))
+        result = _run(mc._mcp_call_tool("mcp.probe.ok", {}, timeout_s=2.0))
         assert result["outcome"] == "unknown_effect"
         assert "content" not in result
         assert calls == [("ok", 2.0)]
@@ -296,15 +296,15 @@ def test_canonical_args_validate_and_only_model_omits_optional_null():
 
     args = {"choice": None, "nullable": None, "needed": "ok"}
     with patch.dict(mc._MCP_HTTP_CLIENTS, {"probe": Fake()}, clear=True):
-        assert _run(mc.dispatch_tool_call("probe", "ok", args))["code"] == -32602
-        assert _run(mc.dispatch_tool_call("probe", "ok", {"choice": "b", "needed": "ok"}))["code"] == -32602
-        assert _run(mc.dispatch_tool_call("probe", "ok", {"needed": None}))["code"] == -32602
+        assert _run(mc._mcp_call_tool("mcp.probe.ok", args))["code"] == -32602
+        assert _run(mc._mcp_call_tool("mcp.probe.ok", {"choice": "b", "needed": "ok"}))["code"] == -32602
+        assert _run(mc._mcp_call_tool("mcp.probe.ok", {"needed": None}))["code"] == -32602
         assert calls == []
         assert _run(mc._mcp_call_tool("mcp.probe.ok", args, from_model=True))["content"] == ["accepted"]
         assert calls == [{"nullable": None, "needed": "ok"}]
         assert args["choice"] is None
         entry["inputSchema"] = {"$ref": "https://example.invalid/blocked.json"}
-        assert _run(mc.dispatch_tool_call("probe", "ok", {}))["code"] == -32602
+        assert _run(mc._mcp_call_tool("mcp.probe.ok", {}))["code"] == -32602
         assert len(calls) == 1
 
 
@@ -328,7 +328,7 @@ def test_deadline_after_mcp_dispatch_is_unknown_and_never_retried():
             return await _transport_request(self, "call", invoke)
 
     with patch.dict(mc._MCP_HTTP_CLIENTS, {"probe": Fake()}, clear=True):
-        result = _run(mc.dispatch_tool_call("probe", "ok", {}))
+        result = _run(mc._mcp_call_tool("mcp.probe.ok", {}))
     assert result["outcome"] == "unknown_effect"
     assert "private details" not in str(result)
     assert calls == ["ok"]
@@ -361,7 +361,7 @@ def test_consumer_inventory_does_not_reuse_rotated_transport_authority():
                 assert len(mc._MCP_HTTP_CLIENTS) == 1
                 os.environ["MIOS_FIXTURE_SCOPE"] = "rotated"
                 assert not list(mc.current_mcp_inventory_items(tools))
-                reply = _run(mc.dispatch_tool_call("scope", "x", {}))
+                reply = _run(mc._mcp_call_tool("mcp.scope.x", {}))
                 assert "reconnect" in reply["error"]
                 _run(mc._mcp_probe_server(cfg))
                 assert mc._MCP_CLIENT_SERVERS["scope"]["status"] == "transport-scope-changed"

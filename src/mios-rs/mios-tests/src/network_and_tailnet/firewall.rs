@@ -1,5 +1,5 @@
 // AI-hint: Tests of the firewall, DNS and served ports: the bake steps 30, 44 and 45, the boot-time tailnet-only openings, the VPN guard, and the routes tailscale serve gets on Linux and Windows.
-// AI-related: src/mios-rs/mios-tests/src/network_and_tailnet.rs, usr/libexec/mios/mios-rdp, automation/30-dns-config.sh, automation/44-firewall-ports.sh, automation/45-firewall.sh, usr/share/mios/windows/mios-tailscale-serve.ps1
+// AI-related: src/mios-rs/mios-tests/src/network_and_tailnet.rs, usr/libexec/mios/mios-rdp, automation/30-dns-config.sh, automation/44-firewall-ports.sh, automation/45-firewall.sh
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{
@@ -220,7 +220,7 @@ mcp_gateway = 8710; cockpit = 8110; code_server = 8900
 [tailscale.serve.routes.code_server]; enabled = false; proto = "https"; upstream = "code_server"
 [tailscale.serve.routes.forge_ssh]; enabled = true; proto = "tcp"; upstream = "forge_ssh"
 "#;
-/// The routes both programs must make of [`SERVE`], and the names the Windows one records them under.
+/// The routes the program must make of [`SERVE`].
 const PLAN: [(&str, &str); 5] = [
     ("https:443:/", "http://127.0.0.1:8730"),
     ("https:443:/share/", "http://127.0.0.1:8790"),
@@ -228,7 +228,6 @@ const PLAN: [(&str, &str); 5] = [
     ("https:8710:/mcp/", "http://127.0.0.1:8710/mcp"),
     ("tcp:8422:", "tcp://127.0.0.1:8422"),
 ];
-const SERVE_PS1: &str = "usr/share/mios/windows/mios-tailscale-serve.ps1";
 
 /// Fails unless the `serve --bg` lines make exactly the plan. An https line without a path is a node port, not a route.
 fn makes_the_plan(log: &str) -> Check {
@@ -277,29 +276,6 @@ esac
         run.path_first(&self.path("bin"))
             .env("FAKE", self.0.path())
             .env("FAKE_STATUS", status)
-    }
-    /// Runs the Windows script; returns what it printed and the tailscale calls it made.
-    fn windows(&self, flag: &[&str]) -> Outcome<(String, String)> {
-        write(&self.path("log"), "");
-        let run = run("pwsh")
-            .args(["-NoProfile", "-File", SERVE_PS1, "-SsotToml"])
-            .args([self.path("vendor.toml")])
-            .args(["-StateFile"])
-            .args([self.path("owned.json")])
-            .args(flag)
-            .env("USERPROFILE", self.0.path())
-            .limit(120);
-        let out = self.command(run, "Tailscale is up").ok()?;
-        let log = read(self.path("log"));
-        lacks(&log, &["reset"])?;
-        Ok((out, log))
-    }
-    /// The routes the Windows script recorded as its own; its node ports (tls:) depend on the machine.
-    fn owned(&self) -> Vec<String> {
-        let owned: Value =
-            serde_json::from_str(&read(self.path("owned.json"))).unwrap_or(json!({}));
-        let names = owned.as_object().unwrap().keys().cloned();
-        sorted(names.filter(|name| !name.starts_with("tls:")).collect())
     }
 }
 fn code_only(script: &str) -> String {
@@ -647,62 +623,6 @@ FIREWALL_OPEN_PORTS= FIREWALL_OPEN_UDP_PORTS=node PORTS_NODE=65536 | MIOS_PORTS_
         let calls = read(node.path("log"));
         has(&calls, &["status"])?;
         lacks(&calls, &["serve --bg"])
-    }),
-    ("the Windows script keeps to its own routes", || {
-        if !installed("pwsh") {
-            return skip("pwsh is not installed");
-        }
-        let node = Node::new();
-        let (out, log) = node.windows(&["-DryRun"])?;
-        has(&out, &["WOULD"])?;
-        lacks(&log, &["serve --bg"])?;
-        assert!(node.owned().is_empty(), "a dry run records nothing");
-
-        makes_the_plan(&node.windows(&[])?.1)?;
-        assert_eq!(node.owned(), PLAN.map(|(at, _)| at));
-
-        let forge = "[tailscale.serve.routes.forge_ssh]; enabled = ";
-        let off = SERVE.replace(&format!("{forge}true"), &format!("{forge}false"));
-        assert_ne!(off, SERVE);
-        node.settings(&off);
-        has(&node.windows(&[])?.1, &["serve --tcp=8422 off"])?;
-        assert!(
-            !node.owned().contains(&"tcp:8422:".into()),
-            "a disabled route is given up"
-        );
-        node.settings(SERVE);
-        node.windows(&[])?;
-
-        let by_hand = json!({"TCP": {"9999": {"HTTPS": true}},
-            "Web": {"node.ts.net:9999": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:1"}}}}});
-        write(&node.path("live"), &by_hand.to_string());
-        let (_, log) = node.windows(&["-Off"])?;
-        has(
-            &log,
-            &[
-                "serve --https=8710 --set-path=/mcp/ off",
-                "serve --tcp=8422 off",
-            ],
-        )?;
-        lacks(&log, &["9999"])?;
-        assert!(node.owned().is_empty());
-
-        // A port something else holds is left alone; the other routes are still served.
-        let held = json!({"TCP": {"8422": {"TCPForward": "10.9.9.9:22"}}});
-        write(&node.path("live"), &held.to_string());
-        let (_, log) = node.windows(&[])?;
-        lacks(&log, &["--tcp=8422"])?;
-        has(&log, &["--https=8710"])?;
-        assert!(!node.owned().contains(&"tcp:8422:".into()));
-        Ok(())
-    }),
-    ("the Windows script never resets every route", || {
-        let reset = regex::Regex::new("serve['\",\\s]+reset\\b")?;
-        let resets = |script: &str| reset.is_match(&code_only(script));
-        assert!(!resets(text(SERVE_PS1)), "{SERVE_PS1} runs serve reset");
-        assert!(resets(&format!("{}\n& $ts serve reset\n", text(SERVE_PS1))));
-        assert!(resets("& $ts 'serve','reset'") && !resets("# tailscale serve reset"));
-        Ok(())
     }),
     ("the VPN guard ships off", || {
         ships("network.vpn", json!({"killswitch": false}))?;

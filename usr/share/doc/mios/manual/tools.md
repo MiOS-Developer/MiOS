@@ -399,7 +399,7 @@ Keep mios-bootstrap.git in step with mios.git (Law 15).
 
 Contract and rationale: installation/UNIFY.md.
 
-<!-- mios-src:2d659e36d796 from tools/sync-bootstrap.py:4-7 -->
+<!-- mios-src:2d659e36d796 from tools/native/mios-gen/src/bootstrap_sync.rs:4-7 -->
 
 ### A checker whose exit code never varies is not a check....
 
@@ -482,16 +482,6 @@ the fixture that matters most here.
 
 <!-- mios-src:a44982b23533 from tools/test_render-desktop.py:5-10 -->
 
-### What the mirror must not get wrong. Two failure modes are...
-
-What the mirror must not get wrong.
-
-Two failure modes are specific and expensive: silently WRITING when only asked
-to report, and appending a duplicate table instead of rewriting one -- the
-duplicate-table bug that has made mios.toml unparseable twice in this repo.
-
-<!-- mios-src:54cdb331075a from tools/test_sync-bootstrap.py:5-10 -->
-
 ### ADR-0016 D14
 
 ADR-0016 D14: CephFS is a NATIVE service of the Mini platform, on
@@ -532,7 +522,7 @@ A file both repos track must be mirrored or explicitly not mirrored.
     and eighteen of the remaining nineteen had already diverged, silently,
     because nothing required them to be classified at all.
 
-<!-- mios-src:0925ddb9cceb from tools/sync-bootstrap.py:123-128 -->
+<!-- mios-src:0925ddb9cceb from tools/native/mios-gen/src/bootstrap_sync.rs:123-128 -->
 
 ### A negative test mutates the tree and is supposed to put it...
 

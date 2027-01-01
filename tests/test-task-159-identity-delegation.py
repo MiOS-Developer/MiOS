@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided unit tests for task_159 / MAO-05 identity-aware delegation passport and A2A attested routing metadata (positive controls + fail-closed negative controls).
-# AI-related: usr/lib/mios/agent-pipe/mios_pipe/identity/principal.py, usr/lib/mios/agent-pipe/mios_pipe/federation/a2a.py, usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_client.py, usr/lib/mios/agent-pipe/mios_pipe/federation/agentcard_sign.py, usr/lib/mios/agent-pipe/mios_a2a_delegation.py, usr/lib/mios/agent-pipe/mios_pipe/routing/hopbudget.py, usr/lib/mios/agent-pipe/mios_pipe/identity/crl.py
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/identity/principal.py, usr/lib/mios/agent-pipe/mios_pipe/federation/a2a.py, usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_client.py, usr/lib/mios/agent-pipe/mios_pipe/federation/agentcard_sign.py, usr/lib/mios/agent-pipe/mios_pipe/routing/hopbudget.py, usr/lib/mios/agent-pipe/mios_pipe/identity/crl.py
 """Two-sided unittest suite for task_159 (MAO-05): identity-aware delegation
 passport and A2A attested routing metadata.
 
@@ -16,7 +16,7 @@ Verifies:
 - Fail-closed rejection of stripped, empty, truncated, looping, depth-exceeded,
   or transport-header-divergent delegation chains.
 - End-to-end A2A JSON-RPC enforce-mode dispatch, outbound A2A client metadata
-  attachment, DelegationFrame wire round-trip, and AgentCard JWS attestation.
+  attachment, and AgentCard JWS attestation.
 """
 
 from __future__ import annotations
@@ -45,12 +45,6 @@ if _AGENT_PIPE not in sys.path:
     sys.path.insert(0, _AGENT_PIPE)
 
 import mios_a2a_principal  # noqa: E402
-from mios_a2a_delegation import (  # noqa: E402
-    AgentCard as DelegationAgentCard,
-    DelegationFrame,
-    DelegationRouter,
-    PayloadMode,
-)
 from mios_pipe.federation import agentcard_sign  # noqa: E402
 from mios_pipe.identity import crl as crl_mod  # noqa: E402
 from mios_pipe.identity import principal as principal_mod  # noqa: E402
@@ -147,7 +141,7 @@ def build_attested_delegation_metadata(
     principal_id: Optional[str] = None,
     issued_at: Optional[int] = None,
     ttl_s: int = 300,
-    route_mode: str = PayloadMode.SEMANTIC_FRAME.value,
+    route_mode: str = "semantic_frame",
     sign_fn: Callable[[str, dict], Optional[dict]] = principal_mod._passport_sign,
 ) -> dict[str, Any]:
     """Construct an A2A metadata block carrying MAO-05 attested routing claims
@@ -1227,11 +1221,11 @@ class TestAttestedDelegationRoutingMetadata(_PassportFixtureMixin, unittest.Test
 
 
 # ---------------------------------------------------------------------------
-# 3. DelegationRouter / DelegationFrame + AgentCard JWS attestation
+# 3. AgentCard JWS attestation
 # ---------------------------------------------------------------------------
 
-class TestDelegationRouterAndAgentCardAttestation(_PassportFixtureMixin, unittest.TestCase):
-    """Verifies DelegationFrame metadata round-trip and AgentCard JWS signatures."""
+class TestAgentCardAttestation(_PassportFixtureMixin, unittest.TestCase):
+    """Verifies AgentCard JWS signatures."""
 
     def setUp(self) -> None:
         self._init_passport_fixture()
@@ -1239,95 +1233,6 @@ class TestDelegationRouterAndAgentCardAttestation(_PassportFixtureMixin, unittes
             self.key_dir, "mios-teamwork-head-p1-live", kid="head-card-v1"
         )
         _configure_principal_signer(self.key_dir, "mios-teamwork-head-p1-live")
-
-    def test_delegation_frame_roundtrip_preserves_attested_metadata_and_catches_tampering(
-        self,
-    ) -> None:
-        """Two-sided test: DelegationFrame carries attested routing metadata cleanly;
-        tampering wire fields fails verification."""
-        router = DelegationRouter()
-        router.register(
-            DelegationAgentCard(
-                agent_id="mios-teamwork-head-p1-live",
-                endpoint="http://127.0.0.1:8700",
-                supported_interfaces=["text", "semantic_frame"],
-                reasoning_profile="deliberate",
-                cost_hint=0.6,
-                capabilities={"delegate": True},
-            )
-        )
-        router.register(
-            DelegationAgentCard(
-                agent_id="mios-r3-l02-agy",
-                endpoint="http://127.0.0.1:8701",
-                supported_interfaces=["text", "semantic_frame"],
-                reasoning_profile="fast",
-                cost_hint=0.2,
-                capabilities={"verify_delegation": True},
-            )
-        )
-
-        peer = router.best_peer("verify_delegation")
-        self.assertIsNotNone(peer)
-        self.assertEqual(peer.agent_id, "mios-r3-l02-agy")
-
-        instruction = "verify passport routing contract"
-        now = int(time.time())
-        attested_md = build_attested_delegation_metadata(
-            agent="mios-teamwork-head-p1-live",
-            subject="user:operator@mios.local",
-            workspace="mios",
-            role="head",
-            peer_id=peer.agent_id,
-            context_id="ctx-frame-159",
-            text=instruction,
-            delegation_chain=["mios-teamwork-head-p1-live"],
-            issued_at=now,
-            ttl_s=180,
-            route_mode=PayloadMode.SEMANTIC_FRAME.value,
-        )
-        frame = router.build_frame(
-            "mios-teamwork-head-p1-live",
-            peer.agent_id,
-            content_text=instruction,
-            semantic_frame={
-                "instruction": instruction,
-                "metadata": attested_md,
-            },
-        )
-        self.assertEqual(frame.mode, PayloadMode.SEMANTIC_FRAME)
-
-        wire = frame.to_wire()
-        restored = DelegationFrame.from_wire(json.loads(json.dumps(wire)))
-        self.assertEqual(restored.source_agent, "mios-teamwork-head-p1-live")
-        self.assertEqual(restored.target_agent, "mios-r3-l02-agy")
-
-        # Positive control after wire round-trip
-        ok, reason, claims = verify_attested_delegation(
-            restored.content["metadata"],
-            restored.content["instruction"],
-            expected_workspace="mios",
-            expected_peer=restored.target_agent,
-            now=now + 5,
-        )
-        self.assertTrue(ok, reason)
-        self.assertEqual(claims["route_mode"], PayloadMode.SEMANTIC_FRAME.value)
-
-        # Negative control: wire-tampered workspace or instruction fails closed
-        tampered_wire = copy.deepcopy(wire)
-        tampered_wire["content"]["metadata"]["mios_principal"]["claims"][
-            "workspace"
-        ] = "rogue-ws"
-        tampered_frame = DelegationFrame.from_wire(tampered_wire)
-        ok_bad, reason_bad, _ = verify_attested_delegation(
-            tampered_frame.content["metadata"],
-            tampered_frame.content["instruction"],
-            expected_workspace="mios",
-            expected_peer=tampered_frame.target_agent,
-            now=now + 5,
-        )
-        self.assertFalse(ok_bad)
-        self.assertEqual(reason_bad, "op_hash_mismatch")
 
     def test_agent_card_jws_signature_two_sided(self) -> None:
         """Two-sided test for AgentCard JWS signing and verification."""

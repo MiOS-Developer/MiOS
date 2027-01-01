@@ -443,23 +443,4 @@ pub const CASES: &[Case] = &[
         );
         has(entry, &["\nDesktopNames=Hyprland\n"])
     }),
-    ("the living wallpaper stops when it is covered", || {
-        let low = r#""vulkan_queue_priority": "VK_QUEUE_GLOBAL_PRIORITY_LOW_EXT""#;
-        for (covered, want) in [
-            ("", [r#""fps": 60,"#, r#""rendering": true"#, low]),
-            (
-                "--set-occluded true",
-                [
-                    r#""fps": 0,"#,
-                    r#""rendering": false"#,
-                    r#""gpu_load_pct": 0.0"#,
-                ],
-            ),
-        ] {
-            let tool = run(repo().join("usr/libexec/mios/mios-wallpaper"));
-            let tool = tool.args(["--mock", "--status", "--json"]);
-            has(&tool.args(covered.split_whitespace()).ok()?, &want)?;
-        }
-        Ok(())
-    }),
 ];
