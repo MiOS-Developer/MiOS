@@ -577,10 +577,12 @@ impl Inventory {
             top_bar = topbar::line(&self.data, columns, epoch(), self.glyphs);
             let [a, b, c] = ["sessions", "subagents", "panes"].map(count);
             sums = format!("Sessions: {a} · Subagents: {b} · Panes: {c}");
-            if width(&sums) > columns {
+            let mail = format!(" · {queued} mail queued");
+            // Waiting mail matters more than the long words.
+            if width(&sums) + usize::from(queued > 0) * width(&mail) > columns {
                 sums = format!("S {a} · Sub {b} · P {c}");
             }
-            for extra in [format!(" · {queued} mail queued"), " · F7 refresh".into()] {
+            for extra in [mail, " · F7 refresh".into()] {
                 if width(&sums) + width(&extra) <= columns {
                     sums += &extra;
                 }
@@ -887,6 +889,12 @@ mod tests {
             assert!(narrow.contains(part), "{part}: {narrow}");
         }
         assert!(!narrow.contains("Online"), "{narrow}");
+        for (columns, sums) in [
+            (40, "S 1 · Sub 2 · P 3 · 1 mail queued"),
+            (24, "S 1 · Sub 2 · P 3"),
+        ] {
+            assert_eq!(draw(&mut wide, columns, 18)[1].trim(), sums);
+        }
 
         // Which lines a short view shows: counts, scopes, search, header, rows, detail, receipts, coverage.
         for (panel, h, shown) in [
