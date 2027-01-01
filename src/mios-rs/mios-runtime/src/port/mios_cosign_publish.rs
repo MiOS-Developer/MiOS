@@ -908,7 +908,9 @@ esac
         ] {
             put(
                 "verify-blob.sh",
-                &format!("echo x >>\"$dir\"/.field-*/release/{path}\n"),
+                &format!(
+                    "for file in \"$dir\"/.field-*/release/{path}; do echo x >>\"$file\"; done\n"
+                ),
             );
             refused(why, "verify sign-blob verify-blob");
         }

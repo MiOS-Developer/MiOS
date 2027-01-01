@@ -157,7 +157,10 @@ async def opens(steps, hosts, machine):
     browser = mock.AsyncMock()
     browser.new_page.return_value = Page(steps)
     camoufox.return_value = browser
-    web.async_playwright.return_value.__aenter__.return_value.firefox.launch = mock.AsyncMock(return_value=browser)
+    async def launch(headless):
+        assert headless
+        return browser
+    web.async_playwright.return_value.__aenter__.return_value.firefox.launch = launch
     with mock.patch("platform.machine", return_value=machine):
         page = await service.crawl(Of(url="https://a.example/", force_camoufox=True, private_hosts=hosts))
     return page["success"], page["title"], browser.close.await_count
