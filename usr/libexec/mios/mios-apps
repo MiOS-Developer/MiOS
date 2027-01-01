@@ -354,13 +354,8 @@ foreach($root in 'HKLM:\SOFTWARE\Clients\StartMenuInternet','HKCU:\SOFTWARE\Clie
 PSEOF
 )"
         if _br_tmp="$(mktemp "${TMPDIR:-/tmp}/mios-win-browsers.XXXXXX" 2>/dev/null)"; then
-            _cleanup_br_tmp() {
-                local rc=$?
-                trap - EXIT
-                rm -f -- "$_br_tmp" "$_BR_CACHE.new.$$" 2>/dev/null || true
-                exit "$rc"
-            }
-            trap _cleanup_br_tmp EXIT
+            # An EXIT trap keeps the status the script ends with.
+            trap 'rm -f -- "$_br_tmp" "$_BR_CACHE.new.$$" 2>/dev/null' EXIT
             timeout 8 mios-windows ps "$_BR_PS_CACHED" 2>/dev/null | tr -d '\r' > "$_br_tmp" || true
             if grep -q '|' "$_br_tmp" 2>/dev/null; then
                 cp "$_br_tmp" "$_BR_CACHE.new.$$" 2>/dev/null && mv -f "$_BR_CACHE.new.$$" "$_BR_CACHE" 2>/dev/null || true

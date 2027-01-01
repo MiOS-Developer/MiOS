@@ -221,6 +221,7 @@ pub fn a2a_principal_metadata(
         peer_id,
         context_id,
         text,
+        None,
     ))
 }
 
@@ -1612,7 +1613,7 @@ mod tests {
         })
         .await;
         assert_eq!(from_us["claims"]["principal"], "ann");
-        let from_peer = principal::build_metadata(&sender, "bob", "p", None, "hi");
+        let from_peer = principal::build_metadata(&sender, "bob", "p", None, "hi", None);
         let kid = |block: &Value, kid: &str| {
             let mut block = block.clone();
             block["passport"]["kid"] = json!(kid);

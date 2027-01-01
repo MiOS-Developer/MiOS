@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Pre-tool workspace-only execution guard, native CLI harness capability inventory, and read-only live pane classifier for MiOS AI Workspace supervision.
-# AI-related: tools/native/mios-agent-relay/src/supervision.rs, tools/render-mios-workspace-agent.py, usr/share/mios/ai/mios-workspace-agent.md, tests/test-workspace-supervision.py
+# AI-related: tools/native/mios-agent-relay/src/supervision.rs, tools/native/mios-gen/src/port/workspace_agents.rs, usr/share/mios/ai/mios-workspace-agent.md, tests/test-workspace-supervision.py
 """
 MiOS Pre-Tool Workspace-Only Execution Guard & Harness Capability Contract.
 

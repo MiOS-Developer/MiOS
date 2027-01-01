@@ -434,12 +434,12 @@ mod tests {
             (
                 "a page that went nowhere",
                 vec![json!(51), json!("t"), json!("secret"), json!("about:blank")],
-                "'about:blank' names no plain host",
+                "'about:blank' is no plain web address",
             ),
             (
                 "a page that does not say where it is",
                 vec![json!(51), json!("t"), json!("secret"), json!(null)],
-                "'' names no plain host",
+                "'' is no plain web address",
             ),
         ] {
             let (base, worker) = browser(values);
@@ -460,7 +460,7 @@ mod tests {
             (
                 "file:///etc/passwd",
                 "6000",
-                "'file:///etc/passwd' names no plain host",
+                "'file:///etc/passwd' is no plain web address",
             ),
         ] {
             let error = fetch("http://127.0.0.1:1", url, max_chars)

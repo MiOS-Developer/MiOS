@@ -410,14 +410,16 @@ pub fn consolidate_memory_loop<'a>(app: &'a Arc<App>) -> BoxFuture<'a, ()> {
         loop {
             sleep_s(config.memory_consolidate_interval_s.max(60)).await;
             if config.memory_consolidate_enabled && config.pg_primary {
-                consolidate_memory_sweep_once(app, config.memory_consolidate_max_groups).await;
+                consolidate_memory_sweep_once(app).await;
             }
         }
     })
 }
 
+/// Says how many groups it saw, and how many rows it removed. The caller has seen to it that the database is in use.
 /// One statement per group keeps each merge apart; a single one over all groups would fail as a whole on one bad row.
-async fn consolidate_memory_sweep_once(app: &Arc<App>, max_groups: i64) {
+pub async fn consolidate_memory_sweep_once(app: &Arc<App>) -> Value {
+    let max_groups = app.part::<Config>().memory_consolidate_max_groups;
     let questions = pg::execute(
         app,
         "SELECT lower(btrim(q)) AS nq, count(*) AS n \
@@ -441,6 +443,7 @@ async fn consolidate_memory_sweep_once(app: &Arc<App>, max_groups: i64) {
             "consolidate: merged {merged} duplicate knowledge row(s) across {groups} group(s)"
         );
     }
+    json!({"groups": groups, "merged": merged, "skipped": 0})
 }
 
 /// Merges the rows of one question into the newest, and returns how many were removed.
@@ -831,7 +834,10 @@ mod tests {
         ] {
             run(sql).await;
         }
-        consolidate_memory_sweep_once(&app, 200).await;
+        assert_eq!(
+            consolidate_memory_sweep_once(&app).await,
+            json!({"groups": 2, "merged": 1, "skipped": 0})
+        );
         let rows = run(
             "SELECT id, access_count, recall_hits, last_access = '2026-03-01' AS moved \
              FROM knowledge ORDER BY id",

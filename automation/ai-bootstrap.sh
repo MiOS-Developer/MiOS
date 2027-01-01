@@ -42,7 +42,7 @@ _mios_generate sync-wiki || echo "[ai-bootstrap] WARN: wiki sync failed"
 
 if [[ -L "usr/libexec/mios/mios-manual" ]]; then
     echo "[ai-bootstrap] Generating manual audit index"
-    [[ -f "tools/dev/journal-sync.py" ]] && { python3 tools/dev/journal-sync.py || true; }
+    bash tools/lib/native.sh mios-gen journal-sync.py || true
     bash tools/lib/miosd.sh mios-manual audit --json > usr/share/mios/reference/audit-index.json || echo "[ai-bootstrap] WARN: manual audit index generation failed"
 fi
 
@@ -52,12 +52,11 @@ else
     echo "[ai-bootstrap] WARN: agents/research directory not found"
 fi
 
-echo "[ai-bootstrap] Refreshing environment configs and dotfiles via tools/dev/refresh-env.py"
-if [[ -f "tools/dev/refresh-env.py" ]]; then
-    python3 tools/dev/refresh-env.py
-else
-    echo "[ai-bootstrap] WARN: tools/dev/refresh-env.py not found"
-fi
+echo "[ai-bootstrap] Refreshing environment configs and dotfiles via mios-gen refresh-env.py"
+bash tools/lib/native.sh mios-gen refresh-env.py || {
+    [[ $? == 127 ]] || exit 1
+    echo "[ai-bootstrap] WARN: mios-gen is not built; environment not refreshed"
+}
 
 echo "[ai-bootstrap] Workspace initialization complete"
 

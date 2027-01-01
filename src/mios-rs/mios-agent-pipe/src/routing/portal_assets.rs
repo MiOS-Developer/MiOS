@@ -448,6 +448,23 @@ pub fn manifest_json(app: &Arc<App>, merged: Option<&Value>) -> String {
     py::dumps(&manifest(app, merged))
 }
 
+/// The geometry of an installed window, in the first HTML: on a cold launch from the Home Screen the browser can size
+/// the page short by the status bar before the deferred script runs. Keyboard and safe area stay with the content.
+pub const INSTALLED_WINDOW_HEAD: &str = concat!(
+    r#"<style id="mios-installed-window">"#,
+    "@media(display-mode:standalone),(display-mode:fullscreen){",
+    "html:root:not([data-embed]),html:root:not([data-embed])>body{",
+    "margin:0;box-sizing:border-box;height:100vh;min-height:100vh}",
+    "html:root:not([data-embed]):not([data-mios-native-backdrop]){",
+    "background:var(--mh-backdrop,var(--c-page,var(--bg,Canvas)))}",
+    "html:root:not([data-embed]) #mh-root{min-height:100%}",
+    "html:root:not([data-embed]) #mh-living-wallpaper{height:100vh}",
+    "html:root[data-window-fit]:not([data-embed]):not([data-visual-fit]){--mh-viewport:100vh}",
+    "html:root[data-window-fit]:not([data-embed]) body:not(.osk-docked) #view,",
+    "html:root[data-window-fit]:not([data-embed]) .mh-over:not([style]){height:100vh;bottom:auto}",
+    "}</style>",
+);
+
 /// The installed-app tags for the head of a page without the home shell.
 pub fn pwa_head(app: &Arc<App>, merged: Option<&Value>) -> String {
     let palette = colors(app, merged);
@@ -466,10 +483,11 @@ pub fn pwa_head(app: &Arc<App>, merged: Option<&Value>) -> String {
             r#"<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">"#,
             r#"<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">"#,
             r#"<meta name="apple-mobile-web-app-title" content="{title}">"#,
-            r#"<meta name="color-scheme" content="dark light">{theme}"#,
+            r#"<meta name="color-scheme" content="dark light">{theme}{window}"#,
         ),
         title = title,
         theme = theme,
+        window = INSTALLED_WINDOW_HEAD,
     )
 }
 
@@ -708,8 +726,8 @@ mod tests {
             ("maskable icon", icon_svg(&app, None, "maskable"), "c63f95a73d9fc187c9fed98c5130b101fe233fe33f1892f5bea21099c373ee90"),
             ("monochrome icon", icon_svg(&app, None, "monochrome"), "a3fe9e52ca51d341ec86459a9a38640705d5f0374b3df4e183afb96f15f4ee8e"),
             ("manifest", manifest_json(&app, None), "1b60091fc8e94bd9da6bc7fd7dd91d2951b1ff18b649e1291ccb22cddba6b129"),
-            ("head tags", pwa_head(&app, None), "3744f528352e8854ac4e5a5c31eb76cab7f65c68a7606e514c5aa03c8b82492d"),
-            ("offline page", offline_html(&app, Some(&merged)), "efb41c8478823a13b5502a4e36cade5296db662406768ce8993b30d148a2e309"),
+            ("head tags", pwa_head(&app, None), "42e5825fcbb98811f97cd90fd4445c56bfe8f0272093b57e8eab995a1c909864"),
+            ("offline page", offline_html(&app, Some(&merged)), "2cc7aef524452f7dbe4fe0430d347906cc87d85f3a155ed16fe755ac44e94e49"),
         ];
         for (row, text, want) in whole {
             assert_eq!(sha(&text), want, "{row}: {text}");
@@ -854,7 +872,9 @@ mod tests {
         ] {
             assert_eq!(page.contains(part), there, "offline page: {part}");
         }
-        assert_eq!(literals(PAGE_CSS), [""; 0]);
+        for css in [PAGE_CSS, INSTALLED_WINDOW_HEAD] {
+            assert_eq!(literals(css), [""; 0]);
+        }
         let fixed = PAGE_CSS.replacen("var(--mh-sp-11)", "24px", 1)
             + "a{color:#fff;margin:-.5em;top:rgb(0 0 0)}";
         assert_eq!(
