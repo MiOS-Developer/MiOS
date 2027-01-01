@@ -441,6 +441,7 @@ mod tests {
                 stall(15.4, 8.2, 2.1, 987_654),
                 Some(stall(5.1, 2.0, 0.5, 12_345)),
             ),
+            ("junk\nsome avg10=x\n", stall(0.0, 0.0, 0.0, 0), None),
             (
                 "some avg60=1\nFULL AVG10=5 total=x avg60\n# c\n\
                  some avg10=2 avg10=z avg300=-1 total=9\nother avg10=9\n",
@@ -457,6 +458,9 @@ mod tests {
             "",
             "   \n",
             "# comment line",
+            "garbage",
+            "some",
+            "partial avg10=1.0",
             "unknown avg10=10.0 avg60=5.0 avg300=1.0 total=0",
             "total avg10=10.0",
             "some avg10=corrupted avg60=12.5 avg300=NaN_val total=notanint",
@@ -542,6 +546,30 @@ mod tests {
         let host = Host::new(&[]);
         let sampler = host.app.part::<PsiSampler>();
         assert_eq!(metrics(&sampler), (NO_PRESSURE_FILES.to_owned(), 1));
+        for (label, memory, available, level) in [
+            ("unreadable", Some("some avg10=nan-junk\n"), true, NORMAL),
+            ("no folder", None, false, NORMAL),
+            (
+                "memory alone",
+                Some("some avg10=90.00 avg60=0.00 avg300=0.00 total=12\n"),
+                true,
+                CRITICAL,
+            ),
+        ] {
+            let host = Host::new(&[]);
+            let folder = host.root.path().join("pressure");
+            host.set([0.0; 3]);
+            match memory {
+                Some(text) => fs::write(folder.join("memory"), text).unwrap(),
+                None => fs::remove_dir_all(&folder).unwrap(),
+            }
+            let sampler = host.app.part::<PsiSampler>();
+            sampler.sample_and_signal();
+            let seen = (sampler.current_level(), sampler.is_critical());
+            assert_eq!(seen, (level, level == CRITICAL), "{label}");
+            let sampled = sampler.get_metrics_dict();
+            assert_eq!(sampled["available"], available, "{label}");
+        }
         let (enable, busy) = ("MIOS_PSI_ENABLE", "MIOS_PSI_CPU_BUSY_THRESHOLD_PCT");
         let warning = "MIOS_PSI_WARNING_THRESHOLD";
         let critical = "MIOS_PSI_CRITICAL_THRESHOLD";

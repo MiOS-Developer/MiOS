@@ -615,6 +615,52 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
             );
         }
 
+        for (claim, other) in [
+            ("principal", "user:mallory"),
+            ("peer", "evil-peer"),
+            ("context", "ctx-hijacked"),
+            ("agent", "imposter-head"),
+        ] {
+            let mut changed = block.clone();
+            changed["claims"][claim] = json!(other);
+            let (verdict, reason, _) = verify(&app, Some(&json!({METADATA_KEY: changed})), "dö it");
+            assert_eq!(
+                (verdict, &*reason),
+                (Some(false), "op_hash_mismatch"),
+                "changed {claim}"
+            );
+        }
+        for (field, value, reason) in [
+            ("agent", None, "envelope_missing_field"),
+            ("ts", None, "envelope_missing_field"),
+            ("nonce", None, "envelope_missing_field"),
+            ("op_hash", None, "envelope_missing_field"),
+            ("sig", None, "envelope_missing_field"),
+            (
+                "nonce",
+                Some("AAAAAAAAAAAAAAAAAAAAAA=="),
+                "invalid_signature",
+            ),
+            ("ts", Some("2099-01-01T00:00:00Z"), "invalid_signature"),
+            ("alg", Some("none"), "unsupported_alg:none"),
+            ("alg", Some("hs256"), "unsupported_alg:hs256"),
+        ] {
+            let mut passport = block["passport"].clone();
+            match value {
+                Some(value) => passport[field] = json!(value),
+                None => drop(passport.as_object_mut().unwrap().shift_remove(field)),
+            }
+            let got = passport_verify(&app, &passport, Some((TABLE, &claims)));
+            assert_eq!(got, (false, reason.into()), "{field}: {value:?}");
+        }
+        let other_nonce = build_metadata(&app, "ann", "peer1", None, "dö it", None);
+        let nonces = [&block, &other_nonce].map(|block| {
+            let nonce = block["passport"]["nonce"].as_str().unwrap();
+            STANDARD.decode(nonce).unwrap()
+        });
+        assert_eq!(nonces[0].len(), 16);
+        assert_ne!(nonces[0], nonces[1]);
+
         // What this service has seen of the peer's work is signed with the rest, or left out: the Python's digests.
         // Claims that say anything else about it are refused, signed or not.
         let bare = &digest["sha256:".len()..][..12];

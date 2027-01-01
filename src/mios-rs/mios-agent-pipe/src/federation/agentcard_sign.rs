@@ -142,6 +142,7 @@ mod tests {
             assert_eq!(json!([verdict, reason]), json!([row[2], row[3]]), "{row}");
         }
 
+        let other_key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key();
         // Cards as they arrive. The signature is the Python's over {"at":[123456789012345678901,1e+16,-1.5,"é"],"name":"X"}.
         let signed = r#"{"protected":"eyJhbGciOiJFZERTQSIsImtpZCI6InYxIn0","signature":"LP9Q36je21KB2WJLYQiHVI_5IKHhFGCYwa1p2rR1ddLGS8reYYqJXsXhct__61UYqkMI0vzuyVjrqSDw1I6oAw"}"#;
         for (label, card, key, reason) in [
@@ -156,6 +157,12 @@ mod tests {
                 r#"{"_fetched_from":"y","name":"X","at":[123456789012345678901,1e16,-1.5,"é"],"#,
                 Some(&key),
                 "ok",
+            ),
+            (
+                "another key",
+                r#"{"name":"X","at":[123456789012345678901,1e16,-1.5,"é"],"#,
+                Some(&other_key),
+                "invalid_signature",
             ),
             (
                 "no key",

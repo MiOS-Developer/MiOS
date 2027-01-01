@@ -316,6 +316,7 @@ pub(super) async fn reviews(
 mod tests {
     use super::*;
     use std::time::Duration;
+    use tokio::sync::mpsc;
 
     /// Says a word every 10 ms, `words` times, then ends. One without words thinks for ever.
     fn talker(words: u32) -> Review {
@@ -391,5 +392,52 @@ mod tests {
                 assert_eq!(review.outcome, Some(None), "{label}: {at}");
             }
         }
+    }
+    /// What each reviewer says cannot be shown; the reviews still end in time, and their lane is let go.
+    #[tokio::test]
+    async fn a_receiver_that_stopped_reading_does_not_hold_the_reviews() {
+        struct Gone(mpsc::UnboundedSender<()>);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let (told, mut gone) = mpsc::unbounded_channel();
+        let reply = move || {
+            let open = Gone(told.clone());
+            let words =
+                "data: {\"choices\": [{\"index\": 0, \"delta\": {\"content\": \"actual\"}}]}\n\n";
+            let said = futures_util::stream::unfold((0, open), move |(at, open)| async move {
+                if at > 0 {
+                    std::future::pending::<()>().await;
+                }
+                Some((Ok::<_, std::convert::Infallible>(words), (at + 1, open)))
+            });
+            std::future::ready(axum::body::Body::from_stream(said))
+        };
+        let lane = axum::Router::new().route("/v1/chat/completions", axum::routing::post(reply));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, lane).await });
+        let limits = "[dispatch]\ncouncil_review_timeout_s = 0.3\ncouncil_talk_max_s = 0.3\ncouncil_review_max_tokens = 8\n";
+        let app = App::for_test(limits, &[("MIOS_PGVECTOR_ENABLE", "false")]);
+        let cfg = json!({"model": "fixture", "endpoint": endpoint, "lane": "cpu"});
+        app.part::<AgentRegistry>().insert("node:x", cfg);
+        let question = Question {
+            names: vec!["node:x".into()],
+            text: "q".into(),
+            main_endpoint: "http://127.0.0.1:1/v1".into(),
+            max_tokens: None,
+            messages: json!([]),
+            turn_id: "t".into(),
+            caller_template: None,
+            on_event: Some(crate::routing::sse::stopped_sink()),
+        };
+        let (_main, main) = watch::channel(None);
+        let soon = Duration::from_secs(5);
+        let said = tokio::time::timeout(soon, reviews(app, question, main)).await;
+        assert_eq!(said, Ok(Vec::new()));
+        let closed = tokio::time::timeout(soon, gone.recv()).await;
+        assert_eq!(closed, Ok(Some(())), "the lane was asked and let go");
     }
 }
