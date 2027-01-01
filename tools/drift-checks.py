@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Every drift check whose subject is Python itself: the resolver and alias twins, the served surface, imports and blocking calls of the agent pipe, and the hygiene of the Python tests.
+# AI-hint: Every drift check whose subject is Python itself: the resolver and alias twins, imports and blocking calls of the agent pipe, and the hygiene of the Python tests.
 # AI-doc: usr/share/doc/mios/manual/tools.md
-# AI-related: automation/98-drift-checks.sh, tools/mios_tracked.py, src/mios-rs/mios-tests/src/repo_checks/check_tools.rs, usr/lib/mios/mios_toml.py, usr/lib/mios/userenv.sh, usr/lib/mios/agent-pipe/mios_surface.py, tools/native/mios-resolver
+# AI-related: automation/98-drift-checks.sh, tools/mios_tracked.py, src/mios-rs/mios-tests/src/repo_checks/check_tools.rs, usr/lib/mios/mios_toml.py, usr/lib/mios/userenv.sh, tools/native/mios-resolver
 """Each subcommand is one check: it prints violations and exits non-zero.
 
 Every other check of the gate is a Rust program (mios-gate, miosd drift-check).
@@ -135,43 +135,6 @@ def check_resolver_differential_parity() -> int:
 
     print("    mios-resolver --emit=json matches Python SSOT render 100%")
     sys.exit(0)
-
-
-def check_surface_parity() -> int:
-    root = os.environ.get("MIOS_DRIFT_ROOT", ".")
-    sys.path.insert(0, os.path.join(root, "usr/lib/mios/agent-pipe"))
-    _rc = _absent(root, os.path.join(root, "usr/lib/mios/agent-pipe/mios_surface.py"))
-    if _rc is not None:
-        return _rc
-    try:
-        import mios_surface as surf
-    except Exception as e:
-        sys.stderr.write("    mios_surface is present but did not import (%s), so the "
-                         "served surface was never projected\n" % e)
-        return 1
-    server = os.path.join(root, "usr/lib/mios/agent-pipe/server.py")
-    out = os.path.join(root, "usr/share/mios/ai/v1/surface.generated.json")
-    # server.py is tracked too: absent, it is the subject going missing.
-    _rc = _absent(root, server)
-    if _rc is not None:
-        return _rc
-    try:
-        gen = surf.project_package(server)
-    except Exception as e:
-        sys.stderr.write(f"    surface projection failed: {e}\n")
-        return 1
-    try:
-        with open(out, encoding="utf-8") as fh:
-            committed = json.load(fh)
-    except (OSError, ValueError) as e:
-        sys.stderr.write(f"    committed surface golden unreadable ({out}): {e}\n")
-        return 1
-    diffs = surf.diff_surface(gen, committed)
-    for d in diffs[:40]:
-        sys.stderr.write("    " + d + "\n")
-    if len(diffs) > 40:
-        sys.stderr.write(f"    ... and {len(diffs) - 40} more\n")
-    return 1 if diffs else 0
 
 
 def check_test_hermeticity() -> int:
@@ -1000,7 +963,7 @@ def check_pipe_extraction_parity() -> int:
 _SUBCOMMAND_NAMES = (
     "alias-derivation-parity", "failure-path-cleanup",
     "no-blocking-in-async", "pipe-extraction-parity", "resolver-differential-parity",
-    "resolver-twin-equivalence", "surface-parity", "temp-fixture-cleanup", "test-hermeticity",
+    "resolver-twin-equivalence", "temp-fixture-cleanup", "test-hermeticity",
 )
 SUBCOMMANDS = {k: globals()["check_" + k.replace("-", "_")] for k in _SUBCOMMAND_NAMES}
 

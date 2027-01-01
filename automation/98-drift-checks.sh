@@ -533,12 +533,12 @@ check_capability_manifest() {
 }
 
 check_surface_parity() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py surface-parity
-    then
-        echo "[98-drift-checks]   server.py public surface matches the committed golden"
+    local out
+    if out="$(_native_check mios-gen server-routes --check)"; then
+        echo "[98-drift-checks]   agent-pipe's Rust server serves exactly the recorded routes"
     else
-        _violation "server.py PUBLIC SURFACE drifted from usr/share/mios/ai/v1/surface.generated.json -- a route/symbol was dropped or added during the refactor. If intended, regenerate: python3 usr/lib/mios/agent-pipe/mios_surface.py usr/lib/mios/agent-pipe/server.py --package --out usr/share/mios/ai/v1/surface.generated.json (refactor WS R0)"
+        printf '%s\n' "$out" >&2
+        _violation "the routes of agent-pipe's Rust server are not those of usr/share/mios/ai/v1/surface.generated.json. If the change is meant, record it: mios-gen server-routes --root $ROOT"
     fi
 }
 

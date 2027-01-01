@@ -97,52 +97,30 @@ fn a_broken_configured_resolver_is_refused() -> Check {
 }
 
 fn a_dropped_or_broken_subject_is_never_a_pass() -> Check {
-    const SURFACE: &str = "usr/lib/mios/agent-pipe/mios_surface.py";
-    const SERVER: &str = "usr/lib/mios/agent-pipe/server.py";
-    const GOLDEN: &str = "usr/share/mios/ai/v1/surface.generated.json";
     const TEST: &str = "tests/test_a.py";
-    let project =
-        "def project_package(path):\n    return {}\ndef diff_surface(new, old):\n    return []\n";
-    let surface = &[(SURFACE, project), (SERVER, ""), (GOLDEN, "{}")][..];
-    let (parity, clean) = ("surface-parity", "test-hermeticity");
-    let (two, three) = (
-        [surface[1], surface[0], surface[2]],
-        [surface[2], surface[0], surface[1]],
-    );
+    let clean = "test-hermeticity";
     let (one, pipe) = (
         [(TEST, "")],
         [(TEST, ""), ("usr/lib/mios/agent-pipe/a.py", "")],
     );
-    // The check, its files, what happens to the first of them, and the refusal.
-    for (name, files, break_it, why) in [
-        (parity, surface, "rm $F", "is tracked but missing"),
-        (parity, &two, "rm $F", "is tracked but missing"),
-        (parity, &three, "rm $F", "golden unreadable"),
-        (
-            parity,
-            surface,
-            "echo import no_such > $F",
-            "did not import",
-        ),
-        (clean, &pipe, "rm -r tests", "tests is tracked but missing"),
-        (clean, &one, "ln -sf gone $F", "cannot be read"),
+    // The files, what happens to the first of them, and the refusal.
+    for (files, break_it, why) in [
+        (&pipe[..], "rm -r tests", "tests is tracked but missing"),
+        (&one[..], "ln -sf gone $F", "cannot be read"),
         // What even root cannot list: no folder at all.
-        (clean, &one, "rm -r tests; touch tests", "cannot be listed"),
+        (&one[..], "rm -r tests; touch tests", "cannot be listed"),
     ] {
         let dir = checkout(files);
-        check(name, dir.path()).ok()?;
+        check(clean, dir.path()).ok()?;
         run("sh")
             .args(["-c", break_it])
             .env("F", files[0].0)
             .dir(dir.path())
             .ok()?;
-        let done = check(name, dir.path()).done()?;
-        assert_eq!(done.code, 1, "{name}: {break_it}");
+        let done = check(clean, dir.path()).done()?;
+        assert_eq!(done.code, 1, "{break_it}");
         has(&done.err, &[why])?;
     }
-    // A checkout that never had the file, and a folder that is no checkout, have nothing to check.
-    check("surface-parity", checkout(&[]).path()).ok()?;
-    check("surface-parity", tempfile::tempdir()?.path()).ok()?;
     Ok(())
 }
 
