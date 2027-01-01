@@ -81,11 +81,15 @@ pub fn skip(reason: impl Into<String>) -> Check {
     Err(Box::new(Skipped(reason.into())))
 }
 
-/// Runs every case, several at once, and names every one that failed. `MIOS_CASE=text` runs only the matching ones.
+/// Runs every case, several at once, and names every one that failed. `MIOS_CASE=text` runs only the matching ones, and fails if there are none.
 pub fn table<F: Fn() -> Check + Sync>(cases: &[(&'static str, F)]) {
     let wanted = std::env::var("MIOS_CASE").unwrap_or_default();
     let strict = std::env::var("MIOS_TESTS_REQUIRE_TOOLS").is_ok_and(|v| v == "1");
     let cases: Vec<&(&str, F)> = cases.iter().filter(|c| c.0.contains(&wanted)).collect();
+    assert!(
+        wanted.is_empty() || !cases.is_empty(),
+        "no case matches MIOS_CASE={wanted}"
+    );
     let mut names: Vec<&str> = cases.iter().map(|c| c.0).collect();
     names.sort_unstable();
     names.dedup();
@@ -461,6 +465,14 @@ const SUPPORT: &[Case] = &[
         let run = run("sh").args(["-c", "sleep 30 & sleep 30"]).limit(1);
         assert!(run.done().unwrap_err().to_string().contains("still ran"));
         Ok(())
+    }),
+    ("a filter that matches no case is a failure", || {
+        let again = |wanted: &str| {
+            let this = run(std::env::current_exe().unwrap()).args(["--exact", "support::support"]);
+            this.env("MIOS_CASE", wanted)
+        };
+        again("no such case").refused("no case matches MIOS_CASE=no such case")?;
+        again("unit values keep").ok().map(drop)
     }),
     ("the caller's settings do not leak in", || {
         let seen = run("sh")

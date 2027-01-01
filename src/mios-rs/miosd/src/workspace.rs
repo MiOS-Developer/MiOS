@@ -1,5 +1,5 @@
 // AI-hint: `miosd workspace`: the IDE container's multi-repo workspace from SSOT [workspace]. sync clones or fast-forwards every [workspace].repos checkout under [workspace].root on its remote's default branch (never a dirty or diverged one), writes each checkout's git identity and signing config from [identity] and [workspace.git], and writes the multi-root code-workspace; overlay mounts the [workspace.overlay].repo tree over /usr and /etc inside a container only (overlayfs: tmpfs scratch upper > repo tree > the container's own tree), so repo edits are live at their FHS paths while the repo and the host stay untouched.
-// AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/main.rs, .devcontainer/boot-mios-systems.sh, .devcontainer/setup-devcontainer.sh, .devcontainer/install-root-overlay.sh, .devcontainer/README.md, tests/test-workspace-overlay-dryrun.sh, tools/native/mios-resolver/src/lib.rs
+// AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/main.rs, .devcontainer/boot-mios-systems.sh, .devcontainer/setup-devcontainer.sh, .devcontainer/install-root-overlay.sh, .devcontainer/README.md, src/mios-rs/mios-tests/src/ide_devcontainer/cloud.rs, tools/native/mios-resolver/src/lib.rs
 // AI-functions: plan_from, load_plan, reference_name, render_code_workspace, write_code_workspace, git_config_ops, sync_repo, sync, dispatch, overlay::apply, overlay::reset, overlay::status, overlay::watch, overlay::parse_mountinfo, overlay::overlay_options
 
 use clap::Subcommand;
@@ -1170,6 +1170,15 @@ pub mod overlay {
         Ok(())
     }
 
+    /// Held while mounts change: a refresh of `watch` that is under way must not mount again after a reset.
+    fn turn(state: &Path) -> Result<fs::File, String> {
+        let dir = state.parent().unwrap_or(state);
+        mkdirs(dir)?;
+        fs::File::open(dir)
+            .and_then(|held| held.lock().map(|()| held))
+            .map_err(|e| format!("lock {}: {e}", dir.display()))
+    }
+
     fn mkdirs(p: &Path) -> Result<(), String> {
         fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))
     }
@@ -1205,6 +1214,7 @@ pub mod overlay {
     pub fn apply(plan: &Plan, require_applied: bool) -> Result<Vec<String>, String> {
         guard()?;
         let o = &plan.overlay;
+        let _turn = turn(&o.state)?;
         let mut log = Vec::new();
         mkdirs(&o.state)?;
         let mounts = read_mounts()?;
@@ -1457,6 +1467,7 @@ pub mod overlay {
     pub fn reset(plan: &Plan) -> Result<Vec<String>, String> {
         guard()?;
         let o = &plan.overlay;
+        let _turn = turn(&o.state)?;
         let mut log = Vec::new();
         for tree in OVERLAY_TREES {
             let target = Path::new("/").join(tree);

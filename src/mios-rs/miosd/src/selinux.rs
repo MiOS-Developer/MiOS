@@ -1,5 +1,5 @@
 // AI-hint: `miosd render-selinux`: renders the build-time SELinux policy from mios.toml [selinux] (task_1643). `--emit stream` is the semanage-import stream (booleans, fcontexts, ports; one entry per line), `--emit modules --out DIR` writes mios_<name>.te per module plus required.txt, `--emit roots` lists the restorecon roots. `--apply` feeds the stream to `semanage import`, one entry per transaction; a missing semanage degrades open (exit 0).
-// AI-related: usr/share/mios/mios.toml [selinux], automation/38-selinux.sh, tests/test-task-1643-port-selinux-k3s-selinux.py
+// AI-related: usr/share/mios/mios.toml [selinux], automation/38-selinux.sh, src/mios-rs/mios-tests/src/security_accounts/program_trust.rs
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -224,11 +224,43 @@ mod tests {
     use super::*;
     #[test]
     fn rejects_bad_entries() {
-        let v: Value = "booleans=[\"a b\"]".parse().unwrap();
-        assert!(render_stream(&v).is_err());
-        let v: Value = "[[ports]]\ntype=\"x_t\"\nproto=\"sctp\"\nport=1"
-            .parse()
-            .unwrap();
-        assert!(render_stream(&v).is_err());
+        for (entry, want) in [
+            ("booleans = ['a_1']", Ok("boolean -m --on a_1\n")),
+            ("booleans = ['x; rm -rf /']", Err("bad boolean")),
+            (
+                "fcontexts = [{ type = 'a_t', path = '/a' }]",
+                Ok("fcontext -a -t a_t '/a'\n"),
+            ),
+            (
+                "fcontexts = [{ type = 'x', path = '/a' }]",
+                Err("bad fcontext"),
+            ),
+            (
+                "fcontexts = [{ type = 'a_t', path = 'a' }]",
+                Err("bad fcontext"),
+            ),
+            (
+                "fcontexts = [{ type = 'a_t', path = \"/a'b\" }]",
+                Err("bad fcontext"),
+            ),
+            (
+                "ports = [{ type = 'a_t', proto = 'udp', port = 65535 }]",
+                Ok("port -a -t a_t -p udp 65535\n"),
+            ),
+            (
+                "ports = [{ type = 'a_t', proto = 'sctp', port = 1 }]",
+                Err("bad port"),
+            ),
+            (
+                "ports = [{ type = 'a_t', proto = 'tcp', port = 70000 }]",
+                Err("bad port"),
+            ),
+        ] {
+            let got = render_stream(&entry.parse().unwrap());
+            match want {
+                Ok(line) => assert_eq!(got.as_deref(), Ok(line)),
+                Err(why) => assert!(got.unwrap_err().starts_with(why), "{entry}"),
+            }
+        }
     }
 }

@@ -464,6 +464,7 @@ mod tests {
             (2, "show code_server --x"),
             (3, "username"),
             (3, "hash"),
+            (3, "bake-hash"),
             (3, "bogus"),
             (3, "get a.b"),
             (3, "apply --all"),

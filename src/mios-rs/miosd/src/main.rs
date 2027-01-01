@@ -4911,10 +4911,21 @@ fi
         assert!(layer
             .args
             .contains(&format!("MIOS_CODE_SERVER_VERSION={tag}")));
-        assert!(layer.args.contains(&format!(
+        let root = format!(
             "MIOS_IDE_SYSTEM_ROOT={}",
-            doc["ide"]["system_root"].as_str().unwrap()
-        )));
+            vendor_get("ide", "system_root").unwrap()
+        );
+        assert!(layer.args.contains(&root), "{root}");
+        // Both widths ship as 0, so values of our own show which setting each one reads.
+        let widths = |s: &str, k: &str| match (s, k) {
+            ("theme.edge", "code_server_scrollbar_px") => Ok("3".into()),
+            ("theme.edge", "code_server_perimeter_px") => Ok("5".into()),
+            _ => vendor_get(s, k),
+        };
+        let wide = ide_builds(&widths, &|_| false).unwrap();
+        for want in ["CODE_SERVER_SCROLLBAR_PX=3", "CODE_SERVER_PERIMETER_PX=5"] {
+            assert!(wide[1].args.contains(&want.into()), "{want}");
+        }
         assert!(layer
             .args
             .windows(2)

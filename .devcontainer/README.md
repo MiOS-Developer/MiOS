@@ -331,8 +331,8 @@ same way as the hardware passthrough below:
 
 Without mount permission, `overlay apply` fails with that hint and the
 `install-root-overlay.sh` link merge covers `usr/` and `etc/` as before.
-`tests/test-workspace-overlay-dryrun.sh` runs the whole contract in a throwaway
-container: an edit at its FHS path, writes kept out of the repo, excluded and
+`MIOS_CASE=overlay cargo test -p mios-tests cloud` runs the whole contract in a throwaway
+root folder and mount namespace: an edit at its FHS path, writes kept out of the repo, excluded and
 runtime paths, and reset.
 
 ## Mobile portrait workbench
