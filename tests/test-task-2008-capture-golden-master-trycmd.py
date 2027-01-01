@@ -32,7 +32,7 @@ GOLDEN = {
  "artifact:cockpit-branding": "679ee872d29cbd607276bd19bc52e96a20afb5d442fb4b54da92aa5585efee93",
  "artifact:code-server-terminal": "89940b0ab23ce3fdd183ff63a3928cc114eea1afeb8bc0fde999e785024b9780",
  "artifact:design-reference": "604e99610266c0a797612b2282ce0f7c30c1b6777a7524e9161fd92c4144d6ea",
- "artifact:fapolicyd-rules": "5395a1df14bb8663346cd076e318ecd7b7fee654b7de41972715909986d41334",
+ "artifact:fapolicyd-rules": "608cf1c4364ca790c7b0db6a6d5a02073d3b1747fe2765907adbd7cf9ceb97a1",
  "artifact:fastfetch": "b03fcd5c8ba7f9fa6f42ab1d8c2b2b68e5b736b4162e442c2def2de935de1c42",
  "artifact:gecko-chrome": "ed52cd2bc4d160c05b78181a3eb6f2874d6113737dca323a192cd73097e29239",
  "artifact:gitconfig": "352fcc836b2bf6dfb1a4c842cd1636f6fcb95367898165ef31790f3d960f14d9",
