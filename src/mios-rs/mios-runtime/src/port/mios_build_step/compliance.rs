@@ -2,6 +2,7 @@
 // AI-related: Containerfile, tools/native/mios-oscap-gate/src/lib.rs, src/mios-rs/miosd/src/compliance_gate.rs, usr/share/mios/mios.toml [compliance]
 use super::Step;
 use crate::support::{repr, which, Outcome};
+use mios_oscap_gate::rank;
 use regex::Regex;
 use std::{
     fs,
@@ -188,12 +189,6 @@ fn count(report: &str, gate: &str, skips: &[String]) -> Outcome<Count> {
     }
     let fails =
         mios_oscap_gate::failures(report).map_err(|e| format!("malformed XML report: {e}"))?;
-    let rank = |severity: &str| match severity {
-        "low" => 1,
-        "medium" => 2,
-        "high" | "critical" => 3,
-        _ => 0,
-    };
     let total = fails.len();
     let (skipped, kept): (Vec<_>, Vec<_>) = fails
         .into_iter()

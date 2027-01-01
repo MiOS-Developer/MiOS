@@ -39,6 +39,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 [target.'cfg(unix)'.dependencies]
 # The runtime helpers ported from Python, run by name (`miosd run NAME`, or a link named after the tool).
 mios-runtime = { path = "../mios-runtime" }
+mios-oscap-gate = { path = "../../../tools/native/mios-oscap-gate" }
 
 # The programs built into this one ([build.native.folded]), and those of them Windows has too.
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]

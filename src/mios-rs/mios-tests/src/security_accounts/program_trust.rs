@@ -341,6 +341,7 @@ const CASES: &[Case] = &[
                 ),
                 ("<a><b></a>", "malformed XML report"),
                 ("<a/><a/>", "malformed XML report"),
+                ("<a>&unknown;</a>", "malformed XML report"),
                 ("", "malformed XML report"),
             ] {
                 put("bad.xml", report);

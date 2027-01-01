@@ -143,7 +143,8 @@ class Page:
     main_frame = object()
     def __init__(self, steps): self.steps = steps
     def on(self, _event, seen): self.seen = seen
-    async def goto(self, *_a, **_k):
+    async def goto(self, url, wait_until, timeout):
+        assert (url, timeout) == ("https://a.example/", 45000)
         for url, address, main in self.steps:
             async def server(address=address): return address and {"ipAddress": address, "port": 80}
             self.seen(Of(url=url, server_addr=server, frame=self.main_frame if main else object(),

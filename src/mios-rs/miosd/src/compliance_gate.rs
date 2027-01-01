@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use clap::Args;
+use mios_oscap_gate::{evaluate, normalize_gate, Verdict};
 use toml::Value;
 
 #[derive(Args, Debug, Clone)]
@@ -57,7 +58,7 @@ impl Config {
             enabled: b("enabled"),
             profile: s("profile", "standard"),
             datastream: s("datastream", ""),
-            severity_gate: normalize_gate(&s("severity_gate", "high")),
+            severity_gate: normalize_gate(Some(&s("severity_gate", "high"))),
             remediate: b("remediate"),
             fetch_remote_resources: b("fetch_remote_resources"),
             report_path: PathBuf::from(s("report_path", "/usr/share/mios/compliance")),
@@ -65,210 +66,15 @@ impl Config {
     }
 }
 
-fn normalize_gate(g: &str) -> String {
-    let g = g.trim().to_lowercase();
-    if matches!(g.as_str(), "high" | "medium" | "low" | "any") {
-        g
-    } else {
-        "high".into()
-    }
-}
-
-fn rank(sev: &str) -> u8 {
-    match sev {
-        "low" => 1,
-        "medium" => 2,
-        "high" => 3,
-        _ => 0,
-    }
-}
-
-fn local(name: &str) -> &str {
-    name.rsplit(':').next().unwrap_or(name)
-}
-
-/// Attributes of a start tag body (after the name), quote-aware.
-fn attrs(body: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let b = body.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'/') {
-            i += 1;
-        }
-        let ks = i;
-        while i < b.len() && b[i] != b'=' && !b[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let key = &body[ks..i];
-        while i < b.len() && b[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= b.len() || b[i] != b'=' {
-            continue;
-        }
-        i += 1;
-        while i < b.len() && b[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= b.len() || (b[i] != b'"' && b[i] != b'\'') {
-            continue;
-        }
-        let q = b[i];
-        i += 1;
-        let vs = i;
-        while i < b.len() && b[i] != q {
-            i += 1;
-        }
-        out.push((key.to_string(), body[vs..i.min(b.len())].to_string()));
-        i += 1;
-    }
-    out
-}
-
-fn attr<'a>(a: &'a [(String, String)], k: &str) -> &'a str {
-    a.iter()
-        .find(|(n, _)| n == k)
-        .map(|(_, v)| v.as_str())
-        .unwrap_or("")
-}
-
-/// Returns (gating fails, total fails). Namespace-agnostic; Err on malformed XML.
-pub fn evaluate(xml: &str, gate: &str) -> Result<(usize, usize), String> {
-    let mut rule_sev = std::collections::HashMap::new();
-    let mut fails: Vec<(String, String)> = Vec::new();
-    let mut stack: Vec<String> = Vec::new();
-    let mut cur_rr: Option<(String, String)> = None; // idref, own severity
-    let mut in_result = false;
-    let mut result_text = String::new();
-    let mut seen_root = false;
-    let mut rest = xml;
-    while let Some(lt) = rest.find('<') {
-        let text = &rest[..lt];
-        if in_result {
-            result_text.push_str(text);
-        }
-        rest = &rest[lt..];
-        let end_of = |pat: &str, from: usize| rest[from..].find(pat).map(|p| p + from + pat.len());
-        let adv = if rest.starts_with("<!--") {
-            end_of("-->", 4)
-        } else if rest.starts_with("<![CDATA[") {
-            let e = end_of("]]>", 9);
-            if let (true, Some(e)) = (in_result, e) {
-                result_text.push_str(&rest[9..e - 3]);
-            }
-            e
-        } else if rest.starts_with("<?") {
-            end_of("?>", 2)
-        } else if rest.starts_with("<!") {
-            end_of(">", 2)
-        } else {
-            None
-        };
-        if let Some(e) = adv {
-            rest = &rest[e..];
-            continue;
-        }
-        if rest.starts_with("<!") || rest.starts_with("<?") {
-            return Err("unterminated markup".into());
-        }
-        // a tag; find its closing '>' outside quotes
-        let mut q = 0u8;
-        let mut gt = None;
-        for (i, c) in rest.bytes().enumerate().skip(1) {
-            match (q, c) {
-                (0, b'"') | (0, b'\'') => q = c,
-                (x, y) if x != 0 && x == y => q = 0,
-                (0, b'>') => {
-                    gt = Some(i);
-                    break;
-                }
-                _ => {}
-            }
-        }
-        let gt = gt.ok_or("unterminated tag")?;
-        let inner = &rest[1..gt];
-        rest = &rest[gt + 1..];
-        if let Some(name) = inner.strip_prefix('/') {
-            let name = local(name.trim()).to_string();
-            match stack.pop() {
-                Some(open) if open == name => {}
-                _ => return Err(format!("mismatched closing tag </{name}>")),
-            }
-            if name == "result" && in_result {
-                in_result = false;
-                if let Some((id, sev)) = &cur_rr {
-                    if result_text.trim().eq_ignore_ascii_case("fail") {
-                        fails.push((id.clone(), sev.clone()));
-                    }
-                }
-            } else if name == "rule-result" {
-                cur_rr = None;
-            }
-            continue;
-        }
-        let selfclose = inner.ends_with('/');
-        let inner = inner.trim_end_matches('/');
-        let (qname, body) = match inner.find(|c: char| c.is_whitespace()) {
-            Some(p) => (&inner[..p], &inner[p..]),
-            None => (inner, ""),
-        };
-        let name = local(qname).to_string();
-        seen_root = true;
-        let a = attrs(body);
-        match name.as_str() {
-            "Rule" => {
-                let id = attr(&a, "id");
-                if !id.is_empty() {
-                    rule_sev.insert(id.to_string(), attr(&a, "severity").trim().to_lowercase());
-                }
-            }
-            "rule-result" => {
-                cur_rr = Some((
-                    attr(&a, "idref").to_string(),
-                    attr(&a, "severity").trim().to_lowercase(),
-                ));
-            }
-            "result" if cur_rr.is_some() && !selfclose => {
-                in_result = true;
-                result_text.clear();
-            }
-            _ => {}
-        }
-        if selfclose {
-            if name == "rule-result" {
-                cur_rr = None;
-            }
-        } else {
-            stack.push(name);
-        }
-    }
-    if !seen_root || !stack.is_empty() {
-        return Err("not well-formed XML".into());
-    }
-    let total = fails.len();
-    let count = fails
-        .iter()
-        .filter(|(id, own)| {
-            gate == "any" || {
-                let sev = if own.is_empty() {
-                    rule_sev.get(id).map(String::as_str).unwrap_or("")
-                } else {
-                    own
-                };
-                rank(sev) >= rank(gate)
-            }
-        })
-        .count();
-    Ok((count, total))
-}
-
 fn verdict(arf: &Path, gate: &str) -> i32 {
     match std::fs::read_to_string(arf)
         .map_err(|e| e.to_string())
         .and_then(|x| evaluate(&x, gate))
     {
-        Ok((n, total)) => {
+        Ok(Verdict {
+            count: n,
+            total_fails: total,
+        }) => {
             println!("{n}");
             eprintln!(
                 "[miosd compliance-gate] {n} failed rule(s) at/above '{gate}' (of {total} total fail(s)) in {}",
@@ -346,7 +152,7 @@ pub fn run(a: &ComplianceGateArgs) -> i32 {
         let gate = a
             .severity
             .as_deref()
-            .map(normalize_gate)
+            .map(|name| normalize_gate(Some(name)))
             .unwrap_or(cfg.severity_gate.clone());
         return verdict(arf, &gate);
     }
@@ -443,20 +249,6 @@ mod tests {
 <xccdf:rule-result idref="r_med"><xccdf:result>pass</xccdf:result></xccdf:rule-result>
 <xccdf:rule-result idref="r_x" severity="medium"><xccdf:result>fail</xccdf:result></xccdf:rule-result>
 </xccdf:TestResult></arf:asset-report-collection>"#;
-
-    #[test]
-    fn counts_by_threshold() {
-        assert_eq!(evaluate(ARF, "high"), Ok((1, 3)));
-        assert_eq!(evaluate(ARF, "medium"), Ok((2, 3)));
-        assert_eq!(evaluate(ARF, "low"), Ok((3, 3)));
-        assert_eq!(evaluate(ARF, "any"), Ok((3, 3)));
-    }
-
-    #[test]
-    fn malformed_is_error() {
-        assert!(evaluate("<a><b></a>", "high").is_err());
-        assert!(evaluate("not xml", "high").is_err());
-    }
 
     #[test]
     fn default_off() {
