@@ -1,5 +1,5 @@
-// AI-hint: [remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport -- wayvnc attached per connection to the person's own desktop without a screen (nested_headless.rs) or, on [ports].vnc_live, to the live one, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`) -- and its tailnet-only firewalld allowance (`firewall`).
-// AI-related: tools/native/mios-gen/src/nested_headless.rs, tools/native/mios-service-core/src/remote_avail.rs, tools/native/mios-service-core/src/tailnet.rs, usr/share/mios/mios.toml [remote.vnc], usr/lib/systemd/user/mios-vnc.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/libexec/mios/mios-rdp, tests/test-remote-desktop.py, usr/share/doc/mios/remote-desktop.md
+// AI-hint: [remote.sessions], [remote.transports] and [remote.vnc]: `transports` maps session types to what a host offers, `vnc-*` runs wayvnc per connection with PAM inside TLS, and `firewall` opens it on the tailnet only.
+// AI-related: tools/native/mios-gen/src/nested_headless.rs, tools/native/mios-service-core/src/remote_avail.rs, tools/native/mios-service-core/src/tailnet.rs, usr/share/mios/mios.toml [remote.vnc], usr/lib/systemd/user/mios-vnc.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/libexec/mios/mios-rdp, src/mios-rs/mios-tests/src/remote_desktop_streaming/remote_sessions.rs, usr/share/doc/mios/remote-desktop.md
 // AI-functions: Vnc, wayvnc_config, wayvnc_argv, HostFacts, attach, sessions_report, Firewall, firewall_apply, run
 //! `mios-gen remote-desktop transports|vnc-enabled|vnc-config|vnc-serve|session|firewall`.
 //!
@@ -521,7 +521,11 @@ pub fn firewall_apply(
                 .query(&a(&["--permanent", &zone, &format!("--query-port={port}")]))
                 .is_some()
             {
-                fw.apply(&a(&["--permanent", &zone, &format!("--remove-port={port}")]));
+                fw.apply(&a(&[
+                    "--permanent",
+                    &zone,
+                    &format!("--remove-port={port}"),
+                ]));
             }
         }
         let rules = fw
@@ -728,7 +732,10 @@ fn default_paths(
     state: Option<PathBuf>,
 ) -> Result<Paths, String> {
     let runtime = runtime
-        .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(|r| PathBuf::from(r).join(if live { "mios-vnc-live" } else { "mios-vnc" })))
+        .or_else(|| {
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .map(|r| PathBuf::from(r).join(if live { "mios-vnc-live" } else { "mios-vnc" }))
+        })
         .ok_or("XDG_RUNTIME_DIR missing")?;
     let state = match state {
         Some(s) => s,
@@ -823,8 +830,12 @@ fn shown(v: &Vnc, data: &Value, rt: &Path, live: bool) -> Result<Shown, String> 
 fn control(socket: &Path, method: &str, params: Json) -> Result<Json, String> {
     use std::io::Write;
     let mut c = std::os::unix::net::UnixStream::connect(socket).map_err(|e| e.to_string())?;
-    c.write_all(json!({"method": method, "params": params}).to_string().as_bytes())
-        .map_err(|e| e.to_string())?;
+    c.write_all(
+        json!({"method": method, "params": params})
+            .to_string()
+            .as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
     let r = serde_json::Deserializer::from_reader(c)
         .into_iter::<Json>()
         .next()
@@ -833,7 +844,10 @@ fn control(socket: &Path, method: &str, params: Json) -> Result<Json, String> {
     if r["code"] == 0 {
         Ok(r["data"].clone())
     } else {
-        Err(format!("wayvnc {method}: {}", r["data"]["error"].as_str().unwrap_or("refused")))
+        Err(format!(
+            "wayvnc {method}: {}",
+            r["data"]["error"].as_str().unwrap_or("refused")
+        ))
     }
 }
 
@@ -856,7 +870,11 @@ fn attach<T>(
         match event["method"].as_str() {
             Some("client-connected") if held.is_none() => {
                 let r = open().and_then(|(display, output, t)| {
-                    control(socket, "attach", json!({"display": display, "output": output}))?;
+                    control(
+                        socket,
+                        "attach",
+                        json!({"display": display, "output": output}),
+                    )?;
                     eprintln!("[mios-vnc] a client sees {output} of {}", display.display());
                     Ok(t)
                 });
@@ -864,7 +882,11 @@ fn attach<T>(
                     Ok(t) => held = Some(t),
                     Err(e) => {
                         eprintln!("[mios-vnc] nothing to show: {e}");
-                        for c in control(socket, "client-list", json!({}))?.as_array().into_iter().flatten() {
+                        for c in control(socket, "client-list", json!({}))?
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                        {
                             let _ = control(socket, "client-disconnect", json!({"id": c["id"]}));
                         }
                     }
@@ -876,7 +898,11 @@ fn attach<T>(
             }
             // The desktop ended under its clients; the next connection gets a new one.
             Some("detached") if held.take().is_some() => {
-                for c in control(socket, "client-list", json!({}))?.as_array().into_iter().flatten() {
+                for c in control(socket, "client-list", json!({}))?
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
                     let _ = control(socket, "client-disconnect", json!({"id": c["id"]}));
                 }
             }
@@ -932,7 +958,11 @@ fn serve(v: &Vnc, data: &Value, root: &Path, paths: &Paths, live: bool) -> Resul
     eprintln!(
         "[mios-vnc] listening on {}:{port} (PAM over TLS), {}",
         v.listen_address,
-        if screen { "the live screen" } else { "a desktop without a screen" }
+        if screen {
+            "the live screen"
+        } else {
+            "a desktop without a screen"
+        }
     );
     let r = attach(&paths.control(), || {
         let s = shown(v, data, &rt, screen)?;
@@ -1243,10 +1273,7 @@ provided_by = ""
         let on_wsl = wayvnc_argv_for(&v, &wsl, bin, &p, false);
         assert!(!on_wsl.contains(&"-g".to_owned()), "{on_wsl:?}");
         assert_eq!(on_wsl.len() + 1, argv.len());
-        assert_eq!(
-            wayvnc_argv_for(&v, &blade, bin, &p, false),
-            argv
-        );
+        assert_eq!(wayvnc_argv_for(&v, &blade, bin, &p, false), argv);
     }
 
     #[test]
@@ -1313,8 +1340,13 @@ provided_by = ""
                 let (mut c, _) = l.accept().unwrap();
                 let n = c.read(&mut b).unwrap();
                 let q: Json = serde_json::from_slice(&b[..n]).unwrap();
-                seen.lock().unwrap().push(format!("{} {}", q["method"].as_str().unwrap(), q["params"]["output"]));
-                c.write_all(json!({"code": 0, "data": data}).to_string().as_bytes()).unwrap();
+                seen.lock().unwrap().push(format!(
+                    "{} {}",
+                    q["method"].as_str().unwrap(),
+                    q["params"]["output"]
+                ));
+                c.write_all(json!({"code": 0, "data": data}).to_string().as_bytes())
+                    .unwrap();
             };
             ev(&mut events, "client-connected", 1);
             answer(&l, json!({}));

@@ -180,6 +180,21 @@ fn built_in(root: &Path, command: &str) -> bool {
     target.is_ok_and(|target| target.ends_with("miosd")) && crate::find(name).is_some()
 }
 
+/// A program of [build.native.categories], which the core image already carries; no source tree holds it.
+fn native(settings: &Value, command: &str) -> bool {
+    let Some((folder, name)) = command.rsplit_once('/') else {
+        return false;
+    };
+    let categories = at(settings, "build.native.categories").and_then(Value::as_table);
+    categories.into_iter().flat_map(Table::values).any(|group| {
+        word(group, "install_dir") == Some(folder)
+            && group
+                .get("binaries")
+                .and_then(Value::as_array)
+                .is_some_and(|all| all.iter().any(|one| one.as_str() == Some(name)))
+    })
+}
+
 impl Plan {
     fn read(root: &Path, only: &str) -> Outcome<Plan> {
         let settings = root.join("usr/share/mios/mios.toml");
@@ -370,7 +385,10 @@ impl Plan {
             wrong.push(format!(
                 "runtime command must be an absolute path: '{program}'"
             ));
-        } else if !PYTHONS.contains(&program.as_str()) && !built_in(root, program) {
+        } else if !PYTHONS.contains(&program.as_str())
+            && !built_in(root, program)
+            && !native(&self.settings, program)
+        {
             let file = std::fs::metadata(place(program));
             if !file.is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0) {
                 wrong.push(format!(

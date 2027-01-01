@@ -1,4 +1,4 @@
-// AI-hint: `mios-gen render-usb-storage` -- renders usr/lib/udev/rules.d/99-mios-usb-storage-power.rules from [hardware.storage_link].usb_storage_autosuspend: false keeps every USB mass-storage device (BOT or UAS interface) at power/control=on so the disk under root, swap or the journal is never runtime-suspended; true renders a rule file with no rule. --check fails on a stale or hand-edited rule file.
+// AI-hint: `mios-gen render-usb-storage`: renders 99-mios-usb-storage-power.rules from [hardware.storage_link].usb_storage_autosuspend; false keeps USB disks awake. --check fails on a stale rule file.
 // AI-related: usr/share/mios/mios.toml, usr/lib/udev/rules.d/99-mios-usb-storage-power.rules, src/mios-rs/mios-probe/src/storage.rs
 use std::fs;
 use std::path::Path;

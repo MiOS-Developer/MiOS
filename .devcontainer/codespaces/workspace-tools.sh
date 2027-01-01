@@ -21,7 +21,9 @@ printf '%s\n' 'user ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-mios-codesp
 chmod 0440 /etc/sudoers.d/90-mios-codespaces
 visudo -cf /etc/sudoers.d/90-mios-codespaces
 chown user:user /workspaces
-if [[ ! -x /usr/local/bin/opencode || $(/usr/local/bin/opencode --version) != 1.19.6 ]]; then
-    npm install --global --prefix /usr/local opencode-ai@1.19.6
+lock=$PWD/.devcontainer/cloud-shell/inplace-debian/package-lock.json
+opencode=$(node -p 'require(process.argv[1]).packages["node_modules/opencode-ai"].version' "$lock")
+if [[ ! -x /usr/local/bin/opencode || $(/usr/local/bin/opencode --version) != "$opencode" ]]; then
+    npm install --global --prefix /usr/local "opencode-ai@$opencode"
 fi
 /usr/local/bin/opencode --version

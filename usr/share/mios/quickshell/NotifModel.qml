@@ -119,7 +119,8 @@ Singleton {
         const name = cfg.event_cues[kind]
         const valid = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
         if (typeof name !== "string" || !valid.test(name) || typeof cfg.event_theme !== "string" || !valid.test(cfg.event_theme)) return false
-        const db = num("event_volume_db", -100)
+        const base = num("event_volume_db", -100)
+        const db = kind === "notification" ? num("notification_volume_db", base) : base
         if (db < -90 || db > 0) return false
         Quickshell.execDetached(["/usr/bin/canberra-gtk-play", "--id", name, "--volume", String(db),
                                  "--property=canberra.xdg-theme.name=" + cfg.event_theme])

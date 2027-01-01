@@ -59,20 +59,12 @@ mios_core() {
     local root=/workspaces/MiOS
     local rust_manifest="${root}/src/mios-rs/Cargo.toml"
     local install_dir=/opt/mios/bin
-    local agent_pipe_python=/usr/lib/mios/agents/.venv/bin/python
     local binary artifacts executables status
 
     if [[ ! -f "${rust_manifest}" ]]; then
         echo "[devcontainer:core] Missing miosd workspace manifest: ${rust_manifest}" >&2
         return 1
     fi
-    if [[ ! -x "${agent_pipe_python}" ]]; then
-        echo "[devcontainer:core] Missing agent-pipe runtime: ${agent_pipe_python}" >&2
-        return 1
-    fi
-
-    echo "[devcontainer:core] Verifying agent-pipe runtime..."
-    "${agent_pipe_python}" -c 'import fastapi, httpx, mcp, pydantic, uvicorn'
 
     echo "[devcontainer:core] Initializing MiOS developer state..."
     install -d -m 0755 \

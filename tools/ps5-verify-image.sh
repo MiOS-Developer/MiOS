@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Read-only verifier for a built MiOS-PS5 image: boots assets (stage-1, kernel, initramfs) with sha256, GPU/controller kernel evidence, session packages, ps5_control and units, and the root/rescue labels baked into stage-1, all against SSOT [ps5].
-# AI-related: Containerfile.ps5, usr/libexec/mios/ps5/mios-ps5, usr/share/doc/mios/ps5.md, usr/share/mios/mios.toml, tests/test-ps5-verify-image.py
+# AI-related: Containerfile.ps5, usr/libexec/mios/ps5/mios-ps5, usr/share/doc/mios/ps5.md, usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/image_build/machines.rs
 # AI-doc: usr/share/doc/mios/ps5.md
 #
 # usage: ps5-verify-image.sh [IMAGE] [--store root|user] [--revision SHA] [--config TOML]

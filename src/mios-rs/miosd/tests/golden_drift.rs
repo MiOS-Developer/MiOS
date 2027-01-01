@@ -1,5 +1,5 @@
 // AI-hint: Golden master of the full automation/98-drift-checks.sh output over a frozen (empty) root, so each check ported to `miosd drift-check` must leave the path-normalized output byte-identical (task_2167).
-// AI-related: automation/98-drift-checks.sh, src/mios-rs/miosd/src/drift/mod.rs, src/mios-rs/miosd/tests/golden/drift-checks-empty-root.txt, tests/test-task-2167-capture-goldenfile-master-full.py
+// AI-related: automation/98-drift-checks.sh, src/mios-rs/miosd/src/drift/mod.rs, src/mios-rs/miosd/tests/golden/drift-checks-empty-root.txt, tools/native/mios-golden/tests/cli.rs
 //
 // Review flow (the goldenfile crate's, without the dependency): a mismatch fails
 // with a diff hint; an intentional wording change is `UPDATE_GOLDENFILES=1 cargo

@@ -1,4 +1,4 @@
-// AI-hint: `miosd fetch-verify git|file|record`: fail-closed verification of what a network-fetch bake pulled (task_1645). `git` checks a checkout's HEAD against the commit(s) the remote names for the pinned ref (annotated tags peel); `file` checks a download's sha256 against a recorded value; every pass appends one line to the SBOM fetch-refs.tsv (ADR-0003: resolved refs are build output, never SSOT).
+// AI-hint: `miosd fetch-verify git|file|record`: fail-closed check of what a network-fetch bake pulled, a git HEAD against the remote's ref or a file against its sha256; each pass adds a line to the SBOM fetch-refs.tsv.
 // AI-related: automation/66-bake-quickshell.sh, automation/69-bake-lookingglass-client.sh, automation/73-model-prep.sh, automation/68-bake-kvmfr.sh, usr/share/mios/mios.toml [build.fetch_verify]
 
 use std::io::{Read, Write};

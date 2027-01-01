@@ -777,13 +777,13 @@ class SocketSwapper:
 
         # Prepare candidate command
         if not candidate_cmd:
-            if self.mock_mode or not pathlib.Path("/usr/lib/mios/agent-pipe/server.py").exists():
+            if self.mock_mode or not pathlib.Path("/usr/libexec/mios/mios-agent-relay").exists():
                 candidate_cmd = [
                     sys.executable, os.path.abspath(__file__), "--mock-worker", "--service", self.service,
                     "--port", str(self.port), "--sock-path", self.sock_path, "--state-dir", str(self.state_dir),
                 ]
             else:
-                candidate_cmd = "/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/server.py"
+                candidate_cmd = "/usr/libexec/mios/mios-agent-relay run mios-agent-pipe"
 
         logger.info("Candidate command: %s", candidate_cmd)
 

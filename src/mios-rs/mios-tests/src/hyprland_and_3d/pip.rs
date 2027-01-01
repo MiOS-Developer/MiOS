@@ -1,5 +1,5 @@
 // AI-hint: Tests of the picture-in-picture daemon's settings check and of the nested-session launcher's plans, run on changed copies of the shipped settings.
-// AI-related: src/mios-rs/mios-tests/src/support.rs, tools/native/mios-pip-gravity/src/main.rs, tools/native/mios-gen/src/nested_session.rs, usr/share/mios/mios.toml, tests/test-pip-behaviours-live.py, tests/test-nested-multiuse-live.py
+// AI-related: src/mios-rs/mios-tests/src/support.rs, tools/native/mios-pip-gravity/src/main.rs, tools/native/mios-gen/src/nested_session.rs, usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/hyprland_and_3d/live/pip.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/nested.rs
 use super::live::Fallible;
 use crate::support::*;
 use serde_json::{json, Value};

@@ -1,5 +1,5 @@
 // AI-hint: Narrowly guarded native systemd timer/subscriber wake adapter built on supervision.rs. Reconciles verified typed tasks, queues at most one wake when the owned head is idle, stops at quiescence, and enforces fail-closed guards (busy head, user input, failed/auth-needed tasks, target owner mismatch, finished work) without output-text-only guessing.
-// AI-related: tools/native/mios-agent-relay/src/supervision.rs, tools/native/mios-agent-relay/src/main.rs, usr/lib/systemd/user/mios-workspace-wake.service, usr/lib/systemd/user/mios-workspace-wake.timer, usr/share/mios/mios.toml, tests/test-durable-wake.py
+// AI-related: tools/native/mios-agent-relay/src/supervision.rs, tools/native/mios-agent-relay/src/main.rs, usr/lib/systemd/user/mios-workspace-wake.service, usr/lib/systemd/user/mios-workspace-wake.timer, usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/mcp_and_agents/workers.rs
 // AI-functions: cli_main, evaluate_wake_tick, probe_live_tmux_witness
 use crate::supervision::{self, ReceiptState, WorkerState};
 use serde_json::{json, Value};

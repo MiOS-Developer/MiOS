@@ -36,7 +36,7 @@ if sys.argv[1:] == ['stop']:
 
 commands = {
  'ide': ([str(P/'bin/code-server'), '--bind-addr', f'127.0.0.1:{ports["code_server"]}', '--disable-telemetry', '--disable-update-check', '--user-data-dir', str(P/'data/code-server'), '--extensions-dir', str(P/'data/extensions'), str(R)], ports['code_server'], '/healthz'),
- 'agent-pipe': ([str(P/'env'), str(P/'venv/bin/python'), '-m', 'uvicorn', 'server:app', '--host', '127.0.0.1', '--port', str(ports['agent_pipe']), '--lifespan', 'off'], ports['agent_pipe'], '/v1/models'),
+ 'agent-pipe': ([str(P/'env'), str(P/'native/mios-agent-relay'), 'run', 'mios-agent-pipe'], ports['agent_pipe'], '/v1/models'),
 }
 if sys.argv[1:] not in (['start'], ['check']): raise SystemExit('usage: services.py start|check|stop')
 for name, (argv, port, endpoint) in commands.items():
@@ -45,10 +45,9 @@ for name, (argv, port, endpoint) in commands.items():
             try: test.bind(('127.0.0.1', port))
             except OSError: raise SystemExit(f'Port {port} already used; no takeover')
         env = dict(os.environ)
-        env['PYTHONPATH'] = f'{R}/usr/lib/mios:{R}/usr/lib/mios/agent-pipe'
-        env['PYTHONDONTWRITEBYTECODE'] = '1'
+        env['MIOS_BIND_HOST'] = '127.0.0.1'
         with (P/'logs'/f'{name}.log').open('ab') as log:
-            proc = subprocess.Popen(argv, cwd=R/'usr/lib/mios/agent-pipe' if name == 'agent-pipe' else R, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+            proc = subprocess.Popen(argv, cwd=R, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         data[name] = {'pid': proc.pid, 'starttime': starttime(proc.pid), 'boot_id': boot_id, 'port': port}
         record.write_text(json.dumps(data, indent=2)+'\n')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

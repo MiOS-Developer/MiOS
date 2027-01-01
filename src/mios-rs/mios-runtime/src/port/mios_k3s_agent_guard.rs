@@ -1,5 +1,5 @@
 // AI-hint: Keeps a host's existing native K3s agent running when a server Quadlet shadows its unit, and refuses whatever it cannot prove.
-// AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-k3s.container, usr/lib/systemd/system/mios-k3s-cluster-config.service
+// AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/mios-k3s-cluster-config.service
 //! The boot condition checks the declared role and the locally joined node before K3s starts.
 //! Nothing here changes the cluster or writes a credential. Refusals name no configured value.
 use crate::support::{at, config, run, Outcome};

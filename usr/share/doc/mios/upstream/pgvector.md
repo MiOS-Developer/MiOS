@@ -1,5 +1,5 @@
 <!-- AI-hint: Upstream reference for pgvector, the PostgreSQL vector extension behind the mios-pgvector unified agent datastore — what it is, how the ref floats on the pgNN family tag, how that flows through the SSOT projections, the extension-upgrade procedure, and how the PostgreSQL MAJOR is migrated by mios-pgvector-major-upgrade so the pgNN suffix can advance without stranding the datastore.
-     AI-related: mios-pgvector, usr/share/mios/mios.toml, usr/share/containers/systemd/mios-pgvector.container, usr/share/mios/postgres/schema-init.sql, usr/libexec/mios/mios-resolve-latest -->
+     AI-related: mios-pgvector, usr/share/mios/mios.toml, usr/share/mios/postgres/schema-init.sql, usr/libexec/mios/mios-resolve-latest -->
 
 # pgvector — PostgreSQL vector search (the agent datastore)
 

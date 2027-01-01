@@ -1,5 +1,5 @@
 // AI-hint: Follows the newest agent transcript of a lane worktree, read-only, and renders it in a pane under a pinned status line.
-// AI-related: usr/lib/mios/mios_worker_launch.py, usr/share/mios/ai/system.md
+// AI-related: tools/native/mios-agent-relay/src/front/mod.rs, usr/share/mios/ai/system.md
 use crate::support::{Json, Outcome};
 use std::{
     collections::HashMap,

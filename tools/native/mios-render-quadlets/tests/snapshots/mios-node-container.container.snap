@@ -17,6 +17,20 @@ ContainerName=mios-node-container
 Environment=MIOS_NODE_ID=machine
 Environment=MIOS_PORTS_NODE=8650
 Environment=MIOS_AI_ENDPOINT=http://127.0.0.1:8700/v1
+Environment=MIOS_NODE_HEARTBEAT_INTERVAL_S=5
+Environment=MIOS_NODE_GOSSIP_INTERVAL_S=10
+Environment=MIOS_NODE_DEGRADED_THRESHOLD_S=10
+Environment=MIOS_NODE_EVICTION_THRESHOLD_S=15
+Environment=MIOS_NODE_STATE_PATH=/var/lib/mios/node/state.json
+Environment=MIOS_NODE_COMPACTION_INTERVAL_S=3600
+Environment=MIOS_NODE_TOMBSTONE_TTL_S=86400
+Environment=MIOS_NODE_ANNOUNCE_INTERVAL_S=30
+Environment=MIOS_NODE_ANNOUNCE_MAX_AGE_S=90
+Environment=MIOS_NODE_SCHEDULER_WORKERS=4
+Environment=MIOS_NODE_MAX_QUEUED_TASKS=64
+Environment=MIOS_NODE_ROUTE_RECOVERY_STRIKES=3
+Environment=MIOS_BLADE_COLLAPSE_FAIL_CHECKS=3
+Environment=MIOS_BLADE_COLLAPSE_RECOVER_DWELL_S=120
 GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
 Group=830
 Image=localhost/mios-node:latest
@@ -26,7 +40,7 @@ PublishPort=8650:8650/udp
 PublishPort=8650:8650/tcp
 StartWithPod=false
 User=830
-Volume=/var/lib/mios:/var/lib/mios:Z
+Volume=/var/lib/mios/node:/var/lib/mios/node:Z,U
 Volume=/etc/machine-id:/etc/machine-id:ro
 
 [Install]
@@ -35,3 +49,4 @@ WantedBy=
 [Service]
 Delegate=yes
 Restart=always
+StateDirectory=mios/node

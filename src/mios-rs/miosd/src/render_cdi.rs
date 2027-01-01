@@ -1,4 +1,4 @@
-// AI-hint: `miosd render-cdi --phase spec|passthrough|refresh|vm-gating|all`: the native body of automation/23, 25, 26 and 27. `spec` renders deterministic CDI YAML per [gpu.cdi.<vendor>] (kind/name from `device`, nodes from [gpu.render_cdi.<vendor>]) by wrapping the vendor tool with record/replay (`--replay DIR` never executes, `--record DIR` saves the tool output) and falling back to an SSOT-synthesised spec, then to nothing (a GPU-less build succeeds). The other phases enable the units, modules and chmods named in [gpu.render_cdi.*].
+// AI-hint: `miosd render-cdi --phase spec|passthrough|refresh|vm-gating|all`: body of automation/23, 25, 26 and 27. Renders CDI YAML per [gpu.cdi.<vendor>] and enables the units, modules and modes of [gpu.render_cdi.*].
 // AI-related: usr/share/mios/mios.toml [gpu.cdi], [gpu.render_cdi], automation/23-gpu-passthrough.sh, automation/25-gpu-cdi-toolkits.sh, automation/26-nvidia-cdi-refresh.sh, automation/27-vm-gating.sh, src/mios-rs/miosd/tests/render_cdi.rs, src/mios-rs/miosd/tests/fixtures/cdi
 
 use std::fs;

@@ -133,8 +133,8 @@ const HEADERS: &[Case] = &[
             ),
             (
                 "docs/guide.md",
-                "<!-- AI-hint: Guide for operators. -->\n<!-- AI-related: /usr/share/a.md -->\n# Title\n",
-                json!({"path": "docs/guide.md", "hint": "Guide for operators.", "related": ["/usr/share/a.md"], "functions": [], "doc": null, "comment_style": "xml", "has_shebang": false}),
+                "<!-- AI-hint: Guide for operators. -->\n<!-- AI-related: /usr/share/doc/mios/README.md -->\n# Title\n",
+                json!({"path": "docs/guide.md", "hint": "Guide for operators.", "related": ["/usr/share/doc/mios/README.md"], "functions": [], "doc": null, "comment_style": "xml", "has_shebang": false}),
             ),
             (
                 "src/schema.ts",

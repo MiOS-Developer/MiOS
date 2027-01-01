@@ -1673,3 +1673,4 @@ CREATE TRIGGER mios_agent_memory_notify_trigger
 -- consumer: agent_inbox usr/lib/mios/agent-pipe/mios_webhook.py
 -- consumer: manifest_node usr/lib/mios/agent-pipe/mios_manifest_rag.py
 -- consumer: manifest_leaf usr/lib/mios/agent-pipe/mios_manifest_rag.py
+-- consumer: document_mutation_receipt src/mios-rs/mios-agent-pipe/src/pg_events.rs

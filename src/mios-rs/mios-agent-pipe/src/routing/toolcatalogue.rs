@@ -1,5 +1,5 @@
 // AI-hint: The one tool catalogue every AI entry point offers ([ai.tool_catalogue]): its verbs and tool specs, action requests, capability grounding, refusals and the desktop-input approval gate.
-// AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py, usr/share/mios/ai/tool-grounding.md, src/mios-rs/mios-agent-pipe/src/routing/verbcatalog.rs, src/mios-rs/mios-agent-pipe/src/dispatch.rs
+// AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py, usr/share/mios/ai/tool-grounding.md, src/mios-rs/mios-agent-pipe/src/routing/verbcatalog.rs, src/mios-rs/mios-agent-pipe/src/dispatch/mod.rs
 //! `verb_catalog` is always the verb table, verb key to row. Tools are OpenAI tool specs. `messages` is a request's
 //! message list, Null when it has none.
 use crate::{

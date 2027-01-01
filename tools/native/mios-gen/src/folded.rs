@@ -8,11 +8,17 @@ mod generate_names_registry;
 
 #[allow(clippy::unit_arg)] // some of them return nothing
 pub const PROGRAMS: &[Program] = &[
-    ("generate-names-registry", || generate_names_registry::main().report()),
+    ("generate-names-registry", || {
+        generate_names_registry::main().report()
+    }),
     ("mios-ai-config", || mios_ai_config::main().report()),
     ("mios-bake-plan", || mios_bake_plan::main().report()),
-    ("mios-render-quadlets", || mios_render_quadlets::main().report()),
-    ("mios-template-compile", || mios_template_compile::main().report()),
+    ("mios-render-quadlets", || {
+        mios_render_quadlets::main().report()
+    }),
+    ("mios-template-compile", || {
+        mios_template_compile::main().report()
+    }),
     ("mios-unit-gen", || mios_unit_gen::cli::main().report()),
 ];
 
@@ -20,7 +26,9 @@ pub const PROGRAMS: &[Program] = &[
 mod tests {
     #[test]
     fn every_folded_name_is_answered() {
-        let ssot: toml::Value = include_str!("../../../../usr/share/mios/mios.toml").parse().unwrap();
+        let ssot: toml::Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
         let mut declared: Vec<&str> = ssot["build"]["native"]["folded"]["mios-gen"]
             .as_array()
             .unwrap()

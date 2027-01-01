@@ -1,5 +1,5 @@
 // AI-hint: Starts one Windows program (.exe or .msi) the user picked, in Proton or Wine, with a private menu profile for a shared Field drive.
-// AI-related: usr/bin/mios-winapp, usr/share/applications/mios-winapp.desktop, usr/share/applications/mios-field.desktop
+// AI-related: usr/bin/mios-winapp, usr/share/mios/mios.toml
 use super::{cu_base::which, mios_discord_send::executable};
 use crate::support::{quiet_pipe, Outcome};
 use sha2::{Digest, Sha256};

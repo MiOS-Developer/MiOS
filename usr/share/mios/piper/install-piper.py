@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Installs piper-tts[http] into the mios-piper venv: "latest" resolves to PyPI's current release, the piper-tts wheel is accepted only against the sha256 PyPI publishes for that file (dependencies by pip's own index-hash check), and the resolved version + sha256 are written to /usr/share/piper/MIOS-RESOLVED as build output.
-# AI-related: usr/share/mios/piper/Containerfile, usr/libexec/mios/57-mios-sys-build.sh, tests/test-piper-latest.py
+# AI-related: usr/share/mios/piper/Containerfile, usr/libexec/mios/57-mios-sys-build.sh, src/mios-rs/mios-tests/src/ai_models/ai_models_baking.rs
 """Usage: install-piper.py <version|latest> [resolved-record-path]"""
 import hashlib
 import json

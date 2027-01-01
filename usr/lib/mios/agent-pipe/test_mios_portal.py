@@ -719,7 +719,7 @@ def ai_ports():
     with _LiveAgentPipe() as pipe:
         for port, target in _published(pipe.local, pipe.tailnet)[1].get("ai", {}).items():
             if target != f"http://127.0.0.1:{pipe.tailnet}":
-                continue            # /mcp: test_mios_mcp_gateway.py
+                continue            # /mcp: mios-tests mcp_and_agents/gateway.rs
             host = f"{pipe.AI}" + ("" if port == 443 else f":{port}")
             via = {"Host": host, "X_Forwarded_For": "100.101.102.103", "X_Forwarded_Proto": "https", "X_Forwarded_Host": host}
             session = pipe.sign_in(**via, Origin=f"https://{host}")

@@ -52,7 +52,7 @@ class Probes(unittest.TestCase):
 
     def test_timeout_from_env(self):
         src = self._server_src()
-        self.assertIn("MIOS_CEPH_PROBE_TIMEOUT", src)
+        self.assertIn("MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S", src)
         self.assertNotIn("timeout=5)", src)
 
     def test_probe_runs_nonblocking_and_times_out(self):
@@ -70,7 +70,7 @@ class Probes(unittest.TestCase):
             os.chmod(fake, 0o755)
             old = os.environ.copy()
             os.environ["PATH"] = d + os.pathsep + old["PATH"]
-            os.environ["MIOS_CEPH_PROBE_TIMEOUT"] = "0.5"
+            os.environ["MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S"] = "0.5"
             try:
                 async def run():
                     ticks = 0
@@ -101,11 +101,11 @@ class Probes(unittest.TestCase):
         ns = {"os": os, "env_str": _env_str}
         exec(compile(ast.Module([fn], []), SERVER, "exec"), ns)
         for v, exp in (("abc", 5.0), ("-1", 5.0), ("2.5", 2.5)):
-            os.environ["MIOS_CEPH_PROBE_TIMEOUT"] = v
+            os.environ["MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S"] = v
             try:
                 self.assertEqual(ns["_ceph_probe_timeout"](), exp)
             finally:
-                del os.environ["MIOS_CEPH_PROBE_TIMEOUT"]
+                del os.environ["MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S"]
 
 
 if __name__ == "__main__":

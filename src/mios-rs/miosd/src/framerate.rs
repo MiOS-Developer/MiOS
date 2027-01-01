@@ -1,13 +1,4 @@
-// AI-hint: miosd framerate -- the desktop frame-rate policy daemon ([desktop.framerate]; user unit mios-framerate.service).
-//          Watches the power profile (net.hadess.PowerProfiles / tuned), UPower OnBattery and GameMode's client count
-//          on D-Bus plus Hyprland's event socket; debounces; picks the tier (unlocked > gaming > battery > profile,
-//          mios_resolver::framerate) and applies it in ONE `hyprctl eval`: the mios-pacing cap (VRR outputs), the
-//          Hyprglass glass rate, Hypr3D's room/glass/dome rates; on an output without VRR (or in mode_outputs) it
-//          switches to the nearest advertised mode or, with modes = "extended-vblank", a modeline derived from the
-//          panel's sysfs EDID (`miosd framerate modeline` prints it) (verified, reverted and blocklisted on failure; hysteresis; pinned modes untouched; a new
-//          mode is restored after mode_confirm_s unless `miosd framerate confirm-mode` keeps it; stopping restores every
-//          mode the daemon changed). Writes
-//          $XDG_RUNTIME_DIR/<state_file> for the login projection, Host.qml (wallpaper rate) and the Hypr3D room toggle.
+// AI-hint: miosd framerate: the desktop frame-rate policy daemon ([desktop.framerate], mios-framerate.service). Picks the tier from power profile, battery and GameMode and applies cap, glass and Hypr3D rates in one `hyprctl eval`.
 // AI-related: src/mios-rs/miosd/src/framerate/plan.rs, tools/native/mios-resolver/src/framerate.rs,
 // AI-related: usr/share/mios/mios.toml, usr/lib/systemd/user/mios-framerate.service,
 // AI-related: usr/share/mios/hyprland/plugins/mios-pacing, usr/share/mios/wallpaper/Host.qml

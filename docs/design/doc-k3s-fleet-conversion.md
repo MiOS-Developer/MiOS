@@ -134,7 +134,7 @@ Goal: `https://<name>.<tailnet>.ts.net` works from every tailnet device regardle
 | `mios-share` | agent-share |
 | `mios-infer` | per-lane `/v1` endpoints (light, cpu, heavy) |
 
-The catalogue as built is `[tailscale.services]` in `mios.toml`: ten names, kept to that number by `test_mios_tailscale_sync.py`.
+The catalogue as built is `[tailscale.services]` in `mios.toml`: ten names, kept to that number by `src/mios-rs/mios-tests/src/network_and_tailnet/tailnet.rs`.
 
 That is 10; any addition needs a grouping, not a new name. Authentication stays at the application, because a tailnet grant is network access, not login.
 

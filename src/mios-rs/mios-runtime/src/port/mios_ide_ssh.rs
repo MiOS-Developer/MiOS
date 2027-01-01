@@ -1,5 +1,5 @@
 // AI-hint: Hands one connection of the operator's IDE ssh socket (stdin and stdout) to sshd in inetd mode inside the running IDE container, with key sign-in only.
-// AI-related: usr/share/mios/mios.toml [ide.ssh], usr/lib/systemd/user/mios-ide-ssh.socket, usr/lib/systemd/user/mios-ide-ssh@.service, usr/share/containers/systemd/users/mios-ide.container
+// AI-related: usr/share/mios/mios.toml [ide.ssh], usr/lib/systemd/user/mios-ide-ssh.socket, usr/lib/systemd/user/mios-ide-ssh@.service
 use crate::support::{at, config, quiet_pipe, Outcome};
 use mios_resolver::{emit, runtime::expand_refs_with, stack_offset_of};
 use std::{

@@ -1042,9 +1042,9 @@ app = FastAPI(
 )
 
 def _ceph_probe_timeout() -> float:
-    """[storage.cephfs].probe_timeout_s via MIOS_CEPH_PROBE_TIMEOUT; literal 5 fallback."""
+    """[storage.cephfs].probe_timeout_s via MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S; literal 5 fallback."""
     try:
-        v = float(env_str("MIOS_CEPH_PROBE_TIMEOUT", "5"))
+        v = float(env_str("MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S", "5"))
         return v if v > 0 else 5.0
     except ValueError:
         return 5.0

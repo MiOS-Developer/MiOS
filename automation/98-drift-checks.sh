@@ -940,7 +940,7 @@ check_edge_generators() {
     local mgen; mgen="$(native_bin mios-gen || true)"
     for spec in "usr/libexec/mios/ux/wm_config_gen.py ." "usr/libexec/mios/desktop/gpu_terminal.py ." \
                 "usr/libexec/mios/win/wt_profile_inject.py ." "usr/libexec/mios/ux/tmux_theme.py ." \
-                "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py ." \
+                "src/mios-rs/mios-agent-pipe/src/routing/portal_edge.rs ." \
                 "usr/libexec/mios/win/xbox/render_spec.py ."; do
         read -r gen arg <<<"$spec"
         if [[ "$gen" == "usr/libexec/mios/ux/tmux_theme.py" ]]; then  # ported to mios-gen render-tmux-theme
@@ -957,6 +957,8 @@ check_edge_generators() {
             */mios-install) run=(env MIOS_ROOT="$ROOT" "$_self_dir/../tools/lib/native.sh" mios-install run "${gen##*/}") ;;
             ?*) run=("$_self_dir/../tools/lib/miosd.sh" "${gen##*/}") ;;
         esac
+        # Built into mios-agent-relay, which reads this tree's settings.
+        [[ "$gen" == */portal_edge.rs ]] && run=(env MIOS_TOML_ROOT="$ROOT" "$_self_dir/../tools/lib/native.sh" mios-agent-relay run mios-portal-edge)
         if [[ ! -f "$ROOT/$gen" && ! -L "$ROOT/$gen" ]]; then
             _violation "$gen absent -- a tracked generator is missing, so its golden cannot be regenerated" || :
             continue

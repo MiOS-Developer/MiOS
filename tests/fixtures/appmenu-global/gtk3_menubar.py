@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: GTK 3 fixture for src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs: a native Wayland Gtk.Window with a plain GtkMenuBar WIDGET (no
-# GMenuModel, so nothing on org.gtk.Menus; unity-gtk-module only works on X11) -- the shape of GTK 3 apps such as
-# virt-manager. Its menus reach the top bar only through AT-SPI (the accessible menu bar). Items: File (Open with the
-# Ctrl+O accelerator, a Recent submenu, a disabled item), View (a check item, a radio group). Activating an item appends
-# "<label>[ <active>]" to the marker file. --no-menubar maps the same window without one (negative control).
+# AI-hint: GTK 3 fixture of mios-tests' live shell menus: a Wayland window with a plain GtkMenuBar, reachable only through AT-SPI. Chosen items go to the marker file; --no-menubar is the negative control.
 # AI-related: src/mios-rs/miosd/src/appmenu.rs (accessibility source), src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs
 # AI-functions: main
 """Usage: gtk3_menubar.py APP_ID MARKER_FILE [--no-menubar]"""

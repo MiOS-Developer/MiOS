@@ -5,7 +5,15 @@ use regex::Regex;
 use std::{fs, sync::OnceLock};
 
 const SOUL: &str = "usr/share/mios/ai/hermes-soul.md";
-const CATALOGUE: &str = "usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py";
+
+/// The command that prints the tool grounding, built from this checkout.
+fn catalogue(dir: &Path) -> std::path::PathBuf {
+    let native = repo().join("tools/lib/native.sh");
+    let native = native.display();
+    let script =
+        format!("#!/bin/sh\nexec {native} mios-agent-relay run mios-tool-catalogue \"$@\"\n");
+    stand_in(dir, "catalogue", &script)
+}
 
 /// The files of the vendored Hermes that MiOS reads or patches.
 fn vendored() -> &'static Path {
@@ -39,8 +47,10 @@ const SOULS: &[Case] = &[
         "Hermes accepts the soul and the grounding, not a hidden instruction",
         || {
             let dir = tempfile::tempdir()?;
-            let grounding = only_settings(run("python3"), dir.path())
-                .args([CATALOGUE, "--grounding"])
+            let grounding = only_settings(run(catalogue(dir.path())), dir.path())
+                .env("MIOS_TOML_ROOT", repo())
+                .args(["--grounding"])
+                .limit(600)
                 .ok()?;
             has(&grounding, &["MiOS AI CAPABILITIES"])?;
             let shared = text("usr/share/mios/ai/tool-grounding.md");
@@ -73,10 +83,13 @@ const SOULS: &[Case] = &[
             has(script, &[real])?;
             let homes = dir.path().join("none").display().to_string();
             let script = stand_in(dir.path(), "sync", &script.replace(real, &homes));
+            let catalogue = catalogue(dir.path());
             let sync = || {
                 only_settings(run(&script), dir.path())
                     .env("MIOS_HERMES_SOUL_SRC", repo().join(SOUL))
-                    .env("MIOS_TOOL_CATALOGUE_PY", repo().join(CATALOGUE))
+                    .env("MIOS_TOOL_CATALOGUE", &catalogue)
+                    .env("MIOS_TOML_ROOT", repo())
+                    .limit(600)
                     .env("HERMES_HOME", dir.path().join("svc"))
                     .env("MIOS_HERMES_WORKER_HOME", dir.path().join("none"))
                     .env("MIOS_HERMES_SURFACE", "/absent")

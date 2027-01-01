@@ -637,7 +637,7 @@ fn links(tool: &str) -> Check {
 }
 
 /// Lines that start a session bus with the caller's environment. Such a bus starts a second document portal,
-/// which unmounts the user's own (tests/test-document-portal-isolation.py shows it).
+/// which unmounts the user's own (src/mios-rs/mios-tests/src/theme_and_apps/portal.rs shows it).
 fn unsafe_buses(source: &str) -> Vec<usize> {
     let bus = r#"['"]dbus-daemon['"]\s*,\s*['"]--session['"]|.{0,6}['"]dbus-run-session['"]"#;
     let bus = regex::Regex::new(bus).unwrap();

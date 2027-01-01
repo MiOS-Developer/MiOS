@@ -1,4 +1,4 @@
-# AI-hint: Pester unit tests for usr/libexec/mios/Setup-MiOSLanPortProxy.ps1: it runs build-mios.ps1 Phase 4's own Invoke-MiosLanExposure as the operator (drift first, then Phase 4's digest-checked UAC worker, never a relaunch of itself), confines the operator layer, cleans retired ports through a delete-only request, converges with Phase 4, and every planted defect is caught; all Windows/WSL side effects are stubbed in TestDrive.
+# AI-hint: Pester tests for usr/libexec/mios/Setup-MiOSLanPortProxy.ps1: it uses build-mios.ps1 Phase 4's LAN exposure, confines the operator layer and removes retired ports. Windows and WSL side effects are stubs.
 # AI-doc: usr/share/doc/mios/manual/tests.md
 
 BeforeAll {

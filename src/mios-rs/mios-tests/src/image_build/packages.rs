@@ -577,6 +577,7 @@ fn written_repos() -> Check {
     run("bash")
         .args([dir.path().join("mirror.sh")])
         .env("MIOS_OFFLINE_BUILD", "1")
+        .env("MIOS_VERSIONS_FEDORA", "45")
         .ok()?;
     let local = fs::read_to_string(dir.path().join("mios-local-mirror.repo"))?;
     for (repo_file, repos) in [(fedora, 2), (local, 1)] {

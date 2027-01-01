@@ -1,5 +1,5 @@
 // AI-hint: Golden-master replay of mios-dotfiles-render, started as the link to miosd it is installed as: insta .snap per rendered artifact, trycmd .trycmd per verb, run in a MIOS_THEME_ROOT-pinned scratch tree so the output is host-independent.
-// AI-related: src/mios-rs/mios-runtime/src/port/mios_dotfiles_render.rs, src/mios-rs/miosd/src/dotfiles/, usr/share/mios/theme/templates, usr/share/mios/mios.toml, tests/test-task-2008-capture-golden-master-trycmd.py
+// AI-related: src/mios-rs/mios-runtime/src/port/mios_dotfiles_render.rs, src/mios-rs/miosd/src/dotfiles/, usr/share/mios/theme/templates, usr/share/mios/mios.toml
 // Regenerate after an INTENDED change: INSTA_UPDATE=always TRYCMD=overwrite cargo test -p miosd --test dotfiles_golden
 
 use miosd::dotfiles::json_merge::json_merge;

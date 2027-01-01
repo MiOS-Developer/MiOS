@@ -1,6 +1,5 @@
 // AI-hint: Signs an image with cosign and checks the signature before a switch to it; also puts a checked image, both source repositories and a signed manifest into one release folder for the Field stick.
 // AI-related: installation/field-image.sh, src/mios-rs/mios-runtime/src/port/mios_build_step/media.rs, src/mios-rs/mios-tests/src/security_accounts/signatures.rs
-// AI-doc: usr/share/doc/mios/manual/ch05-build-and-pipeline.md
 use crate::support::{run, which, Finished, Json, Outcome};
 use regex::Regex;
 use serde_json::{json, Value};

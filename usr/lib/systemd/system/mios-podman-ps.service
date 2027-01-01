@@ -3,7 +3,7 @@
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
 Description='MiOS' rootful podman snapshot for the agent-pipe portal/dashboard
-Documentation=file:///usr/lib/mios/agent-pipe/server.py
+Documentation=file:///usr/share/doc/mios/manual/agent-pipe.md
 After=podman.socket
 Wants=podman.socket
 

@@ -1,4 +1,4 @@
-// AI-hint: miosd resume: after a logout or a restart the live desktop opens again what was open, on its workspace, floating or tiled, at its size, without asking ([desktop.resume], mios-session-resume.service). `serve` keeps the list in $XDG_STATE_HOME as the desktop changes and, at the first start of a new compositor, opens every app once (its desktop entry, its Flatpak or its command line) and puts each window it shows where its record was. Apps that keep their own windows and tabs (the Portal) open once and restore the rest themselves.
+// AI-hint: miosd resume: after a logout or restart the desktop opens again what was open, where it was ([desktop.resume], mios-session-resume.service); `serve` keeps the list in $XDG_STATE_HOME.
 // AI-related: usr/share/mios/mios.toml [desktop.resume], usr/lib/systemd/user/mios-session-resume.service, src/mios-rs/miosd/src/placement.rs, usr/libexec/mios/mios-desktop-launch, usr/share/doc/mios/desktop-resume.md
 // AI-functions: Config, Facts, Launch, Window, State, launch_of, record, plan, place_lua, workspace_selector, fresh_desktop, serve, run
 //! What was open opens again (`miosd resume`).

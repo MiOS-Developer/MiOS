@@ -1,15 +1,4 @@
-// AI-hint: `mios-gen build-hyprland` -- the compositor's own MiOS patch series ([desktop.hyprland.compositor].patches).
-// The plugins have carried reviewed MiOS patches for a long time (mios-gen build-hyprland-plugin); a bug inside the
-// compositor needs the same thing for Hyprland itself. This rebuilds the INSTALLED release's source RPM (the SRPM of the
-// ABI-held [desktop.hyprland.hyprglass].hyprland_version; --srpm or `dnf download --source`) with the SSOT patches
-// applied in order after the spec's own %prep patches: each patch is checked against the pristine source first and a
-// patch that no longer applies fails the build naming it (never silently skipped); the Release gets the SSOT
-// release_tag (2.fc44 -> 2.mios2.fc44), so the result upgrades the stock package and `rpm -q hyprland` shows it is
-// patched. Build parallelism is the plugin builds' [desktop.hyprland.hyprglass].build_jobs. Runs only inside
-// podman-MiOS-DEV; the RPMs land in --out (the bake installs them; a live host installs them with rpm-ostree/dnf and the
-// patch takes effect at the next compositor start -- a running Hyprland is never touched).
-// First patch: hyprland-screenshare-no-monitor.patch (Hyprland [packages.hyprland_patch].version SEGV in Screenshare::CScreenshareSession::init
-// on a toplevel capture of a window without a live monitor).
+// AI-hint: `mios-gen build-hyprland`: rebuilds the installed Hyprland release's source RPM with the MiOS patches of [desktop.hyprland.compositor].patches; a patch that no longer applies fails the build.
 // AI-related: usr/share/mios/mios.toml [desktop.hyprland.compositor], usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch,
 // tools/native/mios-gen/src/render.rs (hyprglass_build: the plugin patch series), automation/65-bake-hyprland.sh,
 // tests/test-hyprland-capture-patch-live.py
@@ -229,8 +218,12 @@ pub fn rewrite_spec(spec: &str, names: &[String], tag: &str) -> Result<String, S
     // Fedora 45 GCC 16 + annobin-13.28 hits an intermittent `double free or corruption (!prev)`
     // ICE inside gcc-annobin under fat LTO + -O3 on C++23 <format> (hyprlauncher IPCFinder.cpp).
     // Opt out of LTO and annobin in the main preamble while keeping all standard RPM hardening.
-    let has_lto_opt_out = lines.iter().any(|l| l.trim() == "%global _lto_cflags %{nil}");
-    let has_annobin_opt_out = lines.iter().any(|l| l.trim() == "%undefine _annotated_build");
+    let has_lto_opt_out = lines
+        .iter()
+        .any(|l| l.trim() == "%global _lto_cflags %{nil}");
+    let has_annobin_opt_out = lines
+        .iter()
+        .any(|l| l.trim() == "%undefine _annotated_build");
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         if let Some(kept) = keep_sdk(l) {
@@ -255,7 +248,10 @@ pub fn rewrite_spec(spec: &str, names: &[String], tag: &str) -> Result<String, S
             }
         } else if pins_main(l) {
             let t = l.trim_end();
-            out.push(format!("{}{tagged_release}", &t[..t.len() - main_release.len()]));
+            out.push(format!(
+                "{}{tagged_release}",
+                &t[..t.len() - main_release.len()]
+            ));
         } else if i == setup && autosetup_applies {
             out.push(l.replacen("%autosetup", "%autosetup -N", 1));
         } else {
@@ -567,8 +563,14 @@ mod tests {
             out.contains("Requires:       %{name}%{?_isa} = %{hyprland_version}-%{hyprland_release}.mios3%{?dist}"),
             "{out}"
         );
-        assert!(out.contains("Release:        %{hyprland_release}.mios3%{?dist}"), "{out}");
-        assert!(out.contains("pkgconfig(x) >= 1-%{hyprland_release}%{?dist}x"), "other requires untouched: {out}");
+        assert!(
+            out.contains("Release:        %{hyprland_release}.mios3%{?dist}"),
+            "{out}"
+        );
+        assert!(
+            out.contains("pkgconfig(x) >= 1-%{hyprland_release}%{?dist}x"),
+            "other requires untouched: {out}"
+        );
         assert!(
             out.contains("Requires:       hyprland%{?_isa} = %{hyprland_version}-%{hyprland_release}.mios3%{?dist}"),
             "every subpackage pin on the compositor is tagged: {out}"
@@ -705,15 +707,31 @@ mod tests {
     #[test]
     fn rewritten_spec_disables_lto_and_annobin_in_preamble_once() {
         let out = rewrite_spec(SPEC_057, &["a.patch".into()], "mios5").unwrap();
-        assert_eq!(out.matches("%global _lto_cflags %{nil}").count(), 1, "{out}");
-        assert_eq!(out.matches("%undefine _annotated_build").count(), 1, "{out}");
+        assert_eq!(
+            out.matches("%global _lto_cflags %{nil}").count(),
+            1,
+            "{out}"
+        );
+        assert_eq!(
+            out.matches("%undefine _annotated_build").count(),
+            1,
+            "{out}"
+        );
         let rel = out.find("Release:").unwrap();
         let lto = out.find("%global _lto_cflags %{nil}").unwrap();
         let anno = out.find("%undefine _annotated_build").unwrap();
         let desc = out.find("%description").unwrap();
         assert!(rel < lto && lto < anno && anno < desc, "{out}");
         let twice = rewrite_spec(&out.replace(".mios5%{?dist}", "%{?dist}"), &[], "mios5").unwrap();
-        assert_eq!(twice.matches("%global _lto_cflags %{nil}").count(), 1, "{twice}");
-        assert_eq!(twice.matches("%undefine _annotated_build").count(), 1, "{twice}");
+        assert_eq!(
+            twice.matches("%global _lto_cflags %{nil}").count(),
+            1,
+            "{twice}"
+        );
+        assert_eq!(
+            twice.matches("%undefine _annotated_build").count(),
+            1,
+            "{twice}"
+        );
     }
 }

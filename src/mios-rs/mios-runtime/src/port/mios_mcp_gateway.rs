@@ -1,5 +1,5 @@
 // AI-hint: The signed-in way from the tailnet to this machine's MCP servers: it asks the Portal about every request, then relays it to the server its path names.
-// AI-related: usr/lib/systemd/system/mios-mcp-gateway.service, usr/libexec/mios/mios-tailscale-sync, src/mios-rs/mios-runtime/src/shared/mios_callers.rs, usr/libexec/mios/test_mios_mcp_gateway.py
+// AI-related: usr/lib/systemd/system/mios-mcp-gateway.service, usr/libexec/mios/mios-tailscale-sync, src/mios-rs/mios-runtime/src/shared/mios_callers.rs, src/mios-rs/mios-tests/src/mcp_and_agents/gateway.rs
 use crate::shared::mios_callers::{Seal, ANSWER, RECHECK, WITHOUT};
 use serde_json::{json, Value};
 use std::{

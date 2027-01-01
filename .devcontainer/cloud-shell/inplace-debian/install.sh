@@ -33,9 +33,9 @@ programs="$(find -L "$p/target/release" "$p/target/x86_64-unknown-linux-musl/rel
 while IFS= read -r program; do
     cmp -s "$program" "$p/native/${program##*/}" || cp -p "$program" "$p/native/"
 done <<<"$programs"
-setting() { "$p/native/mios-toml-get" --from "$r/usr/share/mios/mios.toml" --value "mcp.tmux.assets.x86_64.$1"; }
-asset="$r/$(setting path)"
-echo "$(setting sha256)  $asset" | sha256sum -c --quiet
+setting() { "$p/native/mios-toml-get" --from "$r/usr/share/mios/mios.toml" --value "$1"; }
+asset="$r/$(setting mcp.tmux.assets.x86_64.path)"
+echo "$(setting mcp.tmux.assets.x86_64.sha256)  $asset" | sha256sum -c --quiet
 member="$(tar -tzf "$asset" | awk -F/ '$NF == "tmux-mcp" && !n++')"
 [[ -n "$member" ]] || { echo "$asset holds no tmux-mcp" >&2; exit 1; }
 tar -xzOf "$asset" "$member" > "$p/downloads/tmux-mcp"
@@ -44,11 +44,12 @@ if [[ -e "$p/native/tmux-mcp" ]]; then
 else
     install -m 0755 "$p/downloads/tmux-mcp" "$p/native/tmux-mcp"
 fi
+ide="$(setting build.pins.code_server.version)"
 if [[ ! -r "$p/downloads/code-server.tar.gz" ]]; then
-    curl -fL https://github.com/coder/code-server/releases/download/v4.139.1/code-server-4.139.1-linux-amd64.tar.gz -o "$p/downloads/code-server.tar.gz"
+    curl -fL "https://github.com/coder/code-server/releases/download/v$ide/code-server-$ide-linux-amd64.tar.gz" -o "$p/downloads/code-server.tar.gz"
 fi
 echo "53029be6c5781b7bca49b815fcc9a2a3fc111813ad8c9965b2c0f0d2985a0674  $p/downloads/code-server.tar.gz" | sha256sum -c --quiet
-if [[ ! -x "$p/ide/code-server-4.139.1-linux-amd64/bin/code-server" ]]; then
+if [[ ! -x "$p/ide/code-server-$ide-linux-amd64/bin/code-server" ]]; then
     mkdir -p "$p/ide"; tar -xzf "$p/downloads/code-server.tar.gz" -C "$p/ide"
 fi
 if [[ ! -x "$p/node/node_modules/opencode-linux-x64/bin/opencode" ]]; then
@@ -57,7 +58,7 @@ fi
 python3 "$bundle/manage.py" stage
 printf '{}\n' | "$p/env" "$p/native/mios-ai-config" --root "$r" --opencode-stdin > "$p/config/opencode-generated.candidate"
 python3 "$bundle/manage.py" stage
-workbench="$p/ide/code-server-4.139.1-linux-amd64/lib/vscode/out/vs/code/browser/workbench/workbench.html"
+workbench="$p/ide/code-server-$ide-linux-amd64/lib/vscode/out/vs/code/browser/workbench/workbench.html"
 "$p/env" "$r/tools/lib/miosd.sh" mios-vscode-custom-css patch --target "$workbench" --css "$r/usr/share/mios/themes/code-server-terminal.css"
 "$p/env" "$r/tools/lib/miosd.sh" mios-vscode-custom-css verify --target "$workbench" --css "$r/usr/share/mios/themes/code-server-terminal.css"
 # This no-clobber registration needs permission to write ~/.local/bin, not root.

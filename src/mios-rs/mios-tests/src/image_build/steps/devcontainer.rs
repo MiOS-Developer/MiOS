@@ -35,7 +35,6 @@ pub const CASES: &[Case] = &[
             export TMPDIR=$T/built"#;
         let core = part(BOOT, "mios_core() {", "\n}\n")
             .replace("/workspaces/MiOS", "$T")
-            .replace("/usr/lib/mios/agents/.venv/bin/python", "/bin/true")
             .replace("/opt/mios/bin", "$T/installed")
             .replace("/usr/local/bin/miosd", "$T/linked");
         let line = |name: &str, kind: &str, file: &str| {

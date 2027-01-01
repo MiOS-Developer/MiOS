@@ -1,5 +1,5 @@
 // AI-hint: The managed AGY client: its tool settings, the check before it starts and the handover of its first turn once it lists our tools.
-// AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_worker_launch.py, tools/native/mios-agent-relay/src/front/clients.rs
+// AI-related: usr/libexec/mios/mios-mcp-server, tools/native/mios-agent-relay/src/front/mod.rs, tools/native/mios-agent-relay/src/front/clients.rs
 use super::{
     argv, boot,
     client::Client,

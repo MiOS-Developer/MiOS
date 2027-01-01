@@ -562,6 +562,31 @@ pub const CASES: &[Case] = &[
         )
     }),
     (
+        "the shared image check knows the programs the core image carries",
+        || {
+            let check = |root: &str| miosd("mios-venv-images").args(["check", "--root", root]);
+            has(&check(".").ok()?, &["check OK: 6 service(s), one image"])?;
+            // A copy without the other programs: only the one that the settings know is not missed.
+            let copy = tree(&[
+                "usr/share/mios/mios.toml",
+                "usr/share/mios/k3s/venv-services/Containerfile",
+            ]);
+            let root = copy.path().to_str().unwrap();
+            let lost = "missing or non-executable source runtime command /usr/libexec/mios/";
+            let known = check(root).done()?;
+            has(&known.err, &[&format!("{lost}mios-policy-arbiter")])?;
+            lacks(&known.err, &[&format!("{lost}mios-agent-relay")])?;
+            let settings = text("usr/share/mios/mios.toml").replace(
+                "/usr/libexec/mios/mios-agent-relay",
+                "/usr/libexec/mios/negprobe",
+            );
+            write(&copy.path().join("usr/share/mios/mios.toml"), &settings);
+            let unknown = check(root).done()?;
+            assert_ne!(unknown.code, 0);
+            has(&unknown.err, &[&format!("{lost}negprobe")])
+        },
+    ),
+    (
         "the Rust stage gets every file the programs embed",
         embeds_are_copied,
     ),

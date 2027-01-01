@@ -1,4 +1,4 @@
-# AI-hint: Resumable Portal web terminals ([portal.terminal]): a dropped browser connection (sleep, a network change, a backgrounded tab, an idle timer on the path) parks the signed-in ttyd session instead of ending it, so the page reconnects to the SAME session (and its tmux attach) with no new logon; reattach needs the same Portal identity, the session's unguessable token and the Portal's own sign-in on the new connection. MiOS heartbeat frames ("9") flow both ways and are never forwarded to ttyd.
+# AI-hint: Resumable Portal web terminals ([portal.terminal]): a dropped connection parks the ttyd session, and the same signed-in identity with the session's token reconnects to it without a new logon.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (portal_term_ws_logic), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py (render_terminal_html), /usr/share/mios/mios.toml [portal.terminal], /usr/libexec/mios/mios-ttyd-launch
 # AI-functions: settings, settings_or_none, page_config, identity, resume_of, Settings, TermSession, Terminals, serve
 

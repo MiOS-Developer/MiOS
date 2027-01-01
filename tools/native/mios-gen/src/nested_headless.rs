@@ -1,8 +1,4 @@
-// AI-hint: The MiOS desktop without a screen that a remote connection gets (`mios-gen nested-session --target headless`,
-// [desktop.nested.targets.headless]): its parent (wl_screenless.rs), its own D-Bus session bus and sound output, the
-// desktop programs the live session gets from the user manager, and who is looking at it. A remote server holds a
-// connection to <runtime>/clients.sock while a client watches; without one the display is off and the
-// desktop ends after end_unused_min.
+// AI-hint: The MiOS desktop without a screen for remote connections (`mios-gen nested-session --target headless`): its parent, D-Bus, sound and programs, and who is watching; unused, it ends after end_unused_min.
 // AI-related: tools/native/mios-gen/src/nested_session.rs, tools/native/mios-gen/src/wl_screenless.rs,
 //   tools/native/mios-gen/src/remote_desktop.rs, usr/share/mios/mios.toml [desktop.nested.targets.headless], usr/share/doc/mios/remote-desktop.md
 // AI-functions: Desk, Session, Clients
@@ -60,11 +56,15 @@ impl Desk {
         let services = units
             .iter()
             .map(|u| {
-                let u = u.as_str().ok_or(format!("{CTX}.services entries must be strings"))?;
+                let u = u
+                    .as_str()
+                    .ok_or(format!("{CTX}.services entries must be strings"))?;
                 // The unit's own command line: one copy of it, whoever starts the program.
                 let exec = data["user_units"][u]["Service"]["ExecStart"]
                     .as_str()
-                    .ok_or(format!("{CTX}.services: user_units.{u:?} has no plain ExecStart"))?;
+                    .ok_or(format!(
+                        "{CTX}.services: user_units.{u:?} has no plain ExecStart"
+                    ))?;
                 Ok(exec.split_whitespace().map(str::to_owned).collect())
             })
             .collect::<Result<Vec<Vec<String>>, String>>()?;
@@ -96,9 +96,15 @@ impl Desk {
     pub fn env(&self, own: &Path, seat: &str) -> Vec<(String, String)> {
         let home = std::env::var("HOME").unwrap_or_default();
         let mut e: Vec<(String, String)> = [
-            ("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", own.join("bus").display())),
+            (
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", own.join("bus").display()),
+            ),
             ("PIPEWIRE_RUNTIME_DIR", own.display().to_string()),
-            ("PULSE_SERVER", format!("unix:{}", own.join("pulse/native").display())),
+            (
+                "PULSE_SERVER",
+                format!("unix:{}", own.join("pulse/native").display()),
+            ),
             ("XDG_CURRENT_DESKTOP", "Hyprland".into()),
             ("XDG_SESSION_DESKTOP", "Hyprland".into()),
             ("XDG_SESSION_TYPE", "wayland".into()),
@@ -112,11 +118,12 @@ impl Desk {
         ]
         .map(|(k, v)| (k.to_owned(), v))
         .to_vec();
-        e.extend(
-            self.env
-                .iter()
-                .map(|(k, v)| (k.clone(), v.replace("{seat}", seat).replace("{home}", &home))),
-        );
+        e.extend(self.env.iter().map(|(k, v)| {
+            (
+                k.clone(),
+                v.replace("{seat}", seat).replace("{home}", &home),
+            )
+        }));
         e
     }
 }
@@ -127,7 +134,9 @@ pub fn runtime(host: &Path, seat: &str) -> PathBuf {
     if seat.len() <= 6 {
         return host.join(format!("md-{seat}"));
     }
-    let sum = seat.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    let sum = seat.bytes().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
     host.join(format!("md-{:06x}", sum & 0xff_ffff))
 }
 
@@ -144,14 +153,26 @@ pub fn mounts_below(mountinfo: &str, dir: &Path) -> Vec<PathBuf> {
 /// Remove what a desktop left behind. A mount in it shows real files: it is unmounted first, and while one is left
 /// nothing is removed. One that appears meanwhile is another file system, which `rm` does not enter.
 pub fn clear(dir: &Path) -> Result<(), String> {
-    let mounts = || mounts_below(&std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(), dir);
+    let mounts = || {
+        mounts_below(
+            &std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(),
+            dir,
+        )
+    };
     for m in mounts().iter().rev() {
-        let _ = Command::new("fusermount3").args(["-u", "-z"]).arg(m).status();
+        let _ = Command::new("fusermount3")
+            .args(["-u", "-z"])
+            .arg(m)
+            .status();
     }
     if let Some(m) = mounts().first() {
         return Err(format!("{} is still mounted", m.display()));
     }
-    let o = Command::new("rm").args(["-rf", "--one-file-system", "--"]).arg(dir).output().map_err(|e| format!("rm: {e}"))?;
+    let o = Command::new("rm")
+        .args(["-rf", "--one-file-system", "--"])
+        .arg(dir)
+        .output()
+        .map_err(|e| format!("rm: {e}"))?;
     if o.status.success() {
         Ok(())
     } else {
@@ -165,7 +186,12 @@ pub fn clear(dir: &Path) -> Result<(), String> {
 pub fn unlocked_x_displays(net_unix: &str, locked: impl Fn(u32) -> bool) -> Vec<u32> {
     let mut found: Vec<u32> = net_unix
         .lines()
-        .filter_map(|l| l.rsplit(' ').next()?.trim_start_matches('@').strip_prefix("/tmp/.X11-unix/X"))
+        .filter_map(|l| {
+            l.rsplit(' ')
+                .next()?
+                .trim_start_matches('@')
+                .strip_prefix("/tmp/.X11-unix/X")
+        })
         .filter_map(|n| n.trim_end_matches('_').parse().ok())
         .filter(|n| !locked(*n))
         .collect();
@@ -259,7 +285,11 @@ mod unix {
 
     /// The node the desktop renders on: the chosen GPU's, else the first GPU with a render node, else any DRM card (software
     /// rendering needs one for its buffers).
-    pub fn render_node(choice: &RenderChoice, gpus: &[Gpu], dri: &Path) -> Result<std::fs::File, String> {
+    pub fn render_node(
+        choice: &RenderChoice,
+        gpus: &[Gpu],
+        dri: &Path,
+    ) -> Result<std::fs::File, String> {
         let chosen = choice.gpu.as_ref().and_then(|g| g.render.clone());
         let mut nodes: Vec<PathBuf> = chosen
             .into_iter()
@@ -271,7 +301,10 @@ mod unix {
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
-                .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(prefix)))
+                .filter(|p| {
+                    p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with(prefix))
+                })
                 .collect();
             found.sort();
             nodes.extend(found);
@@ -294,11 +327,17 @@ mod unix {
     }
     impl Running {
         /// Before the compositor: its parent, and the socket remote clients hold.
-        pub fn start(own: &Path, render: &RenderChoice, gpus: &[Gpu], size: (u32, u32)) -> Result<Self, String> {
+        pub fn start(
+            own: &Path,
+            render: &RenderChoice,
+            gpus: &[Gpu],
+            size: (u32, u32),
+        ) -> Result<Self, String> {
             let device = render_node(render, gpus, Path::new("/dev/dri"))?;
             let rdev = device.metadata().map_err(|e| e.to_string())?.rdev();
             let sock = own.join("parent-wayland");
-            let listener = UnixListener::bind(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
+            let listener =
+                UnixListener::bind(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
             serve(listener, Arc::new(Screenless { rdev, size }));
             Ok(Self {
                 clients: Clients::listen(&own.join("clients.sock"))?,
@@ -308,8 +347,15 @@ mod unix {
                 device: Mutex::new(Some(device)),
             })
         }
-        fn run(&self, own: &Path, name: &str, mut c: Command, env: &dyn Fn(&mut Command)) -> Result<(), String> {
-            let log = std::fs::File::create(own.join(format!("{name}.log"))).map_err(|e| e.to_string())?;
+        fn run(
+            &self,
+            own: &Path,
+            name: &str,
+            mut c: Command,
+            env: &dyn Fn(&mut Command),
+        ) -> Result<(), String> {
+            let log = std::fs::File::create(own.join(format!("{name}.log")))
+                .map_err(|e| e.to_string())?;
             env(&mut c);
             let child = c
                 .stdin(Stdio::null())
@@ -321,7 +367,12 @@ mod unix {
             Ok(())
         }
         /// After the compositor: the session's bus, sound and desktop programs.
-        pub fn programs(&self, desk: &Desk, own: &Path, env: &dyn Fn(&mut Command)) -> Result<(), String> {
+        pub fn programs(
+            &self,
+            desk: &Desk,
+            own: &Path,
+            env: &dyn Fn(&mut Command),
+        ) -> Result<(), String> {
             self.device.lock().unwrap().take();
             self.run(own, "bus", bus(own), env)?;
             for (name, args, ready) in [
@@ -338,12 +389,25 @@ mod unix {
             for argv in &desk.services {
                 // The real input devices belong to the live session: nothing here reads their buttons.
                 let mut c = Command::new("bwrap");
-                c.args(["--die-with-parent", "--bind", "/", "/", "--dev-bind", "/dev", "/dev"]);
+                c.args([
+                    "--die-with-parent",
+                    "--bind",
+                    "/",
+                    "/",
+                    "--dev-bind",
+                    "/dev",
+                    "/dev",
+                ]);
                 if Path::new("/dev/input").exists() {
                     c.args(["--tmpfs", "/dev/input"]);
                 }
                 c.arg("--").args(argv);
-                let name = argv.join("-").rsplit('/').next().unwrap_or("program").to_owned();
+                let name = argv
+                    .join("-")
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("program")
+                    .to_owned();
                 if let Err(e) = self.run(own, &name, c, env) {
                     eprintln!("[mios-desktop] {e}");
                 }
@@ -352,7 +416,12 @@ mod unix {
         }
         /// Once a round of the launcher: the display is on while somebody looks (`show` switches it); Some(reason) when the
         /// desktop has been unused long enough to end. `busy` tells whether a window is open.
-        pub fn watch(&self, desk: &Desk, show: impl Fn(bool), busy: impl Fn() -> bool) -> Option<String> {
+        pub fn watch(
+            &self,
+            desk: &Desk,
+            show: impl Fn(bool),
+            busy: impl Fn() -> bool,
+        ) -> Option<String> {
             let want = self.clients.unused() < Duration::from_secs(10);
             if self.clients.shown.load(Ordering::SeqCst) != want {
                 show(want);
@@ -366,7 +435,10 @@ mod unix {
             let unused = self.clients.unused();
             let over = |limit: Option<Duration>| limit.is_some_and(|l| unused >= l);
             if over(desk.end_unused) || (over(desk.end_empty) && !busy()) {
-                return Some(format!("nobody has used this desktop for {} minutes; it ends", unused.as_secs() / 60));
+                return Some(format!(
+                    "nobody has used this desktop for {} minutes; it ends",
+                    unused.as_secs() / 60
+                ));
             }
             None
         }
@@ -396,7 +468,8 @@ mod unix {
         .filter(|p| {
             // Compositors write it read-only.
             let _ = std::fs::remove_file(p);
-            std::fs::File::create_new(p).is_ok_and(|mut f| writeln!(f, "{:010}", std::process::id()).is_ok())
+            std::fs::File::create_new(p)
+                .is_ok_and(|mut f| writeln!(f, "{:010}", std::process::id()).is_ok())
         })
         .collect()
     }
@@ -412,10 +485,13 @@ mod unix {
     impl Session {
         pub fn read(dir: &Path) -> Option<Self> {
             let mut watching = UnixStream::connect(dir.join("clients.sock")).ok()?;
-            watching.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+            watching
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .ok()?;
             watching.read_exact(&mut [0]).ok()?;
             let d: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(dir.join("session.json")).ok()?).ok()?;
+                serde_json::from_str(&std::fs::read_to_string(dir.join("session.json")).ok()?)
+                    .ok()?;
             let s = |k: &str| d["serve"][k].as_str().map(str::to_owned);
             Some(Self {
                 runtime: dir.to_owned(),
@@ -428,7 +504,10 @@ mod unix {
         /// The person's desktop for remote connections: the running one, or a new one.
         pub fn open(data: &Value, host: &Path) -> Result<Self, String> {
             let t = crate::nested_session::headless_table(&data["desktop"]["nested"])?;
-            let seat = t.get("seat").and_then(Value::as_str).ok_or(format!("{CTX}.seat missing"))?;
+            let seat = t
+                .get("seat")
+                .and_then(Value::as_str)
+                .ok_or(format!("{CTX}.seat missing"))?;
             let dir = runtime(host, seat);
             if let Some(s) = Self::read(&dir) {
                 return Ok(s);
@@ -439,7 +518,10 @@ mod unix {
                 .output()
                 .map_err(|e| format!("systemctl: {e}"))?;
             if !o.status.success() {
-                return Err(format!("{unit}: {}", String::from_utf8_lossy(&o.stderr).trim()));
+                return Err(format!(
+                    "{unit}: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ));
             }
             let end = Instant::now() + Duration::from_secs(80);
             while Instant::now() < end {
@@ -447,13 +529,19 @@ mod unix {
                     return Ok(s);
                 }
                 // It refuses at once, for example without enough free memory.
-                let state = Command::new("systemctl").args(["--user", "is-active", &unit]).output();
-                if state.is_ok_and(|o| [&b"failed"[..], b"inactive"].contains(&o.stdout.trim_ascii())) {
+                let state = Command::new("systemctl")
+                    .args(["--user", "is-active", &unit])
+                    .output();
+                if state
+                    .is_ok_and(|o| [&b"failed"[..], b"inactive"].contains(&o.stdout.trim_ascii()))
+                {
                     break;
                 }
                 thread::sleep(Duration::from_millis(300));
             }
-            Err(format!("{unit} started no desktop; see journalctl --user -u {unit}"))
+            Err(format!(
+                "{unit} started no desktop; see journalctl --user -u {unit}"
+            ))
         }
     }
 
@@ -534,7 +622,10 @@ mod tests {
     fn the_runtime_directory_leaves_room_for_the_compositors_sockets() {
         let host = Path::new("/run/user/1000");
         for seat in ["remote", "r", "a-seat-label-with-32-characters-"] {
-            let p = runtime(host, seat).join("hypr").join("0".repeat(62)).join(".socket2.sock");
+            let p = runtime(host, seat)
+                .join("hypr")
+                .join("0".repeat(62))
+                .join(".socket2.sock");
             assert!(p.as_os_str().len() <= 107, "{}", p.display());
         }
         assert_ne!(runtime(host, "long-label-1"), runtime(host, "long-label-2"));
@@ -572,22 +663,37 @@ mod tests {
         let desk = Desk::from_ssot(&data).unwrap();
         let own = Path::new("/run/user/1000/md-remote");
         let env: std::collections::HashMap<_, _> = desk.env(own, "remote").into_iter().collect();
-        for k in ["DBUS_SESSION_BUS_ADDRESS", "PULSE_SERVER", "PIPEWIRE_RUNTIME_DIR"] {
-            assert!(env[k].contains("/run/user/1000/md-remote"), "{k}={}", env[k]);
+        for k in [
+            "DBUS_SESSION_BUS_ADDRESS",
+            "PULSE_SERVER",
+            "PIPEWIRE_RUNTIME_DIR",
+        ] {
+            assert!(
+                env[k].contains("/run/user/1000/md-remote"),
+                "{k}={}",
+                env[k]
+            );
         }
         assert_eq!(env["HYPRLAND_NO_SD_VARS"], "1");
-        assert!(!["", "seatd", "logind", "builtin", "noop"].contains(&env["LIBSEAT_BACKEND"].as_str()));
+        assert!(
+            !["", "seatd", "logind", "builtin", "noop"].contains(&env["LIBSEAT_BACKEND"].as_str())
+        );
         assert!(env["MIOS_PORTAL_PROFILE"].ends_with("-remote"), "{env:?}");
         assert!(!desk.services.is_empty());
         let lua = crate::nested_session::project_headless(&data).unwrap();
-        for word in ["systemctl", "dbus-update-activation-environment", "HDMI-A-1"] {
+        for word in [
+            "systemctl",
+            "dbus-update-activation-environment",
+            "HDMI-A-1",
+        ] {
             assert!(!lua.contains(word), "{word} in the configuration");
         }
         assert!(lua.contains("output=\"HEADLESS-MIOS\""));
         // client_scale draws its programs at the size the remote screen needs; the live desktop's remote outputs stay
         assert!(lua.contains("apply_local = false, apply_remote = true"));
         let mut plain = data.clone();
-        plain["desktop"]["nested"]["targets"]["headless"]["client_scale"] = toml::Value::Boolean(false);
+        plain["desktop"]["nested"]["targets"]["headless"]["client_scale"] =
+            toml::Value::Boolean(false);
         let off = crate::nested_session::project_headless(&plain).unwrap();
         assert!(off.contains("apply_local = false, apply_remote = false"));
         let live = crate::render::render_hyprland::project(&data).unwrap();

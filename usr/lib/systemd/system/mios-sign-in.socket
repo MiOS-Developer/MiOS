@@ -1,4 +1,4 @@
-# AI-hint: ADR-0033 D3: the Portal's root-only socket. pam_mios_approve.so (PAM stacks of greetd, login, cockpit, mios-rdp, mios-remote-login) opens approval requests here and `mios-credential apply second_factor` asks the Portal to copy the code apps; only root can connect, and the module refuses a socket or folder anyone else could have made. Disabled by default; mios-agent-pipe.service takes it at its next start once enabled.
+# AI-hint: ADR-0033 D3: the Portal's root-only socket, where pam_mios_approve.so opens approval requests and `mios-credential apply second_factor` has the code apps copied. Disabled by default.
 # AI-related: usr/lib/mios/agent-pipe/mios_pipe/approvals.py, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py, usr/lib/systemd/system/mios-agent-pipe.service
 [Unit]
 Description='MiOS' sign-in approvals (root only)
