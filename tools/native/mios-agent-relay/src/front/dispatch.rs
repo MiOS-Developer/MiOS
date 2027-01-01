@@ -593,7 +593,8 @@ fn list_page(rows: &[Json], bounds: Option<(bool, usize)>) -> Json {
     answer
 }
 
-pub fn relay_call(name: &str, args: &Json) -> Res<Json> {
+/// OWN_STDIO as in `relay::relay_call`.
+pub fn relay_call(name: &str, args: &Json, own_stdio: bool) -> Res<Json> {
     if name == "mios_agent_next" {
         if mail::bound_head()?.is_none() || args.truthy() {
             return blocked("verified_head_required");
@@ -618,7 +619,7 @@ pub fn relay_call(name: &str, args: &Json) -> Res<Json> {
     }
     let (ledger, row) = match binding {
         Some(binding) if !WORKER_READ.contains(&name) => binding,
-        binding => return relay_read(name, args, binding.is_some()),
+        binding => return relay_read(name, args, binding.is_some(), own_stdio),
     };
     if !WORKER_MAIL.contains(&name) {
         return blocked("worker_relay_action_not_allowed");
@@ -671,10 +672,10 @@ fn answered(
     }
     call()
 }
-fn relay_read(name: &str, args: &Json, worker: bool) -> Res<Json> {
+fn relay_read(name: &str, args: &Json, worker: bool, own_stdio: bool) -> Res<Json> {
     let role = verified_workspace();
     if name != "mios_agent_list" || role.is_none() {
-        return relay::agent_relay_call(name, args);
+        return relay::relay_call(name, args, own_stdio);
     }
     let mut args = args.clone();
     let mut bounds = None;
@@ -1570,8 +1571,8 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
             set_verified_workspace((!role.is_empty()).then(|| role.into()));
             let args = parse(args);
             match role {
-                "workspace_worker" => relay_read("mios_agent_list", &args, true),
-                _ => relay_call("mios_agent_list", &args),
+                "workspace_worker" => relay_read("mios_agent_list", &args, true, false),
+                _ => relay_call("mios_agent_list", &args, false),
             }
         };
         let (head, worker) = ("workspace_head", "workspace_worker");
@@ -1670,7 +1671,7 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
                 obj! {}
             };
             assert_eq!(
-                code(relay_call(tool, &args)),
+                code(relay_call(tool, &args, false)),
                 "verified_head_required",
                 "{tool}"
             );
