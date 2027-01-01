@@ -224,11 +224,10 @@ impl Run<'_> {
         }
     }
 
-    /// A node is about to start.
-    async fn started(&self, node: &Value) {
-        let id = node_id(node);
+    /// A node is about to start; `id` is how the history names it.
+    async fn started(&self, node: &Value, id: &str) {
         let step = json!({"node_id": id, "tool": node_tool(node)});
-        let what = format!("DAG node {id} started");
+        let what = format!("DAG node {} started", node_id(node));
         self.history.append("node.started", true, &what, step).await;
     }
 
@@ -744,7 +743,7 @@ impl Run<'_> {
                 state[at] = Running;
                 if let Some(node) = slots[at].take() {
                     let engage = async {
-                        self.started(node).await;
+                        self.started(node, &ids[at]).await;
                         self.emit(|| DagEvent::Engage(node.clone())).await;
                     };
                     meanwhile(&mut running, &mut landed, engage).await;
@@ -788,7 +787,7 @@ impl Run<'_> {
             let mut level: Vec<&mut Value> =
                 level.iter().filter_map(|id| slots.remove(id)).collect();
             for node in &level {
-                self.started(node).await;
+                self.started(node, &py::str_or_empty(&node["id"])).await;
             }
             for node in &level {
                 self.emit(|| DagEvent::Engage((*node).clone())).await;
@@ -1561,6 +1560,24 @@ mod tests {
             assert_eq!(got, size, "{label}");
         }
 
+        #[rustfmt::skip]
+        let outcomes = [
+            (json!({"id": "a", "agent": "x"}),
+             json!({"output": "é\0\u{1b}[31mred\r\n", "success": 1, "retries": 2, "latency_ms": 3.9}),
+             ("a", "agent:x", true, 3, 2, 6, "598569d9a28123760cc4913ac48977685489c74714d80b46448ffb98697f5eba")),
+            (json!({"id": 0, "tool": "t"}),
+             json!({"node_id": "", "tool": "", "output": null, "attempts": null, "retries": 5, "latency_ms": "7"}),
+             ("", "t", false, 7, 0, 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")),
+            (json!({"id": "b", "tool": "t"}),
+             json!({"node_id": "z", "tool": "u", "output": "<tool_call>x</tool_call> key", "attempts": 1, "success": ""}),
+             ("z", "u", false, 0, 1, 28, "9615f304a764c289f99b8dfca8c394dddd528c9bb3d84b9a1decf24ac576ea3c")),
+        ];
+        for (node, res, (id, tool, success, ms, attempts, chars, hash)) in outcomes {
+            let kept = json!({"node_id": id, "tool": tool, "success": success, "latency_ms": ms,
+                "attempts": attempts, "output_chars": chars, "output_sha256": hash});
+            assert_eq!(outcome(&node, &res), kept, "{res}");
+        }
+
         let app = app("deepen_lanes = \"gpu\"");
         for lane in ["gpu", "cpu"] {
             app.part::<AgentRegistry>()
@@ -1690,6 +1707,7 @@ mod tests {
             {"id": "raise", "agent": "x", "deps": ["a"]}, {"id": "after", "agent": "y", "deps": ["raise"]}]});
         let cyclic = json!({"nodes": [{"id": "1", "tool": "t", "deps": ["2"]}, {"id": "2", "tool": "t", "deps": ["1"]}]});
         let junk = json!({"nodes": [{"id": 5, "tool": "t"}, "junk", {"tool": "noid"}]});
+        let zero = json!({"nodes": [{"id": 0, "tool": "t"}]});
         let own = json!({"summary": "one", "run_id": "own", "nodes": [{"id": "a", "tool": "t", "x": 1.0}]});
         let other = json!({"summary": "one", "run_id": "own", "nodes": [{"id": "b"}]});
         let chain_steps = "2dc32507 3, A t1, A+, B t2, B+, C t3, C+, true 3/3";
@@ -1741,6 +1759,18 @@ mod tests {
                 false,
                 "254e6614 3, 5 t, 5+, true 1/3".into(),
             ),
+            (
+                "a zero as id",
+                &zero,
+                true,
+                "a469dc23 1, 0 t, 0+, true 1/1".into(),
+            ),
+            (
+                "a zero as id, by level",
+                &zero,
+                false,
+                "a469dc23 1,  t, 0+, true 1/1".into(),
+            ),
             ("a named run", &own, true, own_steps.into()),
             ("resumed", &own, true, twice.clone()),
             ("another plan under its name", &other, true, twice),
@@ -1778,7 +1808,7 @@ mod tests {
                 );
                 let (what, shown) = match step["event"].as_str().unwrap() {
                     "node.started" => (
-                        format!("node {node} started"),
+                        format!("node {} started", if node.is_empty() { "0" } else { &node }),
                         format!("{node} {}", text(step, "tool")),
                     ),
                     "node.completed" => {
