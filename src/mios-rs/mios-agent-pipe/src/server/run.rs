@@ -20,7 +20,7 @@ use crate::{
     },
     memory::{knowledge, memory},
     observability::audit,
-    portal_status, psi, py,
+    pg_events, portal_status, psi, py,
     routing::{
         agentreg::AgentRegistry,
         applet_webresearch, audio, chat, cua, dci,
@@ -268,6 +268,10 @@ async fn start(app: &Arc<App>) -> Result<Vec<ctx::Owned<()>>, String> {
     }
     spawn!(|app| daemons::gossip_loop(&app).await);
     daemons::reputation_restore(app).await;
+    if config.pg_primary {
+        spawn!(|app| pg_events::listen(&app).await);
+        crate::info!("pgvector document-mutation coordination listener started");
+    }
     if let (true, Ok(every)) = (
         config.pg_primary && settings.reputation_flush_s > 0.0,
         Duration::try_from_secs_f64(settings.reputation_flush_s),
