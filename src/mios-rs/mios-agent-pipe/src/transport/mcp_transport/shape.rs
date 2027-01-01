@@ -136,6 +136,54 @@ pub(super) static CALLED: Shape = Shape::Fields(&[
     ("isError", Shape::Bool, false),
     ("resultType", Shape::Text, true),
 ]);
+const PROGRESS: (&str, Shape, bool) = (
+    "_meta",
+    Shape::Fields(&[(
+        "progressToken",
+        Shape::Either(&[Shape::Text, Shape::Int]),
+        false,
+    )]),
+    false,
+);
+const TASK: (&str, Shape, bool) = ("task", Shape::Fields(&[("ttl", Shape::Int, false)]), false);
+const FORM: Shape = Shape::Fields(&[
+    PROGRESS,
+    ("message", Shape::Text, true),
+    ("mode", Shape::One(&["form"]), false),
+    (
+        "requestedSchema",
+        Shape::Fields(&[
+            ("$schema", Shape::Text, false),
+            ("properties", Shape::Map, true),
+            ("required", Shape::List(&Shape::Text), false),
+            ("type", Shape::One(&["object"]), true),
+        ]),
+        true,
+    ),
+    TASK,
+]);
+static ELICITATION: Shape = Shape::Either(&[
+    FORM,
+    Shape::Fields(&[
+        PROGRESS,
+        ("elicitationId", Shape::Text, true),
+        ("message", Shape::Text, true),
+        ("mode", Shape::One(&["url"]), true),
+        TASK,
+        ("url", Shape::Text, true),
+    ]),
+]);
+static MODERN_ELICITATION: Shape = Shape::Either(&[
+    FORM,
+    Shape::Fields(&[
+        PROGRESS,
+        ("elicitationId", Shape::Text, false),
+        ("message", Shape::Text, true),
+        ("mode", Shape::One(&["url"]), true),
+        TASK,
+        ("url", Shape::Text, true),
+    ]),
+]);
 static CONTENT: &[Shape] = &[
     Shape::Fields(&[
         ("type", Shape::One(&["text"]), true),
@@ -367,4 +415,43 @@ pub(super) fn shaped_call(result: &Value, modern: bool) -> Option<Value> {
         Some(_) => {}
     }
     conform(&CALLED, &result)
+}
+
+/// Whether `params` is a request for a person's input, by a form or at an address.
+pub(super) fn elicitation(params: &Value, modern: bool) -> bool {
+    let shape = if modern {
+        &MODERN_ELICITATION
+    } else {
+        &ELICITATION
+    };
+    // These two may be missing, but not null.
+    let null = ["/mode", "/_meta/progressToken"]
+        .iter()
+        .any(|at| params.pointer(at) == Some(&Value::Null));
+    !null && conform(shape, params).is_some()
+}
+
+/// What a tool wants before it goes on: the names of its requests for input, and the state to hand back. None when it
+/// asks for anything else.
+pub(super) fn input_required(result: &Value) -> Option<(Vec<String>, Option<String>)> {
+    let asked = match &result["inputRequests"] {
+        Value::Null => Vec::new(),
+        Value::Object(rows) => {
+            let fits = |row: &Value| {
+                row["method"] == "elicitation/create" && elicitation(&row["params"], true)
+            };
+            if !rows.values().all(fits) {
+                return None;
+            }
+            rows.keys().cloned().collect()
+        }
+        _ => return None,
+    };
+    let state = match &result["requestState"] {
+        Value::Null => None,
+        Value::String(state) => Some(state.clone()),
+        _ => return None,
+    };
+    let meta = matches!(result["_meta"], Value::Null | Value::Object(_));
+    (meta && !(asked.is_empty() && state.is_none())).then_some((asked, state))
 }
