@@ -28037,7 +28037,6 @@ scan_roots = ["usr/libexec/mios", "usr/lib/mios", "usr/bin", "tools"]
 grandfathered = [
   "tools/check-testhygiene.py",
   "tools/ci-suites.py",
-  "usr/bin/mios",
   "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py",
   "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_config.py",
   "usr/lib/mios/agent-pipe/test_mios_config.py",
@@ -31013,6 +31012,7 @@ branding               = { images = "all" }
 "theme.wallpaper.linux_runner"      = "the Linux QML wallpaper host"
 "theme.wallpaper.linux_host"        = "the Linux QML wallpaper host"
 "theme.wallpaper.linux_web_host"    = "the Linux QML wallpaper host"
+"theme.surface_gate"                = "a check of the source tree when MiOS is built; no image reads it"
 "theme.wallpaper.hdr_policy"        = "Linux native HDR wallpaper host policy; MiOS-Xbox renders Windows wallpaper"
 "theme.wallpaper.hdr_exposure"      = "Linux native HDR wallpaper diffuse exposure; MiOS-Xbox renders Windows wallpaper"
 "theme.wallpaper.linux_hdr_runner"  = "the Linux native HDR wallpaper host"

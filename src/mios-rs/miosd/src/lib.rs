@@ -476,7 +476,10 @@ pub mod secret {
 
         if let Ok(mut c) = child {
             // It can exit without reading the value, when there is no keyring to store it in.
-            let sent = c.stdin.take().is_some_and(|mut to| to.write_all(value.as_bytes()).is_ok());
+            let sent = c
+                .stdin
+                .take()
+                .is_some_and(|mut to| to.write_all(value.as_bytes()).is_ok());
             if c.wait()?.success() && sent {
                 return Ok(());
             }

@@ -1343,7 +1343,7 @@ class TestA2AEnforceDispatchAndClientIntegration(_PassportFixtureMixin, unittest
         text = "run MAO-05 attested dispatch"
         dispatched: list[dict] = []
 
-        async def _fake_dispatch_send(task: dict) -> dict:
+        async def _fake_dispatch_send(task: dict, reply_format=None) -> dict:
             dispatched.append(task)
             task["status"] = {
                 "state": a2a_mod._TS_COMPLETED,
@@ -1534,7 +1534,7 @@ class TestA2AEnforceDispatchAndClientIntegration(_PassportFixtureMixin, unittest
                 # (g) CRL-revoked sender rejected by _a2a_verify_principal + dispatch
                 with open(self.crl_path, "w", encoding="utf-8") as fh:
                     json.dump({"revoked": ["mios-teamwork-head-p1-live"]}, fh)
-                a2a_mod._crl_reload()
+                a2a_mod._load_crl()
                 revoked_resp = await a2a_mod._a2a_jsonrpc_dispatch(
                     _rpc(
                         {

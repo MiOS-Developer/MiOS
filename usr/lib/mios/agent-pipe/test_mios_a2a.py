@@ -678,7 +678,7 @@ class TestCallerKeyRevoke(unittest.TestCase):
             with open(self._crl, "w", encoding="utf-8") as fh:
                 fh.write(damage)
             with self.assertLogs("mios-agent-pipe", "ERROR"):
-                self.assertTrue(mios_a2a._crl_reload().is_revoked("gone"), damage)
+                self.assertTrue(mios_a2a._load_crl().is_revoked("gone"), damage)
         with self.assertLogs("mios-agent-pipe", "ERROR"):
             mios_a2a._crl_persist_revoke(["new"])
         self.addCleanup(os.remove, self._crl + ".damaged")
