@@ -295,7 +295,7 @@ use projections::{
 };
 use resolver::{GlobalsImageParityCheck, GlobalsPortsCheck, ResolverParityCheck};
 use security::{CLIEvalSafetyCheck, PythonCompileLintCheck, ShellcheckLintCheck};
-use selftest::{NegativeTestCoverageCheck, SoftModeNotCommittedCheck};
+use selftest::SoftModeNotCommittedCheck;
 use ssot_lint::SSOTLintEquivalenceCheck;
 use supply_chain::{
     BakeRefDefaultsCheck, ContainerfilePinnedClonesCheck, SBOMMetadataCheck, VendorURLsCheck,
@@ -392,7 +392,6 @@ impl Registry {
             Box::new(BakePlanCheck),
             Box::new(BakeBudgetCheck),
             Box::new(SSOTLintEquivalenceCheck),
-            Box::new(NegativeTestCoverageCheck),
             Box::new(SoftModeNotCommittedCheck),
         ];
         #[cfg(unix)]

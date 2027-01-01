@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: The drift-gate suite: planted-violation and contract cases for 98-drift-checks.sh checks that have no other negative test, one section per originating task; a check written in Rust has its cases in the table of its own module, and new cases for a shell drift check extend this file rather than adding a tests/test-task-* file.
-# AI-related: automation/98-drift-checks.sh, src/mios-rs/mios-gate/src/port/mod.rs, tests/drift-gate-negatives.sh, usr/share/mios/mios.toml [ci.tiers]
+# AI-related: automation/98-drift-checks.sh, src/mios-rs/mios-gate/src/port/mod.rs, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs, usr/share/mios/mios.toml [ci.tiers]
 """Run: python3 tests/test-drift-gate.py            (every section)
         python3 tests/test-drift-gate.py task_1657_T   (one class)
 

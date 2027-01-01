@@ -19,7 +19,7 @@ The default dock projects [theme.shell].dock_pinned in order. Portal uses the sh
 Terminal opens the Android Linux Terminal if installed, MiOS AI opens the configured Portal's Chat
 page, and the Files and Software seats adapt to the Android file manager and Manage apps.
 The app drawer stays first and custom Android pins are preserved. Run
-`python tools/render-android-portal-themes.py --check --no-icons --out tools/mios-portal-app/app/src/main/res`
+`tools/lib/native.sh mios-gen render-android-portal-themes.py --check --no-icons --out tools/mios-portal-app/app/src/main/res`
 to verify the checked-in layout projection. An operator build may set `-PmiosMeshPortalUrl=https://portal.example/` for an optional
 Mesh Portal preset; reference builds leave it empty. The original first-increment design follows.
 

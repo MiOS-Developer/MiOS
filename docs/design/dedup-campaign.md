@@ -7,7 +7,7 @@ The **Full De-duplication Campaign** ("one value, one name, everywhere") enforce
 
 ## Baseline Measurement
 - **Initial Key Count**: 2,523 resolved environment keys
-- **Measured Value Groups**: Analyzed via `tools/mios-dup-report` (`usr/share/mios/reference/value-dup-report.tsv`)
+- **Measured Value Groups**: Analyzed via `tools/lib/native.sh mios-gate mios-dup-report` (`usr/share/mios/reference/value-dup-report.tsv`)
 - **Target Key Count**: ~1,850 minimal canonical keys
 
 ## Campaign Workstreams

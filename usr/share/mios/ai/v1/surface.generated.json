@@ -981,7 +981,6 @@
     "_embed_fail_suppressed",
     "_embed_manifest",
     "_embed_one",
-    "_embf",
     "_emit_dispatch_dedup_event",
     "_emit_session_event",
     "_endpoint_is_llamacpp",
@@ -1041,7 +1040,6 @@
     "_hitl_block_result",
     "_hitl_blocked_var",
     "_hitl_gate",
-    "_hitl_gate_outcome",
     "_hitl_is_approved",
     "_hitl_parse_scope",
     "_hitl_record_pending",
@@ -1124,7 +1122,6 @@
     "_mcp_call_tool",
     "_mcp_client_startup",
     "_mcp_embed_new_tools",
-    "_mcp_http_rpc",
     "_mcp_load_registry",
     "_mcp_probe_server",
     "_mcp_probe_stdio",
@@ -1199,7 +1196,6 @@
     "_portal_token_ok",
     "_portal_toml",
     "_portal_unit_hidden",
-    "_pretty_name",
     "_priority_fallback_score",
     "_priority_gate",
     "_probe_auth_headers",
@@ -1337,11 +1333,9 @@
     "_tool_embedding",
     "_tool_pref_block",
     "_tool_priority",
-    "_topological_order",
     "_trace_id_var",
     "_trace_span",
     "_traced_stage",
-    "_trim_sys_prefix",
     "_trip_breaker",
     "_turn_tenant",
     "_turn_volatile_var",
@@ -1412,7 +1406,6 @@
     "chain_verify",
     "chat_completions",
     "chat_router",
-    "classify_intent",
     "classify_persona_intent",
     "cluster_health",
     "clusterhealth_router",
@@ -1571,6 +1564,6 @@
   ],
   "counts": {
     "routes": 148,
-    "provided": 1418
+    "provided": 1411
   }
 }

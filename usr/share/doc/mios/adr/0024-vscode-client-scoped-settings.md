@@ -1,5 +1,5 @@
 <!-- AI-hint: ADR-0024 partitions the VS Code SSOT by mios.toml [dotfiles.vscode]: devcontainer.json / *.code-workspace blocks get only client-portable keys, settings FILES the full profile; mios-gen sync-dotfiles prunes, check_dotfiles_projection gates. -->
-<!-- AI-related: usr/share/mios/mios.toml [dotfiles.vscode], .dotfiles/vscode/settings.json, tools/native/mios-gen/src/dotfiles_sync.rs, usr/libexec/mios/mios-dotfiles-render, automation/98-drift-checks.sh (check_dotfiles_projection), tests/drift-gate-negatives.sh (test_dotfiles_projection), .devcontainer/devcontainer.json, .devcontainer/artifact-builder/devcontainer.json, mios.code-workspace, usr/share/doc/mios/adr/0010-ssot-as-system-dotfiles.md -->
+<!-- AI-related: usr/share/mios/mios.toml [dotfiles.vscode], .dotfiles/vscode/settings.json, tools/native/mios-gen/src/dotfiles_sync.rs, usr/libexec/mios/mios-dotfiles-render, automation/98-drift-checks.sh (check_dotfiles_projection), src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs, .devcontainer/devcontainer.json, .devcontainer/artifact-builder/devcontainer.json, mios.code-workspace, usr/share/doc/mios/adr/0010-ssot-as-system-dotfiles.md -->
 ---
 adr: 0024
 title: VS Code settings are partitioned by the client that applies them
@@ -108,10 +108,10 @@ block.
    `check_dotfiles_projection` runs, and what a deployed host ships) refuses
    any partitioned key on a client-portable surface, naming file and key;
    `check_dotfiles_projection` then runs `mios-gen sync-dotfiles --check
-   --client-surfaces` for the diff. `tests/drift-gate-negatives.sh
-   test_dotfiles_projection` plants both failures (a desktop-only key put back
-   on a surface; a key dropped from the SSOT list) and requires the gate to go
-   red naming them, then green after byte-identical restoration.
+   --client-surfaces` for the diff. Its fault in
+   `src/mios-rs/mios-tests/src/repo_checks/faults/` plants both failures (a
+   desktop-only key put back on a surface; a key dropped from the SSOT list)
+   and requires the gate to go red naming them, and green without them.
 
 ## Rationale
 
@@ -190,7 +190,7 @@ Costs and open points (honest):
 - `usr/libexec/mios/mios-dotfiles-render` — `check` refuses a partitioned key
   on a client-portable surface.
 - `automation/98-drift-checks.sh check_dotfiles_projection` — the second leg.
-- `tests/drift-gate-negatives.sh test_dotfiles_projection` — both plants.
+- `check_dotfiles_projection` in `src/mios-rs/mios-tests/src/repo_checks/faults/` — both plants.
 - The API-applied surfaces in both repositories, re-projected; extension lists
   aligned with the keys they carry.
 - `usr/libexec/mios/mios-vscode-custom-css`, `usr/share/doc/mios/manual/ch16-ide-custom-css.md`,

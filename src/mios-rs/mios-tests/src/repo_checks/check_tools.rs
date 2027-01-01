@@ -1,5 +1,5 @@
 // AI-hint: Tests of the Python check programs still run by the gate, of the residual-placeholder check, the monitor's collectors and two promises of the hand-written docs.
-// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, tools/drift-checks.py, tools/check-docs.py, tools/check-runtime.py, tools/check-testhygiene.py, usr/libexec/mios/mios-mon.py, automation/98-drift-checks.sh
+// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, tools/drift-checks.py, tools/check-runtime.py, tools/check-testhygiene.py, usr/libexec/mios/mios-mon.py, automation/98-drift-checks.sh
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{fs, os::unix::fs::symlink, path::Path};
@@ -37,12 +37,7 @@ fn module(file: &str, code: &str) -> Result<Value, Box<dyn std::error::Error>> {
 }
 
 fn an_unknown_check_is_a_usage_error() -> Check {
-    for program in [
-        DRIFT,
-        HYGIENE,
-        "tools/check-docs.py",
-        "tools/check-runtime.py",
-    ] {
+    for program in [DRIFT, HYGIENE, "tools/check-runtime.py"] {
         for args in [&[program][..], &[program, "no-such-check"]] {
             let done = run("python3").args(args).done()?;
             assert_eq!(done.code, 2, "{args:?}");
@@ -184,40 +179,6 @@ fn untracked_tests_are_scanned_but_not_caches() -> Check {
         done.err
     );
     has(&done.err, &["tests/active/test_live.py:2 "])
-}
-
-/// The two comment lexers, compared over a tree of one shell script.
-fn the_comment_lexers_must_agree() -> Check {
-    let dir = checkout(&[("tools/a.sh", "#!/bin/sh\n# One comment.\ntrue\n")]);
-    let lex = |lexer: &Path| {
-        check("tools/check-docs.py", "comment-lex", dir.path()).env("MIOS_COMMENT_LEX_BIN", lexer)
-    };
-    has(&lex(Path::new("")).ok()?, &["SKIPPED: mios-comment-lex"])?;
-    lex(Path::new(""))
-        .env("MIOS_DRIFT_REQUIRE_TOOLS", "1")
-        .refused("were never compared")?;
-    let bin = tempfile::tempdir()?;
-    lex(&stand_in(bin.path(), "nothing", "#!/bin/sh\necho []\n"))
-        .refused("1 files lex differently")?;
-    lex(&stand_in(bin.path(), "broken", "#!/bin/sh\nexit 3\n"))
-        .refused("native lexer execution failed")?;
-    if native("mios-comment-lex").done()?.code == 127 {
-        return skip("mios-comment-lex is not built");
-    }
-    let find = format!(
-        "#!/bin/sh\nexec '{}/tools/lib/native.sh' mios-comment-lex \"$@\"\n",
-        repo().display()
-    );
-    let built = stand_in(bin.path(), "built", &find);
-    has(
-        &lex(&built).ok()?,
-        &["Tested 1 non-python source files", "SUCCESS"],
-    )?;
-    let empty = checkout(&[]);
-    lex(&built)
-        .env("MIOS_DRIFT_ROOT", empty.path())
-        .refused("no source file was compared")?;
-    Ok(())
 }
 
 /// Each old setting path with its older names, all without their MIOS_ prefix.
@@ -571,10 +532,6 @@ pub const CASES: &[Case] = &[
     (
         "untracked tests are scanned, caches not",
         untracked_tests_are_scanned_but_not_caches,
-    ),
-    (
-        "the comment lexers must agree",
-        the_comment_lexers_must_agree,
     ),
     (
         "the alias table gives every old name",
