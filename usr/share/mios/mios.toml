@@ -30592,9 +30592,6 @@ tier = "unit"
 
 # Argument-driven fixtures belong to a registered suite; they are not standalone suites.
 [ci.fixture_helpers]
-"tests/fixtures/mios-rdp/cap-meter.sh" = "src/mios-rs/mios-tests/src/remote_desktop_streaming/rdp_server.rs"
-"tests/fixtures/mios-rdp/e2e.sh" = "src/mios-rs/mios-tests/src/remote_desktop_streaming/rdp_server.rs"
-"tests/fixtures/mios-rdp/meter.sh" = "src/mios-rs/mios-tests/src/remote_desktop_streaming/rdp_server.rs"
 "tests/fixtures/mios-rdp/camlab.sh" = "src/mios-rs/mios-tests/src/remote_desktop_streaming/rdp_server.rs"
 "tests/fixtures/owui/preload-context-contract.py" = "src/mios-rs/mios-tests/src/mcp_and_agents/chat_tools.rs"
 "tests/fixtures/with-postgres.sh" = "tests/test-shared-login.py"
