@@ -2018,7 +2018,7 @@ service = "store"
             ),
             (
                 ("PORT=${MIOS_PORTS_WEB:-8200}", "PORT=${MIOS_X}"),
-                "not a [ports] key",
+                "is not a string key",
             ),
             (
                 ("PORT=${MIOS_PORTS_WEB:-8200}", "PORT=auto"),
