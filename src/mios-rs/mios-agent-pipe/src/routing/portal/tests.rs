@@ -231,6 +231,7 @@ fn tokens_settings_and_this_machine_are_read_as_in_python() {
         ("one/mios-none", "ContainerName=none\n".into()),
         ("two/again", format!("{label}http://localhost:91/\n")),
         ("two/own", format!("{own}{label}http://h:93\n")),
+        ("two/zero", format!("{label}http://h:097/\n")),
     ] {
         std::fs::write(at(&format!("{file}.container")), text).unwrap();
     }
@@ -263,15 +264,17 @@ fn tokens_settings_and_this_machine_are_read_as_in_python() {
         "",
         "https://127.0.0.1:91/a?b",
     );
+    // A port keeps the spelling of its label.
+    let zero = row("Zero", 97, "/", "zero", "", "http://127.0.0.1:097/");
     let mut ports =
         json!({"cockpit": 94, "code_server": 93, "ttyd_bash": "95", "hermes_dashboard": 0});
-    let all = [bash, cockpit, box_, one];
+    let all = [bash, cockpit, box_, zero, one];
     assert_eq!(found(ports.clone()), all, "pages");
     ports["hermes_dashboard"] = json!(96);
-    let [bash, cockpit, box_, one] = all;
+    let [bash, cockpit, box_, zero, one] = all;
     assert_eq!(
         found(ports),
-        [bash, cockpit, hermes, box_, one],
+        [bash, cockpit, hermes, box_, zero, one],
         "pages with the agent's dashboard"
     );
 

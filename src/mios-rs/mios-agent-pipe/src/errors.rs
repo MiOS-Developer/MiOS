@@ -161,6 +161,7 @@ mod tests {
                 "\n  = span: bytes 84..88, line 6\n   6 | \tmcp   = oops # n\n     |          ^^^^",
             ),
             ("ports", "bg", ""),
+            ("colors", "mcp", ""),
             (
                 "portal",
                 "password",

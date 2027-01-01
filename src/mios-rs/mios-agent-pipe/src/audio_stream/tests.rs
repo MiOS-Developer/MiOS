@@ -238,6 +238,9 @@ const NAME: &str =
 const PATH: &str = "6c02010107000000090000001000000008016700016f00000501750044332211020000002f7000";
 const SESSION_IS: &str = "6c020101cc00000009000000180000000801670005617b73767d0000000000000501750044332211c4000000000000000400000053656174000428736f290000050000007365617430000000020000002f730000000000000400000055736572000428756f29000088776655020000002f7500000000000005000000436c6173730001730000000004000000757365720000000000000000040000005479706500017300070000007761796c616e64000600000041637469766500016200000001000000000000000a0000004c6f636b656448696e74000162000000000000000600000052656d6f746500016200000000000000";
 const ERROR: &str = "6c0301010700000009000000200000000401730005000000612e622e4300000008016700017300000501750044332211020000006e6f00";
+/// Sent to one connection: Lock, and a body of a kind that is not read.
+const DIRECT_LOCK: &str = "6c04010100000000020000005500000001016f00020000002f70000000000000020173001e0000006f72672e667265656465736b746f702e6c6f67696e312e53657373696f6e000006017300040000003a312e370000000003017300040000004c6f636b00000000";
+const DIRECT_ODD: &str = "6c04010112000000020000006400000001016f00020000002f70000000000000020173001e0000006f72672e667265656465736b746f702e6c6f67696e312e53657373696f6e000006017300040000003a312e37000000000801670005617b69737d00000000000003017300030000004f646400000000000a0000000000000001000000010000007800";
 const LOCK: &str = "6c04010100000000020000004500000001016f00020000002f70000000000000020173001e0000006f72672e667265656465736b746f702e6c6f67696e312e53657373696f6e000003017300040000004c6f636b00000000";
 
 /// A bus that gives these answers, one for each call, and closes after the last if `close`.
@@ -263,6 +266,10 @@ fn bus(answers: Vec<String>, close: bool) -> UnixStream {
                 input.extend(&chunk[..count]);
             }
             let wire = |number: u32| number.to_le_bytes().map(|b| format!("{b:02x}")).concat();
+            if at == 0 && close {
+                // A new connection may wait longer than any later answer.
+                std::thread::sleep(Seat::PATIENCE * 6 / 5);
+            }
             let answer = answer.replace("44332211", &wire(at as u32 + 1));
             bus.write_all(&hex(&answer.replace("88776655", &wire(own_uid()))))
                 .ok()?;
@@ -368,6 +375,20 @@ fn the_microphone_stays_open_only_for_the_session_in_front() {
             true,
             [true, true],
         ),
+        (
+            "another program says so",
+            with(DIRECT_LOCK),
+            false,
+            true,
+            [true, true],
+        ),
+        (
+            "another program sends more",
+            with(DIRECT_ODD),
+            false,
+            true,
+            [true, true],
+        ),
         ("the bus is gone", SESSION_IS.into(), true, true, [false; 2]),
     ] {
         let answers = [NAME, PATH, NAME, NAME, &state, SESSION_IS];
@@ -382,6 +403,22 @@ fn the_microphone_stays_open_only_for_the_session_in_front() {
         std::thread::sleep(Duration::from_millis(30));
         assert_eq!(seat.check(false).is_some(), plain, "{label}");
         assert_eq!(seat.check(true).is_some(), asked, "{label}, asked");
+    }
+    let place = tempfile::tempdir().unwrap();
+    let _bus = std::os::unix::net::UnixListener::bind(place.path().join("a_bus")).unwrap();
+    let place = place.path().display();
+    for (address, there) in [
+        (format!("unix:path={place}/a_bus"), true),
+        (format!("unix:path={place}/a%5fbus,guid=12"), true),
+        (format!("unix:guid=12,path={place}/a_bus"), true),
+        (
+            format!("tcp:host=::1;unix:path={place}/none;unix:path={place}/a_bus"),
+            true,
+        ),
+        (format!("unix:path={place}/none"), false),
+        (format!("{place}/a_bus"), false),
+    ] {
+        assert_eq!(system_bus(&address).is_some(), there, "{address}");
     }
     let silent = bus(vec![NAME.into()], false);
     assert!(
@@ -724,7 +761,7 @@ fn a_session_runs_until_stop_or_the_first_fault() {
         (
             "two failures",
             WAIT,
-            &[None],
+            &[None, None, Some("one two")],
             &[],
             9999,
             Some("=recording mic|error Local recognition unavailable. Tap Mic to retry."),
