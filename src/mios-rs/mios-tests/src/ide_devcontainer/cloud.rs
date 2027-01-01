@@ -152,7 +152,6 @@ impl Cloud {
     fn env(&self, command: Run) -> Run {
         command
             .env("MIOS_NATIVE_BIN_DIR", "")
-            .env("MIOS_MIOSD_BIN", self.path("bin/miosd"))
             .env("MIOS_TOML_ROOT", self.dir.path())
             .env("MIOS_TOML_GET", self.path(GETTER))
             .env("STUB_LOG", self.path("calls"))
@@ -888,6 +887,7 @@ echo client ended; echo client ended >> \"$STUB_LOG\"\n"
         let setup = cloud
             .run("claude-code")
             .env("MIOS_NATIVE_BIN_DIR", cloud.path("native"))
+            .env("MIOS_MIOSD_BIN", cloud.path("bin/miosd"))
             .done()?;
         assert_eq!(setup.code, 0, "{setup:?}");
         let calls = || fs::read_to_string(cloud.path("calls")).unwrap();
@@ -950,7 +950,8 @@ fn built_miosd() -> Check {
     }
     let cloud = Cloud::new();
     cloud.tailscaled();
-    let join = || cloud.run("tailnet").env("RUSTUP_TOOLCHAIN", "");
+    let absent = cloud.path("bin/miosd");
+    let join = || cloud.run("tailnet").env("MIOS_MIOSD_BIN", &absent);
     // Without cargo nothing is built, and the node is not started either.
     cloud.stub("cargo", "exit 1");
     cloud.stub("rustc", "echo 'host: this-host'");
@@ -1310,7 +1311,7 @@ fn gce_node() -> Check {
         cloud.dir.path(),
         &[(gce("rebase_stamp"), "rebased")],
     )?;
-    fs::create_dir(cloud.path("tools"))?;
+    fs::create_dir_all(cloud.path("tools"))?;
     for name in ["bash", "sh", "dirname", "install"] {
         symlink(found(name), cloud.path("tools").join(name))?;
     }
