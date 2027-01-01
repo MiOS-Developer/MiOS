@@ -137,9 +137,12 @@ fn use_of(path: &str, line: &str, at: usize, name: &str) -> Option<bool> {
     let rust = path.ends_with(".rs");
     let marker = if rust { "//" } else { "#" };
     let opener = before.trim_end();
+    // A unit's comment and a verb's description are text in mios.toml.
+    let prose = code.starts_with("comment_") || code.starts_with("description");
     if code.starts_with(marker)
         || ["#", "//", "/*", "--"].iter().any(|o| opener.ends_with(o))
         || before.contains(&format!(" {marker} "))
+        || (path.ends_with("mios.toml") && prose)
     {
         return None;
     }

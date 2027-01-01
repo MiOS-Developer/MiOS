@@ -260,13 +260,15 @@ fn a_name_only_tests_use_or_a_script_sets_itself_is_no_orphan() {
     put(
         root,
         "usr/share/mios/mios.toml",
-        "[drift.var_closure]\ntest_dirs = [\"tests\"]\ntest_file_globs = [\"test_*\"]\n",
+        "[drift.var_closure]\ntest_dirs = [\"tests\"]\ntest_file_globs = [\"test_*\"]\n\
+         [unit]\ncomment_1 = \"Environment=MIOS_NOTED=1\"\n",
     );
     let names = [
         "MIOS_COMMENT",
         "MIOS_COPIED",
         "MIOS_FAMILY",
         "MIOS_GONE",
+        "MIOS_NOTED",
         "MIOS_PASSED",
         "MIOS_READ",
         "MIOS_SET",
@@ -288,7 +290,7 @@ fn a_name_only_tests_use_or_a_script_sets_itself_is_no_orphan() {
         root,
         "bin/reader",
         "# MIOS_COMMENT\nMIOS_SET=1\necho $MIOS_SET $MIOS_PASSED $MIOS_WRITTEN\n\
-         MIOS_COPIED=\"${MIOS_COPIED:-1}\"\n[ $MIOS_READ = 1 ]\necho MIOS_FAMILY_$1\n",
+         MIOS_COPIED=\"${MIOS_COPIED:-1}\"\n[ $MIOS_READ = 1 ]\necho MIOS_FAMILY_$1 $MIOS_NOTED\n",
     );
     put(root, "tests/run", "echo $MIOS_TESTED\n");
     put(
@@ -303,7 +305,7 @@ fn a_name_only_tests_use_or_a_script_sets_itself_is_no_orphan() {
     let refused: Vec<_> = names.iter().filter(|n| said.contains(*n)).collect();
     assert_eq!(
         (code, refused),
-        (1, vec![&"MIOS_COPIED", &"MIOS_GONE", &"MIOS_READ"])
+        (1, vec![&"MIOS_COPIED", &"MIOS_GONE", &"MIOS_NOTED", &"MIOS_READ"])
     );
 }
 

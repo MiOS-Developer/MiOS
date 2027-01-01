@@ -125,7 +125,8 @@ fn lookup<'a>(data: &'a Value, dotted: &str) -> Option<&'a Value> {
 }
 
 /// Expand `${MIOS_PORTS_<KEY>}` / `${MIOS_PORTS_<KEY>:-n}` from [ports] (+ offset) and
-/// `${MIOS_<TABLE>_<KEY>}` from a string key of mios.toml; any other variable is refused, because nothing would expand it inside a k3s Pod.
+/// `${MIOS_<TABLE>_<KEY>}` from a key of a top table that holds a path. Any other variable is refused: nothing would
+/// expand it inside a k3s Pod, and a Pod must not carry an account's secret in plain text.
 fn expand(text: &str, data: &Value, ports: &toml::Table, offset: i64) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = text;
@@ -141,18 +142,19 @@ fn expand(text: &str, data: &Value, ports: &toml::Table, offset: i64) -> Result<
                 .and_then(Value::as_integer)
                 .map(|port| (port + offset).to_string())
         } else {
-            // ${MIOS_PATHS_SRV}, ${MIOS_GUACAMOLE_TEMPLATE_MOUNT}: a string key of a top table.
-            let name = var.trim_start_matches("MIOS_").to_ascii_lowercase();
+            // ${MIOS_PATHS_SRV}, ${MIOS_GUACAMOLE_TEMPLATE_MOUNT}
+            let name = var.strip_prefix("MIOS_").unwrap_or("").to_lowercase();
             name.match_indices('_').find_map(|(at, _)| {
                 lookup(data, &format!("{}.{}", &name[..at], &name[at + 1..]))?
                     .as_str()
+                    .filter(|value| value.starts_with('/'))
                     .map(str::to_string)
             })
         }
         .ok_or_else(|| {
             let domain = match var.starts_with("MIOS_PORTS_") {
                 true => "[ports]",
-                false => "string",
+                false => "path",
             };
             format!("${{{var}}} in {text:?} is not a {domain} key")
         })?;
@@ -1844,7 +1846,10 @@ service = "store"
 
     #[test]
     fn a_reference_takes_its_setting_and_nothing_else() {
-        let data: Value = toml::from_str("[ports]\nx = 80\n[a_b]\nc_d = '/m'\nn = 1\n").unwrap();
+        let data: Value = toml::from_str(
+            "[ports]\nx = 80\n[a_b]\nc_d = '/m'\nn = 1\npassword = 'p'\n[home]\nx = '/h'\n",
+        )
+        .unwrap();
         let said = |text: &str| expand(text, &data, data["ports"].as_table().unwrap(), 2);
         assert_eq!(
             said("${MIOS_PORTS_X:-1}${MIOS_A_B_C_D}/z").unwrap(),
@@ -1853,6 +1858,7 @@ service = "store"
         for unknown in [
             "MIOS_PORTS_Y",
             "MIOS_A_B_N",
+            "MIOS_A_B_PASSWORD",
             "MIOS_A_B_E",
             "MIOS_A",
             "HOME_X",
@@ -2018,7 +2024,7 @@ service = "store"
             ),
             (
                 ("PORT=${MIOS_PORTS_WEB:-8200}", "PORT=${MIOS_X}"),
-                "is not a string key",
+                "is not a path key",
             ),
             (
                 ("PORT=${MIOS_PORTS_WEB:-8200}", "PORT=auto"),
