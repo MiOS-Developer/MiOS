@@ -265,7 +265,7 @@ fn agent_card(agent: &str) -> Res<Json> {
     };
     let mut card = card_body(
         row,
-        &catalog::agent_pipe_url()?,
+        &catalog::agent_pipe_url(),
         setting("meta.mios_version")?,
         setting("a2a.protocol_version")?,
     );
