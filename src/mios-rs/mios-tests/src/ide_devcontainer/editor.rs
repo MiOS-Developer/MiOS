@@ -250,7 +250,6 @@ const CASES: &[Case] = &[
                 done.out
             );
             let want = [
-            "python -c import fastapi, httpx, mcp, pydantic, uvicorn",
             "cargo build --locked --release --message-format=json-render-diagnostics",
             "cargo build --locked --release --workspace --exclude mios-wallpaperd --message-format=json-render-diagnostics",
             "sudo install -d -m 0755 installed tools",
