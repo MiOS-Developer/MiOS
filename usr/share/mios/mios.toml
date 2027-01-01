@@ -16658,14 +16658,17 @@ remote = "same"                             # every output, local or remote/mobi
 #   and no-follow-mouse surface rules. Must be installed together with the generated input option.
 #   hyprland-sdr-white-level.patch: use the same per-output SDR reference for client color
 #   descriptions and legacy SDR rendering. Preserve authored HDR transfer functions.
+#   hyprland-deep-color.patch: a monitor rule may set bitdepth 12 or 16. The output then scans out from 16 bits per
+#   channel and asks the link for that depth, falling back to 10 and then 8. Plugins keep their binary layout.
 [desktop.hyprland.compositor]
 patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch",
            "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch",
            "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch",
            "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch",
            "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch",
-           "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch"]
-release_tag = "mios13"
+           "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch",
+           "usr/share/mios/hyprland/patches/hyprland-deep-color.patch"]
+release_tag = "mios14"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -30485,6 +30488,7 @@ unit = [
     "tests/test-hyprglass-surface-decorations.py",
     "tests/test-hyprland-touch-routing.py",
     "tests/test-hyprland-sdr-white-level.py",
+    "tests/test-hyprland-deep-color.py",
     "tests/test-hyprland-focus-dwell.py",
     "tests/test-mios-wsl-sshd-ports.py",
     "tests/test-ps5-verify-image.py",

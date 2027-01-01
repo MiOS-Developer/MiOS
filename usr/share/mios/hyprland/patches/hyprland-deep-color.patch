@@ -1,0 +1,130 @@
+diff --git a/src/config/lua/bindings/LuaBindingsConfigRules.cpp b/src/config/lua/bindings/LuaBindingsConfigRules.cpp
+index 25b1c04..9c65b7f 100644
+--- a/src/config/lua/bindings/LuaBindingsConfigRules.cpp
++++ b/src/config/lua/bindings/LuaBindingsConfigRules.cpp
+@@ -112,7 +112,7 @@ namespace {
+          }},
+         {"bitdepth", []() -> ILuaConfigValue* { return new CLuaConfigInt(8); },
+          [](ILuaConfigValue* v, CMonitorRuleParser& p) {
+-             p.rule().m_enable10bit = *sc<const Config::INTEGER*>(v->data()) == 10;
++             p.rule().setBitdepth(*sc<const Config::INTEGER*>(v->data()));
+              return true;
+          }},
+         {"cm", []() -> ILuaConfigValue* { return new CLuaConfigString("srgb"); },
+diff --git a/src/config/shared/monitor/MonitorRule.cpp b/src/config/shared/monitor/MonitorRule.cpp
+index cbc7da6..c0ccdf7 100644
+--- a/src/config/shared/monitor/MonitorRule.cpp
++++ b/src/config/shared/monitor/MonitorRule.cpp
+@@ -4,12 +4,18 @@
+ 
+ using namespace Config;
+ 
++void CMonitorRule::setBitdepth(int64_t depth) {
++    // what the connector's max bpc can name; anything else keeps the 8-bit default
++    m_maxBpc      = depth == 10 || depth == 12 || depth == 16 ? depth : 8;
++    m_enable10bit = m_maxBpc >= 10;
++}
++
+ eMonitorRuleComparisonResult CMonitorRule::compare(const CMonitorRule& other) const {
+     // hard props
+     const auto SAME_RES          = m_resolution == other.m_resolution;
+     const auto SAME_REFRESH      = m_refreshRate == other.m_refreshRate;
+     const auto SAME_SCALE        = m_scale == other.m_scale; // scale is hard due to checks
+-    const auto SAME_BITNESS      = other.m_enable10bit == m_enable10bit;
++    const auto SAME_BITNESS      = other.m_enable10bit == m_enable10bit && other.m_maxBpc == m_maxBpc;
+     const auto SAME_DRM_MODELINE = !std::memcmp(&m_drmMode, &other.m_drmMode, sizeof(m_drmMode));
+     const auto SAME_ENABLED      = other.m_disabled == m_disabled;
+ 
+diff --git a/src/config/shared/monitor/MonitorRule.hpp b/src/config/shared/monitor/MonitorRule.hpp
+index b5ebb48..cfcb2ec 100644
+--- a/src/config/shared/monitor/MonitorRule.hpp
++++ b/src/config/shared/monitor/MonitorRule.hpp
+@@ -47,9 +47,11 @@ namespace Config {
+         bool                         m_disabled      = false;
+         wl_output_transform          m_transform     = WL_OUTPUT_TRANSFORM_NORMAL;
+         std::string                  m_mirrorOf      = "";
++        void                         setBitdepth(int64_t depth);
+         bool                         m_enable10bit   = false;
+         NCMType::eCMType             m_cmType        = NCMType::CM_SRGB;
+         NTransferFunction::eTF       m_sdrEotf       = NTransferFunction::TF_DEFAULT;
++        uint8_t                      m_maxBpc        = 8;   // bitdepth; above 10 scans out from 16 bits. Sits in padding: plugins keep their layout
+         float                        m_sdrSaturation = 1.F; // SDR -> HDR
+         float                        m_sdrBrightness = 1.F; // SDR -> HDR
+         Desktop::CReservedArea       m_reservedArea;
+diff --git a/src/config/shared/monitor/Parser.cpp b/src/config/shared/monitor/Parser.cpp
+index 87b2780..915ff34 100644
+--- a/src/config/shared/monitor/Parser.cpp
++++ b/src/config/shared/monitor/Parser.cpp
+@@ -229,7 +229,7 @@ bool CMonitorRuleParser::parseTransform(const std::string& value) {
+ }
+ 
+ bool CMonitorRuleParser::parseBitdepth(const std::string& value) {
+-    m_rule.m_enable10bit = value == "10";
++    m_rule.setBitdepth(value == "10" ? 10 : value == "12" ? 12 : value == "16" ? 16 : 8);
+     return true;
+ }
+ 
+diff --git a/src/helpers/Format.cpp b/src/helpers/Format.cpp
+index 8830a52..102c6df 100644
+--- a/src/helpers/Format.cpp
++++ b/src/helpers/Format.cpp
+@@ -171,6 +171,8 @@ DRMFormat NFormatUtils::alphaFormat(DRMFormat prevFormat) {
+         case DRM_FORMAT_RGBX8888: return DRM_FORMAT_RGBA8888;
+         case DRM_FORMAT_XRGB2101010: return DRM_FORMAT_ARGB2101010;
+         case DRM_FORMAT_XBGR2101010: return DRM_FORMAT_ABGR2101010;
++        case DRM_FORMAT_XBGR16161616: return DRM_FORMAT_ABGR16161616;
++        case DRM_FORMAT_XRGB16161616: return DRM_FORMAT_ARGB16161616;
+         case DRM_FORMAT_RGBX1010102: return DRM_FORMAT_RGBA1010102;
+         case DRM_FORMAT_BGRX1010102: return DRM_FORMAT_BGRA1010102;
+         default: return 0;
+diff --git a/src/output/Monitor.cpp b/src/output/Monitor.cpp
+index 7775fca..11e7c8c 100644
+--- a/src/output/Monitor.cpp
++++ b/src/output/Monitor.cpp
+@@ -81,6 +81,8 @@ constexpr const char* drmFormatToString(uint32_t drmFormat) {
+     switch (drmFormat) {
+         case DRM_FORMAT_XRGB2101010: return "DRM_FORMAT_XRGB2101010";
+         case DRM_FORMAT_XBGR2101010: return "DRM_FORMAT_XBGR2101010";
++        case DRM_FORMAT_XBGR16161616: return "DRM_FORMAT_XBGR16161616";
++        case DRM_FORMAT_XRGB16161616: return "DRM_FORMAT_XRGB16161616";
+         case DRM_FORMAT_XRGB8888: return "DRM_FORMAT_XRGB8888";
+         case DRM_FORMAT_XBGR8888: return "DRM_FORMAT_XBGR8888";
+         default: return "Invalid";
+@@ -921,14 +923,23 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
+ 
+     m_pixelSize = m_size;
+ 
+-    m_output->state->setMaxBpc(RULE->m_enable10bit ? 10 : 8);
++    m_output->state->setMaxBpc(RULE->m_maxBpc);
+ 
+     static constexpr auto formats10bit = std::to_array<uint32_t>({DRM_FORMAT_XRGB2101010, DRM_FORMAT_XBGR2101010});
+     static constexpr auto formats8bit  = std::to_array<uint32_t>({DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888});
+ 
+-    const bool            set10bit = RULE->m_enable10bit && trySetFormat(formats10bit);
+-    if (!set10bit)
++    static constexpr auto formats16bit = std::to_array<uint32_t>({DRM_FORMAT_XBGR16161616, DRM_FORMAT_XRGB16161616});
++
++    // A 10-bit buffer cannot fill a deeper link, so 12 bits and up scan out from 16 bits per channel.
++    bool set10bit = RULE->m_maxBpc > 10 && trySetFormat(formats16bit);
++    if (!set10bit && RULE->m_enable10bit) {
++        m_output->state->setMaxBpc(10);
++        set10bit = trySetFormat(formats10bit);
++    }
++    if (!set10bit) {
++        m_output->state->setMaxBpc(8);
+         trySetFormat(formats8bit);
++    }
+ 
+     m_enabled10bit = set10bit;
+ 
+@@ -2435,6 +2446,10 @@ uint32_t CMonitor::getPreferredReadFormat() {
+             monFmt == DRM_FORMAT_XBGR2101010)
+             monFmt = DRM_FORMAT_XRGB8888;
+ 
++    // screen capture clients do not know 16-bit buffers
++    if (monFmt == DRM_FORMAT_XBGR16161616 || monFmt == DRM_FORMAT_XRGB16161616)
++        monFmt = *PFORCE8BIT ? DRM_FORMAT_XRGB8888 : DRM_FORMAT_XRGB2101010;
++
+     return monFmt;
+ }
+ 
