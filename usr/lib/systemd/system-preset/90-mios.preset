@@ -58,6 +58,8 @@ enable nvidia-cdi-refresh.path
 enable nvidia-cdi-refresh.service
 enable nvidia-persistenced.service
 enable firewalld.service
+# netavark re-adds its container rules after a firewalld reload; without it a reload drops them.
+enable netavark-firewalld-reload.service
 enable nut-server.service
 enable nut-monitor.service
 enable chronyd.service
