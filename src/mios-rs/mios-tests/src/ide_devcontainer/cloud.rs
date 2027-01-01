@@ -185,13 +185,13 @@ impl Cloud {
     }
     /// A miosd that cannot join the tailnet, as without a saved token; `built` puts it where cargo leaves it.
     fn miosd(&self, built: bool) {
-        let miosd = format!("#!/bin/sh\n[ $# -gt 1 ] || {{ echo mios-tailscale-sync; exit; }}\necho \"miosd $* $MIOS_HOST_TOML_D\" >> \"$STUB_LOG\"\nexit 1\n");
+        let miosd = "#!/bin/sh\n[ $# -gt 1 ] || { echo mios-tailscale-sync; exit; }\necho \"miosd $* $MIOS_HOST_TOML_D\" >> \"$STUB_LOG\"\nexit 1\n";
         if !built {
-            stand_in(&self.path("bin"), "miosd", &miosd);
+            stand_in(&self.path("bin"), "miosd", miosd);
             return;
         }
         self.stub("rustc", "echo 'host: this-host'");
-        let made = stand_in(self.dir.path(), "made", &miosd);
+        let made = stand_in(self.dir.path(), "made", miosd);
         let to = "for a; do [ \"$last\" != --target-dir ] || to=$a; last=$a; done";
         let to = format!("{to}; to=$to/this-host/release; mkdir -p $to; cp {made:?} $to/miosd");
         self.stub("cargo", &to);
