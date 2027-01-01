@@ -3203,8 +3203,10 @@ mod tests {
                 message.contains("Key watch is not running") && message.contains(reason),
                 "{message}"
             );
-            let motd = fs::read_to_string(path("run/motd.d/50-mios-keys")).unwrap();
-            assert!(motd.contains("not running"), "{motd}");
+            until("the login text says so", &|| {
+                fs::read_to_string(path("run/motd.d/50-mios-keys"))
+                    .is_ok_and(|motd| motd.contains("not running"))
+            });
             if code == 0 {
                 // SAFETY: the child is ours and not yet waited for.
                 unsafe { libc::kill(service.id() as i32, libc::SIGTERM) };
