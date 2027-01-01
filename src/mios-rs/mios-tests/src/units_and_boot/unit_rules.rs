@@ -412,8 +412,22 @@ const CASES: &[Case] = &[
             .iter()
             .map(|p| p.as_integer().unwrap())
             .collect();
+        // `${MIOS_PORTS_X:-N}` may still name the number that [ports].x has.
+        let default = regex::Regex::new(r"\$\{MIOS_PORTS_(\w+):-(\d+)\}")?;
         let named = |text: &str| {
-            numbers(text, "")
+            let text = default.replace_all(text, |found: &regex::Captures| {
+                let port = settings()["ports"].get(found[1].to_lowercase());
+                let now = port
+                    .and_then(toml::Value::as_integer)
+                    .map(|n| n.to_string());
+                let kept = now.as_deref() != Some(&found[2]);
+                if kept {
+                    found[0].to_owned()
+                } else {
+                    String::new()
+                }
+            });
+            numbers(&text, "")
                 .into_iter()
                 .filter(|n| retired.contains(n))
                 .collect::<Vec<_>>()
@@ -422,6 +436,8 @@ const CASES: &[Case] = &[
             named("u=http://localhost:8432/v1\nPublishPort=18432:1\n-8432"),
             [8432, 8432]
         );
+        let hints = "${MIOS_PORTS_WIN_LLM_LIGHT:-11450},${MIOS_PORTS_IGPU:-11450}";
+        assert_eq!(named(hints), [11450], "another port's number");
         let dir = rendered()?;
         let mut units: Vec<(String, String)> = files(&format!("^{SYSTEM}/"))
             .iter()
@@ -965,10 +981,25 @@ const CASES: &[Case] = &[
                         .any(|kind| started.contains(&format!("{stem}.{kind}")))
                 })
             };
+            // Shutdown starts this one.
+            let at_shutdown = |unit: &str| {
+                let body = text(&format!("{SYSTEM}/{unit}"));
+                let by = words(body, "WantedBy");
+                let ends = ["halt", "reboot", "poweroff", "shutdown", "kexec"];
+                !by.is_empty()
+                    && by
+                        .iter()
+                        .all(|t| ends.contains(&t.trim_end_matches(".target")))
+            };
             // The initrd starts mios-verify.service, through initrd-root-fs.target.
             let idle: Vec<String> = roster()
                 .into_iter()
-                .filter(|u| !started.contains(u) && !triggers(u) && u != "mios-verify.service")
+                .filter(|u| {
+                    !started.contains(u)
+                        && !triggers(u)
+                        && !at_shutdown(u)
+                        && u != "mios-verify.service"
+                })
                 .collect();
             assert_eq!(idle, [""; 0], "nothing that a boot starts pulls these in");
             Ok(())
