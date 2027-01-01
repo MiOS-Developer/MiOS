@@ -243,14 +243,14 @@ fn escape(text: &str) -> String {
 fn palette_vars(merged: &Value) -> String {
     static COLOR: LazyLock<Regex> =
         LazyLock::new(|| whole("#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?|#[0-9A-Fa-f]{3}"));
-    [("bg", "#282262"), ("fg", "#E7DFD3")]
+    ["bg", "fg"]
         .into_iter()
-        .map(|(key, default)| {
+        .map(|key| {
             (
                 key,
                 merged["colors"]
                     .get(key)
-                    .map_or(Some(default), Value::as_str),
+                    .map_or(Some(portal_glass::default_color(key)), Value::as_str),
             )
         })
         .filter_map(|(key, colour)| Some((key, colour.filter(|c| COLOR.is_match(c))?)))

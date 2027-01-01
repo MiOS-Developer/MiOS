@@ -191,8 +191,8 @@ pub const FAULTS: &[Fault] = &[
                 "a colour that is not one",
                 &[Swap(
                     SSOT,
-                    "\nbg          = \"#363450\"",
-                    "\nbg          = \"INVALID_HEX\"",
+                    "\nbg          = \"#",
+                    "\nbg          = \"INVALID_",
                 )],
                 &["malformed hex colour for [colors].bg"],
             ),

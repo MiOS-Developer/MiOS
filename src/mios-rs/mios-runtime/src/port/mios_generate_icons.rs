@@ -236,7 +236,18 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
-    const THEME: &str = r##"{"bg":"#282262","fg":"#E7DFD3","accent":"#1A407F","cursor":"#F35C15","success":"#3E7765","warning":"#F35C15","error":"#DC271B","muted":"#948E8E","subtle":"#b7c9d7"}"##;
+    /// The shipped palette, with one colour in lower case.
+    fn theme() -> String {
+        let shipped = mios_resolver::palette::palette_defaults();
+        let roles = "bg fg accent cursor success warning error muted subtle".split(' ');
+        let theme: serde_json::Map<_, _> = roles
+            .map(|role| (role.to_owned(), shipped[role].into()))
+            .collect();
+        let subtle = shipped["subtle"];
+        serde_json::to_string(&theme)
+            .unwrap()
+            .replace(subtle, &subtle.to_lowercase())
+    }
 
     #[test]
     fn generate_writes_the_icon_theme_or_nothing() {
@@ -248,27 +259,31 @@ mod tests {
             let mut log = Vec::new();
             generate(&theme, base, &mut log).map(|()| log)
         };
+        let theme_text = theme();
+        let shipped = |role: &str| mios_resolver::palette::palette_defaults()[role];
         for (palette, base, want) in [
             ("[1]", base.as_path(), "is not a JSON object"),
             ("{bad", &base, "cannot load resolved palette"),
             (
-                &THEME.replace("#DC271B", "#DC27é1"),
+                &theme_text.replace(shipped("error"), "#DC27é1"),
                 &base,
                 "icon colors: error",
             ),
             (
-                &THEME.replace("\"#E7DFD3\"", "3").replace("#b7c9d7", "red"),
+                &theme_text
+                    .replace(&format!("\"{}\"", shipped("fg")), "3")
+                    .replace(&shipped("subtle").to_lowercase(), "red"),
                 &base,
                 "icon colors: fg, subtle",
             ),
-            (THEME, Path::new(""), "MIOS_ICON_DIR is empty"),
+            (&theme_text, Path::new(""), "MIOS_ICON_DIR is empty"),
         ] {
             let error = attempt(palette, base).unwrap_err().to_string();
             assert!(error.contains(want), "{want}: {error}");
             assert!(!base.exists(), "{want}");
         }
 
-        let log = attempt(THEME, &base).unwrap();
+        let log = attempt(&theme_text, &base).unwrap();
         let mut all = Sha256::new();
         all.update(fs::read(base.join("index.theme")).unwrap());
         for (category, name, _) in ICONS {

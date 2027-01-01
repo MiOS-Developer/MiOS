@@ -8,6 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use mios_resolver::palette::palette_defaults;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -32,58 +33,63 @@ const MAX_LIST: usize = 32;
 /// How the bundle's first lines carry the [theme.portal_style] it was built from.
 const SNAPSHOT: &str = "const MIOS_VENDOR_STYLE = ";
 
-/// `mios_toml.PALETTE_DEFAULTS`.
-const PALETTE: [(&str, &str); 28] = [
-    ("bg", "#282262"),
-    ("fg", "#E7DFD3"),
-    ("accent", "#1A407F"),
-    ("cursor", "#F35C15"),
-    ("success", "#3E7765"),
-    ("warning", "#F35C15"),
-    ("error", "#DC271B"),
-    ("info", "#1A407F"),
-    ("muted", "#948E8E"),
-    ("subtle", "#B7C9D7"),
-    ("earth", "#734F39"),
-    ("silver", "#E0E0E0"),
-    ("ansi_0_black", "#282262"),
-    ("ansi_1_red", "#DC271B"),
-    ("ansi_2_green", "#3E7765"),
-    ("ansi_3_yellow", "#F35C15"),
-    ("ansi_4_blue", "#1A407F"),
-    ("ansi_5_magenta", "#734F39"),
-    ("ansi_6_cyan", "#B7C9D7"),
-    ("ansi_7_white", "#E7DFD3"),
-    ("ansi_8_bright_black", "#948E8E"),
-    ("ansi_9_bright_red", "#FF6B5C"),
-    ("ansi_10_bright_green", "#5FAA8E"),
-    ("ansi_11_bright_yellow", "#FF8540"),
-    ("ansi_12_bright_blue", "#3D6BA8"),
-    ("ansi_13_bright_magenta", "#9D7660"),
-    ("ansi_14_bright_cyan", "#E0E0E0"),
-    ("ansi_15_bright_white", "#FFFFFF"),
+/// The [colors] roles, in the order the pages list them.
+const ROLES: [&str; 28] = [
+    "bg",
+    "fg",
+    "accent",
+    "cursor",
+    "success",
+    "warning",
+    "error",
+    "info",
+    "muted",
+    "subtle",
+    "earth",
+    "silver",
+    "ansi_0_black",
+    "ansi_1_red",
+    "ansi_2_green",
+    "ansi_3_yellow",
+    "ansi_4_blue",
+    "ansi_5_magenta",
+    "ansi_6_cyan",
+    "ansi_7_white",
+    "ansi_8_bright_black",
+    "ansi_9_bright_red",
+    "ansi_10_bright_green",
+    "ansi_11_bright_yellow",
+    "ansi_12_bright_blue",
+    "ansi_13_bright_magenta",
+    "ansi_14_bright_cyan",
+    "ansi_15_bright_white",
 ];
 
 /// `mios_toml.colors(merged)`: the [colors] palette as text over its defaults.
 /// Without `merged` it comes from the layered configuration.
 pub fn colors(app: &App, merged: Option<&Value>) -> Map<String, Value> {
-    let own = match merged {
-        Some(merged) => config::section(merged, "colors"),
-        None => config::section(&config::merged(app), "colors"),
+    match merged {
+        Some(merged) => palette(merged),
+        None => palette(&config::merged(app)),
+    }
+}
+
+/// [colors] of `merged` over the shipped palette, which holds when a colour is not set.
+pub(super) fn palette(merged: &Value) -> Map<String, Value> {
+    let own = config::section(merged, "colors");
+    let color = |role: &str| {
+        own.get(role)
+            .map_or_else(|| default_color(role).to_owned(), py::str)
     };
-    PALETTE
+    ROLES
         .iter()
-        .map(|(role, default)| {
-            let value = own.get(role).map_or_else(|| default.to_string(), py::str);
-            (role.to_string(), value.into())
-        })
+        .map(|role| (role.to_string(), color(role).into()))
         .collect()
 }
 
 /// The shipped colour of a [colors] role.
 pub(super) fn default_color(role: &str) -> &'static str {
-    let found = PALETTE.iter().find(|(name, _)| *name == role);
-    found.map_or("", |(_, color)| color)
+    palette_defaults().get(role).copied().unwrap_or_default()
 }
 
 /// `#` and `digits` hexadecimal digits.

@@ -620,23 +620,31 @@ if("serviceWorker" in navigator){navigator.serviceWorker.register("/sw.js",{upda
 </body></html>"#;
 
 /// A page that shows which embedding styles stay in their frame in an installed iOS app.
-pub const IOSTEST_HTML: &str = r#"<!DOCTYPE html><html lang="en"><head>
+pub fn iostest_html(app: &App) -> String {
+    let palette = colors(app, None);
+    let roles = ["fg", "cursor", "accent"];
+    roles.iter().fold(IOSTEST_HTML.to_owned(), |page, role| {
+        page.replace(&format!("@{role}@"), &py::str(&palette[*role]))
+    })
+}
+
+const IOSTEST_HTML: &str = r#"<!DOCTYPE html><html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>MiOS iOS embed test</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#06090d;color:#E7DFD3;font:15px/1.5 -apple-system,system-ui,sans-serif}
-header{position:sticky;top:0;background:#0d141d;border-bottom:2px solid #F35C15;padding:12px 16px;z-index:50}
-header b{color:#F35C15}
+body{margin:0;background:#06090d;color:@fg@;font:15px/1.5 -apple-system,system-ui,sans-serif}
+header{position:sticky;top:0;background:#0d141d;border-bottom:2px solid @cursor@;padding:12px 16px;z-index:50}
+header b{color:@cursor@}
 .note{font-size:13px;color:#9fb0c0;padding:10px 16px}
 .gap{height:280px;display:flex;align-items:center;justify-content:center;color:#3a4756;font-size:13px;letter-spacing:2px}
-.card{margin:0 16px;border:2px solid #1A407F;border-radius:12px;padding:12px;background:#0d141d}
-.lbl{font-weight:700;font-size:14px;margin-bottom:8px;color:#E7DFD3}
+.card{margin:0 16px;border:2px solid @accent@;border-radius:12px;padding:12px;background:#0d141d}
+.lbl{font-weight:700;font-size:14px;margin-bottom:8px;color:@fg@}
 .lbl span{color:#9fb0c0;font-weight:400;font-size:12px}
 /* the "chip frame" the embed must stay inside -- dashed so detachment is obvious */
-.frame{border:2px dashed #F35C15;border-radius:8px;height:160px;background:#02040a;position:relative}
+.frame{border:2px dashed @cursor@;border-radius:8px;height:160px;background:#02040a;position:relative}
 .frame iframe,.frame object{width:100%;height:100%;border:0;display:block}
 .f-hidden{overflow:hidden}
 .f-touch{overflow:auto;-webkit-overflow-scrolling:touch}
@@ -718,7 +726,9 @@ mod tests {
         let app = app();
         let any = icon_svg(&app, None, "any");
         assert!(any.starts_with(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="104" fill="#123456"/><path "##));
-        assert!(any.contains(r##"font-family="-apple-system,&quot;Segoe UI&quot;" font-size="208" font-weight="700" fill="#E7DFD3""##));
+        let text =
+            r#"font-family="-apple-system,&quot;Segoe UI&quot;" font-size="208" font-weight="700""#;
+        assert!(any.contains(&format!("{text} fill=\"{}\"", default_color("fg"))));
         let merged = config::merged(&app);
         #[rustfmt::skip]
         let whole = [

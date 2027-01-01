@@ -947,29 +947,8 @@ fn main(argv: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    const SSOT: &str = r##"
-[colors]
-bg = "#282262"
-fg = "#e7dfd3"
-canvas = "#282262"
-accent = "#1A407F"
-cursor = "#F35C15"
-success = "#3E7765"
-warning = "#F35C15"
-error = "#DC271B"
-info = "#1A407F"
-muted = "#948E8E"
-subtle = "#B7C9D7"
-silver = "#E0E0E0"
-[theme.palette.dark]
-bg = "colors.bg"
-[theme.palette.light]
-bg = "colors.silver"
-fg = "colors.bg"
-[desktop.portal.gecko]
-name = "MiOS \"Portal\""
-short_name = "MiOS"
-"##;
+    const SSOT: &str =
+        include_str!("../../../../../usr/share/mios/theme/fixtures/ios-portal-settings.toml");
 
     fn tree(ssot: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();

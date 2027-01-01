@@ -1,0 +1,23 @@
+# AI-hint: Sample settings of the iOS Portal theme tests: fixed colours, so the checksum of the rendered catalog holds.
+# AI-related: tools/native/mios-gen/src/port/ios_themes.rs
+[colors]
+bg = "#282262"
+fg = "#e7dfd3"
+canvas = "#282262"
+accent = "#1A407F"
+cursor = "#F35C15"
+success = "#3E7765"
+warning = "#F35C15"
+error = "#DC271B"
+info = "#1A407F"
+muted = "#948E8E"
+subtle = "#B7C9D7"
+silver = "#E0E0E0"
+[theme.palette.dark]
+bg = "colors.bg"
+[theme.palette.light]
+bg = "colors.silver"
+fg = "colors.bg"
+[desktop.portal.gecko]
+name = "MiOS \"Portal\""
+short_name = "MiOS"

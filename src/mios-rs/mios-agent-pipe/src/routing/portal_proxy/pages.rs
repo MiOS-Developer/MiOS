@@ -508,7 +508,7 @@ globalThis.addEventListener = (name, f) => { if (name === "message") hear = f; }
 
     #[tokio::test]
     async fn pages_are_the_ones_the_python_rendered_and_the_chat_answers() {
-        let colours = json!({"fg": "#E7DFD3", "bg": "#282262", "cursor": "red",
+        let colours = json!({"fg": crate::routing::portal_glass::default_color("fg"), "bg": "#282262", "cursor": "red",
                              "ansi_1_red": "#DC271B", "ansi_15_bright_white": "#ffffff"});
         let timers = |dead: i64| {
             json!({"heartbeat_ms": 15000, "dead_ms": dead, "retry_min_ms": 500,
