@@ -189,11 +189,11 @@ impl Loaded {
 }
 
 /// `MIOS_DB_AUTHORITATIVE`, else `[ai].db_authoritative` of the files: whether the configuration database wins over
-/// mios.toml.
+/// mios.toml. It does when nobody says.
 fn decides(app: &App, files: &Value) -> bool {
     match app.env().get("MIOS_DB_AUTHORITATIVE") {
         Some(text) => matches!(text.to_lowercase().as_str(), "true" | "1" | "yes"),
-        None => py::truthy(&files["ai"]["db_authoritative"]),
+        None => files["ai"].get("db_authoritative").is_none_or(py::truthy),
     }
 }
 
@@ -468,6 +468,24 @@ pub fn cfg_bool(app: &App, table: &Value, env: &str, key: &str, default: bool) -
         .map_or(default, |text| is_on(&text))
 }
 
+/// `error` with the file that sets its value, the highest one that holds `value`, and the line there.
+fn placed(app: &App, error: MiosConfigError, value: &Value) -> MiosConfigError {
+    for path in TierDirs::of(app).layer_paths().iter().rev() {
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(source) = std::fs::read_to_string(path) else {
+            break;
+        };
+        let layer = parse_toml(&source).unwrap_or_default();
+        if section(&layer, &error.section).get(&error.key) == Some(value) {
+            let source = source.replace("\r\n", "\n");
+            return error.found_in(&path.to_string_lossy(), &source);
+        }
+    }
+    error
+}
+
 /// A `[ports]` port: its variable, the older name of it, then `[ports].<key>` moved by stack_id * 10000.
 pub fn ssot_port(
     app: &App,
@@ -489,12 +507,10 @@ pub fn ssot_port(
         .and_then(|port| port.checked_add(stack.checked_mul(10000)?))
         .and_then(valid)
         .ok_or_else(|| {
-            MiosConfigError::new(
-                format!("ports.{key} is missing or not a valid TCP port"),
-                "ports",
-                key,
-                &format!("set [ports].{key} in mios.toml or export {env_key}"),
-            )
+            let what = format!("ports.{key} is missing or not a valid TCP port");
+            let help = format!("set [ports].{key} in mios.toml or export {env_key}");
+            let error = MiosConfigError::new(what, "ports", key, &help);
+            placed(app, error, &ports[key])
         })
 }
 
@@ -722,7 +738,8 @@ impl Part for Config {
                 if port.is_none() {
                     let what = format!("mcp = {} is not a valid int", py::repr(raw));
                     let help = "set [ports].mcp to a int or remove it";
-                    p.push(MiosConfigError::new(what, "ports", "mcp", help).to_string());
+                    let error = MiosConfigError::new(what, "ports", "mcp", help);
+                    p.push(placed(app, error, raw).to_string());
                 }
                 port
             });
@@ -2272,6 +2289,56 @@ mod tests {
              set [ports].agent_pipe in mios.toml or export MIOS_PORTS_AGENT_PIPE"
         );
 
+        // A wrong number names the file that sets it, the highest one with this value, and shows the line.
+        let root = tempfile::tempdir().unwrap();
+        let (host, own) = (root.path().join("mios.toml"), root.path().join("own.toml"));
+        let at = |path: &Path| path.to_str().unwrap().to_owned();
+        let env = [
+            ("MIOS_TOML_ROOT", at(root.path())),
+            ("MIOS_HOST_TOML", at(&host)),
+            ("MIOS_USER_TOML", at(&own)),
+        ];
+        let env: Vec<_> = env.iter().map(|(key, path)| (*key, &**path)).collect();
+        let word = "[ports]\r\nagent_pipe = 1\r\nmcp = 'x'  # n\r\n";
+        let high = "[ports]\nagent_pipe = 70000\nmcp = 1\n";
+        let mcp = "mcp = 'x' is not a valid int";
+        let port = "ports.agent_pipe is missing or not a valid TCP port";
+        for (host_text, own_text, wrong, place) in [
+            (word, "", mcp, Some((&host, "[ports].mcp\n  = span: bytes 29..32, line 3\n   3 | mcp = 'x'  # n\n     |       ^^^\n"))),
+            (word, "ports = { mcp = 'x' }", mcp, Some((&own, "[ports].mcp\n  help"))),
+            ("[ports]\nmcp = 'y'", "[ports\nmcp = 'x'", mcp, None),
+            (high, "", port, Some((&host, "[ports].agent_pipe\n  = span: bytes 21..26, line 2\n   2 | agent_pipe = 70000\n     |              ^^^^^\n"))),
+        ] {
+            std::fs::write(&host, host_text).unwrap();
+            std::fs::write(&own, own_text).unwrap();
+            let used = if wrong == mcp { "[ports]\nagent_pipe = 1\nmcp = 'x'" } else { high };
+            let said = App::for_test(used, &env).part::<Config>().check().unwrap_err();
+            let (path, line) = place.map_or(("mios.toml".into(), "[ports].mcp\n  help"), |(path, line)| (at(path), line));
+            assert!(said.starts_with(&format!("error: {wrong}\n  --> {path} {line}")), "{host_text} {own_text}: {said}");
+        }
+
+        // The database decides unless somebody says no.
+        for (toml, env, decides) in [
+            ("", None, true),
+            ("[ai]\ndb_authoritative = true", None, true),
+            ("[ai]\ndb_authoritative = false", None, false),
+            ("[ai]\ndb_authoritative = ''", None, false),
+            ("[ai]\ndb_authoritative = 0", None, false),
+            ("[ai]\ndb_authoritative = false", Some("Yes"), true),
+            ("", Some("no"), false),
+            ("", Some(""), false),
+        ] {
+            let env: Vec<_> = env
+                .map(|text| ("MIOS_DB_AUTHORITATIVE", text))
+                .into_iter()
+                .collect();
+            assert_eq!(
+                db_authoritative(&App::for_test(toml, &env)),
+                decides,
+                "{toml} {env:?}"
+            );
+        }
+
         // The constants, first as they are without any setting.
         let config = App::for_test("[ports]\nagent_pipe = 8640\n", &[]).part::<Config>();
         assert_eq!((config.port, config.mcp_server_port), (8640, None));
@@ -2823,7 +2890,7 @@ zoom = 1
             (Some("Yes"), &json!({}), true),
             (Some("on"), &on, false),
             (None, &on, true),
-            (None, &json!({}), false),
+            (None, &json!({}), true),
         ] {
             let env: Vec<_> = switch
                 .map(|text| ("MIOS_DB_AUTHORITATIVE", text))

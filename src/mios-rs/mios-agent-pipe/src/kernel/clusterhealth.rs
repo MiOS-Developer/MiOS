@@ -6,7 +6,9 @@ use crate::{
     db, http,
     identity::principal::{passport_kid, passport_load_priv},
     kernel::{
-        config::{cfg_num, dispatch_num, env_set, env_str, is_on, toml_section, Config},
+        config::{
+            cfg_num, db_authoritative, dispatch_num, env_set, env_str, is_on, toml_section, Config,
+        },
         kernel::managers,
     },
     memory::memory::PROVIDER,
@@ -299,8 +301,9 @@ impl Part for Compared {
 /// Settings and verbs on which the files and the configuration database were seen to differ; operators
 /// wait for 0 before they let the database decide.
 async fn config_divergences(app: &Arc<App>) -> usize {
-    // A test's App must not reach a database that happens to run on this machine.
-    if app.test_toml().is_none() {
+    // Where the database decides there is nothing to compare. A test's App must not reach a database that happens to
+    // run on this machine.
+    if app.test_toml().is_none() && !db_authoritative(app) {
         let compared = app.part::<Compared>();
         let turn = compared.turn.clone();
         in_turn(turn, move || compare_settings(&compared.last)).await;
@@ -1106,7 +1109,8 @@ mod tests {
         let app = App::from_process();
         config_divergences(&app).await;
         drop(app.part::<Compared>().turn.lock().await); // a slow machine may pass the limit
-        assert_eq!(config_divergences(&app).await, 2);
-        assert_eq!(config_divergences(&app).await, 2);
+        let differ = if db_authoritative(&app) { 0 } else { 2 };
+        assert_eq!(config_divergences(&app).await, differ);
+        assert_eq!(config_divergences(&app).await, differ);
     }
 }
