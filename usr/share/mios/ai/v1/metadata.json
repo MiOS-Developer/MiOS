@@ -54575,7 +54575,7 @@
     },
     {
       "path": "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch",
-      "hint": "Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves pinned upstream final tree 917ace8bb7c0d13fbf35ea588176f763af72bc45 (including tile sizing and native ShaderGlass owner-window selection).",
+      "hint": "Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves pinned upstream final tree d20ec8434db6ecb0f283f583a8ba5b7ef046eed2 (including tile sizing and native ShaderGlass owner-window selection and local atlas curvature).",
       "related": [
         "usr/share/mios/mios.toml",
         "tests/test-hypr3d-input-transitions.py",

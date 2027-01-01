@@ -14804,6 +14804,7 @@ tests/test-hypr3d-glass-snapshot-scope.py			1	15	70b0c9eb0023	STAY	local-scoped	
 tests/test-hypr3d-glass-snapshot-scope.py			1	7	923d37d15fce	STAY	local-scoped		0				0
 tests/test-hypr3d-glass-snapshot-scope.py			4	52	b89bcad58bfe	STAY	ai-header		0				0
 tests/test-hypr3d-glass-snapshot-scope.py			1	9	bf3f83645d52	STAY	local-scoped		0				0
+tests/test-hypr3d-glass-snapshot-scope.py			2	17	cd9544c303ce	STAY	local-scoped		0				0
 tests/test-hypr3d-input-transitions-live.py			1	12	0a5be22fed69	STAY	local-scoped		0				0
 tests/test-hypr3d-input-transitions-live.py			1	8	0bc0c0d8139d	STAY	inline-scoped		0				0
 tests/test-hypr3d-input-transitions-live.py			1	8	0bc0c0d8139d	STAY	inline-scoped		0				0

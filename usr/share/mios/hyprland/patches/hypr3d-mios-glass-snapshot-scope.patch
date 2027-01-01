@@ -1,4 +1,4 @@
-# AI-hint: Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves pinned upstream final tree 917ace8bb7c0d13fbf35ea588176f763af72bc45 (including tile sizing and native ShaderGlass owner-window selection).
+# AI-hint: Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves pinned upstream final tree d20ec8434db6ecb0f283f583a8ba5b7ef046eed2 (including tile sizing and native ShaderGlass owner-window selection and local atlas curvature).
 # AI-related: usr/share/mios/mios.toml, tests/test-hypr3d-input-transitions.py, tests/test-hypr3d-dock-capture.py, tests/test-hypr3d-glass-snapshot-scope.py
 # Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch
 # MiOS room input for Hypr3D (applies after hypr3d-mios-pip-theatre.patch; spec docs/design/mios-global-bindings-final.md P1).
@@ -772,6 +772,7 @@
 #   plugin loads or unloads); without it the scope is a no-op.
 #
 # Native9: per-window compositor ShaderGlass selection is resolved against its mounted owner every room frame; captures remain raw, with the native preset applied only once by Hypr3D.
+# Native9 local correction: apply CRT curvature, alpha coverage and half-texel-bounded sampling in the client-local capture rectangle, not the whole atlas.
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 7225a76..af4c879 100644
@@ -1015,7 +1016,7 @@ index 0000000..a77718d
 +};
 +}
 diff --git a/src/Render/GLScene.cpp b/src/Render/GLScene.cpp
-index 3eb7142..6b29ea6 100644
+index 3eb7142..c19e7f1 100644
 --- a/src/Render/GLScene.cpp
 +++ b/src/Render/GLScene.cpp
 @@ -1,4 +1,5 @@
@@ -1154,7 +1155,26 @@ index 3eb7142..6b29ea6 100644
      if (uTextured != 0 && uGlassWall != 0) {
          vec4 t=texSS(uTexture, vUV);
          vec3 surface=t.rgb/max(t.a,0.001);
-@@ -1356,19 +1408,30 @@ void main() {
+@@ -1318,6 +1370,18 @@ void main() {
+         // derivatives first, in uniform control flow (the branches below discard)
+         vec3 wdx = dFdx(vWorldPosition), wdy = dFdy(vWorldPosition);
+         vec2 edge_coord = uCrtCurvature != 0 ? sample_coord : v_texcoord;
++#ifdef MIOS_NATIVE_GLASS
++        // The client is a subrectangle of a top-down capture atlas. Curve the
++        // glass silhouette and alpha at the same local UV as the CRT image.
++        vec3 corrected = vec3(0.0);
++        float crtCoverage = 1.0;
++        if (uNativeGlass && !tex_outside) {
++            corrected = miosCRTGeom(sample_coord, miosRoomSourceSize()).rgb;
++            edge_coord = crtGeom_registers.CURVATURE > 0.5 ? crtGeom_transform(crtGeom_vTexCoord) : crtGeom_vTexCoord;
++            crtCoverage = crtGeom_corner(edge_coord);
++            content.a = miosCRTNearest(edge_coord).a;
++        }
++#endif
+         float sd = getCornerSDF(edge_coord);
+         // MiOS edge quality: the rounded outline's coverage over one SCREEN pixel
+         // (the SDF's footprint), so the edge is antialiased at any distance and
+@@ -1356,19 +1420,30 @@ void main() {
          // holds the client at its own opacity (WindowCapture keeps hyprglass' pane
          // and edge pass out of it), so: the pane (hgColor, over the 3D backdrop,
          // the preset's frost) under the client, the edge pass over it.
@@ -1162,8 +1182,8 @@ index 3eb7142..6b29ea6 100644
 +        // snapshot can already carry active opacity, including at glyph edges.
          vec4 C = content;
 +#ifdef MIOS_NATIVE_GLASS
-+        if (uNativeGlass && !tex_outside && C.a > 0.0001) {
-+            vec3 corrected = miosCRTGeom(sample_uv, vec2(textureSize(uTexture, 0))).rgb;
++        if (uNativeGlass && !tex_outside) {
++            coverage *= crtCoverage;
 +            C.rgb = corrected * C.a;
 +        }
 +#endif
@@ -1187,7 +1207,7 @@ index 3eb7142..6b29ea6 100644
          if (uControls.x>.5 && abs(lampP)<=.001) {
              for (int i=0;i<3;++i) {
                  vec4 geom=uControlStyle[3+i*3];
-@@ -1564,11 +1627,26 @@ void main() {
+@@ -1564,11 +1639,26 @@ void main() {
      if (!sceneVS)
          return false;
  
@@ -1206,7 +1226,7 @@ index 3eb7142..6b29ea6 100644
 +        if (preset.read(body.data(), body.size())) {
 +            const size_t first = body.find("// MIOS_BODY_BEGIN"), last = body.find("// MIOS_BODY_END");
 +            std::string native(sceneFragmentShader);
-+            const size_t at = native.find("uniform int uTextured;");
++            const size_t at = native.find("uniform vec4 uGlassMetrics;");
 +            if (at != std::string::npos && first < last && last != std::string::npos) {
 +                native.insert(at, "#define MIOS_NATIVE_GLASS 1\nuniform bool uNativeGlass;\n#define tex uTexture\n" +
 +                    body.substr(first, last - first) + "\n#undef tex\n");
@@ -1219,7 +1239,7 @@ index 3eb7142..6b29ea6 100644
  
      if (!sceneFS) {
          glDeleteShader(sceneVS);
-@@ -1771,8 +1849,13 @@ void main() {
+@@ -1771,8 +1861,13 @@ void main() {
      m_sceneTexSharp = glGetUniformLocation(m_sceneProgram, "uTexSharp");
      m_glassDeco = glGetUniformLocation(m_sceneProgram, "uGlassDeco");
      m_glassWindowAlpha = glGetUniformLocation(m_sceneProgram, "uGlassWindowAlpha");
@@ -1233,7 +1253,7 @@ index 3eb7142..6b29ea6 100644
      m_crtCurvature = glGetUniformLocation(m_sceneProgram, "uCrtCurvature");
      m_crtRadius = glGetUniformLocation(m_sceneProgram, "uCrtRadius");
      m_crtScanlines = glGetUniformLocation(m_sceneProgram, "uCrtScanlines");
-@@ -1805,6 +1888,7 @@ void main() {
+@@ -1805,6 +1900,7 @@ void main() {
      m_glassMetrics = glGetUniformLocation(m_sceneProgram, "uGlassMetrics");
      m_glassMirror = glGetUniformLocation(m_sceneProgram, "uGlassMirror");
      m_glassLiveMirror = glGetUniformLocation(m_sceneProgram, "uGlassLiveMirror");
@@ -1241,7 +1261,7 @@ index 3eb7142..6b29ea6 100644
      m_sceneScaleLoc = glGetUniformLocation(m_sceneProgram, "uSceneScale");
      for (size_t i = 0; i < GLASS_PARAMETERS.size(); ++i)
          m_glassParameters[i] = glGetUniformLocation(m_sceneProgram, GLASS_PARAMETERS[i].uniform);
-@@ -2156,8 +2240,11 @@ void GLScene::resolveSceneMsaa() {
+@@ -2156,8 +2252,11 @@ void GLScene::resolveSceneMsaa() {
  
  bool GLScene::ensureSceneFramebuffer(
      int width,
@@ -1254,7 +1274,7 @@ index 3eb7142..6b29ea6 100644
      if (
          m_sceneFBO &&
          m_outputWidth == width &&
-@@ -2166,6 +2253,12 @@ bool GLScene::ensureSceneFramebuffer(
+@@ -2166,6 +2265,12 @@ bool GLScene::ensureSceneFramebuffer(
      )
          return true;
  
@@ -1267,7 +1287,7 @@ index 3eb7142..6b29ea6 100644
      // MiOS: supersampling. The scene is drawn at scale x the output size and
      // box-filtered down in the composite, so window textures, rims and glass
      // are sampled several times per output pixel (MSAA alone covers geometry
-@@ -2179,19 +2272,28 @@ bool GLScene::ensureSceneFramebuffer(
+@@ -2179,19 +2284,28 @@ bool GLScene::ensureSceneFramebuffer(
          glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRb);
          glGetIntegerv(GL_MAX_VIEWPORT_DIMS, maxVp);
          glGetIntegerv(GL_MAX_SAMPLES, &maxSamplesQ);
@@ -1301,7 +1321,7 @@ index 3eb7142..6b29ea6 100644
          m_sceneScale = static_cast<float>(width) / static_cast<float>(m_outputWidth);
      }
  
-@@ -2214,12 +2316,12 @@ bool GLScene::ensureSceneFramebuffer(
+@@ -2214,12 +2328,12 @@ bool GLScene::ensureSceneFramebuffer(
      glTexImage2D(
          GL_TEXTURE_2D,
          0,
@@ -1316,7 +1336,7 @@ index 3eb7142..6b29ea6 100644
          nullptr
      );
  
-@@ -2232,7 +2334,7 @@ bool GLScene::ensureSceneFramebuffer(
+@@ -2232,7 +2346,7 @@ bool GLScene::ensureSceneFramebuffer(
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -1325,7 +1345,7 @@ index 3eb7142..6b29ea6 100644
      glBindTexture(GL_TEXTURE_2D, 0);
  
      glBindRenderbuffer(GL_RENDERBUFFER, m_sceneDepth);
-@@ -2282,7 +2384,7 @@ bool GLScene::ensureSceneFramebuffer(
+@@ -2282,7 +2396,7 @@ bool GLScene::ensureSceneFramebuffer(
              glGenRenderbuffers(1, &m_msaaDepth);
          }
          glBindRenderbuffer(GL_RENDERBUFFER, m_msaaColor);
@@ -1334,7 +1354,7 @@ index 3eb7142..6b29ea6 100644
          glBindRenderbuffer(GL_RENDERBUFFER, m_msaaDepth);
          glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_msaaSamples, GL_DEPTH_COMPONENT24, width, height);
          glBindRenderbuffer(GL_RENDERBUFFER, 0);
-@@ -2297,7 +2399,19 @@ bool GLScene::ensureSceneFramebuffer(
+@@ -2297,7 +2411,19 @@ bool GLScene::ensureSceneFramebuffer(
  
      glBindFramebuffer(GL_FRAMEBUFFER, 0);
  
@@ -1355,7 +1375,7 @@ index 3eb7142..6b29ea6 100644
  }
  
  void GLScene::drawQuad(
-@@ -2309,6 +2423,7 @@ void GLScene::drawQuad(
+@@ -2309,6 +2435,7 @@ void GLScene::drawQuad(
      float r, float g, float b, float a
  ) {
      glUseProgram(m_sceneProgram);
@@ -1363,7 +1383,7 @@ index 3eb7142..6b29ea6 100644
  
      glUniformMatrix4fv(
          m_sceneMVP,
-@@ -2842,6 +2957,7 @@ void GLScene::drawGrid(
+@@ -2842,6 +2969,7 @@ void GLScene::drawGrid(
      // Lines, not triangles, and translucent: the grid is the visual floor and
      // sits just above the solid ground quad so the two never z-fight.
      glUseProgram(m_sceneProgram);
@@ -1371,7 +1391,7 @@ index 3eb7142..6b29ea6 100644
  
      glUniformMatrix4fv(
          m_sceneMVP,
-@@ -2868,7 +2984,7 @@ void GLScene::drawGrid(
+@@ -2868,7 +2996,7 @@ void GLScene::drawGrid(
  // 2x2 box of the downsample and the bilinear tap that reads the result back are
  // folded into sigma), else at full resolution. Leaves the program, VAO, viewport,
  // depth/blend state and framebuffer bindings to the caller.
@@ -1380,7 +1400,7 @@ index 3eb7142..6b29ea6 100644
      size_t sigmaIndex = 0;
      for (size_t k = 0; k < GLASS_PARAMETERS.size(); ++k)
          if (std::string_view(GLASS_PARAMETERS[k].key) == "blur_sigma")
-@@ -2877,13 +2993,16 @@ unsigned int GLScene::frostGlassCopy() {
+@@ -2877,13 +3005,16 @@ unsigned int GLScene::frostGlassCopy() {
      if (!m_frostProgram || !m_fullscreenVAO || SIGMA_SCENE < 0.3f || m_sceneWidth <= 0 || m_sceneHeight <= 0)
          return m_glassColor;
  
@@ -1401,7 +1421,7 @@ index 3eb7142..6b29ea6 100644
          for (int k = 0; k < 2; ++k) {
              if (!m_frostTex[k]) {
                  glGenTextures(1, &m_frostTex[k]);
-@@ -2894,7 +3013,7 @@ unsigned int GLScene::frostGlassCopy() {
+@@ -2894,7 +3025,7 @@ unsigned int GLScene::frostGlassCopy() {
              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -1410,7 +1430,7 @@ index 3eb7142..6b29ea6 100644
              glBindFramebuffer(GL_FRAMEBUFFER, m_frostFBO[k]);
              glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_frostTex[k], 0);
              if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-@@ -2909,7 +3028,26 @@ unsigned int GLScene::frostGlassCopy() {
+@@ -2909,7 +3040,26 @@ unsigned int GLScene::frostGlassCopy() {
      const GLboolean SCISSOR = glIsEnabled(GL_SCISSOR_TEST);
      glDisable(GL_DEPTH_TEST);
      glDisable(GL_BLEND);
@@ -1438,7 +1458,7 @@ index 3eb7142..6b29ea6 100644
      glViewport(0, 0, TW, TH);
      glUseProgram(m_frostProgram);
      glUniform1i(m_frostTexture, 0);
-@@ -2917,17 +3055,19 @@ unsigned int GLScene::frostGlassCopy() {
+@@ -2917,17 +3067,19 @@ unsigned int GLScene::frostGlassCopy() {
      glUniform1i(m_frostRadius, RADIUS);
      glBindVertexArray(m_fullscreenVAO);
      glActiveTexture(GL_TEXTURE0);
@@ -1462,7 +1482,7 @@ index 3eb7142..6b29ea6 100644
      return m_frostTex[1];
  }
  
-@@ -3001,8 +3141,8 @@ unsigned int GLScene::storeGlassSlot(uint64_t key, unsigned int source) {
+@@ -3001,8 +3153,8 @@ unsigned int GLScene::storeGlassSlot(uint64_t key, unsigned int source) {
          return 0;
      auto it = m_glassSlots.find(key);
      if (it == m_glassSlots.end() || it->second.w != w || it->second.h != h) {
@@ -1473,7 +1493,7 @@ index 3eb7142..6b29ea6 100644
          if (m_glassSlotBytes - OLD + BYTES > static_cast<size_t>(m_glassCacheMiB) << 20)
              return 0;
          SGlassSlotTex& slot = m_glassSlots[key];
-@@ -3015,7 +3155,7 @@ unsigned int GLScene::storeGlassSlot(uint64_t key, unsigned int source) {
+@@ -3015,7 +3167,7 @@ unsigned int GLScene::storeGlassSlot(uint64_t key, unsigned int source) {
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -1482,7 +1502,7 @@ index 3eb7142..6b29ea6 100644
          GLint oldDraw = 0;
          glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDraw);
          glBindFramebuffer(GL_DRAW_FRAMEBUFFER, slot.fbo);
-@@ -3067,7 +3207,7 @@ unsigned int GLScene::latchGlassEnvironment(unsigned int environment) {
+@@ -3067,7 +3219,7 @@ unsigned int GLScene::latchGlassEnvironment(unsigned int environment) {
          glBindTexture(GL_TEXTURE_2D, m_glassEnvTex);
          for (int k = 0; k < 4; ++k)
              glTexParameteri(GL_TEXTURE_2D, NAMES[k], params[k]);
@@ -1491,7 +1511,7 @@ index 3eb7142..6b29ea6 100644
          GLint oldDraw = 0;
          glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDraw);
          glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_glassEnvFBO);
-@@ -3094,6 +3234,7 @@ void GLScene::releaseGlassCache() {
+@@ -3094,6 +3246,7 @@ void GLScene::releaseGlassCache() {
              glDeleteFramebuffers(1, &slot.fbo);
      }
      m_glassSlots.clear();
@@ -1499,7 +1519,7 @@ index 3eb7142..6b29ea6 100644
      m_glassSlotBytes = 0;
      if (m_glassEnvTex)
          glDeleteTextures(1, &m_glassEnvTex);
-@@ -3119,6 +3260,7 @@ void GLScene::drawWindows(
+@@ -3119,6 +3272,7 @@ void GLScene::drawWindows(
      struct SWinSlab {
          SWPoly              front{}; // the content face
          SWPoly              back{};  // the mirrored content face
@@ -1507,7 +1527,7 @@ index 3eb7142..6b29ea6 100644
          std::vector<SWPoly> inner;   // the walls
          float               dist = 0.f;
          bool                fromBehind = false; // eye on the back side
-@@ -3166,6 +3308,7 @@ void GLScene::drawWindows(
+@@ -3166,6 +3320,7 @@ void GLScene::drawWindows(
          slab.front.alpha = window.alpha;
          slab.front.glassFace = window.glassMetrics[3] > 0.5f;
          slab.front.crtEnabled = window.crtEnabled;
@@ -1515,7 +1535,7 @@ index 3eb7142..6b29ea6 100644
          slab.front.controls = window.controls;
          slab.front.controlStyle = window.controlStyle;
          slab.front.glassSurface = window.glassSurface;
-@@ -3307,6 +3450,26 @@ void GLScene::drawWindows(
+@@ -3307,6 +3462,26 @@ void GLScene::drawWindows(
              }
          }
  
@@ -1542,7 +1562,7 @@ index 3eb7142..6b29ea6 100644
          const float DX = slab.front.verts[0].p.x - eye.x;
          const float DY = slab.front.verts[0].p.y - eye.y;
          const float DZ = slab.front.verts[0].p.z - eye.z;
-@@ -3342,6 +3505,8 @@ void GLScene::drawWindows(
+@@ -3342,6 +3517,8 @@ void GLScene::drawWindows(
          for (auto& P : S.inner)
              polys.push_back(std::move(P));
  
@@ -1551,7 +1571,7 @@ index 3eb7142..6b29ea6 100644
          polys.push_back(std::move(S.fromBehind && !S.back.verts.empty() ? S.back : S.front));
      }
  
-@@ -3378,6 +3543,7 @@ void GLScene::drawWindows(
+@@ -3378,6 +3555,7 @@ void GLScene::drawWindows(
      }
  
      glUseProgram(m_sceneProgram);
@@ -1559,7 +1579,7 @@ index 3eb7142..6b29ea6 100644
      glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, vp.m.data());
      glUniform4f(m_sceneUVRect, 0.f, 0.f, 1.f, 1.f);
      glUniform1i(m_sceneTexture, 0);
-@@ -3411,9 +3577,19 @@ void GLScene::drawWindows(
+@@ -3411,9 +3589,19 @@ void GLScene::drawWindows(
      const GLuint environment = m_environmentTex ? m_environmentTex : m_panoramaTex;
      // MiOS frame rate (render.glass_fps): refraction backdrops and the reflected dome refresh on due frames only.
      const bool GLASS_DUE = glassFrameDue();
@@ -1580,7 +1600,7 @@ index 3eb7142..6b29ea6 100644
          if (GLASS_DUE || !m_glassEnvTex || m_glassEnvSource != m_environmentTex) {
              if (const GLuint LATCHED = latchGlassEnvironment(m_environmentTex))
                  glassEnvironment = LATCHED;
-@@ -3443,6 +3619,7 @@ void GLScene::drawWindows(
+@@ -3443,6 +3631,7 @@ void GLScene::drawWindows(
      glActiveTexture(GL_TEXTURE0);
      glUniform1i(m_glassBackground, 1);
      glUniform2f(m_glassViewport, static_cast<float>(m_sceneWidth), static_cast<float>(m_sceneHeight));
@@ -1588,7 +1608,7 @@ index 3eb7142..6b29ea6 100644
      glUniform1f(m_sceneScaleLoc, m_sceneScale);
  
      // Consecutive polys with the same texture and alpha merge into ONE
-@@ -3451,7 +3628,8 @@ void GLScene::drawWindows(
+@@ -3451,7 +3640,8 @@ void GLScene::drawWindows(
      // group, so the BSP's back-to-front blend order is untouched -- batches
      // interleave exactly where windows overlap.
      std::vector<float> verts;
@@ -1598,7 +1618,7 @@ index 3eb7142..6b29ea6 100644
      for (size_t i = 0; i < ordered.size();) {
          size_t j = i;
          while (j < ordered.size() && ordered[j].tex == ordered[i].tex &&
-@@ -3463,6 +3641,11 @@ void GLScene::drawWindows(
+@@ -3463,6 +3653,11 @@ void GLScene::drawWindows(
                 ordered[j].glassMetrics == ordered[i].glassMetrics &&
                 ordered[j].glassDeco == ordered[i].glassDeco &&
                 ordered[j].glassWindowAlpha == ordered[i].glassWindowAlpha &&
@@ -1610,7 +1630,7 @@ index 3eb7142..6b29ea6 100644
                 ordered[j].crtEnabled == ordered[i].crtEnabled &&
                 ordered[j].controls == ordered[i].controls &&
                 ordered[j].controlStyle == ordered[i].controlStyle)
-@@ -3486,6 +3669,26 @@ void GLScene::drawWindows(
+@@ -3486,6 +3681,26 @@ void GLScene::drawWindows(
              }
          }
  
@@ -1637,7 +1657,7 @@ index 3eb7142..6b29ea6 100644
          glBufferData(GL_ARRAY_BUFFER,
                       static_cast<GLsizeiptr>(verts.size() * sizeof(float)),
                       verts.data(), GL_DYNAMIC_DRAW);
-@@ -3534,6 +3737,7 @@ void GLScene::drawWindows(
+@@ -3534,6 +3749,7 @@ void GLScene::drawWindows(
              glUniform1f(m_glassWindowAlpha, ordered[i].glassWindowAlpha);
              glUniform2f(m_controls, ordered[i].controls[0], ordered[i].controls[1]);
              glUniform4fv(m_controlStyle,12,ordered[i].controlStyle.data());
@@ -1645,7 +1665,7 @@ index 3eb7142..6b29ea6 100644
              glUniform1i(m_crtCurvature, (ordered[i].crtEnabled && m_rq.crtCurvature) ? 1 : 0);
              glUniform1f(m_crtRadius, m_rq.crtRadius);
              glUniform1i(m_crtScanlines, (ordered[i].crtEnabled && m_rq.crtScanlines) ? 1 : 0);
-@@ -3555,19 +3759,24 @@ void GLScene::drawWindows(
+@@ -3555,19 +3771,24 @@ void GLScene::drawWindows(
              glActiveTexture(GL_TEXTURE1);
              glBindTexture(GL_TEXTURE_2D, m_glassColor);
              resolveSceneMsaa();
@@ -1676,7 +1696,7 @@ index 3eb7142..6b29ea6 100644
              glBindVertexArray(m_polyVAO);
              glBindBuffer(GL_ARRAY_BUFFER, m_polyVBO);
              glViewport(0, 0, m_sceneWidth, m_sceneHeight);
-@@ -3580,14 +3789,39 @@ void GLScene::drawWindows(
+@@ -3580,14 +3801,39 @@ void GLScene::drawWindows(
              glActiveTexture(GL_TEXTURE0);
              glBindTexture(GL_TEXTURE_2D, ordered[i].tex);
          }
@@ -1716,7 +1736,7 @@ index 3eb7142..6b29ea6 100644
      // MiOS frame rate: a due frame drops the slots no batch used (closed or hidden windows).
      if (GLASS_DUE && m_glassFps > 0.f) {
          for (auto it = m_glassSlots.begin(); it != m_glassSlots.end();) {
-@@ -3595,7 +3829,7 @@ void GLScene::drawWindows(
+@@ -3595,7 +3841,7 @@ void GLScene::drawWindows(
                  ++it;
                  continue;
              }
@@ -1725,7 +1745,7 @@ index 3eb7142..6b29ea6 100644
              glDeleteTextures(1, &it->second.tex);
              glDeleteFramebuffers(1, &it->second.fbo);
              it = m_glassSlots.erase(it);
-@@ -3665,6 +3899,7 @@ void GLScene::drawCrosshair(int width, int height) {
+@@ -3665,6 +3911,7 @@ void GLScene::drawCrosshair(int width, int height) {
          addRect(verts, -halfTX, -outerY, halfTX, -innerY);
  
          glUseProgram(m_sceneProgram);
@@ -1733,7 +1753,7 @@ index 3eb7142..6b29ea6 100644
  
          const Mat4 IDENTITY = Mat4::identity();
          glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, IDENTITY.m.data());
-@@ -3768,6 +4003,7 @@ void GLScene::drawPointer(const Mat4& vp, int width, int height) {
+@@ -3768,6 +4015,7 @@ void GLScene::drawPointer(const Mat4& vp, int width, int height) {
          }
  
          glUseProgram(m_sceneProgram);
@@ -1741,7 +1761,7 @@ index 3eb7142..6b29ea6 100644
  
          const Mat4 IDENTITY = Mat4::identity();
          glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, IDENTITY.m.data());
-@@ -3812,6 +4048,7 @@ void GLScene::drawPointer(const Mat4& vp, int width, int height) {
+@@ -3812,6 +4060,7 @@ void GLScene::drawPointer(const Mat4& vp, int width, int height) {
          }
  
          glUseProgram(m_sceneProgram);
@@ -1749,7 +1769,7 @@ index 3eb7142..6b29ea6 100644
  
          const Mat4 IDENTITY = Mat4::identity();
          glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, IDENTITY.m.data());
-@@ -3885,14 +4122,15 @@ void GLScene::drawFullscreen(
+@@ -3885,14 +4134,15 @@ void GLScene::drawFullscreen(
      glUniform2f(m_blitSrcTexel, m_sceneWidth > 0 ? 1.0f / m_sceneWidth : 0.0f,
                  m_sceneHeight > 0 ? 1.0f / m_sceneHeight : 0.0f);
      glUniform1f(m_blitScale, m_sceneScale);
@@ -1770,7 +1790,7 @@ index 3eb7142..6b29ea6 100644
  
      glBindVertexArray(m_fullscreenVAO);
  
-@@ -3938,6 +4176,7 @@ void GLScene::drawEnvFade(float a) {
+@@ -3938,6 +4188,7 @@ void GLScene::drawEnvFade(float a) {
      }
  
      glUseProgram(m_sceneProgram);
@@ -1778,7 +1798,7 @@ index 3eb7142..6b29ea6 100644
  
      const Mat4 IDENTITY = Mat4::identity();
      glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, IDENTITY.m.data());
-@@ -4075,6 +4314,7 @@ void GLScene::drawDebugOverlay(int width, int height) {
+@@ -4075,6 +4326,7 @@ void GLScene::drawDebugOverlay(int width, int height) {
          Mat4::scale(Vec3{2.0f / width, -2.0f / height, 1.0f});
  
      glUseProgram(m_sceneProgram);
@@ -1786,7 +1806,7 @@ index 3eb7142..6b29ea6 100644
      glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, ORTHO.m.data());
      glUniform4f(m_sceneUVRect, 0.f, 0.f, 1.f, 1.f);
      glUniform1i(m_sceneTextured, 0);
-@@ -4128,7 +4368,13 @@ bool GLScene::render(
+@@ -4128,7 +4380,13 @@ bool GLScene::render(
      if (m_outTransform & 1)
          std::swap(width, height);
  
@@ -1801,7 +1821,7 @@ index 3eb7142..6b29ea6 100644
          return false;
  
      m_time += std::clamp(dt, 0.0f, 0.1f);
-@@ -4313,6 +4559,7 @@ bool GLScene::render(
+@@ -4313,6 +4571,7 @@ bool GLScene::render(
  
      // Everything after the windows (F3 HUD text) draws straight again.
      glUseProgram(m_sceneProgram);

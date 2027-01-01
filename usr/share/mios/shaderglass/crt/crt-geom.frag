@@ -54,10 +54,25 @@ vec2 crtGeom_aspect, crtGeom_overscan;
 vec2 crtGeom_vTexCoord, crtGeom_sinangle, crtGeom_cosangle, crtGeom_ilfac, crtGeom_one, crtGeom_TextureSize;
 vec3 crtGeom_stretch;
 float crtGeom_mod_factor;
+#ifdef MIOS_NATIVE_GLASS
+vec2 miosRoomSourceSize() {
+    return max(vec2(1.0), round(abs(uGlassUV.zw * uGlassSurface.zw) * vec2(textureSize(tex, 0))));
+}
+#endif
 vec4 miosCRTNearest(vec2 uv) {
     ivec2 size = textureSize(tex, 0);
+#ifdef MIOS_NATIVE_GLASS
+    vec2 lo = uGlassUV.xy + vec2(uGlassSurface.x, 1.0 - uGlassSurface.y) * uGlassUV.zw;
+    vec2 span = uGlassSurface.zw * vec2(uGlassUV.z, -uGlassUV.w);
+    vec2 inset = 0.5 / miosRoomSourceSize();
+    uv = lo + span * clamp(uv, inset, vec2(1.0) - inset);
+#endif
     ivec2 pixel = clamp(ivec2(floor(uv * vec2(size))), ivec2(0), size - ivec2(1));
-    return texelFetch(tex, pixel, 0);
+    vec4 c = texelFetch(tex, pixel, 0);
+#ifdef MIOS_NATIVE_GLASS
+    c.rgb = clamp(c.rgb / max(c.a, 0.0001), 0.0, 1.0);
+#endif
+    return c;
 }
 #define LINEAR_PROCESSING
 
@@ -780,7 +795,11 @@ vec4 miosCRTGeomFragment()
 }
 
 vec4 miosCRTGeom(vec2 miosInputUV, vec2 miosViewport) {
+#ifdef MIOS_NATIVE_GLASS
+    vec2 source = miosRoomSourceSize();
+#else
     vec2 source = vec2(textureSize(tex, 0));
+#endif
     crtGeom_global.crtGeom_SourceSize = vec4(source, 1.0 / source);
     crtGeom_global.OutputSize = vec4(miosViewport, 1.0 / miosViewport);
     vec2 height = (crtGeom_registers.ysize > 0.001) ? vec2(crtGeom_registers.ysize, 1./crtGeom_registers.ysize) : crtGeom_global.crtGeom_SourceSize.yw;
