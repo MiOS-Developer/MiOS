@@ -706,9 +706,18 @@ pub mod render_desktop {
                     .find(|x| x.starts_with("Exec="))
                     .map(str::to_owned)
             };
-            assert_eq!(exec("guac").as_deref(), Some("Exec=xdg-open http://localhost:8090/guacamole/"));
-            assert_eq!(exec("own").as_deref(), Some("Exec=xdg-open http://localhost:8090/own/"));
-            assert_eq!(exec("root").as_deref(), Some("Exec=xdg-open http://localhost:9/"));
+            assert_eq!(
+                exec("guac").as_deref(),
+                Some("Exec=xdg-open http://localhost:8090/guacamole/")
+            );
+            assert_eq!(
+                exec("own").as_deref(),
+                Some("Exec=xdg-open http://localhost:8090/own/")
+            );
+            assert_eq!(
+                exec("root").as_deref(),
+                Some("Exec=xdg-open http://localhost:9/")
+            );
         }
 
         #[test]
@@ -4376,18 +4385,24 @@ pub mod render_hyprland {
             .as_str()
             .ok_or("hyprglass.config.default_preset must name a preset")?;
         if presets.contains_key("mios-hud")
-            || data.get("desktop").and_then(|d| d.get("mobile"))
-                .and_then(|m| m.get("remote_effects")).and_then(|fx| fx.get("preset"))
-                .and_then(Value::as_str) == Some("mios-hud")
+            || data
+                .get("desktop")
+                .and_then(|d| d.get("mobile"))
+                .and_then(|m| m.get("remote_effects"))
+                .and_then(|fx| fx.get("preset"))
+                .and_then(Value::as_str)
+                == Some("mios-hud")
         {
             return Err("mios-hud is reserved for the desktop HUD glass projection".into());
         }
-        let base = presets.get(name)
+        let base = presets
+            .get(name)
             .ok_or_else(|| format!("hyprglass default preset {name} not found"))?;
         let number = |v: &Value| v.as_float().or_else(|| v.as_integer().map(|i| i as f64));
         let gain = match glass.get("hud_specular_gain") {
             None => 1.12,
-            Some(v) => number(v).filter(|v| v.is_finite() && *v >= 0.0)
+            Some(v) => number(v)
+                .filter(|v| v.is_finite() && *v >= 0.0)
                 .ok_or("hyprglass.hud_specular_gain must be a finite nonnegative number")?,
         };
         let mut chain = Vec::new();
@@ -4407,34 +4422,58 @@ pub mod render_hyprland {
         let config = at(glass, "config")?;
         let resolve = |theme: &str| -> Result<f64, String> {
             for p in &chain {
-                if let Some(v) = p.get(theme).and_then(|t| t.get("specular_strength"))
+                if let Some(v) = p
+                    .get(theme)
+                    .and_then(|t| t.get("specular_strength"))
                     .or_else(|| p.get("specular_strength"))
                 {
-                    return number(v).filter(|v| v.is_finite() && *v >= 0.0)
+                    return number(v)
+                        .filter(|v| v.is_finite() && *v >= 0.0)
                         .ok_or("hyprglass preset specular_strength must be nonnegative".into());
                 }
             }
             if builtin_glass {
-                return Ok(HYPRGLASS_BUILTIN_GLASS.iter().find(|(k, _)| *k == "specular_strength").unwrap().1);
+                return Ok(HYPRGLASS_BUILTIN_GLASS
+                    .iter()
+                    .find(|(k, _)| *k == "specular_strength")
+                    .unwrap()
+                    .1);
             }
-            if let Some(v) = config.get(theme).and_then(|t| t.get("specular_strength"))
+            if let Some(v) = config
+                .get(theme)
+                .and_then(|t| t.get("specular_strength"))
                 .or_else(|| config.get("specular_strength"))
             {
-                return number(v).filter(|v| v.is_finite() && *v >= 0.0)
+                return number(v)
+                    .filter(|v| v.is_finite() && *v >= 0.0)
                     .ok_or("hyprglass config specular_strength must be nonnegative".into());
             }
-            Ok(HYPRGLASS_GLOBAL_DEFAULTS.iter().find(|(k, _)| *k == "specular_strength").unwrap().1)
+            Ok(HYPRGLASS_GLOBAL_DEFAULTS
+                .iter()
+                .find(|(k, _)| *k == "specular_strength")
+                .unwrap()
+                .1)
         };
         let scaled = |v: f64| Value::Float(((v * gain).clamp(0.0, 1.0) * 1e10).round() / 1e10);
         let mut hud = glass_palette(base, data)?;
-        let table = hud.as_table_mut().ok_or("hyprglass default preset must be a table")?;
+        let table = hud
+            .as_table_mut()
+            .ok_or("hyprglass default preset must be a table")?;
         let common = scaled(resolve("")?);
         table.insert("specular_strength".into(), common.clone());
         for theme in ["dark", "light"] {
             let value = scaled(resolve(theme)?);
-            if value != common || table.get(theme).and_then(|t| t.get("specular_strength")).is_some() {
-                let themed = table.entry(theme).or_insert_with(|| Value::Table(Default::default()))
-                    .as_table_mut().ok_or("hyprglass preset theme must be a table")?;
+            if value != common
+                || table
+                    .get(theme)
+                    .and_then(|t| t.get("specular_strength"))
+                    .is_some()
+            {
+                let themed = table
+                    .entry(theme)
+                    .or_insert_with(|| Value::Table(Default::default()))
+                    .as_table_mut()
+                    .ok_or("hyprglass preset theme must be a table")?;
                 themed.insert("specular_strength".into(), value);
             }
         }
@@ -4625,11 +4664,15 @@ pub mod render_hyprland {
                         out += &format!(" hg.layer({})\n", lua(namespace)?);
                     }
                 }
-                let hud_layers: Vec<_> = ["mios-topbar", "mios-dock"].into_iter()
+                let hud_layers: Vec<_> = ["mios-topbar", "mios-dock"]
+                    .into_iter()
                     .filter(|&ns| wildcard || layers.iter().any(|n| n.as_str() == Some(ns)))
                     .collect();
                 if !hud_layers.is_empty() {
-                    out += &format!(" hg.preset(\"mios-hud\", {})\n", lua(&hud_glass_preset(data, glass)?)?);
+                    out += &format!(
+                        " hg.preset(\"mios-hud\", {})\n",
+                        lua(&hud_glass_preset(data, glass)?)?
+                    );
                     // The transparent shell rectangle is not the visible pill/dock contour.
                     // Remote suffix namespaces retain their separate reduced preset.
                     for ns in hud_layers {
@@ -4923,15 +4966,12 @@ assert(pcall(preview) == false)
             // monitor rule; this metadata is consumed by mios-displays only and
             // must never be sent to Hyprland.
             spec.remove("hdr_preset");
-            let effective_cm = spec
-                .get("cm")
-                .and_then(Value::as_str)
-                .or_else(|| {
-                    h.get("monitor")
-                        .and_then(Value::as_table)
-                        .and_then(|b| b.get("cm"))
-                        .and_then(Value::as_str)
-                });
+            let effective_cm = spec.get("cm").and_then(Value::as_str).or_else(|| {
+                h.get("monitor")
+                    .and_then(Value::as_table)
+                    .and_then(|b| b.get("cm"))
+                    .and_then(Value::as_str)
+            });
             let active_sdr = effective_cm == Some("srgb");
             if active_sdr {
                 for key in [
@@ -5278,11 +5318,20 @@ end
         }
         // Preserve named-output color and pacing profiles when automatic scale,
         // refresh-rate or explicit displays edits rebuild a monitor rule.
-        out += &format!("local mios_monitor_base = {}\nlocal mios_monitor_profiles = {{}}\n",
-            lua(at(h, "monitor")?)?);
+        out += &format!(
+            "local mios_monitor_base = {}\nlocal mios_monitor_profiles = {{}}\n",
+            lua(at(h, "monitor")?)?
+        );
         for rule in &monitor_rules {
-            let name = rule.get("output").and_then(Value::as_str).ok_or("monitor rule has no output")?;
-            out += &format!("mios_monitor_profiles[{}] = {}\n", lua(&Value::String(name.into()))?, lua(rule)?);
+            let name = rule
+                .get("output")
+                .and_then(Value::as_str)
+                .ok_or("monitor rule has no output")?;
+            out += &format!(
+                "mios_monitor_profiles[{}] = {}\n",
+                lua(&Value::String(name.into()))?,
+                lua(rule)?
+            );
         }
         out += MONITOR_PROFILE_HELPERS;
         // [desktop.framerate] (miosd framerate): the tier's rates for the sections below (hyprglass) and the
@@ -6330,7 +6379,9 @@ end
         };
         let min = number("min_aspect", 1.0, 4.0)?;
         if number("keyboard_max_aspect", 1.0, 4.0)? > min {
-            return Err(format!("{CTX}.keyboard_max_aspect must not exceed min_aspect"));
+            return Err(format!(
+                "{CTX}.keyboard_max_aspect must not exceed min_aspect"
+            ));
         }
         number("height_per_width", 0.0, 0.5)?;
         for (k, allowed) in [("applies_to", Some(["local", "remote"])), ("hide", None)] {
@@ -6972,7 +7023,9 @@ report("again")
         fn hyprglass_topbar_contour_preserves_layer_allowlist() {
             let mut d = vendor();
             let wildcard = " hg.layer(\"*\")";
-            let contour = |ns: &str| format!(" hg.layer(\"{ns}\", {{mask_mode = \"contour\", mask_threshold = 0.15, preset = \"mios-hud\"}})");
+            let contour = |ns: &str| {
+                format!(" hg.layer(\"{ns}\", {{mask_mode = \"contour\", mask_threshold = 0.15, preset = \"mios-hud\"}})")
+            };
             let topbar = contour("mios-topbar");
             let dock = contour("mios-dock");
             let default = project(&d).unwrap();
@@ -6983,7 +7036,10 @@ report("again")
             let mut expected = glass_palette(&base["presets"]["mios"], &d).unwrap();
             expected["specular_strength"] = Value::Float(0.28);
             assert_eq!(hud_glass_preset(&d, base).unwrap(), expected);
-            assert!(default.contains(&format!(" hg.preset(\"mios-hud\", {})", lua(&expected).unwrap())));
+            assert!(default.contains(&format!(
+                " hg.preset(\"mios-hud\", {})",
+                lua(&expected).unwrap()
+            )));
             for (names, top, bottom, all) in [
                 (&["mios-dock"][..], false, true, false),
                 (&["mios-topbar"][..], true, false, false),
@@ -6992,7 +7048,10 @@ report("again")
                 (&["*"][..], true, true, true),
             ] {
                 d["desktop"]["hyprland"]["hyprglass"]["layers"] = Value::Array(
-                    names.iter().map(|name| Value::String((*name).into())).collect(),
+                    names
+                        .iter()
+                        .map(|name| Value::String((*name).into()))
+                        .collect(),
                 );
                 let output = project(&d).unwrap();
                 assert_eq!(output.contains(wildcard), all);
@@ -7003,10 +7062,18 @@ report("again")
             }
             let h = &mut d["desktop"]["hyprland"]["hyprglass"];
             h["presets"]["mios"]["specular_strength"] = Value::Float(0.0);
-            assert_eq!(hud_glass_preset(&d, &d["desktop"]["hyprland"]["hyprglass"]).unwrap()["specular_strength"], Value::Float(0.0));
+            assert_eq!(
+                hud_glass_preset(&d, &d["desktop"]["hyprland"]["hyprglass"]).unwrap()
+                    ["specular_strength"],
+                Value::Float(0.0)
+            );
             let h = &mut d["desktop"]["hyprland"]["hyprglass"];
             h["presets"]["mios"]["specular_strength"] = Value::Float(0.99);
-            assert_eq!(hud_glass_preset(&d, &d["desktop"]["hyprland"]["hyprglass"]).unwrap()["specular_strength"], Value::Float(1.0));
+            assert_eq!(
+                hud_glass_preset(&d, &d["desktop"]["hyprland"]["hyprglass"]).unwrap()
+                    ["specular_strength"],
+                Value::Float(1.0)
+            );
         }
 
         /// The MiOS-only plugin keys (hyprglass edge pass; hyprbars glass tab + mobile tabs) are projected in their
@@ -7153,7 +7220,11 @@ report("again")
             assert_eq!(check(base), Ok(()));
             for (good, bad, names) in [
                 ("[\"remote\"]", "[\"phone\"]", "applies_to"),
-                ("keyboard_max_aspect = 1.6", "keyboard_max_aspect = 2.5", "keyboard_max_aspect"),
+                (
+                    "keyboard_max_aspect = 1.6",
+                    "keyboard_max_aspect = 2.5",
+                    "keyboard_max_aspect",
+                ),
                 ("0.127", "0.9", "height_per_width"),
                 ("min_aspect = 2.0\n", "", "min_aspect"),
                 ("[\"clock\"]", "[1]", "hide"),
@@ -8034,10 +8105,20 @@ report("again")
         login: &RateInputs,
     ) -> Result<(), String> {
         let (desktop, cap, glass, wallpaper) = match live {
-            Some(s) => (s.desktop_hz, s.cap_hz, policy.rates(&s.tier, Some(s.desktop_hz)).glass_fps, s.wallpaper_fps),
+            Some(s) => (
+                s.desktop_hz,
+                s.cap_hz,
+                policy.rates(&s.tier, Some(s.desktop_hz)).glass_fps,
+                s.wallpaper_fps,
+            ),
             None => {
                 let r = policy.plan(login, None);
-                (r.desktop_hz, r.cap_hz, policy.rates(&r.tier, Some(r.desktop_hz)).glass_fps, r.wallpaper_fps)
+                (
+                    r.desktop_hz,
+                    r.cap_hz,
+                    policy.rates(&r.tier, Some(r.desktop_hz)).glass_fps,
+                    r.wallpaper_fps,
+                )
             }
         };
         let max_fps = if cap == 0 { 0 } else { desktop };
@@ -8354,7 +8435,9 @@ report("again")
         use std::process::Command;
         // The room's plugin keeps its state in files of the machine, which the live session's room reads.
         if std::env::var("MIOS_NESTED_TARGET").as_deref() == Ok("headless") {
-            return Err("the 3D room opens on the desktop at the screen, not in a remote one".into());
+            return Err(
+                "the 3D room opens on the desktop at the screen, not in a remote one".into(),
+            );
         }
         let data = hardware_profile_data(root)?;
         if hypr3d_profile(&data)?.is_empty() {
@@ -9257,13 +9340,15 @@ end
         #[test]
         fn hypr3d_render_scale_follows_the_running_hardware_profile() {
             let mut d = real_ssot();
-            for profile in ["igpu","dgpu","unknown"] {
-                assert_eq!(hypr3d_scale(&d,Some(profile),""),Some(1.0));
+            for profile in ["igpu", "dgpu", "unknown"] {
+                assert_eq!(hypr3d_scale(&d, Some(profile), ""), Some(1.0));
             }
             // Exercise explicit operator overrides without assuming them in vendor defaults.
-            for (profile,scale) in [("igpu",1.5),("dgpu",2.0)] {
-                d["desktop"]["hyprland"]["hardware_profiles"][profile].as_table_mut().unwrap()
-                    .insert("hypr3d_render_scale".into(),Value::Float(scale));
+            for (profile, scale) in [("igpu", 1.5), ("dgpu", 2.0)] {
+                d["desktop"]["hyprland"]["hardware_profiles"][profile]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("hypr3d_render_scale".into(), Value::Float(scale));
             }
             assert_eq!(hypr3d_scale(&d, Some("igpu"), ""), Some(1.5));
             assert_eq!(hypr3d_scale(&d, Some("dgpu"), ""), Some(2.0));
@@ -9472,13 +9557,15 @@ end
         #[test]
         fn hypr3d_render_scale_falls_back_to_the_global_value() {
             let mut d = real_ssot();
-            for profile in ["igpu","dgpu","unknown"] {
-                assert_eq!(hypr3d_scale(&d,Some(profile),""),Some(1.0));
+            for profile in ["igpu", "dgpu", "unknown"] {
+                assert_eq!(hypr3d_scale(&d, Some(profile), ""), Some(1.0));
             }
             // Exercise explicit operator overrides without assuming them in vendor defaults.
-            for (profile,scale) in [("igpu",1.5),("dgpu",2.0)] {
-                d["desktop"]["hyprland"]["hardware_profiles"][profile].as_table_mut().unwrap()
-                    .insert("hypr3d_render_scale".into(),Value::Float(scale));
+            for (profile, scale) in [("igpu", 1.5), ("dgpu", 2.0)] {
+                d["desktop"]["hyprland"]["hardware_profiles"][profile]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("hypr3d_render_scale".into(), Value::Float(scale));
             }
             // A global value no profile uses, so a fallback cannot pass by accident.
             d["desktop"]["hyprland"]["hypr3d"]["config"]["render"]["scale"] = Value::Float(3.25);
@@ -9518,13 +9605,15 @@ end
         #[test]
         fn hypr3d_render_scale_rejects_invalid_values() {
             let mut d = real_ssot();
-            for profile in ["igpu","dgpu","unknown"] {
-                assert_eq!(hypr3d_scale(&d,Some(profile),""),Some(1.0));
+            for profile in ["igpu", "dgpu", "unknown"] {
+                assert_eq!(hypr3d_scale(&d, Some(profile), ""), Some(1.0));
             }
             // Exercise explicit operator overrides without assuming them in vendor defaults.
-            for (profile,scale) in [("igpu",1.5),("dgpu",2.0)] {
-                d["desktop"]["hyprland"]["hardware_profiles"][profile].as_table_mut().unwrap()
-                    .insert("hypr3d_render_scale".into(),Value::Float(scale));
+            for (profile, scale) in [("igpu", 1.5), ("dgpu", 2.0)] {
+                d["desktop"]["hyprland"]["hardware_profiles"][profile]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("hypr3d_render_scale".into(), Value::Float(scale));
             }
             for value in [
                 Value::String("2.0".into()),
@@ -9659,9 +9748,8 @@ end
                 "binary, grim, XDPH"
             );
             assert!(
-                enforced.contains(
-                    " hl.permission(\"/usr/bin/miosd\", \"screencopy\", \"allow\")\n"
-                ),
+                enforced
+                    .contains(" hl.permission(\"/usr/bin/miosd\", \"screencopy\", \"allow\")\n"),
                 "{enforced}"
             );
             assert!(with(&|d| {
@@ -10434,10 +10522,14 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
         }
         #[test]
         fn named_monitor_inherits_color_policy_and_runtime_geometry_uses_shared_helper() {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
+            let path =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
             let mut data: Value = fs::read_to_string(path).unwrap().parse().unwrap();
             let hypr = data["desktop"]["hyprland"].as_table_mut().unwrap();
-            let monitor = hypr.get_mut("monitor").and_then(Value::as_table_mut).unwrap();
+            let monitor = hypr
+                .get_mut("monitor")
+                .and_then(Value::as_table_mut)
+                .unwrap();
             monitor.insert("cm".into(), Value::String("hdr".into()));
             monitor.insert("bitdepth".into(), Value::Integer(10));
             monitor.insert("sdrbrightness".into(), Value::Float(2.0));
@@ -10445,8 +10537,16 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             let layer: Value = toml::from_str("[monitors.HDMI-A-1]\nscale = 1.25\n").unwrap();
             hypr.insert("monitors".into(), layer["monitors"].clone());
             let rendered = project(&data).unwrap();
-            let rule = rendered.lines().find(|l| l.starts_with("hl.monitor(") && l.contains("[\"output\"] = \"HDMI-A-1\"")).unwrap();
-            for field in ["[\"cm\"] = \"hdr\"", "[\"bitdepth\"] = 10", "[\"sdrbrightness\"] = 2", "[\"vrr\"] = 0"] {
+            let rule = rendered
+                .lines()
+                .find(|l| l.starts_with("hl.monitor(") && l.contains("[\"output\"] = \"HDMI-A-1\""))
+                .unwrap();
+            for field in [
+                "[\"cm\"] = \"hdr\"",
+                "[\"bitdepth\"] = 10",
+                "[\"sdrbrightness\"] = 2",
+                "[\"vrr\"] = 0",
+            ] {
                 assert!(rule.contains(field), "{rule}");
             }
             assert!(rendered.contains("function MIOS_APPLY_MONITOR_GEOMETRY"));
@@ -10655,7 +10755,8 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             // A tier that still sets [desktop.hyprland].launcher_keys or hypr3d.toggle_key binds what a row does not
             // cover (never a dead knob; keybind-collisions reports it), so the remapped row's chord sits beside them.
             let legacy: Value =
-                toml::from_str("launcher_keys = [\"SPACE\", \"R\"]\ntoggle_key = \"SUPER + F12\"").unwrap();
+                toml::from_str("launcher_keys = [\"SPACE\", \"R\"]\ntoggle_key = \"SUPER + F12\"")
+                    .unwrap();
             d["desktop"]["hyprland"]
                 .as_table_mut()
                 .unwrap()
@@ -10727,19 +10828,50 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
                     "hl.bind(\"SUPER + SHIFT + mouse:274\", ",
                     "/usr/bin/mios-gen hyprland-3d-toggle",
                 ),
-                ("mios_native_hl.gesture({fingers=4,direction=\"up\",action={finish=", "gesture(\"touchpad:swipe:4:up\")"),
-                ("mios_native_hl.gesture({fingers=4,direction=\"down\",action={finish=", "gesture(\"touchpad:swipe:4:down\")"),
-                ("mios_native_hl.gesture({fingers=3,direction=\"left\",action={finish=", "gesture(\"touchpad:swipe:3:left\")"),
-                ("mios_native_hl.gesture({fingers=3,direction=\"right\",action={finish=", "gesture(\"touchpad:swipe:3:right\")"),
-                ("gestures[\"touchpad:swipe:4:up\"]=", "mios-inputd dispatch 'quickshell:drawer-toggle'"),
-                ("gestures[\"touch:edge:bottom:up\"]=", "mios-inputd dispatch 'quickshell:drawer-toggle'"),
-                ("gestures[\"touchpad:swipe:4:down\"]=", "mios-inputd dispatch 'mios:hyprland-3d-toggle'"),
-                ("gestures[\"touchpad:swipe:3:left\"]=", "mios-inputd dispatch 'hypr:workspace e-1'"),
-                ("gestures[\"touchpad:swipe:3:right\"]=", "mios-inputd dispatch 'hypr:workspace e+1'"),
+                (
+                    "mios_native_hl.gesture({fingers=4,direction=\"up\",action={finish=",
+                    "gesture(\"touchpad:swipe:4:up\")",
+                ),
+                (
+                    "mios_native_hl.gesture({fingers=4,direction=\"down\",action={finish=",
+                    "gesture(\"touchpad:swipe:4:down\")",
+                ),
+                (
+                    "mios_native_hl.gesture({fingers=3,direction=\"left\",action={finish=",
+                    "gesture(\"touchpad:swipe:3:left\")",
+                ),
+                (
+                    "mios_native_hl.gesture({fingers=3,direction=\"right\",action={finish=",
+                    "gesture(\"touchpad:swipe:3:right\")",
+                ),
+                (
+                    "gestures[\"touchpad:swipe:4:up\"]=",
+                    "mios-inputd dispatch 'quickshell:drawer-toggle'",
+                ),
+                (
+                    "gestures[\"touch:edge:bottom:up\"]=",
+                    "mios-inputd dispatch 'quickshell:drawer-toggle'",
+                ),
+                (
+                    "gestures[\"touchpad:swipe:4:down\"]=",
+                    "mios-inputd dispatch 'mios:hyprland-3d-toggle'",
+                ),
+                (
+                    "gestures[\"touchpad:swipe:3:left\"]=",
+                    "mios-inputd dispatch 'hypr:workspace e-1'",
+                ),
+                (
+                    "gestures[\"touchpad:swipe:3:right\"]=",
+                    "mios-inputd dispatch 'hypr:workspace e+1'",
+                ),
             ] {
                 assert_eq!(count(&base, starts, has), 1, "{starts} ... {has}");
             }
-            assert_eq!(count(&base, gesture, ""), 4, "one hl.gesture per touchpad column");
+            assert_eq!(
+                count(&base, gesture, ""),
+                4,
+                "one hl.gesture per touchpad column"
+            );
             assert_eq!(count(&base, "gestures[\"", ""), 5);
             // every gesture is registered after the handle policy is live (a refused gesture cannot take it down)
             let at = |needle: &str| base.iter().position(|l| l.starts_with(needle)).unwrap();
@@ -10750,7 +10882,12 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             assert_eq!(devices.len(), 1, "{devices:#?}");
             assert!(devices[0].contains("mios-vctl-keyboard") && !devices[0].contains("enabled"));
             let all = base.join("\n");
-            for banned in ["mios-vctl-touchpad", "DualSense", "Wireless Controller Touchpad", "workspace_swipe"] {
+            for banned in [
+                "mios-vctl-touchpad",
+                "DualSense",
+                "Wireless Controller Touchpad",
+                "workspace_swipe",
+            ] {
                 assert!(!all.contains(banned), "{banned}");
             }
             // negative controls: "none" in a column removes exactly that bind or gesture
@@ -10772,7 +10909,10 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             unbind("app-drawer", "touch");
             let off = lines(&d);
             assert_eq!(count(&off, "hl.bind(\"SUPER + mouse:274\", ", ""), 0);
-            assert_eq!(count(&off, "hl.bind(\"SUPER + SHIFT + mouse:274\", ", ""), 1);
+            assert_eq!(
+                count(&off, "hl.bind(\"SUPER + SHIFT + mouse:274\", ", ""),
+                1
+            );
             assert_eq!(count(&off, gesture, ""), 2);
             assert_eq!(count(&off, gesture, "fingers=4,direction=\"down\""), 0);
             assert_eq!(count(&off, gesture, "fingers=3,direction=\"right\""), 0);

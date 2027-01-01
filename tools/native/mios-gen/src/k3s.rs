@@ -124,8 +124,8 @@ fn lookup<'a>(data: &'a Value, dotted: &str) -> Option<&'a Value> {
     dotted.split('.').try_fold(data, |cur, part| cur.get(part))
 }
 
-/// Expand `${MIOS_PORTS_<KEY>}` / `${MIOS_PORTS_<KEY>:-n}` from [ports] (+ offset); any other
-/// variable is refused, because nothing would expand it inside a k3s Pod.
+/// Expand `${MIOS_PORTS_<KEY>}` / `${MIOS_PORTS_<KEY>:-n}` from [ports] (+ offset) and
+/// `${MIOS_<TABLE>_<KEY>}` from a string key of mios.toml; any other variable is refused, because nothing would expand it inside a k3s Pod.
 fn expand(text: &str, data: &Value, ports: &toml::Table, offset: i64) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = text;
@@ -140,18 +140,19 @@ fn expand(text: &str, data: &Value, ports: &toml::Table, offset: i64) -> Result<
                 .get(&key.to_ascii_lowercase())
                 .and_then(Value::as_integer)
                 .map(|port| (port + offset).to_string())
-        } else if let Some(key) = var.strip_prefix("MIOS_PATHS_") {
-            lookup(data, &format!("paths.{}", key.to_ascii_lowercase()))
-                .and_then(Value::as_str)
-                .map(str::to_string)
         } else {
-            None
+            // ${MIOS_PATHS_SRV}, ${MIOS_GUACAMOLE_TEMPLATE_MOUNT}: a string key of a top table.
+            let name = var.trim_start_matches("MIOS_").to_ascii_lowercase();
+            name.match_indices('_').find_map(|(at, _)| {
+                lookup(data, &format!("{}.{}", &name[..at], &name[at + 1..]))?
+                    .as_str()
+                    .map(str::to_string)
+            })
         }
         .ok_or_else(|| {
-            let domain = if var.starts_with("MIOS_PATHS_") {
-                "[paths]"
-            } else {
-                "[ports]"
+            let domain = match var.starts_with("MIOS_PORTS_") {
+                true => "[ports]",
+                false => "string",
             };
             format!("${{{var}}} in {text:?} is not a {domain} key")
         })?;
@@ -1842,6 +1843,26 @@ service = "store"
     }
 
     #[test]
+    fn a_reference_takes_its_setting_and_nothing_else() {
+        let data: Value = toml::from_str("[ports]\nx = 80\n[a_b]\nc_d = '/m'\nn = 1\n").unwrap();
+        let said = |text: &str| expand(text, &data, data["ports"].as_table().unwrap(), 2);
+        assert_eq!(
+            said("${MIOS_PORTS_X:-1}${MIOS_A_B_C_D}/z").unwrap(),
+            "82/m/z"
+        );
+        for unknown in [
+            "MIOS_PORTS_Y",
+            "MIOS_A_B_N",
+            "MIOS_A_B_E",
+            "MIOS_A",
+            "HOME_X",
+        ] {
+            let error = said(&format!("${{{unknown}}}")).unwrap_err();
+            assert!(error.contains("is not a "), "{unknown}: {error}");
+        }
+    }
+
+    #[test]
     fn a_k_workload_renders_deployment_service_and_pdb() {
         let (_, files, outcome) = plan(&parse(SSOT)).unwrap();
         assert_eq!(outcome.rendered, ["web"]);
@@ -1997,7 +2018,7 @@ service = "store"
             ),
             (
                 ("PORT=${MIOS_PORTS_WEB:-8200}", "PORT=${MIOS_X}"),
-                "not a [ports] key",
+                "is not a string key",
             ),
             (
                 ("PORT=${MIOS_PORTS_WEB:-8200}", "PORT=auto"),
@@ -2482,14 +2503,16 @@ modes = ["native_launch", "web_stream"]
         assert_eq!(native["image_digest_verified"].as_bool(), Some(false));
         assert_eq!(native["live_deploy_allowed"].as_bool(), Some(false));
 
-        let web =
-            build_romm_launch_descriptor(&cfg, "web_stream", "alice", "ridge_racer").unwrap();
+        let web = build_romm_launch_descriptor(&cfg, "web_stream", "alice", "ridge_racer").unwrap();
         assert_eq!(web["uses_web_stream"].as_bool(), Some(true));
         assert_eq!(web["uses_native_launcher"].as_bool(), Some(false));
 
         let err =
             build_romm_launch_descriptor(&cfg, "unknown_mode", "alice", "ridge_racer").unwrap_err();
-        assert!(err.contains("unsupported or disabled RomM play mode"), "{err}");
+        assert!(
+            err.contains("unsupported or disabled RomM play mode"),
+            "{err}"
+        );
 
         let valid_json = serde_json::to_string(&cfg).unwrap();
         let validated =
@@ -2511,15 +2534,8 @@ modes = ["native_launch", "web_stream"]
             .unwrap()
             .ends_with("/alice/states/ridge_racer"));
 
-        let err = run_romm_preview_stdin_json(
-            &valid_json,
-            "verify-digest",
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap_err();
+        let err = run_romm_preview_stdin_json(&valid_json, "verify-digest", None, None, None, None)
+            .unwrap_err();
         assert!(err.contains("live deployment is blocked"), "{err}");
 
         let dup = r#"{"license":"AGPL-3.0-only","license":"MIT"}"#;

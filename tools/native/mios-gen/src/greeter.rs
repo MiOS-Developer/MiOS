@@ -73,7 +73,9 @@ fn session_cmd(doc: &Value, t: &toml::Table) -> Result<String, String> {
     let v = mios_resolver::emit::resolve_sole_reference(doc, &s(t, "session_cmd")?)
         .map_err(|e| format!("{TABLE}.session_cmd: {e}"))?;
     if !v.starts_with('/') {
-        return Err(format!("{TABLE}.session_cmd: expected an absolute path, got {v:?}"));
+        return Err(format!(
+            "{TABLE}.session_cmd: expected an absolute path, got {v:?}"
+        ));
     }
     Ok(v)
 }
@@ -1449,8 +1451,12 @@ mod tests {
     #[test]
     fn session_cmd_may_name_the_wsl_desktop_units_exec_start() {
         const UNIT: &str = "[user_units.\"mios-wsl-desktop.service\".Service]\nExecStart = \"/usr/bin/mios-gen hyprland-session\"\n";
-        const REF: &str = "session_cmd = \"${MIOS_USER_UNITS_MIOS_WSL_DESKTOP_SERVICE_SERVICE_EXECSTART}\"";
-        let frag = FRAGMENT.replace("session_cmd         = \"/usr/local/bin/start-hyprland-igpu\"", REF);
+        const REF: &str =
+            "session_cmd = \"${MIOS_USER_UNITS_MIOS_WSL_DESKTOP_SERVICE_SERVICE_EXECSTART}\"";
+        let frag = FRAGMENT.replace(
+            "session_cmd         = \"/usr/local/bin/start-hyprland-igpu\"",
+            REF,
+        );
         assert_ne!(frag, FRAGMENT, "fixture drifted");
         let g = cfg(&format!("{frag}{UNIT}")).unwrap();
         assert_eq!(g.session_cmd, "/usr/bin/mios-gen hyprland-session");

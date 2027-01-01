@@ -616,9 +616,9 @@ def test_dated_news_evidence_and_extract_metadata():
 
     server = HTTPServer(("127.0.0.1", 0), Pages)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    today = "2026-11-03"
+    today, event_day = "2026-11-03", "2026-10-10"
     prose = ("The fictional research team published a detailed measurement report. "
-             "The event described in the report occurred on 2026-10-10. "
+             f"The event described in the report occurred on {event_day}. "
              "The source reports methods, observations and limitations without making a new event claim. " * 3)
     def article(url, published, *, modified="", event="", body=prose):
         schema = {"@type": "NewsArticle", "mainEntityOfPage": {"@id": url},

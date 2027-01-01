@@ -1282,10 +1282,12 @@ def _run_verified_news_has_no_unchecked_generation():
     calls, loop_calls = [], []
     _base_configure({}, calls, loop_calls)
     recency_token = M._recency_ctx_var.set({"time_range": "week"})
-    expected = "Reports published on 2026-11-03:\n> The source describes an event on 2026-10-10."
+    published, event_day = "2026-11-03", "2026-10-10"
+    excerpt = f"The source describes an event on {event_day}."
+    expected = f"Reports published on {published}:\n> {excerpt}"
     record = {"title": "Fixture dated report", "url": "https://evidence.invalid/report",
-              "published_date": "2026-11-03", "event_dates": ["2026-10-10"],
-              "modified_date": "", "excerpt": "The source describes an event on 2026-10-10."}
+              "published_date": published, "event_dates": [event_day],
+              "modified_date": "", "excerpt": excerpt}
     async def retrieved(query, refined, **kwargs):
         assert refined["_news_time_range"] == "week"
         refined["_news_evidence"] = [record]
@@ -1331,9 +1333,10 @@ def _run_auto_council_news_handler_integration():
     registry.update({name: {"endpoint": f"http://peer-{index}.invalid/v1",
                            "model": f"peer-{index}", "lane": "cpu" if index else "gpu"}
                      for index, name in enumerate(names)})
-    approved = "Dated source excerpts:\n> The report describes an event on 2026-10-10."
+    event_day = "2026-10-10"
+    approved = f"Dated source excerpts:\n> The report describes an event on {event_day}."
     record = {"title": "Fixture report", "url": "https://evidence.invalid/report",
-              "published_date": "2026-11-03", "event_dates": ["2026-10-10"], "excerpt": approved}
+              "published_date": "2026-11-03", "event_dates": [event_day], "excerpt": approved}
     received, loops, retrievals = [], [], []
     async def retrieved(query, refined, **kwargs):
         retrievals.append(query)

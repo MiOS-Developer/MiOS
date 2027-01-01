@@ -8,7 +8,7 @@
 # /var/lib/mios/hermes-tail/latest.json which the OWUI mios_sidecar
 # Filter polls. This is the bridge that surfaces "what Hermes is
 # doing right now" into the OWUI chat stream via __event_emitter__,
-# per operator directive 2026-05-16 ("MiOS-Agent prints using OWUIs
+# per operator directive ("MiOS-Agent prints using OWUIs
 # emitters functions the current global statuses from
 # Hermes-Agent(s)/Sub-Agents").
 #
