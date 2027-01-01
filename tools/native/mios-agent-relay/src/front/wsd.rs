@@ -4243,12 +4243,30 @@ mod tests {
         ];
         let panes: Vec<Vec<&str>> = panes.iter().map(|row| row.split('|').collect()).collect();
         let entry = obj! { "expires" => far, "runtime_pid" => pid, "runtime_start" => start };
-        let state = obj! { "agents" => obj! { "head-g1" => entry } };
+        let state = obj! { "agents" => obj! { "head-g1" => entry.clone() } };
         let found = service.recipient(&panes[0], &panes, &state, "head", true);
         let (key, team, head) = found.unwrap().unwrap();
         assert_eq!((&*key, &*head.pane, &*head.kind), ("head-g1", "%1", "agy"));
         let team: Vec<_> = team.iter().map(|w| (&*w.id, &*w.slot.kind)).collect();
         assert_eq!(team, [("w-fallback", "claude")]);
+        // Its renewal starts while every bounded try still fits before the end.
+        let tries = service.head_every + service.attempts * service.retry;
+        for (period, left, due) in [
+            (1, tries - 60, true),
+            (1, tries + 60, false),
+            (tries + 200, tries + 60, true),
+            (1, -60, true),
+        ] {
+            service.period = period;
+            let entry = entry
+                .clone()
+                .with(&obj! { "expires" => now() as i64 + left });
+            let state = obj! { "agents" => obj! { "head-g1" => entry } };
+            let found = service.recipient(&panes[0], &panes, &state, "head", true);
+            let (_, team, head) = found.unwrap().unwrap();
+            assert_eq!(head.expiry.is_some(), due, "{period} {left}");
+            assert_eq!(team.is_empty(), left < 0, "only a live head has a roster");
+        }
 
         // What waits in a pane is reported, and only a client with a queue is ever answered.
         let stalled = "Goal stalled (/goal resume)\n│ > Type your message... │";
@@ -4796,6 +4814,13 @@ mod tests {
             let sent: Vec<&str> = sent.map(|line| line.split(' ').nth(3).unwrap()).collect();
             assert_eq!(sent, keys, "{what}");
             assert_eq!(service.typed["w"].draft.is_some(), held, "{what}");
+            // A late Enter is no second try, also not for the next process; new mail counts anew.
+            if ids == ["m1"] {
+                let count = service.typed["w"].count;
+                service.typed.clear();
+                service.replay().unwrap();
+                assert_eq!(service.typed["w"].count, count, "{what}");
+            }
         }
 
         // A head's review wake outlives a changed review, also from a journal without process and text.
