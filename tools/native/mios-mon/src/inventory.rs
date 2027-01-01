@@ -4,7 +4,7 @@
 //! area and `draw_details` last, and passes on keys and mouse events; `Act` says what is left for it to do.
 use crate::{
     feed::{clean, epoch, first, is_stale, rows, text, truthy},
-    theme::{clip, width, GlyphMode},
+    theme::{clear, clip, width, GlyphMode},
     topbar::{self, ink},
 };
 use crossterm::event::{
@@ -13,7 +13,7 @@ use crossterm::event::{
 };
 use ratatui::{
     prelude::*,
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Paragraph, Wrap},
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -260,7 +260,7 @@ impl Details {
         let window = screen.centered(Constraint::Percentage(90), Constraint::Percentage(80));
         let frame = Block::bordered().border_style(accent).style(colors);
         let inner = frame.inner(window);
-        f.render_widget(Clear, window);
+        clear(f, window);
         f.render_widget(frame, window);
         let [body, bottom] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);

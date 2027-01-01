@@ -1897,7 +1897,7 @@ mod tests {
             ("logs/mios-a-build/build-1.log", "x".repeat(3000)),
             ("mios.toml", format!("[monitor.build]\nlog_dirs = ['{d}/logs/mios-*-build']\npatterns = ['build*.log']\n[ports]\nstack_id = 1\ndns = 53\nweb_internal = 99\n")),
             ("request", json!({"observation_command": [at("bin/observer")], "state": at("relay"),
-            "colors": {"success": "#00ff00"}, "agents": [{"name": "cli", "installed": true, "mcp": true}],
+            "colors": {"success": "#00ff00", "accent": ""}, "agents": [{"name": "cli", "installed": true, "mcp": true}],
             "observation_request": {"action": "observe", "observation": {"refresh_s": 1},
                 "config": {"binary": at("bin/relay"), "max_state_bytes": 65536}}}).to_string()),
         ] {

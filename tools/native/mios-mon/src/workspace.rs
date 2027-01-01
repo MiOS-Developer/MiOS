@@ -7,7 +7,7 @@ use crate::{
     inventory::{Act, Inventory},
     logs::{self, Logs, Settings, Source, Status},
     logview::LogView,
-    theme::{width, GlyphMode, Inks, Role},
+    theme::{self, width, GlyphMode, Inks, Role},
 };
 use crossterm::event::{
     self, Event, KeyCode as K, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
@@ -969,7 +969,7 @@ impl Ui {
             let w = a.width.min(94);
             let h = a.height.min(15);
             let pane = Rect::new((a.width - w) / 2, (a.height - h) / 2, w, h);
-            f.render_widget(Clear, pane);
+            theme::clear(f, pane);
             let b = panel("Snapshot", good, bg);
             let inner = b.inner(pane);
             f.render_widget(b, pane);
@@ -1047,7 +1047,7 @@ impl Ui {
             let w = a.width.min(72);
             let h = a.height.min(16);
             let help = Rect::new((a.width - w) / 2, (a.height - h) / 2, w, h);
-            f.render_widget(Clear, help);
+            theme::clear(f, help);
             let block = panel("Agent monitor · keyboard and mouse", hi, bg);
             let inner = block.inner(help);
             f.render_widget(block, help);

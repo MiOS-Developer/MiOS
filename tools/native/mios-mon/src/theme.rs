@@ -2,7 +2,7 @@
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-resolver/src/palette.rs, tools/native/mios-mon/src/feed.rs
 //! What a view may draw with: which glyphs the font has, which colours the settings name and how many the terminal shows.
 use mios_resolver::palette;
-use ratatui::{buffer::Buffer, style::Color, text::Span};
+use ratatui::{buffer::Buffer, layout::Rect, style::Color, text::Span, widgets::Clear, Frame};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -116,6 +116,23 @@ impl GlyphMode {
     }
 }
 
+/// Empties AREA for a window, and the wide sign that reaches into it from the left.
+pub fn clear(f: &mut Frame, area: Rect) {
+    f.render_widget(Clear, area);
+    let left = area.x.checked_sub(1);
+    for at in left
+        .into_iter()
+        .flat_map(|x| area.rows().map(move |row| (x, row.y)))
+    {
+        if let Some(cell) = f
+            .buffer_mut()
+            .cell_mut(at)
+            .filter(|c| width(c.symbol()) > 1)
+        {
+            cell.set_symbol(" ");
+        }
+    }
+}
 /// Terminal columns TEXT takes.
 pub fn width(text: &str) -> usize {
     Span::raw(text).width()
@@ -505,5 +522,30 @@ mod tests {
         assert_eq!(low.quiet(), Role::Subtle);
         low.0[Role::Subtle as usize] = (0x36, 0x34, 0x50);
         assert_eq!(low.quiet(), Role::Fg);
+    }
+
+    #[test]
+    fn a_window_cuts_the_wide_signs_at_its_edge() {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(8, 1)).unwrap();
+        for (x, shown) in [
+            (0, "|   日日"),
+            (1, " |  日日"),
+            (3, "日 |  日"),
+            (4, "日日|   "),
+        ] {
+            let draw = |f: &mut Frame| {
+                f.render_widget("日日日日", f.area());
+                clear(f, Rect::new(x, 0, 3, 1));
+                f.render_widget("|", Rect::new(x, 0, 1, 1));
+            };
+            term.draw(draw).unwrap();
+            let (mut line, mut at) = (String::new(), 0);
+            while at < 8 {
+                let sign = term.backend().buffer()[(at, 0)].symbol();
+                line += sign;
+                at += width(sign) as u16;
+            }
+            assert_eq!(line, shown, "{x}");
+        }
     }
 }
