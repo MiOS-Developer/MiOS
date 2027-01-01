@@ -61,7 +61,17 @@ def check_greeter_uniformity(shell_text: str, button_text: str, field_text: str)
     errs = []
     if re.search(r"^\s*radius\s*:\s*height\s*/\s*2\s*$", button_text, re.M):
         errs.append("greeter/GlassButton.qml uses unclamped radius: height / 2")
-    if "Math.min(theme.radius, height / 2)" not in button_text:
+    # The button inherits its radius; require the actual shared surface and
+    # the greeter's theme clamp, not a second radius implementation on the button.
+    greeter = ROOT / "usr/share/mios/greeter"
+    shared = ROOT / "usr/share/mios/quickshell/GlassSurface.qml"
+    if not (
+        re.search(r"^GlassSurface\s*\{", button_text, re.M)
+        and not re.search(r"^\s*radius\s*:", button_text, re.M)
+        and (greeter / "GlassSurface.qml").resolve() == shared.resolve()
+        and "property real radius: Glass.corner(Math.min(width, height))" in shared.read_text()
+        and "Math.min(design.radius_px, Math.max(0, h) / 2)" in (greeter / "Glass.qml").read_text()
+    ):
         errs.append("greeter/GlassButton.qml missing SSOT-clamped radius")
     if re.search(r"^\s*radius\s*:\s*Math\.min\(theme\.radius,\s*28\)\s*$", shell_text, re.M):
         errs.append("greeter/shell.qml hardcodes 28 in card radius")
@@ -122,6 +132,7 @@ class TestVisualGlassUniformity(unittest.TestCase):
         self.assertTrue(check_hyprland_rounding("decoration {\n    rounding = 12\n}", self.ssot))
         self.assertTrue(check_glass_preservation("Item { }", self.ssot))
         self.assertTrue(check_notification_concentric("GlassSurface {\n    radius: Glass.radius\n    specular: true\n}"))
+        self.assertTrue(check_greeter_uniformity("", "GlassSurface {\n radius: 28\n}", ""))
         self.assertTrue(check_greeter_uniformity("radius: Math.min(theme.radius, 28)\nborder.width: 1", "radius: height / 2", "border.width: 1"))
         self.assertTrue(check_displays_uniformity("Rectangle {\n    radius: theme.edgeMargin\n    border.width: 1\n}"))
         self.assertTrue(check_rofi_concentric("window { border-radius: 28px; padding: 8px; }", self.ssot))

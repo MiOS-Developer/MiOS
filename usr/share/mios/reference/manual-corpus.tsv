@@ -27701,6 +27701,7 @@ tools/native/mios-gen/src/render.rs			1	9	4cd17c8b1eaa	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			3	46	4cd87ec11bc5	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			1	14	4d19ad151e12	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			3	42	4e4871d3e3a9	STAY	midsize-why		0				0
+tools/native/mios-gen/src/render.rs			1	10	4fe84b0f2001	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	8	5069f12d6203	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			2	31	513e37d75a62	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			1	9	5262bf746f5d	STAY	local-scoped		0				0
@@ -27715,7 +27716,9 @@ tools/native/mios-gen/src/render.rs			2	13	58c747f508f8	STAY	local-scoped		0				
 tools/native/mios-gen/src/render.rs			2	30	5a5574a98822	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			1	12	5a8fc899a37c	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	2	6067e470d9fe	STAY	local-scoped		0				0
+tools/native/mios-gen/src/render.rs			2	18	60a772461eb7	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	9	61ba9a409904	STAY	local-scoped		0				0
+tools/native/mios-gen/src/render.rs			2	19	61eddd1789ad	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			2	22	6274edbbd60e	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	12	63c6bdb6b767	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	15	66d9d5732cdf	STAY	local-scoped		0				0
@@ -27743,7 +27746,6 @@ tools/native/mios-gen/src/render.rs			3	40	75f63312c60b	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			5	66	7646a5e6c2b5	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/src.md	mios-src:7646a5e6c2b5	66	0
 tools/native/mios-gen/src/render.rs			1	1	76ecb8500f6b	DROP	commented-out-code		0				0
 tools/native/mios-gen/src/render.rs			1	14	774cf99fde6f	STAY	local-scoped		0				0
-tools/native/mios-gen/src/render.rs			3	26	77666b6dbc04	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			2	24	777e67c2924d	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	17	793484477d34	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			2	24	793e69b4dccb	STAY	local-scoped		0				0
@@ -27757,6 +27759,7 @@ tools/native/mios-gen/src/render.rs			2	24	7f78730d8e1d	STAY	local-scoped		0				
 tools/native/mios-gen/src/render.rs			1	18	7fb1b7df9c22	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	14	7fca0015c894	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	12	7fff164c43ce	STAY	local-scoped		0				0
+tools/native/mios-gen/src/render.rs			3	29	80df182d3603	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			4	57	82aba70283ed	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			1	10	82ccdf0ced24	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			2	26	836a1ad7fb6e	STAY	midsize-why		0				0
@@ -27810,7 +27813,6 @@ tools/native/mios-gen/src/render.rs			1	17	a7f2195fd1a1	STAY	local-scoped		0				
 tools/native/mios-gen/src/render.rs			1	12	a80f22f276e8	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	14	a97e715217d9	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	14	aa1d0e8329cd	STAY	local-scoped		0				0
-tools/native/mios-gen/src/render.rs			1	11	ab572519bf65	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	2	acfba1f27725	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	16	ada4aac5ab1b	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			2	22	add97e076312	STAY	local-scoped		0				0
@@ -27844,7 +27846,6 @@ tools/native/mios-gen/src/render.rs			2	27	c18899cf4e8b	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			1	8	c1e4239731fb	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			4	49	c1ec0d66b44f	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			2	31	c217b5933f46	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/src.md	mios-src:c217b5933f46	31	0
-tools/native/mios-gen/src/render.rs			2	27	c27365aff530	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			1	13	c30f2ad84902	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			2	24	c3ee43a07abb	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	8	c415d5d065e6	STAY	local-scoped		0				0
@@ -52426,6 +52427,7 @@ usr/share/mios/mios.toml			1	8	1d860a9ca3ff	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	1d92d1223b9b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	15	1da634751ec1	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	8	1dab17162bd3	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	12	1db3ef05359d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	3	1dc1c1b1af7e	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	1dc6804edb35	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	12	1dc68ad07a56	STAY	inline-scoped		0				0
@@ -52709,6 +52711,7 @@ usr/share/mios/mios.toml			1	6	2a49fd28d40a	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	2a51acf24fa3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	14	2a5314efd3a7	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	12	2a64fef75013	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	17	2a66020ffaa1	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	5	2a689ae50316	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	2a8705601c9e	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	2a931af880f7	STAY	local-scoped		0				0
