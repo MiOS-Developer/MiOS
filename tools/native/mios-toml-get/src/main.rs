@@ -355,15 +355,24 @@ fn render_hermes_thin_client(src_yaml: &str, endpoint: &str, model: &str) -> Str
     let mut saw_toolsets = false;
     let mut saw_custom_providers = false;
     let mut has_orchestrator_provider = false;
+    // Of the first listed provider.
+    let mut provider_indent: Option<usize> = None;
+    let orchestrator = |indent: Option<usize>| {
+        let indent = " ".repeat(indent.unwrap_or(2));
+        [
+            format!("{indent}- name: mios-orchestrator"),
+            format!("{indent}  base_url: {ep}"),
+            format!("{indent}  api_key: \"\""),
+        ]
+    };
 
     for raw in src_yaml.lines() {
         let trimmed = raw.trim();
-        let is_top = !raw.is_empty() && !raw.starts_with(' ') && !raw.starts_with('#');
+        // The items of a list may start at the left edge, as PyYAML writes them.
+        let is_top = !raw.is_empty() && !raw.starts_with([' ', '#', '-']);
         if is_top {
             if section == "custom_providers" && !has_orchestrator_provider {
-                out.push("  - name: mios-orchestrator".to_string());
-                out.push(format!("    base_url: {ep}"));
-                out.push("    api_key: \"\"".to_string());
+                out.extend(orchestrator(provider_indent));
                 has_orchestrator_provider = true;
             }
             in_fallback = false;
@@ -410,6 +419,9 @@ fn render_hermes_thin_client(src_yaml: &str, endpoint: &str, model: &str) -> Str
             } else if section == "toolsets" {
                 continue;
             } else if section == "custom_providers" {
+                if trimmed.starts_with("- ") && provider_indent.is_none() {
+                    provider_indent = Some(raw.len() - raw.trim_start().len());
+                }
                 if trimmed.contains("mios-orchestrator") {
                     has_orchestrator_provider = true;
                 }
@@ -421,10 +433,7 @@ fn render_hermes_thin_client(src_yaml: &str, endpoint: &str, model: &str) -> Str
     }
 
     if section == "custom_providers" && !has_orchestrator_provider {
-        out.push("  - name: mios-orchestrator".to_string());
-        out.push(format!("    base_url: {ep}"));
-        out.push("    api_key: \"\"".to_string());
-        has_orchestrator_provider = true;
+        out.extend(orchestrator(provider_indent));
     }
     if !saw_model {
         out.push("model:".to_string());
@@ -435,13 +444,7 @@ fn render_hermes_thin_client(src_yaml: &str, endpoint: &str, model: &str) -> Str
     }
     if !saw_custom_providers {
         out.push("custom_providers:".to_string());
-        out.push("  - name: mios-orchestrator".to_string());
-        out.push(format!("    base_url: {ep}"));
-        out.push("    api_key: \"\"".to_string());
-    } else if !has_orchestrator_provider {
-        out.push("  - name: mios-orchestrator".to_string());
-        out.push(format!("    base_url: {ep}"));
-        out.push("    api_key: \"\"".to_string());
+        out.extend(orchestrator(None));
     }
     if !saw_toolsets {
         out.push("toolsets: []".to_string());
@@ -589,6 +592,31 @@ mod tests {
         assert_eq!(nested_sec.get("target").unwrap().as_str().unwrap(), "seat");
 
         assert!(get_section(&data, "absent").is_none());
+    }
+
+    #[test]
+    fn the_hermes_client_config_stays_yaml_in_both_list_styles() {
+        for (edge, listed) in [("", false), ("  ", false), ("", true)] {
+            let own = if listed { format!("{edge}- name: mios-orchestrator\n") } else { String::new() };
+            let source = format!(
+                "model:\n  default: old\n  fallback_model:\n    name: x\ncustom_providers:\n{edge}- name: local\n\
+                 {edge}  models:\n{edge}  - id: a\n{own}toolsets:\n{edge}- web\n\
+                 mcp_servers:\n  other:\n    enabled: false\n    command: x\n"
+            );
+            let added = if listed {
+                own
+            } else {
+                format!("{edge}- name: mios-orchestrator\n{edge}  base_url: http://h/v1\n{edge}  api_key: \"\"\n")
+            };
+            assert_eq!(
+                render_hermes_thin_client(&source, "http://h/v1/", "m"),
+                format!(
+                    "model:\n  provider: custom:mios-orchestrator\n  default: m\n  base_url: http://h/v1\n  api_key: \"\"\n\
+                     custom_providers:\n{edge}- name: local\n{edge}  models:\n{edge}  - id: a\n{added}toolsets: []\n\
+                     mcp_servers:\n  other:\n    command: x\n"
+                )
+            );
+        }
     }
 
     #[test]

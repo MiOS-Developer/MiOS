@@ -72,6 +72,7 @@ fn names(found: &[Element]) -> Vec<&str> {
 }
 
 /// A command on the tether link, with a handset of this USB id on interface usb7.
+/// For adb, a handset's serial number is also its USB state.
 fn tether(args: &[&str], handset: Option<&str>) -> Result<Done, Box<dyn std::error::Error>> {
     let sys = tempfile::tempdir()?;
     let net = sys.path().join("class/net");
@@ -85,11 +86,15 @@ fn tether(args: &[&str], handset: Option<&str>) -> Result<Done, Box<dyn std::err
         symlink(&link, net.join("usb7"))?;
         symlink(device.join("1-1:1.0"), link.join("device"))?;
     }
+    let adb = "[ $2 != gone ] && printf 'Pixel 7 Pro\n%s\n%s\n' $2 $2\n";
+    write(&sys.path().join("adb"), adb);
+    let adb = format!("sh {}", sys.path().join("adb").display());
     run("bash")
         .args(["usr/libexec/mios/mios-tether-android"])
         .args(args)
         .env("MIOS_TOML", repo().join("usr/share/mios/mios.toml"))
         .env("MIOS_IP", "echo")
+        .env("MIOS_ADB", adb)
         .env("MIOS_SYSFS", sys.path())
         .done()
 }
@@ -851,6 +856,17 @@ const CASES: &[Case] = &[
             assert_eq!(tether(&["setup_host"], rndis)?.code, 2);
             assert_eq!(tether(&["status"], None)?.code, 1);
             assert_eq!(tether(&["bogus"], None)?.code, 64);
+            for (state, code, found) in [
+                ("ncm,adb", 0, "state=ok protocol=ncm "),
+                ("rndis,adb", 2, "state=degraded protocol=rndis "),
+                ("adb", 1, "state=adb_only protocol=none "),
+                ("gone", 1, "state=unreachable "),
+            ] {
+                let handset = tether(&["probe_adb", state], None)?;
+                assert_eq!(handset.code, code, "{handset:?}");
+                has(&handset.out, &[found])?;
+            }
+            assert_eq!(tether(&["probe_adb"], None)?.code, 64);
             Ok(())
         },
     ),
@@ -871,7 +887,8 @@ const CASES: &[Case] = &[
             assert_eq!(ids, ["18d1:4eeb", "18d1:4eec"]);
             lacks(text(UDEV), &["4ee3"])?;
             assert!(!repo().join("etc/udev/rules.d/99-mios-ncm.rules").exists());
-            let fixed = Regex::new(r"192\.168\.|usb0|4ee[0-9a-f]|\b\d+\.\d+\.\d+\.\d+\b")?;
+            let fixed =
+                Regex::new(r"192\.168\.|usb0|4ee[0-9a-f]|\b\d+\.\d+\.\d+\.\d+\b|\bpython3?\b")?;
             assert!(!fixed.is_match(text("usr/libexec/mios/mios-tether-android")));
             Ok(())
         },
