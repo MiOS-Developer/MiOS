@@ -398,6 +398,66 @@ fn dotfiles_edited() -> Check {
     it.check(0, &[])
 }
 
+/// Every devcontainer runs the image a setting names; without that setting, its image is the file's own.
+fn dotfiles_image() -> Check {
+    const SPACE: &str = "MiOS/.devcontainer/codespaces/devcontainer.json";
+    const REF: &str = "registry.example/mios:core";
+    const OTHER: &str = "registry.example/other@sha256:00";
+    let key = "image_key = \"image.core_ref\"\n";
+    let list = "image_surfaces = [\".devcontainer/codespaces/devcontainer.json\"]\n";
+    let named = |lines: &str, space: Value| {
+        let it = Dotfiles::stale();
+        let table = "[dotfiles.devcontainer]\n";
+        let image = format!("[image]\ncore_ref = \"{REF}\"\n{table}{lines}");
+        edit(&it.at("MiOS").join(SSOT), table, &image);
+        put(&it.at(SPACE), &space);
+        it
+    };
+    let space = || json!({"name": "fx", "image": OTHER, "KEEP_ME": "preserved"});
+    let image_ref = |it: &Dotfiles, file: &str| {
+        json_of(&it.at(file))["build"]["args"]["MIOS_IMAGE_REF"].clone()
+    };
+
+    let it = named(&format!("{key}{list}"), space());
+    it.check(
+        1,
+        &[
+            &format!("build.args.MIOS_IMAGE_REF None differs from the [dotfiles.devcontainer].image_key projection '{REF}'"),
+            &format!("DRIFT {SPACE}: image '{OTHER}' differs"),
+        ],
+    )?;
+    it.sync(SURFACES).ok()?;
+    for file in [DEV, BOOT_DEV] {
+        assert_eq!(image_ref(&it, file), REF, "{file}");
+    }
+    let wanted = json!({"name": "fx", "image": REF, "KEEP_ME": "preserved"});
+    assert_eq!(json_of(&it.at(SPACE)), wanted);
+
+    let absent = key.replace("core_ref", "absent");
+    let builds = json!({"build": {"dockerfile": "Containerfile"}});
+    for (lines, space, says) in [
+        (
+            absent + list,
+            space(),
+            "image_key 'image.absent' does not name a non-empty string key",
+        ),
+        (list.into(), space(), "image_surfaces needs image_key"),
+        (
+            format!("{key}{list}"),
+            builds,
+            "has a build object: an image surface runs the image unchanged",
+        ),
+    ] {
+        named(&lines, space).check(3, &[says])?;
+    }
+
+    let it = named("", space());
+    it.sync(SURFACES).ok()?;
+    assert_eq!(image_ref(&it, DEV), Value::Null);
+    assert_eq!(json_of(&it.at(SPACE)), space());
+    Ok(())
+}
+
 fn dotfiles_sources() -> Check {
     let it = Dotfiles::synced();
     let css = "code-server/code-server-terminal.css";
@@ -1024,6 +1084,7 @@ const CASES: &[Case] = &[
     ("dotfiles: stale files", dotfiles_stale),
     ("dotfiles: a changed setting", dotfiles_settings),
     ("dotfiles: an edited devcontainer", dotfiles_edited),
+    ("dotfiles: the image of a devcontainer", dotfiles_image),
     ("dotfiles: a bad source", dotfiles_sources),
     ("dotfiles: file modes", dotfiles_modes),
     ("dotfiles: a missing workspace", dotfiles_workspace),

@@ -449,6 +449,22 @@ const CASES: &[Case] = &[
         assert_eq!(found, ["mios-ha-bootstrap.service"]);
         Ok(())
     }),
+    (
+        "text from outside and the verbs it must not start are named",
+        || {
+            for (key, known) in [
+                ("firewall_high_privilege_verbs", "powershell_run"),
+                ("taint_verbs", "cu_screenshot"),
+                ("text_view_taint_prefixes", "/etc/"),
+            ] {
+                let list = setting(&["security", key]).as_array().unwrap();
+                let filled = |v: &toml::Value| v.as_str().is_some_and(|v| !v.is_empty());
+                assert!(list.iter().all(filled), "{key}");
+                assert!(list.iter().any(|v| v.as_str() == Some(known)), "{key}");
+            }
+            Ok(())
+        },
+    ),
     ("the cluster password is made on each host", || {
         let name = "mios-ha-bootstrap.service";
         let baked = |text: &str| {

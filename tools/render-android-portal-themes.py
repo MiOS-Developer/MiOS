@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Generate Android MiOS Portal day/night theme, glass physics, brand strings, and launcher icons from mios.toml SSOT.
-# AI-related: usr/share/mios/mios.toml, usr/lib/mios/mios_toml.py, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, usr/share/mios/quickshell/GlassSurface.qml, tools/mios-portal-app/, tests/test-android-portal-themes.py
+# AI-related: usr/share/mios/mios.toml, usr/lib/mios/mios_toml.py, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, usr/share/mios/quickshell/GlassSurface.qml, tools/mios-portal-app/, src/mios-rs/mios-tests/src/phones_and_nanokvm/phones.rs
 """Export MiOS SSOT day/night palettes, desktop-matched hyprglass tokens, brand strings, and icons for io.mios.portal."""
 
 from __future__ import annotations

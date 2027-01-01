@@ -482,6 +482,20 @@ fn the_session_tables_are_projected_whole() -> Check {
     Ok(())
 }
 
+/// Settings that moved to [terminal.desktop]: a second copy elsewhere would be one nothing reads.
+const MOVED: &[(&str, &str)] = &[
+    (
+        "",
+        "dashboard btop terminal.monitor terminal.socket_root terminal.start_directory terminal.default_action \
+         terminal.windows.socket_name terminal.windows.session_name keybindings.socket_name \
+         keybindings.terminal_session mcp.agents.observation.window_name",
+    ),
+    (
+        "mcp.tmux.workspace.",
+        "layout head_percent desktop_head_percent desktop_min_columns desktop_min_rows portrait_ratio_percent \
+         minimum_head_rows worker_layout worker_min_columns worker_min_rows workers_window_name window_name",
+    ),
+];
 /// What is wrong with [terminal.desktop].
 fn desktop_problems(data: &Value) -> Vec<String> {
     let Some(desktop) = data["terminal"].get("desktop") else {
@@ -498,15 +512,22 @@ fn desktop_problems(data: &Value) -> Vec<String> {
             }
         }
     }
-    let workspace = &data["mcp"]["tmux"]["workspace"];
-    if layout.get("head_percent").is_some() && workspace.get("head_percent").is_some() {
-        wrong.push("head_percent is set twice".into());
+    for (table, keys) in MOVED {
+        for old in keys.split(' ').map(|key| format!("{table}{key}")) {
+            if old
+                .split('.')
+                .try_fold(data, |at, key| at.get(key))
+                .is_some()
+            {
+                wrong.push(format!("{old} is set at its old place"));
+            }
+        }
     }
     wrong
 }
 fn the_terminal_desktop_tables_agree() -> Check {
     let mut data = Value::Table(settings().clone());
-    assert!(desktop_problems(&data).is_empty());
+    assert_eq!(desktop_problems(&data), [""; 0]);
     let desktop = &data["terminal"]["desktop"];
     let shapes = ["sysrescue", "vm", "wsl", "cloud", "windows"];
     assert_eq!(list(&desktop["environments"]), shapes);
@@ -517,13 +538,16 @@ fn the_terminal_desktop_tables_agree() -> Check {
     let desktop = &mut data["terminal"]["desktop"];
     let order = desktop["layout"]["views_order"].as_array_mut().unwrap();
     order.push("ghost".into());
-    let layout = desktop["layout"].as_table_mut().unwrap();
-    layout.insert("head_percent".into(), 38.into());
     desktop["env"].as_table_mut().unwrap().remove("vm");
+    let workspace = data["mcp"]["tmux"]["workspace"].as_table_mut().unwrap();
+    workspace.insert("head_percent".into(), 38.into());
+    let terminal = data["terminal"].as_table_mut().unwrap();
+    terminal.insert("monitor".into(), toml::Table::new().into());
     let wrong = [
         "views.ghost has no table",
         "env.vm has no table",
-        "head_percent is set twice",
+        "terminal.monitor is set at its old place",
+        "mcp.tmux.workspace.head_percent is set at its old place",
     ];
     assert_eq!(desktop_problems(&data), wrong);
     let terminal = data["terminal"].as_table_mut().unwrap();

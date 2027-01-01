@@ -1,5 +1,5 @@
 <!-- AI-hint: Architecture, SSOT parity, Metal shader mapping, security invariants, and build/qualification plan for MiOS Portal on iPhone (task_3827).
-     AI-related: tools/render-ios-portal-themes.py, tools/render-android-portal-themes.py, tools/mios-portal-ios/, tests/test-ios-portal-themes.py, usr/share/mios/mios.toml -->
+     AI-related: tools/render-ios-portal-themes.py, tools/render-android-portal-themes.py, tools/mios-portal-ios/, src/mios-rs/mios-tests/src/phones_and_nanokvm/phones.rs, usr/share/mios/mios.toml -->
 # MiOS Portal on iPhone
 
 Implements roadmap **`task_3827`** (*"Bring the native MiOS Portal browser to iPhone after Android qualification"*), bringing parity with the qualified Android `#3826` (`1b6bd2410` / `827f25b15`) browser to iOS 16+ using **SwiftUI + `WKWebView` + Metal** with zero third-party runtime dependencies.
@@ -38,7 +38,7 @@ From the repository root:
 ```sh
 python3 tools/render-ios-portal-themes.py --out tools/mios-portal-ios
 python3 tools/render-ios-portal-themes.py --out tools/mios-portal-ios --check
-python3 -m unittest tests/test-ios-portal-themes.py -v
+cargo test --manifest-path src/mios-rs/Cargo.toml -p mios-tests phones
 ```
 
 ## Building on macOS (Xcode 15+ / iOS 16+)
@@ -58,7 +58,7 @@ python3 -m unittest tests/test-ios-portal-themes.py -v
 
 ## Verification Status & Still Outstanding
 
-- **Verified on Linux (`B550`)**: SSOT theme/asset/AppIcon generation and `--check` drift gate; cross-platform parity vs Android `render-android-portal-themes.py` & `usr/share/mios/mios.toml`; Metal two-pass shader contract checks; static single-dock/zero-top-bar/no-hardcoded-hex checks; ATS & WebKit security invariants (`tests/test-ios-portal-themes.py`).
+- **Verified on Linux (`B550`)**: SSOT theme/asset/AppIcon generation and `--check` drift gate; cross-platform parity vs Android `render-android-portal-themes.py` & `usr/share/mios/mios.toml`; Metal two-pass shader contract checks; static single-dock/zero-top-bar/no-hardcoded-hex checks; ATS & WebKit security invariants (`src/mios-rs/mios-tests/src/phones_and_nanokvm/phones.rs`).
 - **Still outstanding (requires macOS / Xcode / Swift toolchain / physical iPhone)**:
   - `swift test` execution of `MiOSPortalCoreTests` (`swift` CLI is not installed on B550).
   - `xcodegen generate` and `xcodebuild` compilation of `MiOSPortalApp` and `MiOSHyprGlass.metal` (Metal shader compiler requires macOS/Xcode).

@@ -1,8 +1,12 @@
 // AI-hint: Tests of the Android and iOS Portal apps, the ARM phone Blade, the Android USB tether and the NanoKVM capture modes.
-// AI-related: tools/mios-portal-app/, tools/mios-portal-ios/, usr/share/mios/arm-blade/, usr/libexec/mios/mios-tether-android, usr/share/mios/mios.toml
+// AI-related: tools/mios-portal-app/, tools/mios-portal-app/mios-apk-sign-verify.sh, tools/mios-portal-ios/, usr/share/mios/arm-blade/, usr/libexec/mios/mios-tether-android, usr/share/mios/mios.toml
 use crate::support::*;
 use regex::Regex;
-use std::{collections::HashMap, fs, os::unix::fs::symlink};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    os::unix::fs::symlink,
+};
 
 const ANDROID: &str = "tools/mios-portal-app/app/";
 const IOS: &str = "tools/mios-portal-ios/";
@@ -126,6 +130,8 @@ const CASES: &[Case] = &[
             let manifest = android("main/AndroidManifest.xml");
             let categories = elements(manifest, "category");
             assert!(names(&categories).contains(&"android.intent.category.HOME"));
+            let screens = elements(manifest, "activity");
+            assert!(names(&screens).contains(&".HomeLauncherActivity"));
             let services = elements(manifest, "service");
             assert_eq!(names(&services), [".MiOSKeyboardService"]);
             let guard = "android.permission.BIND_INPUT_METHOD";
@@ -213,8 +219,9 @@ const CASES: &[Case] = &[
         || {
             let tv = android("tv/AndroidManifest.xml");
             let screens = elements(tv, "activity");
-            assert_eq!(names(&screens), [".HomeLauncherActivity"]);
-            assert_eq!(screens[0]["tools:node"], "remove");
+            let gone = [".HomeLauncherActivity", ".TerminalPortalActivity"];
+            assert_eq!(names(&screens), gone);
+            assert!(screens.iter().all(|s| s["tools:node"] == "remove"));
             assert!(elements(tv, "service").is_empty());
             let alias = &elements(tv, "activity-alias")[0];
             assert_eq!(alias["tools:node"], "replace");
@@ -226,6 +233,11 @@ const CASES: &[Case] = &[
             assert_eq!(
                 names(&categories),
                 ["android.intent.category.LEANBACK_LAUNCHER"]
+            );
+            assert_eq!(
+                elements(tv, "category").len(),
+                1,
+                "a role outside the alias"
             );
             let features = elements(tv, "uses-feature");
             for feature in ["android.hardware.touchscreen", "android.software.leanback"] {
@@ -258,6 +270,202 @@ const CASES: &[Case] = &[
             ],
         )
     }),
+    (
+        "the browser-only app is no home screen and no keyboard, and has one icon",
+        || {
+            let only = android("appOnly/AndroidManifest.xml");
+            for (tag, gone) in [
+                (
+                    "activity",
+                    &[".HomeLauncherActivity", ".TerminalPortalActivity"][..],
+                ),
+                ("service", &[".MiOSKeyboardService"]),
+                (
+                    "uses-permission",
+                    &[
+                        "android.permission.QUERY_ALL_PACKAGES",
+                        "android.permission.SET_WALLPAPER",
+                    ],
+                ),
+                ("activity-alias", &[]),
+                ("category", &[]),
+            ] {
+                let mut found = elements(only, tag);
+                found.sort_by_key(|e| e["android:name"].clone());
+                assert_eq!(names(&found), gone, "{tag}");
+                assert!(found.iter().all(|e| e["tools:node"] == "remove"), "{tag}");
+            }
+            // The one icon left is the browser's own.
+            let main = android("main/AndroidManifest.xml");
+            let alias = between(main, "<activity-alias", "</activity-alias>");
+            let about = &elements(alias, "activity-alias")[0];
+            assert_eq!(about["android:name"], ".PortalBrowserLauncher");
+            assert_eq!(about["android:targetActivity"], ".MainActivity");
+            let categories = elements(alias, "category");
+            assert_eq!(names(&categories), ["android.intent.category.LAUNCHER"]);
+            has(
+                java("MainActivity"),
+                &[
+                    "if (BuildConfig.MIOS_APP_ONLY) return;",
+                    "if (BuildConfig.MIOS_APP_ONLY) toolsLauncherBtn.setVisibility(View.GONE);",
+                ],
+            )?;
+            let focus = method(
+                java("MainActivity"),
+                "private void styleTvFocus(View control)",
+            );
+            lacks(focus, &["MIOS_APP_ONLY"])?;
+            // The device test asks Android itself for these roles.
+            has(
+                android("androidTest/java/io/mios/portal/AppOnlyBrowserInstrumentedTest.java"),
+                &[
+                    "assumeTrue(BuildConfig.MIOS_APP_ONLY);",
+                    "assertFalse(BuildConfig.MIOS_TV_BROWSER);",
+                    "assertEquals(\"io.mios.portal.app\", pkg);",
+                    "Intent.CATEGORY_HOME",
+                    "Intent.CATEGORY_LEANBACK_LAUNCHER",
+                    "Intent.CATEGORY_LAUNCHER",
+                    "\"android.view.InputMethod\"",
+                    "R.string.action_mios_home",
+                ],
+            )
+        },
+    ),
+    (
+        "the browser-only app is opt-in, never a TV app, and has the same version",
+        || {
+            let gradle = text(&format!("{ANDROID}build.gradle"));
+            has(
+                gradle,
+                &[
+                    "def appOnly = providers.gradleProperty('miosAppOnly').map { it == 'true' }.getOrElse(false)",
+                    r#"applicationId "io.mios.portal.app""#,
+                    r#"buildConfigField "boolean", "MIOS_APP_ONLY", appOnly.toString()"#,
+                    r#"sourceSets.debug.manifest.srcFile "src/appOnly/AndroidManifest.xml""#,
+                    r#"sourceSets.release.manifest.srcFile "src/appOnly/AndroidManifest.xml""#,
+                ],
+            )?;
+            ordered(gradle, &["if (tvBrowser && appOnly)", "GradleException"])?;
+            let versions = Regex::new(r#"\bversion(?:Code (\d+)|Name "(\d+\.\d+\.\d+)")\s"#)?;
+            let found: Vec<_> = versions.captures_iter(gradle).collect();
+            assert_eq!(found.len(), 2, "one version for every package");
+            assert!(found[0][1].parse::<u32>()? >= 29);
+            assert!(found[1].get(2).is_some());
+            Ok(())
+        },
+    ),
+    (
+        "an app is installed only with the expected signature",
+        || {
+            let expected = "5147809e56e2824a000000000000000000000000000000000000000000000001";
+            let written = "51:47:80:9E:56:E2:82:4A".to_owned() + &expected[16..];
+            let other = expected.replace('1', "2");
+            let verify = &["--verify-only"][..];
+            let [hook, lazy] = ["@/hook", "true"].map(|hook| ["--signer-hook", hook]);
+            let on = &["--adb-serial", "TEST:5555"][..];
+            // (target, expected signature, the one found, arguments, install arguments) -> (exit code, what it says, installed)
+            for (target, want, signer, how, on, code, says, installed) in [
+                (
+                    "pixel",
+                    &*written,
+                    expected,
+                    &hook[..],
+                    on,
+                    0,
+                    "state=verified target=pixel apk=@/out.apk sha256=",
+                    true,
+                ),
+                (
+                    "tv",
+                    expected,
+                    &*other,
+                    verify,
+                    on,
+                    2,
+                    "FAIL-CLOSED signer mismatch",
+                    false,
+                ),
+                ("tv", expected, "", verify, on, 2, "got=none", false),
+                (
+                    "tv",
+                    expected,
+                    expected,
+                    &lazy,
+                    on,
+                    3,
+                    "did not produce",
+                    false,
+                ),
+                (
+                    "tv",
+                    expected,
+                    expected,
+                    verify,
+                    &[],
+                    64,
+                    "--adb-serial is",
+                    false,
+                ),
+                (
+                    "tv",
+                    expected,
+                    expected,
+                    &[],
+                    on,
+                    64,
+                    "--signer-hook is",
+                    false,
+                ),
+                (
+                    "tv",
+                    "not-a-sha",
+                    expected,
+                    verify,
+                    on,
+                    64,
+                    "SHA-256",
+                    false,
+                ),
+                (
+                    "car",
+                    expected,
+                    expected,
+                    verify,
+                    on,
+                    64,
+                    "pixel or tv",
+                    false,
+                ),
+            ] {
+                let dir = tempfile::tempdir()?;
+                let at = |text: &str| text.replace('@', &dir.path().display().to_string());
+                write(&dir.path().join("in.apk"), "PK");
+                stand_in(dir.path(), "hook", "#!/bin/sh\ncp \"$2\" \"$3\"\n");
+                let digest = format!("echo 'Signer #1 certificate SHA-256 digest: {signer}'");
+                stand_in(dir.path(), "signer", &format!("#!/bin/sh\n{digest}\n"));
+                let adb = at("#!/bin/sh\necho \"$*\" >>@/log\n");
+                stand_in(dir.path(), "adb", &adb);
+                let done = run("bash")
+                    .args(["tools/mios-portal-app/mios-apk-sign-verify.sh"])
+                    .args(["--target", target, "--expected-sha256", want, "--install"])
+                    .args(["--apk", "@/in.apk", "--out", "@/out.apk"].map(at))
+                    .args(how.iter().chain(on).map(|arg| at(arg)))
+                    .env("MIOS_APKSIGNER", at("@/signer"))
+                    .env("MIOS_ADB", at("@/adb"))
+                    .done()?;
+                let all = done.out + &done.err;
+                assert_eq!(done.code, code, "{all}");
+                has(&all, &[&at(says)])?;
+                let log = fs::read_to_string(dir.path().join("log")).unwrap_or_default();
+                let wanted = match installed {
+                    true => at("-s TEST:5555 install -r @/out.apk\n"),
+                    false => String::new(),
+                };
+                assert_eq!(log, wanted, "{all}");
+            }
+            Ok(())
+        },
+    ),
     (
         "a TV remote drives the keyboard and the browser, and Back stays Back",
         || {
@@ -475,10 +683,45 @@ const CASES: &[Case] = &[
                 &[
                     "javaScriptCanOpenWindowsAutomatically = false",
                     "allowsLinkPreview = false",
+                    "allowsPictureInPictureMediaPlayback = true",
                     "cancelAuthenticationChallenge",
                     "PortalUriPolicy.evaluate",
                     "webViewWebContentProcessDidTerminate",
                 ],
+            )
+        },
+    ),
+    (
+        "both phone browsers keep the same secrets out of their history",
+        || {
+            let core = |file: &str| ios(&format!("MiOSPortalCore/{file}.swift"));
+            let quoted = Regex::new(r#""([^"]+)""#)?;
+            let keys = |list: &'static str| -> Vec<&str> {
+                let found = quoted.captures_iter(list);
+                found.map(|key| key.get(1).unwrap().as_str()).collect()
+            };
+            let (android, swift) = (java("PortalUriPolicy"), core("PortalUriPolicy"));
+            let secrets = keys(between(android, "SENSITIVE_PARAMS =", ")));"));
+            let ios = keys(between(swift, "sensitiveParams: Set<String> = [", "]\n"));
+            assert_eq!(secrets, ios);
+            assert!(secrets.len() >= 25);
+            assert_eq!(secrets.iter().collect::<HashSet<_>>().len(), secrets.len());
+            for key in
+                "access_token id_token refresh_token code state authorization api_key".split(' ')
+            {
+                assert!(secrets.contains(&key), "{key}");
+            }
+            // Cleaned when a page is stored and when an older history is read back.
+            let clean = "PortalUriPolicy.redactSensitiveParams(";
+            for prefs in [java("PortalPreferences"), core("PortalPreferences")] {
+                assert!(prefs.matches(clean).count() >= 2);
+            }
+            has(java("MainActivity"), &[&format!("{clean}item.getUrl())")])?;
+            // A web app's own address follows the #, with a query of its own.
+            has(android, &["fragment.indexOf('?')"])?;
+            has(
+                swift,
+                &["fragment.firstIndex(of: \"?\")", "func resolveDefaultHome("],
             )
         },
     ),
