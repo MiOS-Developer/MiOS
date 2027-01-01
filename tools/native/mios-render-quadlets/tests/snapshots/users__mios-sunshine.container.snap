@@ -48,6 +48,7 @@ WantedBy=graphical-session.target
 
 [Service]
 Delegate=yes
+EnvironmentFile=-/etc/mios/install.env
 ExecStartPre=/usr/bin/mkdir -p %h/.config/sunshine/cache
 ExecStartPre=-/usr/bin/miosd build-if-missing sunshine
 Restart=on-failure

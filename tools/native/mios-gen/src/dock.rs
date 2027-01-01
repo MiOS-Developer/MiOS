@@ -1,7 +1,7 @@
 // AI-hint: `mios-gen dock`: the backend of the dock HUD (usr/share/mios/quickshell/Sidebar.qml, DockExpanded.qml): apps, windows, sessions and VMs, the targets a window can really go to, and moving it there.
 // AI-related: usr/share/mios/mios.toml,
 // usr/share/mios/quickshell/DockExpanded.qml, usr/share/mios/quickshell/DockConfig.qml, tools/native/mios-gen/src/nested_devices.rs,
-// usr/share/doc/mios/guides/hud.md, tests/test-dock-hud.py
+// usr/share/doc/mios/guides/hud.md, src/mios-rs/mios-tests/src/dock_and_shell_qml/dock.rs
 #[cfg(unix)]
 use mios_service_core::wayland_fd::{recv_fds, send_fds};
 use serde_json::{json, Value as Json};

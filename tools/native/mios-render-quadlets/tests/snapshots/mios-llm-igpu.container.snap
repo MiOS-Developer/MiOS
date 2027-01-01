@@ -41,6 +41,7 @@ WantedBy=multi-user.target default.target
 
 [Service]
 Delegate=yes
+EnvironmentFile=-/etc/mios/install.env
 ExecStopPost=-/usr/bin/miosd security gpu-wipe
 Restart=on-failure
 RestartSec=30s

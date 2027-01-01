@@ -48,5 +48,6 @@ WantedBy=
 
 [Service]
 Delegate=yes
+EnvironmentFile=-/etc/mios/install.env
 Restart=always
 StateDirectory=mios/node

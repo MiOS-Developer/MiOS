@@ -13,7 +13,7 @@
 //           behind every non-transparent shell pixel; the shell never draws a second glass, shadow or highlight.
 // Children are laid out inside the item as in a Rectangle; `border` is a hairline only (Glass.hairline wide).
 // AI-related: usr/share/mios/quickshell/Glass.qml, usr/share/mios/quickshell/Theme.qml, usr/share/mios/mios.toml
-// [theme.shell] design language, tools/native/mios-gen/src/render.rs design_tokens, tests/test-design-language.py
+// [theme.shell] design language, tools/native/mios-gen/src/render.rs design_tokens, src/mios-rs/mios-tests/src/dock_and_shell_qml/design.rs
 import QtQuick
 import QtQuick.Shapes
 

@@ -4,7 +4,7 @@
 
 > Part VIII: Substrate Daemons, Resilient Clustering & Hardware Acceleration of the [MiOS manual](../manual.md).
 
-This chapter documents the benchmark methodology, SLA latency thresholds, Adaptive Bitrate (ABR) control loops, and network emulation parameters implemented in the **Adaptive Bitrate and Low-Latency Frame Encoding Streaming Benchmark Suite** (task_480, task_2713), located at [`tests/test-video-encode-latency.sh`](file:///workspaces/MiOS/tests/test-video-encode-latency.sh).
+This chapter documents the benchmark methodology, SLA latency thresholds, Adaptive Bitrate (ABR) control loops, and network emulation parameters of the **Adaptive Bitrate and Low-Latency Frame Encoding Streaming Benchmark Suite** (task_480, task_2713). That suite was a self-contained simulation that ran no MiOS program, and it is gone; the tests of MiOS's own streaming are in `src/mios-rs/mios-tests/src/remote_desktop_streaming.rs`.
 
 ```mermaid
 flowchart TD
@@ -177,19 +177,8 @@ In conformance with the MiOS CI/CD verification standard, the benchmark suite im
 
 > Path Reference: `/usr/share/doc/mios/manual.md#81_cli_usage`
 
+The simulation has no program any more. Run the tests of MiOS's own streaming instead:
+
 ```bash
-# Execute standard benchmark suite
-bash tests/test-video-encode-latency.sh
-
-# Execute with verbose per-frame telemetry
-bash tests/test-video-encode-latency.sh --verbose
-
-# Run in dry-run mode (syntax and prerequisite validation only)
-bash tests/test-video-encode-latency.sh --dry-run
-
-# Run in forced mock mode
-bash tests/test-video-encode-latency.sh --mock
-
-# Display help and usage information
-bash tests/test-video-encode-latency.sh --help
+(cd src/mios-rs && cargo test -p mios-tests remote_desktop_streaming)
 ```

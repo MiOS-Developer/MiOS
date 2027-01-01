@@ -36,6 +36,7 @@ WantedBy=multi-user.target
 [Service]
 CPUWeight=1000
 Delegate=yes
+EnvironmentFile=-/etc/mios/install.env
 ExecCondition=/bin/sh -c 'case "$$(systemctl show -P ActiveState k3s.service)" in inactive|failed) exit 0;; *) exit 1;; esac'
 ExecStartPre=/usr/libexec/mios/mios-k3s-cluster-config
 IOWeight=1000

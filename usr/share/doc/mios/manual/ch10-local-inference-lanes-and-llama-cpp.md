@@ -151,8 +151,8 @@ have either or both, and on an APU the two share one RAM pool.
 
 `[llamacpp.tool_safe]` holds the rules, and `mios-gen tool-safe --check` (drift
 check `check_tool_safe_floor`) fails the build when any lane KV key, tier row or
-light model-map entry falls below them. `tests/test-speculative-decoding-config.py`
-applies the same rule from Python.
+light model-map entry falls below them. `src/mios-rs/mios-tests/src/ai_models/ai_models_lanes.rs`
+applies the same rule on its own.
 
 | What | Floor |
 |---|---|

@@ -968,7 +968,7 @@ Reference main: `0fa2707a6236d3f8aafa40c1b7753c4c43c57aee`. Staged review patch 
 - `src/mios-rs/miosd/src/framerate.rs` and `framerate/plan.rs`: timed observations, pressure transitions, state, rendering controls. `tools/native/mios-gen/src/render.rs`: startup and toggle parity.
 - `usr/share/mios/hyprland/plugins/mios-pacing/`: frame statistics and wallpaper callbacks. `usr/share/mios/hyprland/patches/`: native glass, snapshot scope, 3D scene and reconstruction changes.
 - `tools/native/mios-wallpaperd/src/main.rs`, `usr/share/mios/wallpaper/Host.qml`: wallpaper demand and per-output surface lifecycle.
-- Existing checks: `tests/test-framerate.py`, `tests/test-framerate-retina-nested-live.py`, `tests/test-hypr3d-quality.py`, `tests/test-wallpaper-per-output.py`. Extend these; no parallel test product.
+- Existing checks: `src/mios-rs/mios-tests/src/hyprland_and_3d/framerate.rs`, `src/mios-rs/mios-tests/src/hyprland_and_3d/live/framerate.rs`, `src/mios-rs/mios-tests/src/hyprland_and_3d/room_effects.rs`, `src/mios-rs/mios-tests/src/hyprland_and_3d/wallpaper.rs`. Extend these; no parallel test product.
 
 ### Candidate behavior, not universal tuned constants
 
@@ -1175,7 +1175,7 @@ Use monotonic timestamps, generation fencing, distinct desired/applied. No raw w
 
 ### 8. Benchmark matrix and provisional go/no-go
 
-Use focused existing gates before adding new fixtures; fold coverage into current consolidated suites. Current paths: tests/test-framerate.py, tests/test-hypr3d-retina-spawn.py, tests/test-framerate-retina-nested-live.py, tests/test-hyprglass-edge-pass.py and native pacing tests. Nested tests have parent-capped frame callbacks and cannot establish physical mode or headless behavior. Test real hardware for those. A passing test or build is not real acceptance.
+Use focused existing gates before adding new fixtures; fold coverage into current consolidated suites. Current paths: src/mios-rs/mios-tests/src/hyprland_and_3d/framerate.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/room.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/framerate.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/glass.rs and native pacing tests. Nested tests have parent-capped frame callbacks and cannot establish physical mode or headless behavior. Test real hardware for those. A passing test or build is not real acceptance.
 
 | Dimension | Evidence |
 |---|---|

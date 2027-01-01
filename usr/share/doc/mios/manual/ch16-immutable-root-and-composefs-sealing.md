@@ -109,7 +109,7 @@ Shipped systemd units enforce the immutable-`/usr` boundary as follows:
 - Every `[containers.*]` Quadlet volume sourced from `/usr/**` (outside
   `/usr/local/**`) must mount read-only (`:ro`).
 
-The offline contract fixture (`tests/test_var_persistence_contract.py`) audits
+The offline contract fixture (`src/mios-rs/mios-tests/src/units_and_boot/machine.rs`) audits
 tracked tmpfiles, systemd units (`StateDirectory=`, `CacheDirectory=`,
 `LogsDirectory=`, `RuntimeDirectory=`, `ReadWritePaths=`, `WorkingDirectory=`),
 and SSOT Quadlet volumes, verifies planted-negative rejection of `/usr` writes,

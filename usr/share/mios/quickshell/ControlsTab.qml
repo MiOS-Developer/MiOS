@@ -10,7 +10,7 @@
 // button's hit area (touch target). One CurveRenderer path, no Canvas or shader effects: cheap on remote outputs.
 // AI-related: usr/share/mios/quickshell/Glass.qml, usr/share/mios/quickshell/ControlDot.qml,
 // usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/hyprland/patches/hyprbars-overlay.patch,
-// tests/test-mobile-controls-tab.py
+// src/mios-rs/mios-tests/src/hyprland_and_3d/bindings.rs
 import QtQuick
 import QtQuick.Shapes
 

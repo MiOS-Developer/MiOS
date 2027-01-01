@@ -1,5 +1,5 @@
 // AI-hint: Builds the MiOS Portal browser bundle usr/share/mios/portal/home.js and the Settings page as a file, usr/share/mios/configurator/mios.html, from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports, export keywords and whole-line comments, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. home.js opens with const MIOS_VENDOR_STYLE: the vendor [theme.portal_style] of usr/share/mios/mios.toml at build time (vendorStyle), the fallback styles.ts withVendorStyle merges the boot data over and agent-pipe's portal_glass reads back when the installed mios.toml lacks keys. --check regenerates and diffs against the committed files (Law 8; check_portal_home_bundle).
-// AI-related: /usr/share/mios/portal/home.js, /usr/lib/mios/ts/portal/app.ts, /automation/98-drift-checks.sh, /tests/test-portal-home.sh
+// AI-related: /usr/share/mios/portal/home.js, /usr/lib/mios/ts/portal/app.ts, /automation/98-drift-checks.sh, /src/mios-rs/mios-tests/src/portal/build_and_launch.rs
 // AI-functions: MODULES, stripTypes, bundleModule, vendorStyle, vendorStylePrelude, buildBundle, editorSeed, buildEditor, main
 
 import { readFileSync, writeFileSync, mkdirSync, realpathSync, renameSync } from "node:fs";

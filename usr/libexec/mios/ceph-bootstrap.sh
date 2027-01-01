@@ -245,6 +245,12 @@ deploy() { # <daemon> [options]
     credentials "$1" | cephadm --image "$IMAGE" deploy --fsid "$FSID" --name "$1" --skip-firewalld --config-json - "${@:2}"
 }
 
+# The dashboard module is off. Turned on, it listens where the launcher, the firewall and the Portal expect it.
+dashboard_port() {
+    ceph config set mgr mgr/dashboard/ssl_server_port \
+        "${MIOS_PORTS_CEPH_DASHBOARD:-$("$TOML_GET" ports ceph_dashboard)}" || log "the dashboard keeps Ceph's own port"
+}
+
 add_osd() {
     local vol size state uuid id osds crypt=()
     vol="$(cfg osd_volume)"; size="$(cfg osd_size_gib)"
@@ -374,6 +380,7 @@ main() {
             # Nothing here can log in to a machine, so the manager's own deployment module stays off.
             ceph orch set backend '' 2>/dev/null || :
             ceph mgr module disable cephadm
+            dashboard_port
             add_osd
             add_filesystem
             firewall

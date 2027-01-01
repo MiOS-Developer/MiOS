@@ -397,7 +397,7 @@ Go dependency notices are retained under `/usr/share/licenses/tmux-mcp`.
 Font licenses remain with the installed archive. Do not infer blanket copyleft
 obligations merely from IPC or claim legal approval from an architecture diagram.
 
-`test_mios_mcp_aio.py` exercises real upstream tmux processes, stdio/HTTP protocol
+`src/mios-rs/mios-tests/src/mcp_and_agents/gateway/terminal.rs` exercises real upstream tmux processes, stdio/HTTP protocol
 eras, persistent private HOME state, concurrent slots, exit receipts, cancellation,
 timeouts, policy rejection, resource/dispatch parity and corrupt-archive rejection.
 The `--negative-receipt` mode must exit 23 with `DEVLOOP-PLANTED-EXIT`.

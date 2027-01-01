@@ -1,7 +1,6 @@
 // AI-hint: `mios-gen build-hyprland`: rebuilds the installed Hyprland release's source RPM with the MiOS patches of [desktop.hyprland.compositor].patches; a patch that no longer applies fails the build.
 // AI-related: usr/share/mios/mios.toml [desktop.hyprland.compositor], usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch,
-// tools/native/mios-gen/src/render.rs (hyprglass_build: the plugin patch series), automation/65-bake-hyprland.sh,
-// tests/test-hyprland-capture-patch-live.py
+// tools/native/mios-gen/src/render.rs (hyprglass_build: the plugin patch series), automation/65-bake-hyprland.sh
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
