@@ -1396,6 +1396,16 @@ fn copies() -> Check {
         "every machine's: {listed}"
     );
     has(&listed, &["200000 bytes"])?;
+
+    // A server that takes no changes gets no copy, but is still read.
+    let refuse = "ALTER DATABASE login SET default_transaction_read_only = on";
+    assert_eq!(a.sql(refuse), "");
+    let (code, why) = b.copy("store");
+    assert!(code != 0 && why.contains("No eligible"), "{why}");
+    assert_eq!(b.copy("list"), (0, listed));
+    let accept = "SET transaction_read_only = off; ALTER DATABASE login RESET ALL";
+    assert_eq!(a.sql(accept), "");
+
     large_copies(&a, &b, &backups("a"))?;
     assert_eq!([of("a"), of("b")], ["2", "1"]);
 
