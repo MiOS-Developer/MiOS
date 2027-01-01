@@ -1,6 +1,6 @@
 #!/bin/bash
 # MIOS_APPLY_CLASS=universal
-# AI-hint: Installs MiOS-Portal, the Firefox+Surfer build of mios.toml [desktop.portal.gecko], from the off-image builder's artifact into [desktop.portal.gecko].install_dir: the run, its package and its stage proven a finished build of the CURRENT src/mios-portal by mios-portal-tree verify-run (one implementation with the builder's stage, fail-closed), tarball + the artifact's install-overlay laid in root-owned and world-readable, then proven equal to the artifact by verify-install; strictly zero network and zero compilation (Law 12).
+# AI-hint: Installs the finished MiOS-Portal build (Firefox + Surfer, mios.toml [desktop.portal.gecko]) from the off-image builder's artifact, proven by mios-portal-tree before and after; no network, no compilation (Law 12).
 # AI-doc: usr/share/doc/mios/manual/automation.md
 # AI-related: usr/share/mios/mios.toml, src/mios-portal/install/, usr/libexec/mios/mios-portal-tree, usr/libexec/mios/mios-portal-build, src/mios-rs/mios-tests/src/portal/build_and_launch.rs
 set -euo pipefail

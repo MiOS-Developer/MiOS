@@ -1,9 +1,4 @@
-// AI-hint: The parent of a MiOS desktop that has no screen (`mios-gen nested-session --target headless`): a Wayland server
-// for exactly one kind of client, the session's own Hyprland. Aquamarine needs a parent that announces a render node
-// (linux-dmabuf) and paces its frames; its headless backend alone has no allocator, and a real parent compositor would
-// draw every frame a second time. This one draws nothing, opens no display, owns no input device and gives none: it
-// answers the registry, hands every buffer straight back and times the frame callbacks. The desktop's own display is a
-// headless output of that Hyprland; the window shown here only carries the first frames.
+// AI-hint: The parent of a desktop without a screen: a Wayland server for the session's own Hyprland alone. It announces a render node, returns every buffer and times the frames, but draws nothing and owns no input.
 // AI-related: tools/native/mios-gen/src/nested_session.rs, tools/native/mios-gen/src/wl_device_proxy.rs (wire helpers),
 //   usr/share/mios/mios.toml [desktop.nested.targets.headless], usr/share/doc/mios/remote-desktop.md
 // AI-functions: Screenless, serve, Client

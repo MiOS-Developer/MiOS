@@ -1,4 +1,4 @@
-// AI-hint: mios-controls bindmap: one index of every action bound to every input -- global bindings (and their bypass escapes), compositor binding tables and the rendered session's own hl.bind lines (workspace loop expanded), tmux-os prefix/root keys and pane mouse menus, reserved terminal chords, the Guide layer, the Hypr3D room table and room/legacy pad roles, and the capture contract -- grouped by input and layer, with local conflict detection (the gate's same-physical rule) and the gate's findings mapped back onto chords.
+// AI-hint: mios-controls bindmap: one index of every action bound to every input (global, compositor, tmux-os, terminal, Guide layer, Hypr3D room), grouped by input and layer, with conflicts and the gate's findings.
 // AI-related: src/mios-rs/mios-gate/src/keybinds.rs, tools/native/mios-inputd/src/router.rs, tools/native/mios-controls/src/layout.rs, usr/share/mios/mios.toml
 // AI-functions: collect, lua_binds, conflicts, finding_chords, layers_of, layer_title, split_chord, Source::editable
 use crate::layout::{key_alias, mouse_input, tmux_to_key};

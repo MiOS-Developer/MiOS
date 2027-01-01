@@ -1,12 +1,4 @@
-// AI-hint: mios-shot -- the MiOS native Linux screenshot tool (Hyprland first, any wlroots-protocol compositor, the
-// Screenshot portal elsewhere). Modes: region (frozen frame + the glass selector in mios-shell, slurp fallback),
-// window (active or by stableId; frozen crop or ext foreign-toplevel capture), output (focused or named), all. Every
-// option comes from the layered SSOT [desktop.screenshot] (paths, naming, png/jpg/webp, quality, delay, cursor,
-// sound/flash, notification actions, editor hand-off) with CLI overrides. A separate binary on purpose: Hyprland
-// grants screencopy per executable path, so capture never rides on the multi-call miosd.
-// Section index: mod img (pixels, compositing, encoding, naming, atomic save) | mod wl (Wayland capture, freeze,
-// clipboard) | CLI | settings | Hyprland IPC | capture flow | selector (shell socket / slurp) | output side effects
-// (save, clipboard, notification, editor, flash, sound) | portal | probe | residents (__clip, __notify-wait).
+// AI-hint: mios-shot: the MiOS screenshot tool ([desktop.screenshot]) for a region, window, output or all, on Hyprland, other wlroots compositors or the portal. Its own binary, because Hyprland grants screencopy per path.
 // AI-related: usr/share/mios/mios.toml
 // [desktop.screenshot], usr/share/mios/quickshell/Shot.qml, usr/share/mios/quickshell/Config.qml,
 // usr/libexec/mios/mios-screenshot, tools/native/mios-gen/src/render.rs (screenshot bindings projection)

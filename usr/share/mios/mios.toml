@@ -1026,7 +1026,7 @@ OnUnitActiveSec = "12h"
 WantedBy = "timers.target"
 
 [units."mios-ssh-mesh-identity.service".Unit]
-comment = "# AI-hint: Provisions this node's mesh SSH trust at boot (mios-ssh-ca mesh-identity, idempotent; [ssh.mesh]): each SSH Guacamole session's private key in secrets.env when unset, the login's mesh SSH identity ([terminal.sessions].mesh_identity_file, made as the login), both public keys authorized for the login's sshd, and on a WSL guest seen through its Windows host the guest's own host keys trusted under its name for the web terminal hop. Never prints key material.\n# AI-related: /usr/libexec/mios/mios-ssh-ca, /usr/share/mios/mios.toml, mios-guacamole.service, sshd.service"
+comment = "# AI-hint: Provisions this node's mesh SSH trust at boot (mios-ssh-ca mesh-identity, [ssh.mesh]): the Guacamole session keys, the login's mesh identity, both authorized for its sshd, and a WSL guest's host keys. Prints no key.\n# AI-related: /usr/libexec/mios/mios-ssh-ca, /usr/share/mios/mios.toml, mios-guacamole.service, sshd.service"
 Description = "'MiOS' mesh SSH identity and Guacamole SSH key provisioning"
 Documentation = "file:///usr/libexec/mios/mios-ssh-ca"
 After = ["local-fs.target", "sshd-keygen.target"]
@@ -1285,7 +1285,7 @@ Persistent = "true"
 WantedBy = "timers.target"
 
 [units."mios-rdp-gnome.service".Unit]
-comment = "# AI-hint: Provisions GNOME remote login over RDP ([remote.gnome]) at every boot: generates the GNOME Remote Desktop handshake credentials into the root-only secrets.env when unset (never printed; `mios-rdp gnome credentials` shows them), hands them, the host TLS cert and [ports].rdp_gnome to the system daemon, records the secret-free provisioning stamp, then starts it with the remote-login-only GDM (mios-gdm-remote.service). Runs on bare metal, VMs and a WSL guest (MiOS-DEV); never in an OCI container."
+comment = "# AI-hint: Provisions GNOME remote login over RDP ([remote.gnome]) at every boot: handshake credentials in secrets.env when unset, TLS certificate and port for the system daemon, then the GDM for remote logins. Never in a container."
 Description = "MiOS GNOME remote login over RDP ([remote.gnome]: GNOME Remote Desktop system daemon + GDM)"
 Documentation = "file:///usr/libexec/mios/mios-rdp"
 # After gdm.service ([remote.gnome].console_gdm): where a GNOME desktop console starts it, it is
@@ -32903,7 +32903,7 @@ WantedBy = 'sockets.target'
 # ADR-0033: the Portal's root-only sign-in socket, and the small root helper for sign-ins that run as the person. Both
 # ship disabled ([security.sign_in].mode = "off"); the owner enables them before switching a machine to dry-run or on.
 [units."mios-sign-in.socket".Unit]
-comment = "# AI-hint: ADR-0033 D3: the Portal's root-only socket. pam_mios_approve.so (PAM stacks of greetd, login, cockpit, mios-rdp, mios-remote-login) opens approval requests here and `mios-credential apply second_factor` asks the Portal to copy the code apps; only root can connect, and the module refuses a socket or folder anyone else could have made. Disabled by default; mios-agent-pipe.service takes it at its next start once enabled.\n# AI-related: usr/lib/mios/agent-pipe/mios_pipe/approvals.py, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py, usr/lib/systemd/system/mios-agent-pipe.service"
+comment = "# AI-hint: ADR-0033 D3: the Portal's root-only socket, where pam_mios_approve.so opens approval requests and `mios-credential apply second_factor` has the code apps copied. Disabled by default.\n# AI-related: usr/lib/mios/agent-pipe/mios_pipe/approvals.py, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py, usr/lib/systemd/system/mios-agent-pipe.service"
 Description = "'MiOS' sign-in approvals (root only)"
 Documentation = "file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
 
@@ -32994,7 +32994,7 @@ RemoveOnStop = 'yes'
 Service = 'mios-portal-person@%i.service'
 
 [units."mios-portal-person@.service".Unit]
-comment = "# AI-hint: One person's own MiOS Portal: the agent-pipe program run as the person's Linux account (instance = login) with MIOS_PORTAL_PERSON=1, so the Portal's apps, terminals, agents and settings act with that person's rights and files, never the owner's. It serves only the unix socket mios-portal-person@.socket hands it and admits only the person and the owner's Portal process (portal_person.PersonGate, guard_protocol). It gets no owner credential, no login-database key and no agent-pipe.env.\n# AI-related: /usr/lib/systemd/system/mios-portal-person@.socket, /usr/lib/systemd/system/mios-ttyd-person@.service, /usr/lib/mios/agent-pipe/server.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/share/mios/mios.toml [desktop.portal.person]"
+comment = "# AI-hint: One person's own MiOS Portal: the agent-pipe program under the person's Linux account (instance = login), on the socket mios-portal-person@.socket hands it, with no credential of the owner.\n# AI-related: /usr/lib/systemd/system/mios-portal-person@.socket, /usr/lib/systemd/system/mios-ttyd-person@.service, /usr/lib/mios/agent-pipe/server.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/share/mios/mios.toml [desktop.portal.person]"
 Description = "'MiOS' Portal of %i (runs as %i)"
 Documentation = 'file:///usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py'
 Requires = 'mios-portal-person@%i.socket'
@@ -37398,7 +37398,7 @@ comment = "# AI-hint: Configuration profile for disable-sshd-keygen-if-cloud-ini
 ConditionPathExists = '!/run/systemd/generator.early/multi-user.target.wants/cloud-init.target'
 
 [units."sshd.service.d/10-mios-wsl2.conf".Unit]
-comment = '# AI-hint: Configures sshd.service to only start if not in a WSL environment or if a podman-specific SSH config exists, preventing port 22 collisions with Windows host services while ensuring podman-machine functionality. Under WSL mirrored networking with [remote.transports.ssh].wsl_mirrored_drop_admin (off by default), mios-wsl-sshd-ports drops [ports].ssh from the ports of sshd (it keeps [ports].ssh_wsl and the podman machine port), since the Windows admin sshd holds [ports].ssh; otherwise it adds nothing.'
+comment = '# AI-hint: Starts sshd outside WSL, or where a podman SSH config exists, so port 22 does not collide with Windows. With [remote.transports.ssh].wsl_mirrored_drop_admin, mios-wsl-sshd-ports drops [ports].ssh from its ports.'
 ConditionVirtualization = '|!wsl'
 ConditionPathExists = '|/etc/ssh/sshd_config.d/99-podman-sshd.conf'
 [units."sshd.service.d/10-mios-wsl2.conf".Service]
@@ -37987,7 +37987,7 @@ Wants = 'xdg-desktop-portal-hyprland.service'
 After = 'xdg-desktop-portal-hyprland.service'
 
 [user_units."xdg-document-portal.service.d/10-mios-restart.conf".Service]
-comment = "# AI-hint: MiOS recovery for the flatpak document portal. A second xdg-document-portal started anywhere with this\n# user's XDG_RUNTIME_DIR (a private test/nested bus) lazily unmounts $XDG_RUNTIME_DIR/doc at its startup, and the\n# primary instance exits 21 (\"Fuse filesystem unmounted\"). Restart it so the operator's /run/user/<uid>/doc comes\n# back without waiting for the next D-Bus activation. A clean exit (bus closed, SIGTERM) is not restarted.\n# AI-related: src/mios-rs/mios-tests/src/theme_and_apps/portal.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs"
+comment = "# AI-hint: Restarts the flatpak document portal when it exits 21: a second one on the same XDG_RUNTIME_DIR unmounts $XDG_RUNTIME_DIR/doc. A clean exit is not restarted.\n# AI-related: src/mios-rs/mios-tests/src/theme_and_apps/portal.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs"
 Restart = 'on-failure'
 RestartSec = '1'
 

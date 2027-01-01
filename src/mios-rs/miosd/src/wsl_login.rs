@@ -1,8 +1,4 @@
-// AI-hint: `miosd wsl-login`: the Windows host's root entry into a logind user session on a WSL guest. Runs as root
-// (wsl.exe -u root), then execs [terminal.windows].login_runuser -l for the MiOS login, so pam_systemd opens a
-// Class=user session and the terminal desktop and user units can start; `wsl.exe -u <user>` lands outside logind.
-// The working directory travels as login_cwd_env, login_preserve_env survive the login, and every argument is
-// shell-quoted for runuser -c so it arrives unchanged.
+// AI-hint: `miosd wsl-login`: the Windows host's root entry into a logind user session on a WSL guest; execs [terminal.windows].login_runuser for the MiOS login and passes directory, environment and arguments unchanged.
 // AI-related: usr/share/mios/mios.toml [terminal.windows], usr/share/mios/windows/mios-native-client-setup.ps1,
 // tools/native/mios-launch/src/main.rs, tools/native/mios-service-core/src/launcher.rs
 // AI-doc: usr/share/doc/mios/manual/root.md

@@ -1,4 +1,4 @@
-# AI-hint: What the Portal's Settings page reads: the settings in use without their secrets, with a mark by which a save notices that somebody else saved in between (ETag and If-Match of /portal/config); GET /portal/config?about=1 returns the shipped mios.toml with its comments (the page's explanations; secrets masked) and every value the person's own layer changed, with the value below it. Gated and saved by the routes in portal.py.
+# AI-hint: What the Portal's Settings page reads: the settings without their secrets and with a mark that reveals a save in between, the shipped mios.toml with its comments, and what the person's own layer changed.
 # AI-related: /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py
 # AI-functions: fresh, in_use, own_values, masked, about, about_response
 

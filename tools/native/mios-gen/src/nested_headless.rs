@@ -1,8 +1,4 @@
-// AI-hint: The MiOS desktop without a screen that a remote connection gets (`mios-gen nested-session --target headless`,
-// [desktop.nested.targets.headless]): its parent (wl_screenless.rs), its own D-Bus session bus and sound output, the
-// desktop programs the live session gets from the user manager, and who is looking at it. A remote server holds a
-// connection to <runtime>/clients.sock while a client watches; without one the display is off and the
-// desktop ends after end_unused_min.
+// AI-hint: The MiOS desktop without a screen for remote connections (`mios-gen nested-session --target headless`): its parent, D-Bus, sound and programs, and who is watching; unused, it ends after end_unused_min.
 // AI-related: tools/native/mios-gen/src/nested_session.rs, tools/native/mios-gen/src/wl_screenless.rs,
 //   tools/native/mios-gen/src/remote_desktop.rs, usr/share/mios/mios.toml [desktop.nested.targets.headless], usr/share/doc/mios/remote-desktop.md
 // AI-functions: Desk, Session, Clients

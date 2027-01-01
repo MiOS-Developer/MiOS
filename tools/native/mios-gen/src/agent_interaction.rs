@@ -1,10 +1,4 @@
-// AI-hint: Projects declared terminal-client interaction settings and provider capabilities from the SSOT
-// into owned client settings under a home directory. Provider-specific values apply only to the selected
-// provider, or to the declared fresh-home default, preserving other providers and MCP configuration.
-// Only the declared keys are merged; everything else in the file (operator preferences, credentials, key order,
-// TOML comments) is kept, and a file is rewritten only when a declared value differs. Without --home the verb
-// validates the SSOT table (the generation.sync step); --runtime reads the layered SSOT (vendor < host < user)
-// as an agent launch does (mios-mcp-server --launch-agent).
+// AI-hint: Projects the declared agent-client interaction settings of the SSOT into the client settings under a home directory, merging only the declared keys; without --home it validates the table, --runtime reads the layered SSOT.
 // AI-related: usr/share/mios/mios.toml [agent_cli.interaction], usr/libexec/mios/mios-mcp-server
 // (_project_agent_clients), tools/native/mios-gen/src/main.rs, inline projection tests
 //! Agent CLI interaction-settings projection.

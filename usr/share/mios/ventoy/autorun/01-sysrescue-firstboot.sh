@@ -1,10 +1,5 @@
 #!/bin/bash
-# AI-hint: SystemRescue autorun on the Ventoy stick: generates SSH host keys and enables SSH access for MiOS field deployment; credentials come ONLY from the layered SSOT (mios-sysrescue.env / [field.sysrescue] / [identity]), fail closed.
-# SystemRescue Firstboot -- enables SSH + full remote access (user/pass/sudo/services)
-# and installs a LIVE connection header (IP + hardware) that is regenerated + printed on
-# EVERY console boot AND EVERY login. SystemRescue is a live env that re-runs autorun on
-# each boot, so a banner baked once at firstboot would show a STALE IP after DHCP changes;
-# the generator below recomputes everything at the moment it prints, so it is always current.
+# AI-hint: SystemRescue autorun on the Ventoy stick: enables SSH with the login of the layered SSOT, fail closed, and prints a live header of address and hardware at each boot and login.
 set -euo pipefail
 
 echo "[MiOS SystemRescue Firstboot] Enabling SSH + remote access + live connection header..."

@@ -1,8 +1,4 @@
-// AI-hint: `miosd wsl {early,init,wslg-env,theme-bridge}`: native port of the WSL2 early-boot bootstrap family
-// (usr/libexec/mios/{wsl-early,wsl-init,mios-wslg-env-import,wsl-theme-bridge.sh}). early marks / rshared and creates
-// /dev/net/tun + /dev/fuse with mount/mknod syscalls; init restores /etc/wsl.conf from /usr/lib/wsl.conf, links the WSLg
-// X11 socket and de-conflicts the podman/eth0 subnet, then hands the SSOT-driven tail (bootc store link, Open WebUI drive
-// drop-in) to `wsl-init --tail`. Units run these first and keep the bash as a degrade-open fallback.
+// AI-hint: `miosd wsl {early,init,wslg-env,theme-bridge}`: the WSL2 early-boot set-up: shared root mount, tun and fuse nodes, wsl.conf, the WSLg socket and the podman subnet. Units fall back to the bash versions.
 // AI-related: usr/lib/systemd/system/mios-wsl-early.service, usr/lib/systemd/system/mios-wsl-init.service,
 // usr/lib/systemd/user/mios-wslg-env.service, usr/lib/systemd/user/mios-wsl-theme-bridge.service, usr/lib/wsl.conf
 // AI-doc: usr/share/doc/mios/manual/root.md

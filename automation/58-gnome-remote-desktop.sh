@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # MIOS_APPLY_CLASS=universal
-# AI-hint: Remote desktop phase. With [remote.rdp].enabled it installs [packages.remote-desktop] (xrdp + wayvnc) and enables xrdp.service (SSOT-rendered config via /usr/libexec/mios/mios-rdp, PAM gateway auth, TLS); the per-session capture (mios-rdp-vnc.service) is pulled in by mios-desktop.target. With it disabled, xrdp stays masked as before. mios-rdp-firewall.service (both RDP ports on the tailnet zone only, closing what is disabled) and mios-rdp-gnome.service (GNOME remote login, [remote.gnome]: generates its handshake credentials into secrets.env at the host's first boot, then serves with the remote-login-only GDM, mios-gdm-remote.service, which is never enabled) are enabled either way.
+# AI-hint: Remote desktop phase: with [remote.rdp].enabled installs [packages.remote-desktop] and enables xrdp with its SSOT config, tailnet-only firewall and GNOME remote login; disabled, xrdp stays masked.
 # AI-related: xrdp.service, xrdp-sesman.service, mios-rdp-firewall.service, mios-rdp-gnome.service, mios-gdm-remote.service, /usr/lib/systemd/user/mios-rdp-vnc.service, /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml
 set -euo pipefail
 # shellcheck disable=SC1090  # log.sh resolves at runtime: build ctx or installed

@@ -1,4 +1,4 @@
-// AI-hint: Asserts mios.toml [profiles] (ADR-0025) is closed: every profile resolves without a cycle, names only registered phases and real [packages] sections, contains the one floor = true profile, every profile's targets is a list of image kinds, and every package the floor declares (its sections' pkgs plus their requires_sections closure) is one every other profile's image installs -- so the core image ([image].core_ref) is a subset of the full one.
+// AI-hint: Asserts mios.toml [profiles] (ADR-0025) is closed: profiles resolve without a cycle, name real phases and package sections, and the floor's packages are in every other profile, so the core image is a subset of the full one.
 // AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-build/src/lib.rs, automation/lib/packages.sh, automation/98-drift-checks.sh, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs
 // AI-functions: check, Sections::closure, declared_packages, installed_packages
 

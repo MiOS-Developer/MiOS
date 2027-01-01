@@ -1,8 +1,4 @@
-// AI-hint: mios-subsurface-churn: an xdg toplevel (app_id mios-subsurface-churn) that repaints at <fps> and, every
-//          <life> frames, destroys its subsurface (wl_subsurface and its wl_surface) and creates a new one, so a focused
-//          window keeps churning subsurfaces. The mios-pacing window meter must read the toplevel's rate and keep
-//          watches only for the surfaces that still exist (`hyprctl mios-pacing window` -> "watched"). Bounded: it
-//          exits after <seconds> (at most 600) and prints `frames= created= destroyed=`. Test-only (never installed).
+// AI-hint: Test-only xdg toplevel that repaints at <fps> and replaces its subsurface every <life> frames, so the mios-pacing window meter can be checked for stale watches. Exits after <seconds> and prints its counts.
 // AI-related: usr/share/mios/hyprland/plugins/mios-pacing/main.cpp, usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp,
 // AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live/games/rates.rs, tools/native/mios-wl-fixtures/Cargo.toml, tools/native/mios-wl-fixtures/src/lib.rs
 // An example, not a [[bin]]: a test client is never an SSOT-categorized (installed) native executable.
