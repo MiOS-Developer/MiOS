@@ -1,5 +1,5 @@
 // AI-hint: Live tests of the shell in a private session: the rows it reserves, new windows over a fullscreen one, the scroll volume, battery glyphs, and a staged Quickshell under a storm of windows. Also what other shell tests share.
-// AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live.rs, usr/share/mios/quickshell/Nested.qml, usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/quickshell/EdgeReveal.qml, tests/fixtures/shell-hud/vptr.c, usr/share/doc/mios/quickshell-candidate.md
+// AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live.rs, usr/share/mios/quickshell/Nested.qml, usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/quickshell/EdgeReveal.qml, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs, tests/fixtures/shell-hud/vptr.c, usr/share/doc/mios/quickshell-candidate.md
 //! `MIOS_QUICKSHELL` names another Quickshell and `MIOS_QS_OLD_QML` the Nested.qml of a shell without scroll volume.
 //! For a staged Quickshell: `MIOS_QUICKSHELL_CANDIDATE`, and to see the faults it fixes `MIOS_QUICKSHELL_OLD` (without
 //! the update-group fix, as Fedora's 0.2.1) and `MIOS_QUICKSHELL_UNPATCHED` (without the reconnect patch).
@@ -7,6 +7,7 @@ use super::{pip::each, *};
 use std::collections::BTreeSet;
 
 pub mod design;
+pub mod menus;
 
 // What tests of the shell share.
 
@@ -21,29 +22,38 @@ pub(super) fn quickshell() -> Fallible<String> {
     needs(&["bwrap"])?;
     build("MIOS_QUICKSHELL", "/usr/bin/quickshell")
 }
-/// The Quickshells that run in the session with this runtime folder, and in no other.
-fn shells(runtime: &Path) -> Vec<u32> {
-    let mine = format!("XDG_RUNTIME_DIR={}", runtime.display());
-    let shell = |pid: &u32| {
-        let read = |file: &str| fs::read(format!("/proc/{pid}/{file}")).unwrap_or_default();
-        let name = String::from_utf8_lossy(&read("comm")).trim().to_string();
-        let env = read("environ");
-        ["quickshell", "qs", ".quickshell-wr"].contains(&name.as_str())
-            && env.split(|b| *b == 0).any(|one| one == mine.as_bytes())
-    };
+/// Every process with this in its environment, such as "NAME=value". A bus address there may go on after a comma.
+fn processes(setting: &str) -> Vec<u32> {
     let all = fs::read_dir("/proc").unwrap().flatten();
     let pids = all.filter_map(|one| one.file_name().to_str()?.parse().ok());
-    pids.filter(shell).collect()
+    let has_it = |pid: &u32| {
+        let env = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        let rest = |one: &[u8]| one.strip_prefix(setting.as_bytes()).map(<[u8]>::to_vec);
+        let mut rests = env.split(|b| *b == 0).filter_map(rest);
+        rests.any(|rest| rest.is_empty() || rest[0] == b',')
+    };
+    pids.filter(has_it).collect()
+}
+/// The Quickshells that run in the session with this runtime folder, and in no other.
+fn shells(runtime: &Path) -> Vec<u32> {
+    let mut all = processes(&format!("XDG_RUNTIME_DIR={}", runtime.display()));
+    all.retain(|pid| {
+        let name = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        ["quickshell", "qs", ".quickshell-wr"].contains(&name.trim())
+    });
+    all
+}
+/// Ends these processes, by force if they do not go; tells whether all are gone.
+fn end_all(who: impl Fn() -> Vec<u32>) -> bool {
+    ["TERM", "KILL"].iter().any(|how| {
+        who().into_iter().for_each(|pid| signal(pid, how));
+        wait(5.0, || who().is_empty().then_some(())).is_some()
+    })
 }
 /// Ends every Quickshell of the session with this runtime folder.
 pub(super) fn stop_shells(runtime: &Path) -> Check {
-    for how in ["TERM", "KILL"] {
-        shells(runtime).into_iter().for_each(|pid| signal(pid, how));
-        if wait(5.0, || shells(runtime).is_empty().then_some(())).is_some() {
-            return Ok(());
-        }
-    }
-    Err("a shell of the session does not end".into())
+    let gone = end_all(|| shells(runtime));
+    ensure(gone, "every shell of the session ends", shells(runtime))
 }
 /// Waits for the session's own shell, so that it can be stopped, and its terminal; gives the terminal's address.
 pub(super) fn desktop_is_up(s: &Session) -> Fallible<String> {
@@ -159,20 +169,44 @@ fn extent(output: &Value) -> (f64, f64) {
         _ => (size("height"), size("width")),
     }
 }
+/// Builds a Wayland program from tests/fixtures in this folder. `protocols` are XML files and the names it has for them.
+pub(super) fn wayland_program(
+    folder: &Path,
+    source: &str,
+    protocols: &[(&str, &str)],
+    packages: &str,
+) -> Fallible<PathBuf> {
+    needs(&["gcc", "wayland-scanner", "pkg-config"])?;
+    let libraries = run("pkg-config").args(["--cflags", "--libs"]);
+    let libraries = libraries.args(packages.split(' ')).done()?;
+    if libraries.code != 0 {
+        skip(format!("needs the headers of {packages}"))?;
+    }
+    let fixtures = repo().join("tests/fixtures").canonicalize()?;
+    let mut sources = vec![fixtures.join(source)];
+    for (xml, name) in protocols {
+        let code = folder.join(format!("{name}-protocol.c"));
+        let header = folder.join(format!("{name}-client-protocol.h"));
+        for (what, to) in [("client-header", &header), ("private-code", &code)] {
+            let scan = run("wayland-scanner").args([what]);
+            scan.args([&fixtures.join(xml), to]).ok()?;
+        }
+        sources.push(code);
+    }
+    let program = folder.join(sources[0].file_stem().unwrap());
+    let gcc = run("gcc").dir(folder).args(["-O1", "-I.", "-o"]);
+    let gcc = gcc.args([&program]).args(&sources);
+    gcc.args(libraries.out.split_whitespace()).ok()?;
+    Ok(program)
+}
 /// A real pointer for private sessions, built from tests/fixtures/shell-hud.
 pub(super) struct Pointer(PathBuf);
 impl Pointer {
     pub(super) fn build(folder: &Path) -> Fallible<Pointer> {
-        needs(&["gcc", "wayland-scanner", "pkg-config"])?;
-        let from = repo().join("tests/fixtures/shell-hud").canonicalize()?;
-        let script = r#"set -e
-xml=$1/wlr-virtual-pointer-unstable-v1.xml
-wayland-scanner client-header "$xml" vp-client-protocol.h
-wayland-scanner private-code "$xml" vp-protocol.c
-gcc -O1 -I. -o vptr "$1/vptr.c" vp-protocol.c $(pkg-config --cflags --libs wayland-client)"#;
-        let build = run("sh").args(["-c", script, "sh"]).args([from]);
-        build.dir(folder).ok()?;
-        Ok(Pointer(folder.join("vptr")))
+        let xml = "shell-hud/wlr-virtual-pointer-unstable-v1.xml";
+        let source = "shell-hud/vptr.c";
+        let program = wayland_program(folder, source, &[(xml, "vp")], "wayland-client")?;
+        Ok(Pointer(program))
     }
     /// Goes to a place on the output and does `how`: hover, click, rclick or scroll:N (N notches up).
     pub(super) fn act(&self, s: &Session, output: &Value, at: [f64; 2], how: &str) -> Check {
@@ -768,15 +802,12 @@ esac"#;
 const VPTR: &str = r#"#!/bin/sh
 echo "$* $VPTR_W $VPTR_H" >> "$XDG_RUNTIME_DIR/pointer"; [ "$4" != bad ]"#;
 
-/// Everything above that tests share, with stand-ins for the programs of a desktop.
-fn shared_parts() -> Check {
-    needs(&["dbus-daemon", "gdbus"])?;
-    let folder = tempfile::tempdir()?;
-    let (dir, bin) = (folder.path(), folder.path().join("bin"));
-    for (name, script) in [("hyprctl", HYPRCTL), ("bwrap", BWRAP), ("wpctl", WPCTL)] {
+/// A desktop of stand-in programs in this folder, for rows that need no real one.
+fn stand_in_desktop(dir: &Path, programs: &[(&str, &str)]) -> Fallible<Host> {
+    let bin = dir.join("bin");
+    for (name, script) in programs {
         stand_in(&bin, name, script);
     }
-    let program = stand_in(&bin, "quickshell", QUICKSHELL);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH")?);
     let env = [
         ("PATH", &*path),
@@ -784,10 +815,24 @@ fn shared_parts() -> Check {
         ("WAYLAND_DISPLAY", "wl-0"),
         ("HYPRLAND_INSTANCE_SIGNATURE", "outer"),
     ];
-    let host = Host {
+    Ok(Host {
         env: env.map(|(k, v)| (k.into(), v.into())).into(),
         launcher: stand_in(&bin, "mios-gen", LAUNCHER),
-    };
+    })
+}
+/// Everything above that tests share, with stand-ins for the programs of a desktop.
+fn shared_parts() -> Check {
+    needs(&["dbus-daemon", "gdbus"])?;
+    let folder = tempfile::tempdir()?;
+    let (dir, bin) = (folder.path(), folder.path().join("bin"));
+    let programs = [
+        ("hyprctl", HYPRCTL),
+        ("bwrap", BWRAP),
+        ("wpctl", WPCTL),
+        ("quickshell", QUICKSHELL),
+    ];
+    let host = stand_in_desktop(dir, &programs)?;
+    let program = bin.join("quickshell");
     write(&dir.join("level"), "Volume: 0.40 [MUTED]\n");
     assert_eq!(KeptVolume::of(&host)?.now(), Some((0.4, true)));
     let set = "set-volume @DEFAULT_AUDIO_SINK@ 0.40\nset-mute @DEFAULT_AUDIO_SINK@ 1\n";

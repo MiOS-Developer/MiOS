@@ -48,6 +48,7 @@ pub const CASES: &[&[Case]] = &[
     shaderglass::CASES,
     shell::CASES,
     shell::design::CASES,
+    shell::menus::CASES,
     spawn::CASES,
 ];
 

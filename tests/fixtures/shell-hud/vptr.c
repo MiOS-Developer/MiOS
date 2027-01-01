@@ -1,4 +1,4 @@
-/* Test fixture for src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell.rs, tests/test-shell-appmenu-live.py and tests/test-tmuxos-launcher-live.py: a real pointer on ONE output of
+/* Test fixture for src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs and tests/test-tmuxos-launcher-live.py: a real pointer on ONE output of
    an owned nested Wayland compositor through zwlr_virtual_pointer_v1. Never point it at the live session.
      vptr <output> <x> <y> [hover|click|rclick|scroll:N]   output-local logical coordinates; N wheel notches, + = wheel up
    VPTR_W / VPTR_H give the output's logical size (the extent of motion_absolute). Built by the tests with
