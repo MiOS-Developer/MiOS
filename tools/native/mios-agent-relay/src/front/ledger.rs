@@ -1486,11 +1486,176 @@ mod tests {
         child.wait().unwrap();
     }
 
+    /// One line per case: what differs in the receipt, what the panes show, and whether it may make way. The Python
+    /// gives the same answers.
+    const RECLAIM: &str = r#"
+        {} | | true
+        {"generation":"new"} | | false
+        {"generation":""} | | false
+        {"profile":{"HOME":"/other"}} | | false
+        {"profile":{}} | | false
+        {"profile":null} | | true
+        {"cli_pid":OWN,"cli_start":START} | | false
+        {"cli_pid":OWN,"cli_start":null} | | false
+        {"cli_pid":OWN,"cli_start":5} | | true
+        {"bootstrap_pid":OWN,"bootstrap_start":START} | | false
+        {"lane_pid":"7"} | | false
+        {"viewer_pid":0} | | false
+        {} | %1/0/ID | false
+        {} | %1/1/ID | true
+        {} | %1/0/other | true
+        {} | refused | true
+        {"cli_pid":null} | refused | false
+        {"state":"dispatching"} | refused | false
+        {"state":"exited"} | refused | true
+        {"state":"exited"} | %1/0/ID | false
+        {"state":"exited","socket":""} | %1/0/ID | true
+        {"state":"admitted","cli_pid":null} | | true
+        {"state":"lost"} | | false
+        {"socket":"s"} | | false
+        {"state":"dispatching","cli_pid":null,"created":1} | | true
+        {"state":"dispatching","cli_pid":null,"created":NOW} | | false
+        {"state":"dispatching","cli_pid":null} | | false"#;
+    fn generations(root: &Path) {
+        let home = account_home().to_string_lossy().into_owned();
+        let old = obj! {
+            "launch_id" => ID, "generation" => "old", "state" => "cli_started", "socket" => "/", "cli_pid" => 40_000_001,
+            "profile" => obj! { "HOME" => &*home },
+        };
+        let new = obj! { "generation" => "new", "profile" => obj! { "HOME" => &*home } };
+        let own = i64::from(std::process::id());
+        let start = process_identity(own).unwrap().1;
+        for case in RECLAIM.trim().lines() {
+            let parts: Vec<&str> = case.trim().split('|').map(str::trim).collect();
+            let change = parts[0]
+                .replace("OWN", &own.to_string())
+                .replace("START", &start.to_string())
+                .replace("NOW", &now_ns().to_string());
+            let row = old.clone().with(&strict_json(&change).unwrap());
+            let panes = |_: &str| match parts[1] {
+                "refused" => fail("no server"),
+                shown => Ok(shown.replace('/', "|").replace("ID", ID)),
+            };
+            let can = reclaimable_over(&row, &new, &panes);
+            assert_eq!(can.to_string(), parts[2], "{case}");
+        }
+
+        // The worktree exists, so the dead worker's own follower may find it dirty.
+        let tree = root.join("followed").to_string_lossy().into_owned();
+        let git = format!("git init -q {tree} && git -C {tree} -c user.name=t -c user.email=t@t commit -q --allow-empty -m t");
+        assert!(std::process::Command::new("sh")
+            .args(["-c", &git])
+            .status()
+            .unwrap()
+            .success());
+        let ledger = Ledger::new(&root.join("followed-launches"), 2).unwrap();
+        let held = |id: &str, worker: &str, change: Json| {
+            let row = old.clone().with(&obj! {
+                "launch_id" => id.repeat(64), "worker_id" => worker, "worktree" => format!("/{worker}"), "head_id" => "h-old",
+                "state" => "exited", "socket" => "/none", "created" => 5,
+            });
+            let row = row.with(&change);
+            ledger.write(&row).unwrap();
+            fs::write(ledger.root.join(format!("{}.lease", id.repeat(64))), "x").unwrap();
+        };
+        let ask = |request: &str, worker: &str, place: &str| {
+            let fields = obj! { "head_id" => "h-new", "request_id" => request, "worker_id" => worker, "worktree" => place, "socket" => "/none" };
+            ledger.reserve(&new.clone().with(&fields), None)
+        };
+        let there = |id: &str| {
+            ["", "archive/"].map(|at| {
+                ledger
+                    .root
+                    .join(format!("{at}{}.json", id.repeat(64)))
+                    .exists()
+            })
+        };
+        held(
+            "a",
+            "w1",
+            obj! { "worktree" => &*tree, "resume_chat" => "c" },
+        );
+        held("b", "w2", obj! {});
+        let (row, fresh) = ask("r1", "w9", &tree).unwrap();
+        assert!(fresh && row.is_true("recovered_worktree"));
+        assert_eq!((there("a"), there("b")), ([false, true], [true, false]));
+        assert!(ledger
+            .root
+            .join(format!("{}.lease", "a".repeat(64)))
+            .exists());
+        // A full ledger lets go of the oldest dead receipt, never of a live one.
+        let (row, _) = ask("r2", "w8", "/w8").unwrap();
+        assert!(!row.has("recovered_worktree"));
+        assert_eq!(there("b"), [false, true]);
+        assert!(!ledger
+            .root
+            .join(format!("{}.lease", "b".repeat(64)))
+            .exists());
+        refuse("receipt_capacity_reached", [ask("r3", "w7", "/w7")]);
+        refuse("receipt_capacity_reached", [ask("r3", "w8", "/w7")]);
+
+        // An adoption swaps one receipt for another, and a refused one swaps them back.
+        let ledger = Ledger::new(&root.join("adopted-launches"), 1).unwrap();
+        let (old_id, tree) = ("c".repeat(64), "/w3");
+        let prior = old.clone().with(&obj! { "launch_id" => &*old_id, "worker_id" => "w3", "worktree" => tree, "task_id" => "T" });
+        ledger
+            .write(&prior.clone().with(&obj! { "cli_pid" => own }))
+            .unwrap();
+        let fields = obj! { "head_id" => "h", "request_id" => "r", "worker_id" => "w4", "worktree" => "/w4" };
+        let data = new.clone().with(&fields);
+        let named = |id: &str| {
+            let id = id.to_owned();
+            let from = obj! { "launch_id" => &*id, "worker_id" => "w3", "generation" => "old", "task_id" => "T", "worktree" => tree };
+            move |_: &Json, _: &[(Json, bool)]| {
+                Ok((id.clone(), obj! { "adoption_provenance" => from.clone() }))
+            }
+        };
+        let changed = "adopt_reservation_changed";
+        // It lives.
+        refuse(changed, [ledger.reserve(&data, Some(&named(&old_id)))]);
+        let socket = Some(root.join("panes"))
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap();
+        ledger
+            .write(
+                &prior
+                    .clone()
+                    .with(&obj! { "state" => "exited", "socket" => socket }),
+            )
+            .unwrap();
+        refuse(
+            changed,
+            [ledger.reserve(&data, Some(&named(&"d".repeat(64))))],
+        );
+        let (row, _) = ledger.reserve(&data, Some(&named(&old_id))).unwrap();
+        let id = row.s("launch_id");
+        assert!(row.is_true("recovered_worktree") && ledger.get(&old_id).unwrap().is_none());
+        let gone = |path: &str| {
+            assert_eq!(path, "/w4");
+            Ok(())
+        };
+        let unknown = "adopt_rollback_receipt_unknown";
+        refuse(unknown, [ledger.rollback_adoption(id, &old_id, gone)]);
+        ledger
+            .update(
+                id,
+                &["dispatching"],
+                obj! { "state" => "blocked", "pane" => "%1" },
+            )
+            .unwrap();
+        refuse(unknown, [ledger.rollback_adoption(id, &old_id, gone)]);
+        ledger
+            .update(id, &["blocked"], obj! { "pane" => Json::Null })
+            .unwrap();
+        ledger.rollback_adoption(id, &old_id, gone).unwrap();
+        assert!(ledger.get(id).unwrap().is_none() && ledger.get(&old_id).unwrap().is_some());
+    }
+
     #[test]
     fn launches_are_recorded_and_bound_to_what_is_live() {
         let held = tempfile::tempdir().unwrap();
         let root = held.path().canonicalize().unwrap();
-        for scenario in [receipts, unsafe_files, admissions, worktrees] {
+        for scenario in [receipts, unsafe_files, admissions, worktrees, generations] {
             scenario(&root);
         }
         processes();

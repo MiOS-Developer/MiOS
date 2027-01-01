@@ -513,4 +513,83 @@ open=2";
         put("450", &program, &tree);
         assert!(look(&native, "grok", &tree).is_err(), "two heads");
     }
+
+    /// One line per case: what differs from a launched worker found, as `name=value`; only `ok` cases find it.
+    #[test]
+    fn only_one_unchanged_live_worker_pane_above_this_process_counts() {
+        let held = tempfile::tempdir().unwrap();
+        let base = held.path().canonicalize().unwrap();
+        fs::set_permissions(&base, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let path = base.join("s");
+        let _listening = UnixListener::bind(&path).unwrap();
+        let socket = path.to_str().unwrap();
+        let id = "a".repeat(64);
+        const PANE: &str = "%8|400|200|0|%1|ID|%1|ID|2|worker";
+        const SLOT: &str = "%8|400|200|0|%1||%1|owner|2|worker";
+        for case in [
+            format!("ok|rows={PANE}"),
+            format!("ok|rows={SLOT}"),
+            format!("ok|rows=junk~{PANE}"),
+            format!("ok|marker={id}"),
+            format!("marker={}", "b".repeat(64)),
+            format!("rows={PANE}~{SLOT}"),
+            format!("rows={}", PANE.replace("|0|", "|1|")),
+            format!("rows={}", PANE.replace("0|%1", "0|%8")),
+            format!("rows={}", PANE.replace("|%1|ID|2", "||ID|2")),
+            format!("rows={}", PANE.replace("ID|2", "other|2")),
+            format!("rows={}", PANE.replace("400|200", "600|200")),
+            format!("rows={}", PANE.replace("400|200", "200|400")),
+            format!("rows={}", PANE.replace("400", "700")),
+            format!("rows={}", SLOT.replace("worker", "head")),
+            format!("rows={}", SLOT.replace("|2|", "||")),
+            format!("rows={}", SLOT.replace("owner", "")),
+            format!("current={SLOT}"),
+            "bind=%9".into(),
+            "changed=400".into(),
+        ] {
+            let want = case.starts_with("ok");
+            let (key, value) = case.trim_start_matches("ok|").split_once('=').unwrap();
+            let set = |name: &str, usual: &str| {
+                if key == name { value } else { usual }
+                    .replace("ID", &id)
+                    .replace('~', "\n")
+            };
+            let looked = Cell::new(0);
+            let identity = |pid: i64| {
+                looked.set(looked.get() + 1);
+                let (_, (parent, start)) = *CHAIN.iter().find(|row| row.0 == pid).ok_or("gone")?;
+                let changed = looked.get() > 6 && set("changed", "") == pid.to_string();
+                Ok((parent, start + u64::from(changed)))
+            };
+            let tmux = |_: &str, args: &[&str]| {
+                let now = set("rows", PANE);
+                Ok(match args[0] {
+                    "list-panes" => now,
+                    _ => set("current", now.lines().last().unwrap()),
+                })
+            };
+            let bind = |_: &str, _: &str| {
+                Ok(Some(
+                    obj! { "pane" => set("bind", "%8"), "tmux" => format!("{socket},200,0") },
+                ))
+            };
+            let world = World {
+                own: 600,
+                sockets: vec![path.clone()],
+                identity: &identity,
+                tmux: &tmux,
+                actor: &|_, _| fail("not asked"),
+                bind: &bind,
+                launch: &|_| fail("not asked"),
+            };
+            let marker = set("marker", "");
+            let found = find_worker(&world, &marker).ok().flatten();
+            assert_eq!(found.is_some(), want, "{case}");
+            let launched = !value.contains("owner");
+            assert!(
+                found.is_none_or(|found| found.1 == if launched { &*id } else { "" }),
+                "{case}"
+            );
+        }
+    }
 }
