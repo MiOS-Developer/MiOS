@@ -54,7 +54,7 @@ const NEEDS_MACHINE: &[(&str, &str)] = &[
         "only the image build makes our compositor",
     ),
     (
-        "hyprlock or hypridle is not installed",
+        "needs hyprlock",
         "only the image build makes our compositor's tools",
     ),
     (
@@ -226,6 +226,13 @@ pub fn lacks(whole: &str, unwanted: &[&str]) -> Check {
 pub fn tree(paths: &[&str]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     for path in paths {
+        // A link to a program that is only built later stays a link.
+        if let (false, Ok(to)) = (repo().join(path).exists(), fs::read_link(repo().join(path))) {
+            let link = dir.path().join(path);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(to, link).unwrap();
+            continue;
+        }
         write(&dir.path().join(path), text(path));
         let mode = fs::metadata(repo().join(path)).unwrap().permissions();
         fs::set_permissions(dir.path().join(path), mode).unwrap();

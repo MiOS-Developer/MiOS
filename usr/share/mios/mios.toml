@@ -29662,8 +29662,6 @@ mirror_files = [
   "Get-MiOS.ps1",
   "LICENSE",
   "build-mios.ps1",
-  # The settings reader both entry scripts load; a fetched entry fetches it from MiOS main.
-  "automation/lib/MiOS.Toml.psm1",
   "installation/UNIFY.md",
   "installation/mios-common.ps1",
   "installation/mios-common.sh",
@@ -30386,8 +30384,8 @@ repos = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.r
 # (desktop-file-utils) builds.
 # mios-ssh-ca's integration test signs real certificates with ssh-keygen (openssh).
 # The shared login is tested against real PostgreSQL servers (postgresql-server).
-# The last two lines are for the rows of src/mios-rs/mios-tests: the greeter and the Dock in a headless compositor,
-# application menus over accessibility, the Windows launcher's C# (mono-core), boot media and portals.
+# The last three lines are for the rows of src/mios-rs/mios-tests: the greeter and the Dock in a headless compositor,
+# application menus over accessibility, the Windows launcher's C# (mono-core), boot media, portals and Portal pages.
 # .NET is Fedora's current LTS SDK: Fedora ships no 8.0, and Microsoft's repo may
 # not supply it ([ci.fedora.repo_excludepkgs]); pwsh carries its own runtime.
 packages = ["bubblewrap", "composefs", "systemd", "python3-pillow", "dotnet-sdk-10.0", "powershell",
@@ -30396,7 +30394,8 @@ packages = ["bubblewrap", "composefs", "systemd", "python3-pillow", "dotnet-sdk-
             "perl-hivex", "wimlib-utils", "glib2", "xdg-utils", "desktop-file-utils",
             "openssh", "postgresql-server", "cpio", "zstd",
             "cage", "weston", "xorg-x11-server-Xvfb", "luajit", "glib2-devel", "at-spi2-core", "mono-core",
-            "mtools", "dosfstools", "util-linux-script", "qt6ct", "ibus", "gamemode", "xdg-desktop-portal"]
+            "mtools", "dosfstools", "util-linux-script", "qt6ct", "ibus", "gamemode", "xdg-desktop-portal",
+            "chromium", "usbguard"]
 
 [ci.fedora.repo_excludepkgs]
 # Per-repository package exclusions, keyed by the repo id the [ci.fedora].repos

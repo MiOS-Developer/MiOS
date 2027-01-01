@@ -842,7 +842,7 @@ const IMAGE_STAGES: &[Case] = &[
             text("automation/lint-python.sh"),
         );
         root.git(&["init", "-q"])?;
-        root.commit("sample.py", "import os\nx = 1\n")?;
+        root.commit("sample.py", "import os  # noqa: F401\nx = 1\n")?;
         let lint = |pyflakes: &str| {
             root.program("bin/pyflakes", &format!("#!/bin/sh\n{pyflakes}\n"));
             let path = format!("{}:/usr/bin:/bin", root.at("bin").display());
