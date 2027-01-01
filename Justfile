@@ -689,3 +689,30 @@ agent-apps-plan selection="all":
 
 build-agent-apps selection="all" artifacts=".":
     python3 tools/mios-agent-apps-build.py --config usr/share/mios/mios.toml --select {{quote(selection)}} --artifacts {{quote(artifacts)}} --apply
+
+# Compile the single rectangular SVG repeat tile to an analytic area filter.
+# No XML parser, raster texture, or extra compositor pass at runtime.
+shaderglass-scanlines $mode="check":
+    #!/usr/bin/env python3
+    import os, pathlib, sys, xml.etree.ElementTree as ET
+    mode = os.environ["mode"]
+    path = pathlib.Path("usr/share/mios/shaderglass/crt/crt-geom.frag")
+    shader = path.read_text()
+    xml = shader.split("/* MIOS_SCANLINE_SVG\n",1)[1].split("\n*/",1)[0]
+    svg = ET.fromstring(xml)
+    ns = "{http://www.w3.org/2000/svg}"
+    rect, = svg
+    period = int(svg.attrib["height"])
+    stripe = int(rect.attrib["height"])
+    if (svg.tag != ns+"svg" or rect.tag != ns+"rect" or len(rect) or
+        svg.attrib != dict(width="1",height=str(period),viewBox=f"0 0 1 {period}") or
+        rect.attrib != dict(width="1",height=str(stripe),fill="black") or
+        not 1 <= stripe < period <= 64):
+        sys.exit("Expected one black full-width stripe in a transparent 1px-wide SVG tile")
+    prefix, tail = shader.split("// MIOS_SCANLINE_CONSTANTS\n")
+    _, suffix = tail.split("\n",1)
+    code = f"const float miosPeriod = {period}.0, miosStripe = {stripe}.0;"
+    result = prefix+"// MIOS_SCANLINE_CONSTANTS\n"+code+"\n"+suffix
+    if mode == "svg": print(xml)
+    elif mode == "write": path.write_text(result)
+    elif mode != "check" or result != shader: sys.exit("Run just shaderglass-scanlines write")

@@ -6,6 +6,21 @@ in vec2 v_texcoord;
 // Array initializers flattened in row-major order for GLSL ES 3.0.
 out vec4 fragColor;
 // MIOS_BODY_BEGIN
+/* MIOS_SCANLINE_SVG
+<svg xmlns="http://www.w3.org/2000/svg" width="1" height="2" viewBox="0 0 1 2">
+  <rect width="1" height="1" fill="black"/>
+</svg>
+*/
+// MIOS_SCANLINE_CONSTANTS
+const float miosPeriod = 2.0, miosStripe = 1.0;
+float miosSVGIntegral(float p) {
+    return floor(p / miosPeriod) * miosStripe + min(mod(p, miosPeriod), miosStripe);
+}
+float miosSVGScan(float pixel, float footprint) {
+    float w = max(footprint, 0.001);
+    float p = mod(pixel, miosPeriod);
+    return clamp((miosSVGIntegral(p + w * 0.5) - miosSVGIntegral(p - w * 0.5)) / w, 0.0, 1.0);
+}
 // Native adapter for ShaderGlass v1.3.2 crt / crt-geom.
 // Original source: https://github.com/libretro/slang-shaders/blob/a4f3aeec04fcb2624ec6df5dd17e38f9b575eab9/crt/shaders/crt-geom.slang
 // Original source SHA256 6533ad97601445f35a1b4f25ad54974ee9983fef0337ffec11c9c372226dbb58
@@ -645,6 +660,10 @@ vec4 miosCRTGeomFragment()
       xy = crtGeom_vTexCoord;
 
     float cval = crtGeom_corner(xy);
+    // Anchor to curved client pixels before the reconstruction pass snaps xy.
+    vec2 grid = xy * crtGeom_global.OutputSize.xy;
+    float row = crtGeom_registers.vertical_scanlines < 0.5 ? grid.y : grid.x;
+    float stripe = miosSVGScan(row, length(vec2(dFdx(row), dFdy(row))));
 
     // Of all the pixels that are mapped onto the texel we are
     // currently rendering, which pixel are we currently rendering?
@@ -791,6 +810,7 @@ vec4 miosCRTGeomFragment()
     // Convert the image gamma for display on our output device.
     mul_res = pow(cout, vec3(1.0 / crtGeom_registers.monitorgamma));
 
+    mul_res *= 1.0 - stripe * clamp(crtGeom_registers.scanline_weight, 0.0, 1.0);
     return vec4(mul_res, 1.0);
 }
 
@@ -823,7 +843,10 @@ vec4 miosCRTGeom(vec2 miosInputUV, vec2 miosViewport) {
 #ifdef MIOS_NATIVE_GLASS
     vec2 source = miosRoomSourceSize();
 #else
-    vec2 source = vec2(textureSize(tex, 0));
+    // Surface: Hyprland passes the final drawn box, including fractional scale.
+    // Canvas: the caller passes its framebuffer. Fetches still use the actual texel bounds.
+    miosViewport = max(vec2(1.0), round(miosViewport));
+    vec2 source = miosViewport;
 #endif
     crtGeom_global.crtGeom_SourceSize = vec4(source, 1.0 / source);
     crtGeom_global.OutputSize = vec4(miosViewport, 1.0 / miosViewport);
