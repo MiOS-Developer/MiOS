@@ -571,6 +571,31 @@ emit = "directory"
     }
 
     #[test]
+    fn a_kind_takes_its_defaults_from_the_settings() {
+        let set: Value = toml::from_str(
+            r#"defaults = { id = 7, status = "draft", theme = "T", priority = true, task_id = 1.5 }"#,
+        )
+        .unwrap();
+        for (kind, keys, unset, wanted) in [
+            ("adr", "status", "accepted", "draft"),
+            ("drift-check", "id", "99", "7"),
+            (
+                "roadmap-ws",
+                "theme status priority task_id",
+                "OS-Image & Build|proposed|P2|999",
+                "T|draft|True|1.5",
+            ),
+        ] {
+            for (entry, wanted) in [(None, unset), (Some(&set), wanted)] {
+                let all = tokens(kind, "x", None, None, entry);
+                let value = |key| all.iter().find(|(name, _)| *name == key).unwrap().1.clone();
+                let values: Vec<String> = keys.split(' ').map(value).collect();
+                assert_eq!(values.join("|"), wanted, "{kind}");
+            }
+        }
+    }
+
+    #[test]
     fn the_tree_and_the_next_number_are_found() {
         let dir = tempfile::tempdir().unwrap();
         for (label, listing, width, want) in [
