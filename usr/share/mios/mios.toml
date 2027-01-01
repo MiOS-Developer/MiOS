@@ -30363,6 +30363,7 @@ unit = [
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
     "tests/test-osk-qa-matrix.py",
+    "tests/test-deliberate.py",
     "tests/test-mios-mon-shared-probe.py",
     # Verified fixture suites: no real service, device, provider or image mutation.
   "tests/test-android-signer-hook.py",
@@ -30565,8 +30566,8 @@ tier = "unit"
 # virtualenv gate", the bake's post-agent-tests; ruling Q8 moved that gate out of
 # the bake, and its heavy dependency (smolagents) is in [ci.python].requirements.
 
-[ci.globs.libexec]
-dir  = "usr/libexec/mios"
+[ci.globs.agent-pipe-modules]
+dir  = "usr/lib/mios/agent-pipe/tests"
 glob = "test_mios_*.py"
 tier = "unit"
 
@@ -30606,12 +30607,15 @@ tier = "unit"
 
 # Argument-driven fixtures belong to a registered suite; they are not standalone suites.
 [ci.fixture_helpers]
-"tests/fixtures/mios-rdp/cap-meter.sh" = "tests/test-mios-rdp-native.py"
-"tests/fixtures/mios-rdp/e2e.sh" = "tests/test-mios-rdp-native.py"
-"tests/fixtures/mios-rdp/meter.sh" = "tests/test-mios-rdp-native.py"
+"tests/fixtures/mios-rdp/cap-meter.sh" = "src/mios-rs/mios-tests/src/remote_desktop_streaming/rdp_server.rs"
+"tests/fixtures/mios-rdp/e2e.sh" = "src/mios-rs/mios-tests/src/remote_desktop_streaming/rdp_server.rs"
+"tests/fixtures/mios-rdp/meter.sh" = "src/mios-rs/mios-tests/src/remote_desktop_streaming/rdp_server.rs"
 "tests/fixtures/mios-rdp/camlab.sh" = "src/mios-rs/mios-tests/src/remote_desktop_streaming/rdp_server.rs"
 "tests/fixtures/owui/preload-context-contract.py" = "src/mios-rs/mios-tests/src/mcp_and_agents/chat_tools.rs"
 "tests/fixtures/with-postgres.sh" = "tests/test-shared-login.py"
+"tests/fixtures/desktop-session/ibus-session.sh" = "src/mios-rs/mios-tests/src/theme_and_apps/session.rs"
+"tests/fixtures/hypr3d-retina/card.sh" = "src/mios-rs/mios-tests/src/hyprland_and_3d/live/spawn.rs"
+"tests/fixtures/hypr3d-retina/window.sh" = "src/mios-rs/mios-tests/src/hyprland_and_3d/live/spawn.rs"
 
 [ci.tool_skips]
 

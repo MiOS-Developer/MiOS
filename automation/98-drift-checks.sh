@@ -712,7 +712,7 @@ check_no_curl_pipe_sh() {
 check_fetch_recorded() {
     local out
     if out="$(_gate_check fetch-recorded)"; then
-        echo "[98-drift-checks]   $out"
+        echo "[98-drift-checks]   network fetches in automation/ record what they resolved: $out"
     else
         sed 's/^/    /' <<<"$out" >&2
         _violation "FETCH-RECORDED (task_2141, ADR-0003): unrecorded network fetch in automation/ -- record the resolved version (mios_record_resolved) or list the step with a reason in [security.binary_fetch_exempt]"
@@ -852,7 +852,7 @@ check_no_residual_placeholders() {
 # The pairing map is [ports.internal_pairs] in mios.toml (internal key -> published key).
 check_internal_ports_distinct() {
     local out; out="$(_gate_check internal-ports-distinct)" || { _violations_from "" "$out"; return; }
-    echo "[98-drift-checks]   $out"
+    echo "[98-drift-checks]   ports inside one network differ: $out"
 }
 
 # --- every SSOT budget key has a consumer or an itemised shrink-only exemption ---
