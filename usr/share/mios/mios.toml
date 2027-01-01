@@ -4747,6 +4747,12 @@ servers                 = 3
 # (two eligible machines run ONE for a new cluster), so a restart never demotes a live voter
 # and costs the cluster its quorum. "" turns the exception off.
 etcd_member_dir         = "/var/lib/rancher/k3s/server/db/etcd/member"
+# The pod and Service ranges k3s runs with (its cluster-cidr / service-cidr; these are k3s's
+# defaults). The firewalld zone mios-pods (usr/lib/firewalld/zones/mios-pods.xml) takes them as
+# its sources, and the policy mios-pods-out lets that zone start connections out through
+# [network].firewalld_default_zone, opening nothing inbound; a gate holds both files to these.
+cluster_cidr            = "10.42.0.0/16"
+service_cidr            = "10.43.0.0/16"
 
 [k3s.cluster.storage]
 
