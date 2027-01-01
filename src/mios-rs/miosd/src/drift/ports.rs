@@ -516,7 +516,7 @@ mod tests {
                 vec![
                     file("usr/share/forge", "PublishPort=8400:80\n\u{e9}\n"),
                     link(format!("{etc}/forge.container"), "../../../usr/share/forge"),
-                    link(format!("{etc}/gone.container"), "/nonexistent"),
+                    link(format!("{etc}/gone.container"), "/no-such-file"),
                     file(format!("{etc}/latin.container"), b"# \xe9\nPublishPort=8600\n"),
                     file(format!("{etc}/joiner.container"), "PublishPort=8600\u{200d}\n"),
                     file(format!("{etc}/users/a.container"), "Environment=P=8600\n"),

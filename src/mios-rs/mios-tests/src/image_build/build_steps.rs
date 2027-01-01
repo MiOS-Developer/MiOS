@@ -4,6 +4,7 @@ use crate::support::*;
 use regex::Regex;
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     error::Error,
     fs,
     os::unix::fs::{symlink, MetadataExt, PermissionsExt},
@@ -721,6 +722,60 @@ const IMAGE_STAGES: &[Case] = &[
         has(build, &["git -C \"$ROOT_DIR\" log -1 --format=%ct"])?;
         let at = |wanted: &str| build.find(wanted).unwrap_or_else(|| panic!("no {wanted}"));
         assert!(at("export SOURCE_DATE_EPOCH") < at("cargo build --release --locked"));
+        Ok(())
+    }),
+    ("the Rust stage gets every file a program embeds", || {
+        let embed = Regex::new(r#"include_(?:str|bytes)!\(\s*"([^"]+)"\s*\)"#)?;
+        let mut embedded = BTreeSet::new();
+        let sources = files(r"^(src/mios-rs|tools/native)/.*\.rs$").into_iter();
+        let helper = Regex::new("/(tests|benches|examples)/")?;
+        for source in sources.filter(|source| !helper.is_match(source)) {
+            // The tests of a source file stand at its end.
+            let shipped = text(source)
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap_or_default();
+            for found in embed.captures_iter(shipped) {
+                let mut path: Vec<&str> = source.split('/').collect();
+                path.pop();
+                for part in found[1].split('/') {
+                    match part {
+                        ".." => drop(path.pop()),
+                        "." => {}
+                        part => path.push(part),
+                    }
+                }
+                embedded.insert(path.join("/"));
+            }
+        }
+        const TEMPLATE: &str = "usr/share/mios/templates/k3s-manifest";
+        assert!(embedded.contains(TEMPLATE), "{embedded:?}");
+        let missing = |recipe: &str| -> Result<Vec<String>, Box<dyn Error>> {
+            let (_, stage) = recipe
+                .split_once(" AS rust-builder\n")
+                .ok_or("no Rust stage")?;
+            let stage = stage.split("\nFROM ").next().unwrap_or_default();
+            let mut copied = Vec::new();
+            for line in stage
+                .lines()
+                .filter(|l| l.starts_with("COPY ") && !l.contains("--from"))
+            {
+                let words: Vec<_> = line.split_whitespace().collect();
+                assert_eq!(words[2].strip_prefix("/build/"), Some(words[1]), "{line}");
+                copied.push(words[1]);
+            }
+            let has = |path: &str| copied.iter().any(|c| Path::new(path).starts_with(c));
+            Ok(embedded.iter().filter(|path| !has(path)).cloned().collect())
+        };
+        let recipe = text("Containerfile");
+        assert_eq!(missing(recipe)?, Vec::<String>::new());
+        let copy = format!("COPY {TEMPLATE} /build/{TEMPLATE}\n");
+        assert!(recipe.contains(&copy));
+        assert_eq!(missing(&recipe.replace(&copy, ""))?, [TEMPLATE]);
+        assert_eq!(
+            missing(&recipe.replace(&copy, &copy.replace("manifest", "manifes")))?,
+            [TEMPLATE]
+        );
         Ok(())
     }),
     ("the base image is pinned to a signed digest", || {

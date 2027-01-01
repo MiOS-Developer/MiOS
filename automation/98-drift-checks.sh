@@ -4748,12 +4748,7 @@ check_units_generated() {
     else
         _violations_from "check_units_generated: " "$out"
     fi
-    local dup_out
-    if [[ ! -x "$ROOT/tools/check-unit-duplicates.sh" ]]; then
-        _violation "check_units_generated: tools/check-unit-duplicates.sh is missing or not executable"
-    elif ! dup_out="$(MIOS_DRIFT_ROOT="$ROOT" bash "$ROOT/tools/check-unit-duplicates.sh" 2>&1)"; then
-        _violations_from "check_units_generated: " "$dup_out"
-    fi
+    out="$(_native_check mios-gate unit-copies)" || _violations_from "check_units_generated: " "$out"
 }
 
 # --- llms.txt follows the llms.txt format (llmstxt.org) ---

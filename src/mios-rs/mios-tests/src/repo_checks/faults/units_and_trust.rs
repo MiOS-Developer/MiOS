@@ -237,7 +237,7 @@ pub const CASES: &[Case] = &[
     ("check_units_generated: a unit edited by hand", || {
         after_render(
             "check_units_generated",
-            &["tools/check-unit-duplicates.sh"],
+            &[],
             |tree| {
                 tree.put(
                     SSOT,
@@ -249,11 +249,29 @@ pub const CASES: &[Case] = &[
                     .ok()
                     .map(|_| ())
             },
-            &[(
-                "another program",
-                &[Swap(UNIT, "/bin/true", "/bin/false")],
-                &["check_units_generated: ", "mios-probe.service"],
-            )],
+            &[
+                (
+                    "another program",
+                    &[Swap(UNIT, "/bin/true", "/bin/false")],
+                    &["check_units_generated: ", "mios-probe.service"],
+                ),
+                (
+                    "a second copy that differs",
+                    &[
+                        Write("usr/share/mios/systemd/x.service", "[Unit]\n"),
+                        Write("usr/lib/systemd/user/x.service", "[Unit]\n\n"),
+                    ],
+                    &["usr/lib/systemd/user/x.service differs from usr/share/mios/systemd/x.service"],
+                ),
+                (
+                    "a second copy that is the same",
+                    &[
+                        Write("usr/share/mios/systemd/x.service", "[Unit]\n"),
+                        Write("usr/lib/systemd/user/x.service", "[Unit]\n"),
+                    ],
+                    &[],
+                ),
+            ],
         )
     }),
 ];
