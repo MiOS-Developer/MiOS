@@ -265,7 +265,7 @@ package manager; install what has a candidate, record the rest. Two traps:
   socket at `/run/tailscale/tailscaled.sock` and `tailscale set --operator=<user>`.
 - Run `mios-tailscale-sync --socket=/run/tailscale/tailscaled.sock` **as the
   canonical user**; compare `tailscale debug prefs` before/after (expect unchanged
-  on an already-matching node). `usr/libexec/mios/test_mios_tailscale_sync.py` must pass.
+  on an already-matching node). The `tailnet` rows of `mios-tests` must pass.
 - Fresh node: export `MIOS_TAILSCALE_AUTHKEY` (or set `[tailscale].auth_key_file`)
   and let the sync enroll; it writes the key to a 0600 temp file and removes it.
 

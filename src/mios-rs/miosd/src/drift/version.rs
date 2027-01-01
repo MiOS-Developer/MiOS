@@ -45,10 +45,10 @@ impl Check for VersionSSOTCheck {
             }
             for workspace in ["tools/native/", "src/mios-rs/"] {
                 let own = format!("{workspace}Cargo.toml");
+                // A member can lie in any folder below its workspace.
                 let member = |path: &&String| {
                     path.strip_prefix(workspace)
-                        .and_then(|rest| rest.strip_suffix("/Cargo.toml"))
-                        .is_some_and(|name| !name.contains('/'))
+                        .is_some_and(|rest| rest.ends_with("/Cargo.toml"))
                 };
                 for path in std::iter::once(&own).chain(paths.iter().filter(member)) {
                     let cargo: toml::Value = super::audit::read(&ctx.root, path)?
@@ -265,6 +265,10 @@ mod tests {
                 ("workspace manifest missing", &[("src/mios-rs/Cargo.toml", None)], "[FAIL] src/mios-rs/Cargo.toml: OS ERROR"),
                 ("member with its own version", &[("tools/native/a/Cargo.toml", Some("[package]\nversion = \"9.9.9\"\n"))],
                  "[FAIL] tools/native/a/Cargo.toml: package version differs from meta.mios_version"),
+                ("members in folders of their own, whatever their dependencies name",
+                 &[("tools/native/crates/new/port/Cargo.toml", Some("[package]\nversion = \"9.9.9\"\n")),
+                   ("tools/native/a/Cargo.toml", Some("[package]\nversion.workspace = true\n[dependencies]\nx = { version = \"8.8.8\" }\n"))],
+                 "[FAIL] tools/native/crates/new/port/Cargo.toml: package version differs from meta.mios_version"),
                 ("MiOS release as VERSION_ID", &[(OS, Some(&field("VERSION_ID=\"45\"", "VERSION_ID=\"1.2.3\"")))], ID),
                 ("VERSION_ID missing", &[(OS, Some(&field("VERSION_ID=\"45\"\n", "")))], ID),
                 ("PLATFORM_ID off the base", &[(OS, Some(&field("platform:f45", "platform:f1")))], PLATFORM),

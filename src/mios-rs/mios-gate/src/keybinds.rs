@@ -1842,7 +1842,14 @@ const NAV_SETTINGS: &[&str] = &[
 ];
 /// The base contexts a foreground app may refine (mios-inputd nav.rs APP_CONTEXTS).
 const APP_CONTEXTS: &[&str] = &["terminal", "console"];
-const APP_KEYS: &[&str] = &["exe", "user_exe", "camera", "contexts", "repeat", "start_action"];
+const APP_KEYS: &[&str] = &[
+    "exe",
+    "user_exe",
+    "camera",
+    "contexts",
+    "repeat",
+    "start_action",
+];
 /// What an app's own pause may be: mios-inputd sends it over the app's private socket (nav.rs parse_app).
 const START_ACTIONS: [&str; 3] = ["key:o", "key:F1", "key:p"];
 /// An app's exe: absolute, no empty, `.` or `..` component (mios-inputd nav.rs exe_path_ok).
@@ -2713,10 +2720,15 @@ fn app_audit(nav: &toml::Table, check_value: &BindingValidator<'_>, out: &mut Ve
         }
         if let Some(action) = app.get("start_action") {
             if !action.as_str().is_some_and(|a| START_ACTIONS.contains(&a)) {
-                out.push(format!("{tag}.start_action: must be {}", START_ACTIONS.join(", ")));
+                out.push(format!(
+                    "{tag}.start_action: must be {}",
+                    START_ACTIONS.join(", ")
+                ));
             }
             if nav.get("start_options").and_then(Value::as_bool) != Some(true) {
-                out.push(format!("{tag}.start_action requires controller.nav.start_options"));
+                out.push(format!(
+                    "{tag}.start_action requires controller.nav.start_options"
+                ));
             }
         }
         match app.get("repeat") {

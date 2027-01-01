@@ -29851,7 +29851,7 @@ tolerance = 0.0
 # that need not: each carries the reason it was measured to fail.
 max_exempt_suites = 3
 # Shrink-only. Test-named files outside the scanned patterns that no tier runs ([ci.unclaimed]).
-max_unclaimed_suites = 18
+max_unclaimed_suites = 15
 # Harnesses, not suites. They execute the tiers rather than asserting anything
 # themselves, so they are covered without consuming the exemption ratchet.
 runners = ["tests/run-suites.sh"]
@@ -30483,7 +30483,6 @@ tier = "unit"
 "usr/lib/mios/agent-pipe/test_server_import.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/test_mios_callers.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/libexec/mios/test_reconcile-blade.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"usr/libexec/mios/test_seed_db_config.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/share/mios/tests/test-a2a-loopback.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 # Why each structural exemption can never join a tier. Every [ci.exempt] entry is
 # either pending (its reason names a task_NNNN that removes it) or listed here;
@@ -41208,7 +41207,6 @@ files = [
   "usr/libexec/mios/system-sync-env.sh",
   "usr/libexec/mios/telemetry/log_archiver.py",
   "usr/libexec/mios/test_reconcile-blade.py",
-  "usr/libexec/mios/test_seed_db_config.py",
   "usr/libexec/mios/tune-performance.sh",
   "usr/libexec/mios/ui/libei_input.py",
   "usr/libexec/mios/usb-release.sh",

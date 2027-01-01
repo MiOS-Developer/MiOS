@@ -103,6 +103,7 @@ impl Cloud {
             BOOTSTRAP,
             ".devcontainer/devcontainer.json",
             ".devcontainer/artifact-builder/devcontainer.json",
+            "tools/lib/miosd.sh",
         ];
         files.extend(RESOLVER);
         // Only these sections: the resolver takes a second to read the whole file.
@@ -175,6 +176,25 @@ impl Cloud {
         );
         stand_in(&self.path("native"), "mios-toml-get", &getter);
         stand_in(&self.path("native"), "mios-ssh-ca", client);
+    }
+    /// A tailscaled that only opens its socket.
+    fn tailscaled(&self) {
+        self.stub("tailscale", "");
+        let open = "for a; do case $a in --socket=*) python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' \"${a#*=}\" ;; esac; done";
+        self.stub("tailscaled", open);
+    }
+    /// A miosd that cannot join the tailnet, as without a saved token; `built` puts it where cargo leaves it.
+    fn miosd(&self, built: bool) {
+        let miosd = "#!/bin/sh\n[ $# -gt 1 ] || { echo mios-tailscale-sync; exit; }\necho \"miosd $* $MIOS_HOST_TOML_D\" >> \"$STUB_LOG\"\nexit 1\n";
+        if !built {
+            stand_in(&self.path("bin"), "miosd", miosd);
+            return;
+        }
+        self.stub("rustc", "echo 'host: this-host'");
+        let made = stand_in(self.dir.path(), "made", miosd);
+        let to = "for a; do [ \"$last\" != --target-dir ] || to=$a; last=$a; done";
+        let to = format!("{to}; to=$to/this-host/release; mkdir -p $to; cp {made:?} $to/miosd");
+        self.stub("cargo", &to);
     }
     fn overlay(&self) -> Check {
         self.write("etc/mios/mios.d/50-cloud.toml", &self.run("overlay").ok()?);
@@ -848,15 +868,16 @@ fn session_setup() -> Check {
     if !root()? {
         return skip("the setup starts a tailnet node, which needs root");
     }
-    for gb in [NO_ROOM, 0] {
+    // A host without miosd builds it, which the setup does not wait for.
+    for (gb, built) in [(NO_ROOM, false), (0, true)] {
         let cloud = Cloud::new();
         cloud.store(gb, gb);
-        for name in ["tailscale", "ssh", "ssh-keygen"] {
+        for name in ["ssh", "ssh-keygen"] {
             cloud.stub(name, "");
         }
-        // The node opens its socket; joining then fails, as without a saved token.
-        let open = "for a; do case $a in --socket=*) python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' \"${a#*=}\" ;; esac; done";
-        cloud.stub("tailscaled", open);
+        // The node opens its socket; joining then fails.
+        cloud.tailscaled();
+        cloud.miosd(built);
         // The certificate client waits, so a setup that waits for it cannot return before it ends.
         cloud.catalog(&format!(
             "{LOGS}cat /proc/$$/stat > \"$STUB_LOG.stat\"
@@ -866,6 +887,7 @@ echo client ended; echo client ended >> \"$STUB_LOG\"\n"
         let setup = cloud
             .run("claude-code")
             .env("MIOS_NATIVE_BIN_DIR", cloud.path("native"))
+            .env("MIOS_MIOSD_BIN", cloud.path("bin/miosd"))
             .done()?;
         assert_eq!(setup.code, 0, "{setup:?}");
         let calls = || fs::read_to_string(cloud.path("calls")).unwrap();
@@ -875,6 +897,10 @@ echo client ended; echo client ended >> \"$STUB_LOG\"\n"
                 && fs::read(cloud.path("calls.stat")).is_ok_and(|stat| !stat.is_empty())
         })?;
         lacks(&calls(), &["client ended"])?;
+        let node = show(&cloud.path("state/tailscale"));
+        let sync = format!("miosd run mios-tailscale-sync --mesh-only --socket={node}/tailscaled.sock {node}/mios.d\n");
+        has(&calls(), &[&sync])?;
+        assert_eq!(calls().contains("cargo build "), built);
         // Its own session, so the end of the setup's terminal does not stop it.
         let session = |stat: &Path| -> Got<String> {
             let stat = fs::read_to_string(stat)?;
@@ -914,6 +940,30 @@ echo client ended; echo client ended >> \"$STUB_LOG\"\n"
                 &["the preflight failed", &format!("{gb} GB needed")],
             )?;
         }
+    }
+    Ok(())
+}
+
+fn built_miosd() -> Check {
+    if !root()? {
+        return skip("a tailnet node needs root");
+    }
+    let cloud = Cloud::new();
+    cloud.tailscaled();
+    let absent = cloud.path("bin/miosd");
+    let join = || cloud.run("tailnet").env("MIOS_MIOSD_BIN", &absent);
+    // Without cargo nothing is built, and the node is not started either.
+    cloud.stub("cargo", "exit 1");
+    cloud.stub("rustc", "echo 'host: this-host'");
+    join().refused("building miosd failed")?;
+    lacks(&cloud.calls(), &["tailscaled "])?;
+    cloud.miosd(true);
+    for first in [true, false] {
+        assert_eq!(join().done()?.code, 1);
+        let calls = cloud.calls();
+        has(&calls, &["miosd run mios-tailscale-sync --mesh-only "])?;
+        // One build serves every later start.
+        assert_eq!(calls.contains("cargo build "), first, "{calls}");
     }
     Ok(())
 }
@@ -1261,7 +1311,7 @@ fn gce_node() -> Check {
         cloud.dir.path(),
         &[(gce("rebase_stamp"), "rebased")],
     )?;
-    fs::create_dir(cloud.path("tools"))?;
+    fs::create_dir_all(cloud.path("tools"))?;
     for name in ["bash", "sh", "dirname", "install"] {
         symlink(found(name), cloud.path("tools").join(name))?;
     }
@@ -1845,6 +1895,10 @@ const CASES: &[Case] = &[
     (
         "the cloud session setup leaves mios-dev there even when no image fits",
         session_setup,
+    ),
+    (
+        "a cloud host without miosd builds one for its tailnet node, once",
+        built_miosd,
     ),
     (
         "a cloud host asks for its SSH certificate over the tailnet node's socket",

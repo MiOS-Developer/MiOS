@@ -297,7 +297,7 @@ const LAW_RUNNER: &str = "#!/bin/sh\necho \"$MIOS_ROOT $*\"\n[ \"$2\" != \"$REFU
 fn laws_have_one_definition() -> Check {
     let laws = setting(&["laws", "laws"]).as_array().unwrap();
     for (id, check) in [
-        (3, "99-postcheck.sh:--law \"$_law_id\""),
+        (3, "99-postcheck.sh:check_bound_images"),
         (6, "98-drift-checks.sh:check_quadlet_privilege"),
         (18, "98-drift-checks.sh:check_bash_thin_glue_budget"),
     ] {
