@@ -31,7 +31,7 @@ What an app gets:
 | Files | Its own home, kept in `~/.local/share/mios/agent-apps/<app>` (mode 0700), and the folders in `share_dirs` (`~/Projects`). Nothing else of the person's home. |
 | Screen | A Wayland socket made with `wp_security_context_v1`: the compositor hides screen capture, input injection, clipboard managers and layers from its clients. A desktop without that protocol gives the app its normal socket, as Flatpak does. |
 | Session bus | `xdg-dbus-proxy`: the portal's OpenURI, FileChooser, Notification and Settings calls, notifications and the tray. No keyring, no systemd. |
-| Network | Its own network namespace through `pasta`. The internet works; this machine's loopback services (MiOS-MCP, agent-pipe, databases) are out of reach. A port the app opens for a browser sign-in appears on this machine's 127.0.0.1 only. |
+| Network | Its own network namespace through `pasta`. The internet works; this machine's loopback services (MiOS-MCP, agent-pipe, databases) are out of reach. A port the app opens for a browser sign-in appears on this machine's 127.0.0.1 only, and reaches the app on its own 127.0.0.1, where sign-in listeners wait. |
 | Processes | Its own user, PID and IPC namespaces (`bwrap`), no capabilities, no new privileges. The vendor's own browser sandbox stays on; `--no-sandbox` is never used. |
 
 Limits: no GPU, sound or microphone, so drawing is in software and voice features do not work. There is no extra system
@@ -83,6 +83,12 @@ portal. Not checked there: an account sign-in, SELinux, fapolicyd, and Hyprland.
 The IDE connection was checked on the same desktop with a stand-in for the IDE image: from inside OpenCode, `mios-ide`
 made a worktree, committed and pushed to a local test repository; sftp worked; the second account's apps had no
 `/workspaces` content and no socket. Not checked: the real IDE image, a push to GitHub, and a VS Code style remote session.
+
+On b550 (Hyprland, SELinux and fapolicyd enforcing) the image was attached and eight of the nine apps opened a window from
+their menu entry, GitHub Copilot not yet tried. In the real IDE image's tools container the repositories, `git`, `just` and
+a worktree worked. Not checked yet: `mios-ide` from inside an app there, and an account sign-in end to end. In a test
+container, a browser request to a sign-in listener on an app's own 127.0.0.1 failed before `--host-lo-to-ns-lo` and
+arrived with it.
 
 ## Vendor inventory and admission status (December 2026)
 

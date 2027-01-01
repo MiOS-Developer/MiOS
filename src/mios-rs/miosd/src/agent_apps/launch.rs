@@ -22,6 +22,27 @@ use wayland_protocols::wp::security_context::v1::client::{
 
 /// The resolver address inside the app's network namespace; pasta forwards it to this machine's own resolver.
 const DNS: &str = "169.254.1.1";
+/// pasta's arguments. An app listens for its browser sign-in on its own 127.0.0.1, so the browser's answer has to arrive there.
+const NETWORK: [&str; 18] = [
+    "--config-net",
+    "--quiet",
+    "--no-map-gw",
+    "--map-host-loopback",
+    "none",
+    "--map-guest-addr",
+    "none",
+    "--host-lo-to-ns-lo",
+    "--dns-forward",
+    DNS,
+    "-t",
+    "127.0.0.1/auto",
+    "-u",
+    "none",
+    "-T",
+    "none",
+    "-U",
+    "none",
+];
 /// What an app may ask the desktop portal for: open a link, pick a file, notify, read the colour scheme.
 const PORTALS: [&str; 5] = [
     "OpenURI",
@@ -444,10 +465,8 @@ pub fn launch(root_cfg: &Value, app: &str, links: &[String]) -> Result<i32, Stri
     // out of reach. A port the app opens for a browser sign-in is offered on this machine's loopback only.
     let mut command = Command::new("pasta");
     command
-        .args(["--config-net", "--quiet", "--no-map-gw"])
-        .args(["--map-host-loopback", "none", "--map-guest-addr", "none"])
-        .args(["--dns-forward", DNS, "-t", "127.0.0.1/auto"])
-        .args(["-u", "none", "-T", "none", "-U", "none", "--", "bwrap"])
+        .args(NETWORK)
+        .args(["--", "bwrap"])
         .args(&args)
         .stdin(Stdio::null());
     unsafe {
@@ -505,6 +524,20 @@ pub(super) fn unmount(at: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_browser_sign_in_reaches_the_app_and_the_app_reaches_no_host_service() {
+        let value = |flag| {
+            let at = NETWORK.iter().position(|a| *a == flag).expect(flag);
+            NETWORK[at + 1]
+        };
+        assert!(NETWORK.contains(&"--host-lo-to-ns-lo"));
+        assert_eq!(value("-t"), "127.0.0.1/auto");
+        for closed in ["--map-host-loopback", "--map-guest-addr", "-u", "-T", "-U"] {
+            assert_eq!(value(closed), "none", "{closed}");
+        }
+        assert!(NETWORK.contains(&"--no-map-gw"));
+    }
+
     #[test]
     fn links_only_of_the_apps_own_schemes() {
         let schemes = vec!["claude".to_string()];
