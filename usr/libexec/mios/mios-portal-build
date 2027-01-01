@@ -91,7 +91,9 @@ case "$PB_LANE" in artifact|full) ;; *) die "lane '$PB_LANE' is neither artifact
 [ -z "$PRODUCT_OVERRIDE" ] || PB_PRODUCT_TREE=$PRODUCT_OVERRIDE
 export "${INPUT_VARS[@]}"
 
-TREE_TOOL="$HERE/mios-portal-tree"
+# A link to miosd; a checkout has no program behind it, so the helper there finds one.
+TREE_TOOL=("$HERE/mios-portal-tree")
+[ -x "${TREE_TOOL[0]}" ] || TREE_TOOL=("$HERE/../../../tools/lib/miosd.sh" mios-portal-tree)
 BAKE_PLAN=/usr/libexec/mios/mios-bake-plan
 
 resolve_versions() { # resolve_versions FILE: key=value lines (the @BUILD:<key>@ vocabulary); fails hard
@@ -108,10 +110,10 @@ resolve_versions() { # resolve_versions FILE: key=value lines (the @BUILD:<key>@
 
 stage_product() { # stage_product DIR VERSIONS: src/mios-portal -> a filled Surfer project in DIR
     local out=$1 versions=$2
-    [ -x "$TREE_TOOL" ] || die "$TREE_TOOL is missing"
+    [ -x "${TREE_TOOL[0]}" ] || die "$HERE/mios-portal-tree is missing"
     rm -rf "$out"
     # The lane goes INTO the stage (and its manifest), so phase 67's verify-stage re-derives it.
-    "$TREE_TOOL" stage --out "$out" --versions "$versions" --lane "$PB_LANE" || die "mios-portal-tree stage failed"
+    "${TREE_TOOL[@]}" stage --out "$out" --versions "$versions" --lane "$PB_LANE" || die "mios-portal-tree stage failed"
 }
 
 case "$CMD" in
@@ -235,7 +237,7 @@ set -e
 kill "$SAMPLER" 2>/dev/null; wait "$SAMPLER" 2>/dev/null || true
 if [ "$rc" -eq 0 ] && [ "${PRODUCT_KIND%%:*}" = staged ]; then
     # The run must verify exactly as phase 67 will verify it (same tool, same tree).
-    "$TREE_TOOL" verify-stage --stage "$RUN/stage.json" --overlay "$RUN/install-overlay" 2>&1 \
+    "${TREE_TOOL[@]}" verify-stage --stage "$RUN/stage.json" --overlay "$RUN/install-overlay" 2>&1 \
         | tee "$RUN/verify-stage.log"
     [ "${PIPESTATUS[0]}" -eq 0 ] || { log "verify-stage of the run failed"; rc=4; }
 fi

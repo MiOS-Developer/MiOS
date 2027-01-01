@@ -73,6 +73,18 @@ pub fn until(what: &str, mut met: impl FnMut() -> bool) -> Check {
     Ok(())
 }
 
+/// This checkout's miosd as one program, for a script that calls `miosd run TOOL`.
+pub fn miosd_in(dir: &Path) -> PathBuf {
+    let own = |name: &str| format!("{name}='{}'", std::env::var(name).unwrap_or_default());
+    let (bin, built) = (own("MIOS_MIOSD_BIN"), own("MIOS_NATIVE_BIN_DIR"));
+    let start = repo().join("tools/lib/miosd.sh");
+    let script = format!(
+        "#!/bin/bash\nshift\n{bin} {built} exec bash '{}' \"$@\"\n",
+        start.display()
+    );
+    stand_in(dir, "miosd", &script)
+}
+
 impl Stage {
     pub fn new() -> Stage {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -159,6 +171,7 @@ exit "$code"
     pub fn machine() -> Stage {
         let stage = Stage::new();
         let shared = stage.shared.clone();
+        miosd_in(&stage.at("bin"));
         stage.program("mios-toml-get", move |call, _| {
             let settings = lock(&shared.settings);
             let out = match &call.args[..] {
@@ -213,6 +226,7 @@ exit "$code"
             .env("PATH", self.path())
             .env("HOME", self.dir.path())
             .env("MIOS_TOML_GET", self.at("bin/mios-toml-get"))
+            .env("MIOS_MIOSD_BIN", self.at("bin/miosd"))
             .env("MIOS_PORTS_RDP", "8300")
             .env("MIOS_PORTS_RDP_GNOME", "8340")
             .env("MIOS_GRD_DAEMON", self.at("grd-daemon"))

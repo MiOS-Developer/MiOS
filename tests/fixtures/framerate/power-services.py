@@ -9,6 +9,8 @@ from gi.repository import Gio, GLib
 
 FLAGS = Gio.DBusConnectionFlags
 BUS = Gio.DBusConnection.new_for_address_sync(sys.argv[1], FLAGS.AUTHENTICATION_CLIENT | FLAGS.MESSAGE_BUS_CONNECTION, None, None)
+# Unbuffered: a buffer would take two lines at once, and nothing would wake the loop for the second.
+STDIN = open(0, "rb", buffering=0)
 TUNED = "com.redhat.tuned"
 SERVICES = {  # stdin word: name (and interface), object, property, its type, how a line's value is read
     "profile": ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", "ActiveProfile", "s", str),
@@ -30,7 +32,7 @@ def serve(path, name, inside, on_call, on_get):
 
 
 def line(_source, _condition):
-    word, _, value = sys.stdin.readline().strip().partition(" ")
+    word, _, value = STDIN.readline().decode().strip().partition(" ")
     if word == "tuned":  # a host with TuneD and no power profile service
         now[word] = value
         ask("ReleaseName", SERVICES["profile"][0])
@@ -59,5 +61,5 @@ serve(
 )
 ask("RequestName", TUNED, 4)
 print("ready", flush=True)
-GLib.io_add_watch(sys.stdin, GLib.IO_IN | GLib.IO_HUP, line)
+GLib.io_add_watch(STDIN.fileno(), GLib.IO_IN | GLib.IO_HUP, line)
 GLib.MainLoop().run()

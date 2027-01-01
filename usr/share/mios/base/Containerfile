@@ -32,14 +32,20 @@ COPY --from=mios /usr/lib/mios/mios_toml.py /usr/lib/mios/mios_toml.py
 COPY --from=mios /usr/libexec/mios/tmux-mcp /usr/libexec/mios/tmux-mcp
 COPY --from=mios /usr/share/mios/mios.toml /usr/share/mios/mios.toml
 COPY --from=mios /usr/share/licenses/tmux-mcp/ /usr/share/licenses/tmux-mcp/
-COPY --from=mios /usr/libexec/mios/mios-unit-gen /usr/libexec/mios/mios-unit-gen
 COPY --from=mios /usr/libexec/mios/mios-agent-relay /usr/libexec/mios/mios-agent-relay
-COPY --from=mios /usr/bin/miosd /usr/bin/miosd
-# A COPY of a link would copy the whole program again.
-RUN ln -s mios-agent-relay /usr/libexec/mios/mios-mcp-server && ln -s ../libexec/mios/mios-agent-relay /usr/bin/mios \
-    && ln -s ../../bin/miosd /usr/libexec/mios/mios-mon.py && ln -s ../../bin/miosd /usr/libexec/mios/mios-dotfiles-render \
-    && mkdir /usr/libexec/mios/ux && ln -s ../../../bin/miosd /usr/libexec/mios/ux/theme_sync.py
 COPY --from=mios /usr/libexec/mios/mios-gen /usr/libexec/mios/mios-gen
+COPY --from=mios /usr/bin/miosd /usr/bin/miosd
+# The other tools are links to these three programs: a COPY of a link would copy the whole program again.
+RUN set -eu; \
+    cd /usr/libexec/mios; \
+    install -d -m 0755 ux; \
+    ln -s mios-agent-relay mios-mcp-server; \
+    ln -s ../libexec/mios/mios-agent-relay /usr/bin/mios; \
+    ln -s mios-gen mios-unit-gen; \
+    ln -s ../../bin/miosd mios-dotfiles-render; \
+    ln -s ../../bin/miosd mios-mon.py; \
+    ln -s ../../../bin/miosd ux/theme_sync.py; \
+    ln -s miosd /usr/bin/mios-toml-get
 COPY --from=mios /usr/libexec/mios/mios_cli.py /usr/libexec/mios/mios_cli.py
 COPY --from=mios /usr/libexec/mios/mios-terminal /usr/libexec/mios/mios-terminal
 COPY --from=mios /usr/libexec/mios/mios-ai-terminal /usr/libexec/mios/mios-ai-terminal

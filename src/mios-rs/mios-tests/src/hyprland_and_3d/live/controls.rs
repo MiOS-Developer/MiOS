@@ -6,9 +6,9 @@ use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
 const SECOND: &str = "HEADLESS-LAMP";
 const MAIN: &str = "WAYLAND-1";
 
-const QUIT: &str = "q -> EXITED:0";
+pub(super) const QUIT: &str = "q -> EXITED:0";
 /// The key-binding editor in a private tmux.
-struct Editor {
+pub(super) struct Editor {
     folder: tempfile::TempDir,
     /// The desktop and window its keys go through; without one tmux sends them.
     window: Option<(Host, String)>,
@@ -19,22 +19,25 @@ impl Drop for Editor {
     }
 }
 impl Editor {
-    fn start() -> Fallible<Editor> {
+    /// The only controllers the editor reads, and so takes for itself during a capture.
+    pub(super) const PADS: &str = "mios-input-fixture-ctlvis";
+    pub(super) fn start() -> Fallible<Editor> {
         needs(&["tmux"])?;
         native("mios-controls").args(["--help"]).ok()?;
         let folder = tempfile::tempdir()?;
         let (dir, top) = (folder.path(), repo().canonicalize()?);
-        // A root of its own, since saving also writes the settings' history below the root.
-        for tier in ["usr", "etc"] {
-            std::os::unix::fs::symlink(top.join(tier), dir.join(tier))?;
-        }
+        // A root of its own: the editor reads only its settings and also saves their history there.
+        std::os::unix::fs::symlink(top.join("usr"), dir.join("usr"))?;
         let at = dir.display();
         let tool = format!("bash '{}/tools/lib/native.sh'", top.display());
         let maker = format!("#!/bin/sh\nexec {tool} mios-gen \"$@\"\n");
         stand_in(dir, "mios-gen", &maker);
+        let pads = format!("pad_names = [\"{}\"]", Editor::PADS);
+        let host = format!("[desktop.controls]\n{pads}\ncapture_timeout_ms = 120000\n");
+        write(&dir.join("etc/mios/mios.d/99-pads.toml"), &host);
         let script = format!(
             "#!/bin/sh
-export MIOS_GEN='{at}/mios-gen' TERM=xterm-256color
+export MIOS_GEN='{at}/mios-gen' TERM=${{1:-xterm-256color}}
 export MIOS_USER_TOML='{at}/mios.toml' MIOS_USER_TOML_D='{at}/none'
 {tool} mios-controls --root '{at}'; echo EXITED:$?; sleep 600
 "
@@ -46,6 +49,8 @@ export MIOS_USER_TOML='{at}/mios.toml' MIOS_USER_TOML_D='{at}/none'
         };
         // Older tmux reads Escape and a key sent soon after it as one chord.
         let quick = "-f /dev/null start-server ; set -s escape-time 10";
+        // The editor reads a controller only while its terminal has the focus.
+        let quick = format!("{quick} ; set -g focus-events on");
         let new = "new-session -d -s c -x 150 -y 42";
         editor.tmux(&format!("{quick} ; {new} {script}"))?;
         Ok(editor)
@@ -54,8 +59,35 @@ export MIOS_USER_TOML='{at}/mios.toml' MIOS_USER_TOML_D='{at}/none'
         self.folder.path().join("tmux")
     }
     /// The scratch settings the editor writes.
-    fn saved(&self) -> PathBuf {
+    pub(super) fn saved(&self) -> PathBuf {
         self.folder.path().join("mios.toml")
+    }
+    /// Fails unless the editor saved these, for its user alone.
+    pub(super) fn has_saved(&self, texts: &[&str]) -> Check {
+        has(&fs::read_to_string(self.saved())?, texts)?;
+        let mode = fs::metadata(self.saved())?.permissions().mode() & 0o777;
+        ensure(mode == 0o600, "the saved file is private", mode)
+    }
+    pub(super) fn screen(&self) -> Fallible<String> {
+        self.tmux("capture-pane -p -t c")
+    }
+    /// Starts the editor again in the same pane, for a terminal of this type.
+    pub(super) fn restart(&self, terminal: &str) -> Check {
+        let script = self.folder.path().join("editor");
+        let again = format!("respawn-pane -k -t c {} {terminal}", script.display());
+        self.tmux(&again).map(drop)
+    }
+    /// Shows the editor in a terminal of this session, which its keys then go through; gives the window's address.
+    pub(super) fn show_in(&mut self, s: &mut Session, font: u8) -> Fallible<String> {
+        let class = "mios-controls-live";
+        let mut terminal = s.command("alacritty");
+        let size = format!("font.size={font}");
+        terminal.args(["--class", class, "-o", &size, "-e", "tmux", "-S"]);
+        terminal.arg(self.socket()).args(["attach", "-t", "c"]);
+        let window = s.opened(class, &mut terminal)?;
+        s.focus(&window)?;
+        self.window = Some((s.host.clone(), window.clone()));
+        Ok(window)
     }
     fn tmux(&self, args: &str) -> Fallible<String> {
         let told = run("tmux").args([Path::new("-S"), &self.socket()]);
@@ -69,6 +101,7 @@ export MIOS_USER_TOML='{at}/mios.toml' MIOS_USER_TOML_D='{at}/none'
         let (mods, key) = match key {
             "?" => ("SHIFT", "slash"),
             "R" => ("SHIFT", "r"),
+            "U" => ("SHIFT", "U"),
             "/" => ("", "slash"),
             "]" => ("", "bracketright"),
             "Enter" => ("", "Return"),
@@ -84,7 +117,7 @@ export MIOS_USER_TOML='{at}/mios.toml' MIOS_USER_TOML_D='{at}/none'
     }
     /// Plays lines of "what to do -> what the screen then shows". `=text` replaces the text of the open prompt and
     /// enters it, anything else is keys.
-    fn play(&self, script: &str) -> Check {
+    pub(super) fn play(&self, script: &str) -> Check {
         for line in script.trim().lines().map(str::trim) {
             let (act, shown) = line.split_once(" -> ").unwrap();
             let keys = match act.strip_prefix('=') {
@@ -105,7 +138,7 @@ export MIOS_USER_TOML='{at}/mios.toml' MIOS_USER_TOML_D='{at}/none'
             let seconds = if slow { 60.0 } else { 15.0 };
             let mut screen = String::new();
             let seen = wait(seconds, || {
-                screen = self.tmux("capture-pane -p -t c").ok()?;
+                screen = self.screen().ok()?;
                 has(&screen, &texts).ok()
             });
             seen.ok_or_else(|| format!("{line}: never shown:\n{screen}"))?;
@@ -139,10 +172,7 @@ export MIOS_USER_TOML='{at}/mios.toml' MIOS_USER_TOML_D='{at}/none'
             w -> Write the draft to
             y -> applied to | saved | valid: |  0 finding(s)",
         )?;
-        let saved = fs::read_to_string(self.saved())?;
-        has(&saved, &["SUPER+F8", "exec:foot"])?;
-        let mode = fs::metadata(self.saved())?.permissions().mode() & 0o777;
-        ensure(mode == 0o600, "the saved file is private", mode)
+        self.has_saved(&["SUPER+F8", "exec:foot"])
     }
     /// Reads the help, then takes every change back.
     fn restores(&self) -> Check {
@@ -203,8 +233,7 @@ fn origins(s: &Session) -> BTreeMap<String, String> {
 }
 /// This checkout's shell for private sessions.
 fn shell() -> String {
-    let path = repo().join("usr/share/mios/quickshell/Nested.qml");
-    path.canonicalize().unwrap().display().to_string()
+    shell::qml("Nested.qml")
 }
 /// Where the session's shell believes each minimized window came from.
 fn believed(s: &Session) -> BTreeMap<String, String> {
@@ -563,20 +592,19 @@ signal.sigtimedwait({signal.SIGTERM}, 30)
 call(path, "Request", "Close", None)
 "#;
 
-fn room_and_resize() -> Check {
+/// The plan of a session with a 3D room for the editor.
+pub(super) fn with_room() -> Fallible<Plan> {
     Host::here()?;
     needs(&["alacritty"])?;
     let path = format!("{:?}", plugin("hypr3d")?);
-    let plan = Plan::default().set("desktop.hyprland.hypr3d", "path", &path);
+    Ok(Plan::default().set("desktop.hyprland.hypr3d", "path", &path))
+}
+pub(super) const WHOLE: &str = "window.fullscreen({mode='fullscreen',action='toggle'})";
+fn room_and_resize() -> Check {
+    let plan = with_room()?;
     let mut editor = Editor::start()?;
     let mut s = plan.open()?;
-    let class = "mios-controls-live";
-    let mut terminal = s.command("alacritty");
-    terminal.args(["--class", class, "-o", "font.size=9", "-e", "tmux", "-S"]);
-    terminal.arg(editor.socket()).args(["attach", "-t", "c"]);
-    let window = s.opened(class, &mut terminal)?;
-    s.focus(&window)?;
-    editor.window = Some((s.host.clone(), window.clone()));
+    let window = editor.show_in(&mut s, 9)?;
     editor.edits()?;
     s.toggle_room()?;
     ensure(s.in_room(), "the room is open", s.room())?;
@@ -595,13 +623,12 @@ fn room_and_resize() -> Check {
     pause(1.0);
     s.focus(&window)?;
     let size = || editor.tmux("display-message -p -t c #{window_width}x#{window_height}");
-    let whole = "window.fullscreen({mode='fullscreen',action='toggle'})";
     let tiled = size()?;
-    s.dispatch(whole)?;
+    s.dispatch(WHOLE)?;
     let grown = || size().is_ok_and(|now| now != tiled);
     until(5.0, "fullscreen resizes the editor", grown)?;
     editor.play("Tab -> MiOS Controls")?;
-    s.dispatch(whole)?;
+    s.dispatch(WHOLE)?;
     pause(0.8);
     editor.play(QUIT)?;
     s.close()

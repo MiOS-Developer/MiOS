@@ -1,5 +1,5 @@
 <!-- AI-hint: Staged Quickshell 0.3.2 candidate that fixes the shell's Qt update-group freeze and Hyprland event-socket deafness: how it is built against the host Qt, how it was validated in an owned nested session, and the lead's install / rollback plan for the live desktop. -->
-<!-- AI-related: /usr/share/doc/mios/README.md, /automation/66-bake-quickshell.sh, /src/quickshell/check-update-groups.py, /src/quickshell/patches/hyprland-event-socket-reconnect.patch, /src/quickshell/install-candidate.sh, /tests/test-quickshell-candidate-install.py, /tests/test-quickshell-candidate-live.py, /tests/test-shell-hud-live.py -->
+<!-- AI-related: /usr/share/doc/mios/README.md, /automation/66-bake-quickshell.sh, /src/quickshell/check-update-groups.py, /src/quickshell/patches/hyprland-event-socket-reconnect.patch, /src/quickshell/patches/hyprland-refresh-use-after-free.patch, /src/quickshell/install-candidate.sh, /tests/test-quickshell-candidate-install.py, /src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell.rs -->
 
 # Quickshell candidate (status island / dock freeze)
 
@@ -17,6 +17,21 @@ A second fault appears under an event storm. Hyprland closes the event socket of
 client that falls behind (`QLocalSocket::PeerClosedError`). Upstream Quickshell
 never reconnects, so the shell stops seeing fullscreen, workspace and window
 events, even after the update-group fix.
+
+A third fault crashes the Dock outright (b550, six crashes with one stack:
+`refreshToplevels` -> `Qt::endPropertyUpdateGroup`). Reading a member of
+`HyprlandToplevel.lastIpcObject` in QML registers an observer that belongs to a
+garbage-collected JS object. When the collector runs while the update group
+flushes, Qt calls the freed observer. Besides that, `HyprlandIpc::makeRequest()`
+deletes its socket inside that socket's own `readyRead`, and Qt then writes to
+the freed socket on every request. Upstream `v0.3.2` and `master` still do both.
+`src/quickshell/patches/hyprland-refresh-use-after-free.patch` sets
+`lastIpcObject` after the group and deletes the socket later;
+`automation/66-bake-quickshell.sh` applies it.
+
+Checked on Fedora 45 (Qt 6.12.1) with the full `Config.qml` on a headless
+compositor, a scripted Hyprland socket and valgrind: `v0.3.2` used freed memory
+in 3 of 3 runs (one crashed), the patched build in 0 of 3.
 
 ## The candidate
 
@@ -45,8 +60,9 @@ events, even after the update-group fix.
 
 ## Validation (owned nested PiP session; the primary shell is never touched)
 
-`tests/test-quickshell-candidate-live.py` (`MIOS_LIVE_NESTED=1`) runs three
-binaries in turn with the MiOS nested shell QML. The churn is three rounds of
+`src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell.rs`
+(`MIOS_LIVE_NESTED=1`) runs three binaries in turn with the MiOS nested shell QML:
+`MIOS_QUICKSHELL_OLD`, `MIOS_QUICKSHELL_UNPATCHED` and `MIOS_QUICKSHELL_CANDIDATE`. The churn is three rounds of
 windows hopping between new named workspaces, more than 40,000 moves per binary.
 An event-socket stall is created by stopping the shell while the churn continues.
 

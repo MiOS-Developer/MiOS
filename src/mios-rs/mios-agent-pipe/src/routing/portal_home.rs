@@ -24,7 +24,7 @@ use crate::{
     auth,
     kernel::config::{self, TierDirs},
     py,
-    routing::{portal, portal_glass, portal_person, portal_proxy},
+    routing::{portal, portal_assets, portal_glass, portal_person, portal_proxy},
 };
 
 mod desktops;
@@ -402,6 +402,7 @@ fn shell_html(theme_css: &str, theme_color: &str, boot: &Value, plain: &str) -> 
         r#"<link rel="icon" href="/portal/icon.svg" type="image/svg+xml"><link rel="icon" type="image/png" sizes="192x192" href="/portal/icon-192.png">"#,
         r#"<link rel="apple-touch-icon" sizes="192x192" href="/portal/icon-192.png">"#,
         theme_css,
+        portal_assets::INSTALLED_WINDOW_HEAD,
         "</head><body><div id=\"mh-root\"><noscript>",
         plain,
         "</noscript></div>",

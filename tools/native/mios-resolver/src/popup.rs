@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn golden_blueprint_partitions_the_fibonacci_rectangle_without_overlap() {
-        let policy = SpiralPolicy::from_workspace(&vendor()["mcp"]["tmux"]["workspace"]).unwrap();
+        let policy = SpiralPolicy::from_workspace(&vendor()["terminal"]["desktop"]["layout"]["workspace"]).unwrap();
         let bounds = CellRect {
             x: 7,
             y: 11,
@@ -417,7 +417,7 @@ mod tests {
 
     #[test]
     fn terminal_minimums_refuse_unusable_spirals_without_enlarging_cells() {
-        let policy = SpiralPolicy::from_workspace(&vendor()["mcp"]["tmux"]["workspace"]).unwrap();
+        let policy = SpiralPolicy::from_workspace(&vendor()["terminal"]["desktop"]["layout"]["workspace"]).unwrap();
         let bounds = CellRect {
             x: 0,
             y: 0,
@@ -439,7 +439,7 @@ mod tests {
             )
             .is_err());
         assert!(policy.partition(bounds, 0, (30, 8), 1).unwrap().is_empty());
-        let mut custom = vendor()["mcp"]["tmux"]["workspace"].clone();
+        let mut custom = vendor()["terminal"]["desktop"]["layout"]["workspace"].clone();
         custom["layout"]["spiral_share"] = Value::Float(0.7);
         let changed = SpiralPolicy::from_workspace(&custom)
             .unwrap()

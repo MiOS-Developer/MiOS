@@ -1,5 +1,5 @@
 // AI-hint: Pure math + data model of the MiOS magic lamp (no Hyprland or GL dependency, unit-tested by
-// tests/test-mios-lamp.py and usr/share/mios/hyprland/plugins/mios-wobbly/tests/lamp_test.cpp). Everything is in Hyprland layout
+// src/mios-rs/mios-tests/src/hyprland_and_3d/lamp.rs and usr/share/mios/hyprland/plugins/mios-wobbly/tests/lamp_test.cpp). Everything is in Hyprland layout
 // coordinates (global logical px). The lamp funnels a window rect into a target rect (a dock icon): the window
 // first bends into a tube whose sides follow a smoothstep from the window's width at its far end to the icon's
 // width at the icon, then its content slides down the tube into the icon, near end first. Progress t = 0 is the

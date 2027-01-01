@@ -111,6 +111,7 @@ mod tests {
         dispatch::dispatch_mios_verb,
         routing::dispatch_cmd::tests::app_with_every_field,
     };
+    use sha2::{Digest, Sha256};
     use std::{
         sync::{Arc, Mutex},
         time::Duration,
@@ -202,6 +203,9 @@ mod tests {
         let routes = axum::Router::new().route("/sql", axum::routing::post(sql));
         tokio::spawn(async move { axum::serve(database, routes).await });
         let down = "http://127.0.0.1:1";
+        let pads = tempfile::tempdir().unwrap();
+        let name = format!("mios-session-{:x}.sqlite", Sha256::digest("pad"));
+        std::fs::write(pads.path().join(name), "").unwrap();
         // (case, mode, verb, session, database, approved, event)
         for (case, mode, verb, session, url, approved, event) in [
             (
@@ -233,6 +237,17 @@ mod tests {
                 "",
             ),
             ("untainted", "enforce", "both", "clean", &url, false, ""),
+            // Untrusted text in the session's own scratchpad counts here too, with the other gate off.
+            (
+                "scratchpad",
+                "enforce",
+                "both",
+                "pad",
+                &url,
+                false,
+                "rule_of_two_block",
+            ),
+            ("scratchpad", "enforce", "sees", "pad", &url, false, ""),
             (
                 "taint store down",
                 "enforce",
@@ -258,6 +273,12 @@ mod tests {
                 ("MIOS_SECURITY_RULE_OF_TWO_MODE", mode),
                 ("MIOS_LAUNCHER_SOCK", "/nonexistent/launcher.sock"),
                 ("MIOS_DB_URL", url),
+                ("MIOS_SECURITY_QUARANTINE_MODE", "off"),
+                ("MIOS_CONVERGE_MEMORY_SQLITE_VEC_ENABLE", "on"),
+                (
+                    "MIOS_CONVERGE_MEMORY_SCRATCHPAD_DIR",
+                    pads.path().to_str().unwrap(),
+                ),
                 ("MIOS_PGVECTOR_ENABLE", "false"),
             ];
             let app = app_with_every_field(TOML, &env);
@@ -283,6 +304,24 @@ mod tests {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if url != down {
+                let verdict = if event == "rule_of_two_block" {
+                    "hitl"
+                } else {
+                    "allow"
+                };
+                let decided = format!("{verb} -> {verdict}");
+                for _ in 0..500 {
+                    if written.lock().unwrap().contains(&decided) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert!(
+                    written.lock().unwrap().contains(&decided),
+                    "{case}: {decided}"
+                );
             }
             let written = written.lock().unwrap();
             for kind in ["rule_of_two_block", "rule_of_two_audit"] {

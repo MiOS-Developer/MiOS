@@ -1,5 +1,6 @@
 // AI-hint: Tests of the file templates, their gate and the golden snapshots.
 // AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs
+use crate::repo_checks::faults::programs;
 use crate::support::*;
 use std::{fs, os::unix::fs::symlink, path::Path};
 
@@ -115,6 +116,10 @@ pub const CASES: &[Case] = &[
         "no template producer goes before its replacement agrees",
         || {
             let bin = tempfile::tempdir()?;
+            symlink(
+                programs().join("mios-toml-get"),
+                bin.path().join("mios-toml-get"),
+            )?;
             for (name, body) in [
                 ("mios-red", "exit 1"),
                 // It reads its input, which must not be the list of the other producers.

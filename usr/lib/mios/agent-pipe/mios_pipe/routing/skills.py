@@ -14,6 +14,7 @@ from typing import Any as _Any, Optional
 import mios_pg as _mios_pg
 from mios_a2a import _a2a_now  # type: ignore[attr-defined]
 from mios_a2a_principal import _passport_sign  # type: ignore[attr-defined]
+from mios_pipe.dbwrite import session_literal as _session_literal
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -240,7 +241,7 @@ async def execute_skill(name: str, params: dict[str, _Any], *,
         if session_id:
             q = (
                 f"SELECT id, ts FROM tool_call "
-                f"WHERE session = {session_id} "
+                f"WHERE session = {_session_literal(session_id)} "
                 f"  AND tool = {json.dumps(verb)} "
                 f"ORDER BY ts DESC LIMIT 1;"
             )
@@ -525,7 +526,7 @@ async def _skill_invocation_open(skill_id: _Any, params: dict[str, _Any],
         f"params = {json.dumps(params or {})}",
     ]
     if session_id:
-        parts.append(f"session = {session_id}")
+        parts.append(f"session = {_session_literal(session_id)}")
     hash_fields = {
         "started_at": "time::now()",
         "skill": skill_id,

@@ -201,7 +201,7 @@ pub const CASES: &[Case] = &[
         let class = setting(&["tools", "classification"]);
         let dev = class["dev_only"].as_array().unwrap();
         let paths: Vec<_> = dev.iter().map(|d| d["path"].as_str().unwrap()).collect();
-        let want = ["ascii-sweep", "journal-sync", "refresh-env"];
+        let want = ["ascii-sweep"];
         assert_eq!(paths, want.map(|name| format!("tools/dev/{name}.py")));
         for (name, row) in want.iter().zip(dev) {
             assert!(!row["evidence"].as_str().unwrap().is_empty(), "{name}");

@@ -671,6 +671,7 @@ fn agent_venv_is_locked() -> Check {
         if let Some(lock) = &lock {
             write(&file("lock"), lock);
         }
+        write(&file("wheels/demo_pkg-1.2-py3-none-any.whl"), "");
         let around = format!(
             "set -euo pipefail\nmios_err() {{ echo \"$*\" >&2; }}; mios_warn() {{ mios_err \"$*\"; }}\n\
              get_package_list_setting() {{ :; }}; sleep() {{ :; }}\n\
@@ -679,6 +680,7 @@ fn agent_venv_is_locked() -> Check {
         );
         let build = bash(&around)
             .env("MIOS_HERMES_LOCK", file("lock"))
+            .env("MIOS_VENDORED_WHEELS", file("wheels"))
             .env("MIOS_AGENT_SBOM_DIR", file("sbom"));
         let list = file("sbom/agent-venv-packages.txt");
         if let Some(why) = why {
@@ -1032,7 +1034,7 @@ fn build_driver() -> Check {
     let rest = part(
         driver,
         "# The Containerfile's other inputs",
-        "sudo podman build",
+        "mios-build-driver --compose pair podman",
     );
     assert!(!rest.is_empty(), "the check comes before the build");
     Ok(())

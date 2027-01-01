@@ -15,6 +15,7 @@
 set -euo pipefail
 
 TOML_GET="${MIOS_TOML_GET:-/usr/libexec/mios/mios-toml-get}"
+DATA=("${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run mios-rdp-data)   # settings, addresses and listings as data
 RUN_DIR=/run/mios/rdp
 SVC=mios-rdp
 
@@ -25,66 +26,7 @@ load_cfg() {
     local -a cfg_fields
     json="$("$TOML_GET" --section remote.rdp 2>/dev/null || echo '{}')"
     # Read data fields, never shell source, from the configuration formatter.
-    mapfile -d '' -t cfg_fields < <(printf '%s' "$json" | python3 -I -c '
-import json, sys
-raw = sys.stdin.read().strip() or "{}"
-try:
-    d = json.loads(raw)
-except ValueError:
-    d = {}
-defaults = {
-    "enabled": True, "operator_uid": 1000, "allowed_users": [], "allowed_group": "",
-    "stale_ports": ["3389/tcp", "3390/tcp", "5900-5999/tcp"],
-    "allow_tailscale": True, "tailscale_interface": "tailscale0",
-    "tailscale_cidrs": ["100.64.0.0/10", "fd7a:115c:a1e0::/48"],
-    "allow_lan": False, "lan_cidrs": [], "allow_loopback": False, "allow_wsl_host": True, "security_layer": "tls",
-    "tls_protocols": "TLSv1.2, TLSv1.3", "cert_dir": "/var/lib/mios-rdp",
-    "cert_days": 397, "cert_tailnet": True, "cert_renew_days": 30, "keyboard_layout": "us", "output": "",
-    "target_hz": 90, "refresh_pacing": "adaptive", "min_hz": 30,
-    "capture_dmabuf": True, "render_cursor": "auto", "stats_seconds": 60,
-    "max_bpp": 32, "gfx": False, "dynamic_resize": True,
-    "mode": "own", "virtual_output": "HEADLESS-MIOS-RDP", "virtual_attach": "below-center",
-    "virtual_workspace": "remote", "virtual_initial_mode": "1280x720",
-    "keep_virtual_output": False, "linger_seconds": 20, "virtual_scale": "auto",
-    "scale_dpi_hint": True, "scale_reference_dpi": 120, "min_logical_short_px": 400,
-    "small_screen_px": 1300, "small_screen_scale": 2.0, "max_scale": 3.0, "size_align": 0,
-    "output_scale": True, "wayvnc_binary": "auto", "wayvnc_restarts": 5,
-    "server": "native", "native_binary": "auto",
-}
-# target_hz (refresh ceiling of the remote display + wayvnc -f); a layered legacy max_fps counts only when
-# no tier sets target_hz. refresh_pacing/min_hz are validated by the bridge (Pacer).
-if "target_hz" not in d and "max_fps" in d:
-    d["target_hz"] = d["max_fps"]
-try:
-    hz = int(d.get("target_hz", 90))
-except (TypeError, ValueError):
-    hz = 0
-if not 1 <= hz <= 240:
-    print("invalid [remote.rdp].target_hz %r; using 90" % (d.get("target_hz"),), file=sys.stderr)
-    hz = 90
-d["target_hz"] = hz
-if d.get("server", "native") not in ("xrdp", "native"):
-    print("invalid [remote.rdp].server %r; using native" % (d.get("server"),), file=sys.stderr)
-    d["server"] = "native"
-merged = {k: d.get(k, dv) for k, dv in defaults.items()}
-# sub-tables of the native server (rdp-native-design.md 9); defaults live in mios-rdp-server and must equal the SSOT
-for sub in ("native", "redirect", "naming"):
-    v = d.get(sub)
-    merged[sub] = v if isinstance(v, dict) else {}
-fields = ["RDP_JSON", json.dumps(merged)]
-for k, dv in defaults.items():
-    v = d.get(k, dv)
-    if isinstance(v, dict):
-        continue
-    if isinstance(v, bool):
-        v = "true" if v else "false"
-    elif isinstance(v, list):
-        v = " ".join(str(x) for x in v)
-    fields.extend(("RDP_" + k.upper(), str(v)))
-if any("\0" in field for field in fields):
-    raise ValueError("RDP configuration contains a NUL")
-sys.stdout.write("\0".join(fields + ["MIOS_RDP_CONFIG_COMPLETE"]) + "\0")
-')
+    mapfile -d '' -t cfg_fields < <(printf '%s' "$json" | "${DATA[@]}" config)
     # The final marker also detects formatter failure through process substitution.
     if (( ${#cfg_fields[@]} == 0 || ${#cfg_fields[@]} % 2 != 1 )) ||
         [[ "${cfg_fields[-1]}" != MIOS_RDP_CONFIG_COMPLETE ]]; then
@@ -190,7 +132,7 @@ _rdp_bind() {
             *) log "unknown WSL networking mode"; return 1 ;;
         esac
     fi
-    printf '%s' "$RDP_JSON" | python3 -I "$(dirname "${BASH_SOURCE[0]}")/mios-rdp-bind" "$mode" "$windows_cli" "$gateway"
+    printf '%s' "$RDP_JSON" | "${DATA[@]}" bind "$mode" "$windows_cli" "$gateway"
 }
 
 
@@ -523,14 +465,7 @@ _desktop() { # runtime dir -> WAYLAND_DISPLAY, RDP_JSON; returns 1 without one
     RDP_VIRTUAL_OUTPUT="${own##* }"; own="${own% *}"
     export WAYLAND_DISPLAY="$own/wayland-1"
     unset HYPRLAND_INSTANCE_SIGNATURE
-    RDP_JSON="$(printf '%s' "$RDP_JSON" | OWN="$own" OUT="$RDP_VIRTUAL_OUTPUT" python3 -I -c '
-import json, os, sys
-c, own = json.load(sys.stdin), os.environ["OWN"]
-c.update(own_desktop=True, virtual_output=os.environ["OUT"], virtual_attach="0x0", virtual_workspace="",
-         keep_virtual_output=True, hints_dir=own)
-c["native"] = dict(c.get("native") or {}, audio_server=f"unix:{own}/pulse/native", camera_pipewire_runtime=own)
-c["redirect"] = dict(c.get("redirect") or {}, touch=False, pen=False)
-print(json.dumps(c))')"
+    RDP_JSON="$(printf '%s' "$RDP_JSON" | OWN="$own" OUT="$RDP_VIRTUAL_OUTPUT" "${DATA[@]}" own-desktop)"
 }
 
 # bridge.json for mios-rdp-rfb-bridge (atomic) in $VNC_DIR: the merged [remote.rdp] table plus the
@@ -541,40 +476,7 @@ _bridge_json() {
     local rt="$1" cfg="$2" mons_json
     mons_json="$("$TOML_GET" --section desktop.hyprland.monitors 2>/dev/null || echo '{}')"
     printf '%s' "$RDP_JSON" | VNC_DIR="$VNC_DIR" VNC_SOCK="$VNC_SOCK" FRONT_SOCK="$FRONT_SOCK" RT="$rt" \
-        WAYVNC_CFG="$cfg" MONS_JSON="$mons_json" python3 -I -c '
-import json, os, sys
-c = json.load(sys.stdin)
-e = os.environ
-try:
-    mons = json.loads(e.get("MONS_JSON") or "{}")
-except ValueError:
-    mons = {}
-prim = [n for n, m in (mons.items() if isinstance(mons, dict) else []) if isinstance(m, dict) and m.get("primary") is True]
-c["primary_output"] = sorted(prim)[0] if prim else ""
-c["mode"] = "mirror" if c.get("mode") == "mirror" else "virtual"   # the bridge sizes the output, or shares one
-# wayvnc_binary "auto": the upstream build (automation/70-bake-wayvnc-upstream.sh) when installed,
-# else the distro package. wayvnc < 0.10 exits on a scaled output; the bridge then keeps scale 1.
-wb = str(c.get("wayvnc_binary") or "auto")
-if wb == "auto":
-    up = "/usr/libexec/mios/wayvnc/wayvnc"
-    wb = up if os.access(up, os.X_OK) else "/usr/bin/wayvnc"
-# -f target_hz: capture at the remote display refresh. -g (capture_dmabuf): frames are copied into
-# GPU dmabufs (no CPU readback on the Hyprland main loop; with shm every captured frame stalled the
-# compositor ~13-22 ms and the local outputs dropped frames).
-wayvnc_cmd = [wb, "-C", e["WAYVNC_CFG"], "-u", "-S", e["VNC_DIR"] + "/control.sock",
-              "-f", str(c["target_hz"]), "-k", str(c["keyboard_layout"]), "-L", "info"]
-if c.get("capture_dmabuf", True) is True:
-    wayvnc_cmd.append("-g")
-if not c.get("output_scale", True):
-    wayvnc_cmd.append("--render-cursor")
-c.update(runtime_dir=e["RT"], vnc_sock=e["VNC_SOCK"], listen=e["FRONT_SOCK"], wayvnc_argv=wayvnc_cmd)
-tmp = e["VNC_DIR"] + "/bridge.json.tmp"
-with open(tmp, "w") as f:
-    json.dump(c, f, indent=1)
-    f.flush()
-    os.fsync(f.fileno())
-os.replace(tmp, e["VNC_DIR"] + "/bridge.json")
-'
+        WAYVNC_CFG="$cfg" MONS_JSON="$mons_json" "${DATA[@]}" bridge-config
 }
 
 cmd_vnc() {
@@ -658,57 +560,7 @@ load_gnome_cfg() {
     json="$("$TOML_GET" --section remote.gnome 2>/dev/null || echo '{}')"
     # The daemon unit is the GNOME remote login transport's own ([remote.transports.grd-remote-login].unit).
     transport="$("$TOML_GET" --section remote.transports.grd-remote-login 2>/dev/null || echo '{}')"
-    mapfile -d '' -t fields < <(printf '%s' "$json" | MIOS_GNOME_TRANSPORT="$transport" python3 -I -c '
-import json, os, re, sys
-raw = sys.stdin.read().strip() or "{}"
-try:
-    d = json.loads(raw)
-except ValueError:
-    d = {}
-if not isinstance(d, dict):
-    d = {}
-try:
-    t = json.loads(os.environ.get("MIOS_GNOME_TRANSPORT") or "{}")
-except ValueError:
-    t = {}
-if isinstance(t, dict) and "unit" in t:
-    d = dict(d, grd_service=t["unit"])
-defaults = {
-    "enabled": True, "state_dir": "/var/lib/gnome-remote-desktop/mios-tls", "cert_days": 397,
-    "credentials_file": "/etc/mios/secrets.env", "username_key": "MIOS_RDP_GNOME_USER",
-    "password_key": "MIOS_RDP_GNOME_PASSWORD", "generate_credentials": True,
-    "grd_user": "gnome-remote-desktop",
-    "grd_service": "gnome-remote-desktop.service", "display_manager": "mios-gdm-remote.service",
-    "console_gdm": "gdm.service", "port_key": "rdp_gnome", "wsl_port_key": "",
-}
-shape = {
-    "port_key": r"[a-z][a-z0-9_]*", "wsl_port_key": r"([a-z][a-z0-9_]*)?",
-    "state_dir": r"/[A-Za-z0-9._/-]+", "credentials_file": r"/[A-Za-z0-9._/-]+",
-    "username_key": r"[A-Z][A-Z0-9_]*", "password_key": r"[A-Z][A-Z0-9_]*",
-    "grd_user": r"[a-z_][a-z0-9_-]*", "grd_service": r"[A-Za-z0-9@._-]+\.service",
-    "display_manager": r"[A-Za-z0-9@._-]+\.service", "console_gdm": r"[A-Za-z0-9@._-]+\.service",
-    "cert_days": r"[0-9]{1,5}", "generate_credentials": r"true|false",
-}
-out = []
-for k, dv in defaults.items():
-    v = d.get(k, dv)
-    v = ("true" if v else "false") if isinstance(v, bool) else str(v)
-    if k in shape and not re.fullmatch(shape[k], v):
-        print("invalid [remote.gnome].%s %r; using %r" % (k, v, dv), file=sys.stderr)
-        v = ("true" if dv else "false") if isinstance(dv, bool) else str(dv)
-    out.extend(("GNOME_" + k.upper(), v))
-# wsl_session_env: KEY=value lines for the GNOME shells of a WSL guest; a pair that is not bare-safe is dropped.
-env = d.get("wsl_session_env", {})
-lines = []
-for k, v in (env.items() if isinstance(env, dict) else []):
-    v = str(v)
-    if re.fullmatch(r"[A-Z_][A-Z0-9_]*", str(k)) and re.fullmatch(r"[A-Za-z0-9._:/-]*", v):
-        lines.append("%s=%s" % (k, v))
-    else:
-        print("invalid [remote.gnome].wsl_session_env entry %r; dropped" % (k,), file=sys.stderr)
-out.extend(("GNOME_WSL_SESSION_ENV", "\n".join(lines)))
-sys.stdout.write("\0".join(out + ["MIOS_GNOME_CONFIG_COMPLETE"]) + "\0")
-')
+    mapfile -d '' -t fields < <(printf '%s' "$json" | MIOS_GNOME_TRANSPORT="$transport" "${DATA[@]}" gnome-config)
     if (( ${#fields[@]} == 0 || ${#fields[@]} % 2 != 1 )) || [[ "${fields[-1]}" != MIOS_GNOME_CONFIG_COMPLETE ]]; then
         log "invalid [remote.gnome] configuration fields"; return 1
     fi
@@ -902,43 +754,7 @@ _native_json() {
     if [[ "$RDP_ALLOW_LOOPBACK" != true && "$RDP_ALLOW_LAN" != true ]]; then
         bind_json="$(_rdp_bind)" || return 1
     fi
-    printf '%s' "$RDP_JSON" | VNC_DIR="$VNC_DIR" RT="$rt" MONS_JSON="$mons_json" DF_JSON="$df_json" PORT="$RDP_PORT" BIN="$bin" BIND_JSON="$bind_json" python3 -I -c '
-import json, os, sys
-c = json.load(sys.stdin)
-e = os.environ
-try:
-    mons = json.loads(e.get("MONS_JSON") or "{}")
-except ValueError:
-    mons = {}
-prim = [n for n, m in (mons.items() if isinstance(mons, dict) else []) if isinstance(m, dict) and m.get("primary") is True]
-c["primary_output"] = sorted(prim)[0] if prim else ""
-c["mode"] = "mirror" if c.get("mode") == "mirror" else "virtual"   # the bridge sizes the output, or shares one
-try:
-    df = json.loads(e.get("DF_JSON") or "{}")
-except ValueError:
-    df = {}
-c["device_forwarding"] = df if isinstance(df, dict) else {}
-n = c.get("native") or {}
-listen_addr = "127.0.0.1:%s" % e["PORT"] if c.get("allow_loopback") else "[::]:%s" % e["PORT"]
-bind = json.loads(e["BIND_JSON"])
-bind_dev = "" if (c.get("allow_loopback") or c.get("allow_lan")) else bind["device"]
-bind_addresses = [] if not bind_dev else bind["addresses"]
-if not c.get("allow_loopback") and not c.get("allow_lan") and (not bind_dev or not bind_addresses): raise ValueError("no verified RDP bind identity")
-c.update(
-    listen=listen_addr, bind_device=bind_dev, bind_addresses=bind_addresses, bind_authority=bool(bind_dev), runtime_dir=e["RT"], stats_path=e["VNC_DIR"] + "/stats.json",
-    tls_source="priv", auth="priv", priv_socket="/run/mios-rdp-priv.sock",
-    display_service=["/usr/libexec/mios/mios-rdp-rfb-bridge", "--display-service"],
-    display_config=e["VNC_DIR"] + "/native.json",
-    server_binary=e["BIN"],
-)
-tmp = e["VNC_DIR"] + "/native.json.tmp"
-with open(tmp, "w") as f:
-    json.dump(c, f, indent=1)
-    f.flush()
-    os.fsync(f.fileno())
-os.chmod(tmp, 0o600)
-os.replace(tmp, e["VNC_DIR"] + "/native.json")
-'
+    printf '%s' "$RDP_JSON" | VNC_DIR="$VNC_DIR" RT="$rt" MONS_JSON="$mons_json" DF_JSON="$df_json" PORT="$RDP_PORT" BIN="$bin" BIND_JSON="$bind_json" "${DATA[@]}" native-config
 }
 
 cmd_native() {
@@ -988,9 +804,7 @@ cmd_windows_sessions() { # [--host NAME] [--quser FILE] [--rdp-file ID] [--rail-
     done
     remote="$("$TOML_GET" --section windows.remote 2>/dev/null || echo '{}')"
     # Only the account NAMES are read from [identity] (never the section: it carries credentials).
-    for key in $(printf '%s' "$remote" | python3 -I -c 'import json,sys
-d = json.loads(sys.stdin.read() or "{}")
-print(" ".join(k for k in d.get("accounts", ["username", "admin_username"]) if k.replace("_", "").isalnum()))'); do
+    for key in $(printf '%s' "$remote" | "${DATA[@]}" windows-setting accounts); do
         name="$("$TOML_GET" identity "$key" "" 2>/dev/null || true)"
         [[ -n "$name" ]] && accounts+=("$name")
     done
@@ -998,7 +812,7 @@ print(" ".join(k for k in d.get("accounts", ["username", "admin_username"]) if k
     if [[ -n "$quser_file" ]]; then
         text="$(cat -- "$quser_file")"; probed=1
     else
-        probe="$(printf '%s' "$remote" | python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read() or "{}").get("console_probe", ""))')"
+        probe="$(printf '%s' "$remote" | "${DATA[@]}" windows-setting console_probe)"
         if [[ -n "$probe" && -x "$probe" ]]; then
             # `query user` exits 1 when nobody is signed in; its listing is still the answer.
             text="$("$probe" user 2>/dev/null || true)"; probed=1
@@ -1007,118 +821,7 @@ print(" ".join(k for k in d.get("accounts", ["username", "admin_username"]) if k
     REMOTE="$remote" ACCOUNTS="$(printf '%s\n' "${accounts[@]}")" HOST="$host" QUSER="$text" PROBED="$probed" RDP_ID="$rdp_id" \
     RAIL_APP="$rail_app" RAIL_WINDOW="$rail_window" \
     WIN_RDP_PORT="${MIOS_PORTS_WINDOWS_RDP:-$("$TOML_GET" ports windows_rdp "" 2>/dev/null || true)}" \
-    SUN_PORT="${MIOS_PORTS_SUNSHINE:-$("$TOML_GET" ports sunshine "" 2>/dev/null || true)}" python3 -I -c '
-import json, os, re, sys, urllib.parse
-e = os.environ
-try:
-    remote = json.loads(e.get("REMOTE") or "{}")
-except ValueError:
-    remote = {}
-name_ok = re.compile(r"[A-Za-z0-9._-]{1,20}")
-form = str(remote.get("account_form", ".\\{user}"))
-if "{user}" not in form or "@" in form:
-    sys.exit("windows-sessions: [windows.remote].account_form must name the local {user} (never a Microsoft account)")
-warn = str(remote.get("other_user_warning", "this disconnects the active console session of {console_user}"))
-host = e.get("HOST", "")
-if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host):
-    sys.exit("windows-sessions: no valid Windows host name (--host or [identity].hostname)")
-rdp_port, sun_port = e.get("WIN_RDP_PORT", ""), e.get("SUN_PORT", "")
-if not (rdp_port.isdigit() and sun_port.isdigit()):
-    sys.exit("windows-sessions: [ports].windows_rdp and [ports].sunshine must be numbers")
-accounts = []
-for a in e.get("ACCOUNTS", "").split("\n"):
-    if name_ok.fullmatch(a) and a.lower() not in [x.lower() for x in accounts]:
-        accounts.append(a)
-console, probed = None, e.get("PROBED") == "1"
-# SESSIONNAME "console" is never localized; the user name is the first column (">" marks the caller).
-for line in e.get("QUSER", "").splitlines():
-    m = re.match(r"^[ >]?(\S+)\s+console\s+\d+\s", line)
-    if m and name_ok.fullmatch(m.group(1)):
-        console = m.group(1)
-        break
-def account(user):
-    return form.replace("{user}", user).replace("{host}", host.split(".")[0].upper())
-def uri(user):
-    pairs = (("full address", "s:%s:%s" % (host, rdp_port)), ("username", "s:" + account(user)))
-    return "rdp://" + "&".join(urllib.parse.quote(k) + "=" + urllib.parse.quote(v, safe=":") for k, v in pairs)
-opts = [{"id": "stream", "label": "Stream the live desktop (Moonlight)", "transport": "moonlight",
-         "address": "%s:%s" % (host, sun_port), "default": True, "disconnects": None}]
-if console:
-    opts.append({"id": "rdp-console", "label": "RDP as %s (reconnects the console session)" % console,
-                 "transport": "rdp", "user": account(console), "uri": uri(console), "reconnects": True,
-                 "default": False, "disconnects": None})
-for a in accounts:
-    if console and a.lower() == console.lower():
-        continue
-    o = {"id": "rdp-" + a.lower(), "label": "RDP as %s" % a, "transport": "rdp", "user": account(a), "uri": uri(a),
-         "default": False, "explicit": True, "disconnects": console}
-    if console:
-        o["warning"] = warn.replace("{console_user}", console)
-    elif not probed:
-        o["warning"] = warn.replace("{console_user}", "the signed-in user (the console could not be queried)")
-    opts.append(o)
-rail_id_ok = re.compile(r"[A-Za-z0-9._-]{1,64}")
-safe_rdp_val = lambda v: isinstance(v, str) and bool(v.strip()) and not any(ord(c) < 32 or ord(c) == 127 for c in v)
-advertised_apps = {}
-for app in (remote.get("remote_apps") or []):
-    if isinstance(app, dict) and rail_id_ok.fullmatch(str(app.get("id", ""))) and safe_rdp_val(app.get("program")) and safe_rdp_val(app.get("name")):
-        advertised_apps[str(app["id"])] = {"id": str(app["id"]), "program": app["program"].strip(), "name": app["name"].strip()}
-# Strict boolean parsing (never bool("false") == True) and fail-closed provider/consumer readiness.
-provider_rail_ready = remote.get("rail_provider_ready") is True
-portal_rail_ready = remote.get("rail_portal_consumer_ready") is True
-attach_existing_window = False
-if e.get("RAIL_WINDOW"):
-    # Never fall through to a whole-desktop RDP file when existing-window attach is requested.
-    sys.exit("windows-sessions: capability_unsupported: provider cannot attach an existing Windows window via RAIL (no whole-desktop fallback)")
-if e.get("RDP_ID"):
-    pick = [o for o in opts if o["id"] == e["RDP_ID"] and o["transport"] == "rdp"]
-    if not pick:
-        sys.exit("windows-sessions: no RDP option %r" % e["RDP_ID"])
-    o = pick[0]
-    lines = [
-        "full address:s:%s:%s" % (host, rdp_port),
-        "username:s:%s" % o["user"],
-        "authentication level:i:2",
-        "prompt for credentials:i:1",
-        "enablecredsspsupport:i:1",
-        "negotiate security layer:i:1",
-        "dynamic resolution:i:1",
-    ]
-    if e.get("RAIL_APP"):
-        if not (provider_rail_ready and portal_rail_ready):
-            sys.exit("windows-sessions: capability_unsupported: RAIL provider/Portal consumer is not active (no whole-desktop fallback)")
-        req_app = e["RAIL_APP"]
-        if not rail_id_ok.fullmatch(req_app) or req_app not in advertised_apps:
-            sys.exit("windows-sessions: capability_unsupported: RemoteApp %r is not advertised in [windows.remote].remote_apps (no whole-desktop fallback)" % req_app)
-        app = advertised_apps[req_app]
-        lines.extend([
-            "remoteapplicationmode:i:1",
-            "remoteapplicationprogram:s:%s" % app["program"],
-            "remoteapplicationname:s:%s" % app["name"],
-            "disable wallpaper:i:1",
-            "disableremoteappcapscheck:i:0",
-        ])
-    print("\n".join(lines))
-else:
-    if e.get("RAIL_APP"):
-        if not (provider_rail_ready and portal_rail_ready):
-            sys.exit("windows-sessions: capability_unsupported: RAIL provider/Portal consumer is not active (no whole-desktop fallback)")
-        if not rail_id_ok.fullmatch(e["RAIL_APP"]) or e["RAIL_APP"] not in advertised_apps:
-            sys.exit("windows-sessions: capability_unsupported: RemoteApp %r is not advertised in [windows.remote].remote_apps" % e["RAIL_APP"])
-    rail_supported = bool(advertised_apps) and provider_rail_ready and portal_rail_ready
-    print(json.dumps({
-        "host": host, "console_user": console, "probed": probed,
-        "rail": {
-            "supported": rail_supported,
-            "provider_ready": provider_rail_ready,
-            "portal_consumer_ready": portal_rail_ready,
-            "attach_existing_window": attach_existing_window,
-            "advertised_apps": list(advertised_apps.values()),
-            "reason": "" if rail_supported else "capability_unsupported: RAIL provider or Portal/Dock consumer not active",
-        },
-        "options": opts,
-    }, indent=1))
-'
+    SUN_PORT="${MIOS_PORTS_SUNSHINE:-$("$TOML_GET" ports sunshine "" 2>/dev/null || true)}" "${DATA[@]}" windows-sessions
 }
 
 # ---- [firewall].open_ports, TAILNET ONLY: firewalld service mios-services on the tailnet zone (or tailnet
@@ -1221,8 +924,7 @@ _native_binding_status() {
     elif [[ "$RDP_ALLOW_LAN" == true ]]; then mode=lan
     else fresh="$(_rdp_bind 2>/dev/null)" || return 1
     fi
-    SOCKETS="$sockets" FRESH="$fresh" python3 -I "$(dirname "$(readlink -f "$0")")/mios-rdp-bind" \
-        --classify "$binding_file" "$mode" "$RDP_PORT" "$expected_pid" 2>/dev/null
+    SOCKETS="$sockets" FRESH="$fresh" "${DATA[@]}" listener "$binding_file" "$mode" "$RDP_PORT" "$expected_pid" 2>/dev/null
 }
 
 # Root: runtime switch between the servers (a trial: reboot returns to [remote.rdp].server).
@@ -1234,13 +936,7 @@ cmd_switch() {
     [[ "$to" == native || "$to" == xrdp ]] || { log "usage: mios-rdp switch native|xrdp [--persist]"; exit 2; }
     user="$(getent passwd "$RDP_OPERATOR_UID" | cut -d: -f1)"
     st="/run/user/${RDP_OPERATOR_UID}/mios-rdp/stats.json"
-    attached="$(python3 -I -c 'import json,sys,time
-try:
-    d = json.load(open(sys.argv[1]))
-except (OSError, ValueError):
-    d = {}
-fresh = time.time() - float(d.get("time", 0)) < 10
-print("yes" if fresh and (d.get("attached") or float(d.get("fps") or 0) > 0) else "no")' "$st")"
+    attached="$("${DATA[@]}" attached "$st")"
     if [[ "$attached" == yes && "${2:-}" != --force ]]; then
         log "a client is attached (stats.json); not switching (try again when it detaches)"; exit 1
     fi
@@ -1342,23 +1038,12 @@ cmd_status() {
     echo "configured: ${RDP_SERVER}   selected backend: $(backend)   listener: ${listener}   native binary: $(native_binary || echo none)"
     [[ -e "$FALLBACK_MARKER" ]] && echo "fallback marker: $(cat "$FALLBACK_MARKER" 2>/dev/null)"
     [[ -r "$OVERRIDE" ]] && echo "runtime override: $(cat "$OVERRIDE")"
-    python3 -I -c 'import json,sys
-try:
-    d = json.load(open(sys.argv[1]))
-except (OSError, ValueError):
-    sys.exit(0)
-keys = ("server", "attached", "output", "fps", "output_hz", "codec", "bitrate_kbps", "frames_in_flight")
-print("stats: " + ", ".join("%s=%s" % (k, d.get(k)) for k in keys if k in d))
-neg = d.get("negotiated") or {}
-if neg:
-    print("negotiated: " + json.dumps(neg))' "$st" 2>/dev/null || true
+    "${DATA[@]}" stats "$st" 2>/dev/null || true
 }
 
 # [remote.rdp.redirect].usb (generic USB, MS-RDPEUSB): only Windows clients offer it.
 _rdp_usb_permitted() {
-    printf '%s' "$RDP_JSON" | python3 -I -c 'import json,sys
-d = json.load(sys.stdin)
-print("true" if (d.get("redirect") or {}).get("usb") is True else "false")' 2>/dev/null || echo false
+    jq -r '.redirect.usb == true' <<< "$RDP_JSON" 2>/dev/null || echo false
 }
 
 # .rdp file for mstsc / Windows App on Windows (no redirection UI there).
@@ -1370,11 +1055,7 @@ cmd_rdp_file() {
         *) echo "usage: mios-rdp rdp-file [--mobile]" >&2; return 2 ;;
     esac
     load_cfg
-    local host; host="$(tailscale status --json 2>/dev/null | python3 -I -c 'import json,sys
-try:
-    print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))
-except Exception:
-    pass' 2>/dev/null)" || host=""
+    local host; host="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // "" | sub("[.]+$"; "")' 2>/dev/null)" || host=""
     [[ -n "$host" ]] || host="$(hostname -f 2>/dev/null || hostname)"
     cat <<EOF
 full address:s:${host}:${RDP_PORT}

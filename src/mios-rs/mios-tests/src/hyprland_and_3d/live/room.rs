@@ -1,5 +1,5 @@
 // AI-hint: Live tests of the 3D room on screen: keyboard focus, room verbs, edges, glass, wallpaper and cost, each judged by a small function that made-up data proves here; and the Hypr3D patches on their upstream source.
-// AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live.rs, tests/fixtures/hypr3d-room, usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch, usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch, usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch, usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch
+// AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live.rs, tests/fixtures/hypr3d-room, usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch, usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch, usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch
 use super::*;
 use std::ops::Range;
 
@@ -188,7 +188,7 @@ fn wraps_once([ahead, strip]: &[Vec<f64>; 2]) -> Check {
     ensure(good, "the wallpaper goes round once", seen)
 }
 
-fn number(of: &Value, key: &str) -> f64 {
+pub(super) fn number(of: &Value, key: &str) -> f64 {
     of[key].as_f64().unwrap_or(f64::NAN)
 }
 /// Degrees between a direction and the way from one place to another, and the metres between them.
@@ -234,7 +234,8 @@ fn change(s: &Session, key: &str, value: f64) -> Check {
     let plan = plan.set(table, key, &format!("{value:?}"));
     Ok(fs::write(file, plan.settings)?)
 }
-fn settled(room: &Value) -> bool {
+/// Whether the room is open and has finished opening.
+pub(super) fn settled(room: &Value) -> bool {
     room["owns_input"] == true && room["view_morph"] == 0
 }
 /// Waits for the room to be as wanted.
@@ -698,7 +699,7 @@ impl Pip<'_> {
     }
 }
 /// Every value it had in this time.
-fn sampled(seconds: f64, value: impl Fn() -> f64) -> Vec<f64> {
+pub(super) fn sampled<T>(seconds: f64, value: impl Fn() -> T) -> Vec<T> {
     let (start, mut values) = (Instant::now(), Vec::new());
     while start.elapsed().as_secs_f64() < seconds {
         values.push(value());
@@ -835,7 +836,7 @@ fn patches() -> Check {
         ("frame-rate", ""),
         ("retina-spawn", ""),
         ("transform", "retina-spawn"),
-        ("input-transitions", "room-input"),
+        ("glass-snapshot-scope", "pip-theatre"),
     ] {
         bare()?;
         let file = format!("/hypr3d-mios-{name}.patch");

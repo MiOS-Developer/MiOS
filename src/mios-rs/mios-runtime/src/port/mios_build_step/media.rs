@@ -1,7 +1,10 @@
 // AI-hint: Steps of the installers: which disk may be erased, what a signed image or release says of itself, and copying a signed archive to the stick.
 // AI-related: src/mios-rs/mios-runtime/src/port/mios_build_step.rs, tools/install.sh, usr/libexec/mios/mios-stage-oci-archive, usr/libexec/mios/ps5/mios-ps5
 use super::Step;
-use crate::support::{run, Json, Outcome};
+use crate::{
+    port::mios_tailscale_sync::unquote,
+    support::{run, Json, Outcome},
+};
 use base64::Engine;
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Value};
@@ -14,6 +17,7 @@ use std::{
     path::{Component, Path},
     time::Duration,
 };
+use tiny_http::{Method, Response};
 
 pub const STEPS: &[Step] = &[
     ("install-target", |args| {
@@ -34,6 +38,9 @@ pub const STEPS: &[Step] = &[
     ("signed-source", |args| {
         ended("signed-source", signed_source(args))
     }),
+    ("serve-folder", |args| {
+        ended("serve-folder", serve_folder(args))
+    }),
 ];
 
 fn ended(step: &str, result: Outcome<String>) -> i32 {
@@ -46,6 +53,63 @@ fn ended(step: &str, result: Outcome<String>) -> i32 {
             eprintln!("{step}: {e}");
             1
         }
+    }
+}
+
+/// BIND PORT FOLDER: answers GET and HEAD for what is in the folder, until it is stopped.
+fn serve_folder(args: &[String]) -> Outcome<String> {
+    let [bind, port, folder] = args else {
+        return Err("usage: serve-folder BIND PORT FOLDER".into());
+    };
+    need(Path::new(folder).is_dir(), "the folder is no folder")?;
+    let server = tiny_http::Server::http((bind.as_str(), port.parse::<u16>()?))
+        .map_err(|why| format!("cannot listen on {bind} port {port}: {why}"))?;
+    std::thread::scope(|scope| {
+        for request in server.incoming_requests() {
+            // A whole system image takes minutes, and another machine may ask meanwhile.
+            scope.spawn(|| answer(request, Path::new(folder)));
+        }
+    });
+    Ok(String::new())
+}
+
+fn answer(request: tiny_http::Request, folder: &Path) {
+    let asked = request.url().split(['?', '#']).next().unwrap_or_default();
+    let asked = unquote(asked);
+    let parts = asked.split('/');
+    let parts = parts.filter(|part| !matches!(*part, "" | "." | ".."));
+    let path = folder.join(parts.collect::<std::path::PathBuf>());
+    let from = request.remote_addr().map(|from| from.ip().to_string());
+    let line = format!(
+        "{} {} {}",
+        from.unwrap_or_default(),
+        request.method(),
+        request.url().escape_debug()
+    );
+    let names = || -> std::io::Result<String> {
+        let names = fs::read_dir(&path)?
+            .flatten()
+            .map(|entry| entry.file_name());
+        let names: BTreeSet<_> = names.collect();
+        let names = names.iter().map(|name| name.to_string_lossy() + "\n");
+        Ok(names.collect())
+    };
+    let sent = if !matches!(request.method(), Method::Get | Method::Head) {
+        eprintln!("{line} 501");
+        request.respond(Response::empty(501))
+    } else if path.is_dir() {
+        eprintln!("{line} 200");
+        request.respond(Response::from_string(names().unwrap_or_default()))
+    } else if let Some(file) = File::open(&path).ok().filter(|_| path.is_file()) {
+        eprintln!("{line} 200");
+        // With its size, so that the reader can tell a cut-off copy.
+        request.respond(Response::from_file(file).with_chunked_threshold(usize::MAX))
+    } else {
+        eprintln!("{line} 404");
+        request.respond(Response::empty(404))
+    };
+    if let Err(why) = sent {
+        eprintln!("{line}: {why}");
     }
 }
 
@@ -300,8 +364,8 @@ fn table(
         0xaf, 0x3d, 0xc6, 0x0f, 0x83, 0x84, 0x72, 0x47, 0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d,
         0xe4,
     ];
-    let units = entry[56..128].as_chunks().0;
-    let name: Vec<u16> = units.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    let units = entry[56..128].as_chunks().0.iter();
+    let name: Vec<u16> = units.map(|pair| u16::from_le_bytes(*pair)).collect();
     let name = String::from_utf16(&name).unwrap_or_default();
     let (start, end) = (number(&entry[32..40]), number(&entry[40..48]));
     let good = entry[..16] == LINUX
@@ -703,8 +767,12 @@ mod tests {
         ] {
             assert!(read(&write(change)).is_none());
         }
-        good.write_all_at(b"x", last * 512).unwrap();
-        assert!(read(&good).is_none());
+        // A fault in either header or either table is found.
+        for sector in [primary, primary + 1, last - 8, last] {
+            let broken = write(|_| ());
+            broken.write_all_at(b"!", sector * 512).unwrap();
+            assert!(read(&broken).is_none(), "{sector}");
+        }
         assert!(table(&good, 60, base, tail, label).unwrap().is_none());
     }
 

@@ -7,8 +7,8 @@ use std::{
     sync::Arc,
 };
 
-/// Power state, its rate here and the divisor of its glass rate; the wallpaper has half the rate. A nested window gets
-/// at most the rate of the desktop around it (60 when saving power), so these are below the shipped rates.
+/// Power state, its rate here and the divisor of its glass rate; the wallpaper has at most half the rate. A nested
+/// window gets at most the rate of the desktop around it (60 when saving power), so these are below the shipped rates.
 const TIERS: [(&str, u32, u32); 5] = [
     ("power-saver", 18, 3),
     ("balanced", 18, 3),
@@ -31,7 +31,7 @@ const NO_WAIT: &str = "[desktop.framerate]\nmodeset_hold_ms = 0\nmodeset_min_int
 const FIXTURES: &str = "tests/fixtures/framerate";
 
 /// A Python with the D-Bus bindings, for the stand-in services.
-fn python() -> Fallible<&'static str> {
+pub(super) fn python() -> Fallible<&'static str> {
     needs(&["dbus-daemon"])?;
     let works = |python: &&str| {
         let mut import = Command::new(python);
@@ -41,6 +41,13 @@ fn python() -> Fallible<&'static str> {
     let known = ["python3", "/usr/bin/python3", "/usr/bin/python3.12"];
     let lost = || skip("needs Python with gi (python3-gobject)").unwrap_err();
     known.into_iter().find(works).ok_or_else(lost)
+}
+/// The rate the shipped wallpaper needs for its slow motion; more is asked for only without a cap.
+fn motion_rate() -> u32 {
+    let paper = setting(&["theme", "wallpaper"]);
+    let rate = paper["framerate"].as_integer().unwrap() as f64;
+    let speed = paper["motion"]["speed"].as_float().unwrap();
+    (rate * speed).max(rate / 6.0).ceil() as u32
 }
 fn read_json(path: &Path) -> Value {
     let text = fs::read_to_string(path).unwrap_or_default();
@@ -199,7 +206,7 @@ impl Rates {
     /// Rate, cap, glass rate and wallpaper rate of a tier.
     fn wanted(&self, tier: &str) -> [u32; 4] {
         match TIERS.iter().find(|one| one.0 == tier) {
-            Some((_, hz, glass)) => [*hz, *hz, hz / glass, hz / 2],
+            Some((_, hz, glass)) => [*hz, *hz, hz / glass, motion_rate().min(hz / 2)],
             None => [self.max, 0, self.max / 2, self.max],
         }
     }
@@ -440,8 +447,8 @@ fn stand_in_rates(screen: &str) -> Fallible<(tempfile::TempDir, Rates)> {
     let (answers, sockets) = (dir.join("answers"), dir.join("hypr/stand-in"));
     fs::create_dir_all(&sockets)?;
     let mut screens = json!([
-        {"name": "WAYLAND-1", "width": 1280, "height": 800, "refreshRate": 60.0, "vrr": true},
-        {"name": DESK, "width": 1920, "height": 1080, "refreshRate": 144.0, "vrr": true, "make": "x"},
+        {"id": 0, "name": "WAYLAND-1", "width": 1280, "height": 800, "refreshRate": 60.0, "vrr": true},
+        {"id": 1, "name": DESK, "width": 1920, "height": 1080, "refreshRate": 144.0, "vrr": true, "make": "x"},
     ]);
     let to = answers.clone();
     let answer = move |what: &str, value: Value| {
@@ -912,10 +919,72 @@ fn daemon_follows() -> Check {
     rates.stop();
     Ok(())
 }
+/// A hidden or slow wallpaper and the glass behind a game get less than the tier allows, never more.
+fn background_rates() -> Check {
+    let (dir, mut rates) = stand_in_rates(DESK)?;
+    let window = dir.path().join("answers/activewindow");
+    let covers = json!({"fullscreen": 2, "monitor": 1, "mapped": true, "hidden": false});
+    let limits = "covered_wallpaper_fps = 5\ngaming_glass_fps = 4";
+    let free = format!("{limits}\nunlocked = true");
+    rates.power("profile performance")?;
+    rates.power("games 1")?;
+    for (limits, paper, line, covered, tier, want) in [
+        ("", "", "", false, "gaming", [60, 12]),
+        (limits, "", "", false, "gaming", [4, 5]),
+        (limits, "", "games 0", true, "performance", [30, 5]),
+        (limits, "", "", false, "performance", [30, 12]),
+        (&free, "", "", false, "unlocked", [72, 144]),
+        (
+            "",
+            "motion.speed = 0.01",
+            "profile balanced",
+            false,
+            "balanced",
+            [20, 5],
+        ),
+        ("", "motion.speed = 0", "", false, "balanced", [20, 30]),
+        // Each row wants other rates than the one before it, or it would pass at once.
+        ("", "", "", false, "balanced", [20, 12]),
+        ("", "renderer = \"web\"", "", false, "balanced", [20, 30]),
+    ] {
+        write(
+            &window,
+            &if covered { covers.clone() } else { json!({}) }.to_string(),
+        );
+        let hz = [("gaming", 120), ("performance", 90), ("balanced", 60)];
+        let hz = hz.map(|(tier, hz)| format!("tiers.{tier}.desktop_hz = {hz}\n"));
+        rates.settings(&format!(
+            "[desktop.framerate]\nexclude_prefixes = []\n{limits}\n{}[theme.wallpaper]\n{paper}\n",
+            hz.concat()
+        ));
+        if !line.is_empty() {
+            rates.power(line)?;
+        }
+        match rates.daemon {
+            Some(_) => rates.signal("HUP"),
+            None => rates.start(&[])?,
+        }
+        let told = || {
+            let state = rates.state();
+            json!([state["tier"], state["glass_fps"], state["wallpaper_fps"]])
+        };
+        let (limits, want) = (limits.replace('\n', ", "), json!([tier, want[0], want[1]]));
+        until(15.0, &format!("{want} with {limits} {paper}"), || {
+            told() == want
+        })
+        .map_err(|e| rates.and_log(format!("{e}: {}", told())))?;
+    }
+    rates.stop();
+    Ok(())
+}
 
 pub const CASES: &[Case] = &[
     ("rates are judged from the meters", meters_are_judged),
     ("the daemon follows every power signal", daemon_follows),
+    (
+        "hidden and slow pictures are drawn less often",
+        background_rates,
+    ),
     ("the daemon takes back an unanswered screen mode", || {
         let (_dir, mut rates) = stand_in_rates(DESK)?;
         // Long enough to ask the daemon about the switch on a busy machine.

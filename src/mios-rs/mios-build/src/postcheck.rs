@@ -693,7 +693,14 @@ fn check_sysusers_fixed_uids(root: &Path) -> CheckResult {
     let id = "sysusers_fixed_uids";
     let shell_re = Regex::new(r"/(bash|zsh|sh|fish|dash|csh|tcsh|ksh)$").expect("valid regex");
     let mut bad = Vec::new();
-    for f in effective_sysusers_files(root) {
+    // systemd-sysusers reads every effective file in one order, by file name across
+    // /etc and /usr/lib, and the FIRST line for a user wins; later lines for the same
+    // name are ignored. So a package file that declares a user with an auto UID is
+    // harmless when an earlier MiOS file already fixed that user's UID.
+    let mut files = effective_sysusers_files(root);
+    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    let mut defined = BTreeSet::new();
+    for f in files {
         let Ok(content) = fs::read_to_string(&f) else {
             continue;
         };
@@ -703,7 +710,10 @@ fn check_sysusers_fixed_uids(root: &Path) -> CheckResult {
                 continue;
             }
             let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.len() >= 3 && parts[0] == "u" && parts[2] == "-" {
+            if parts.len() < 3 || !matches!(parts[0], "u" | "u!") || !defined.insert(parts[1].to_string()) {
+                continue;
+            }
+            if parts[2] == "-" {
                 if let Some(shell) = parts.last() {
                     if shell_re.is_match(shell) {
                         bad.push(format!("{}:{}: {}", f.display(), idx + 1, trimmed));
@@ -1218,79 +1228,112 @@ fn check_law6_unprivileged_quadlets(root: &Path) -> CheckResult {
 // ---------------------------------------------------------------------------
 fn check_law3_bound_images(root: &Path) -> CheckResult {
     let id = "law3_bound_images";
-    let bind_dir = under(root, "usr/lib/bootc/bound-images.d");
-    if !bind_dir.is_dir() {
-        return skip(id, format!("{} not present", bind_dir.display()));
+    if !root.join(BINDINGS).is_dir() {
+        return skip(id, format!("{BINDINGS} not present"));
     }
-
-    let mut fb_tokens: Vec<String> = Vec::new();
-    let ssot = under(root, "usr/share/mios/mios.toml");
-    if let Ok(content) = fs::read_to_string(&ssot) {
-        let re = Regex::new(r#"(?m)^[ \t]*firstboot_tokens[ \t]*=\s*\[([^\]]*)\]"#).expect("valid regex");
-        for cap in re.captures_iter(&content) {
-            for tok in cap[1].split(',') {
-                let cleaned = tok.trim().trim_matches('"').trim_matches('\'');
-                if !cleaned.is_empty() {
-                    fb_tokens.push(cleaned.to_string());
-                }
-            }
-        }
+    match bound_images(root) {
+        Ok((_, faults)) if faults.is_empty() => ok(
+            id,
+            "Every Quadlet has a corresponding bound-images.d/ symlink",
+        ),
+        Ok((_, faults)) => fail(id, format!("BOUND-IMAGES drift: {}", faults.join("; "))),
+        Err(e) => fail(id, format!("BOUND-IMAGES could not be checked: {e}")),
     }
+}
 
-    let mut seen_quadlets = BTreeSet::new();
-    let mut missing = Vec::new();
-    for rel in ["etc/containers/systemd", "usr/share/containers/systemd"] {
-        let dir = under(root, rel);
-        if !dir.is_dir() {
+const BINDINGS: &str = "usr/lib/bootc/bound-images.d";
+
+/// Law 3: how many Quadlets `root` holds, and each one whose image is not bound into the OS image.
+/// The drift gate asks the same of the checkout.
+pub fn bound_images(root: &Path) -> Result<(usize, Vec<String>), String> {
+    let policy = parse_toml_file(&root.join("usr/share/mios/mios.toml"))?;
+    let tokens: Vec<&str> = policy
+        .get("build")
+        .and_then(|b| b.get("bake")?.get("firstboot_tokens")?.as_array())
+        .map(|a| a.iter().filter_map(toml::Value::as_str).collect())
+        .unwrap_or_default();
+    let mut errors = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut count = 0;
+    for dir in ["etc/containers/systemd", "usr/share/containers/systemd"] {
+        let dir = root.join(dir);
+        if !dir.exists() {
             continue;
         }
-        let mut files = Vec::new();
-        walk_files(&dir, &mut files);
-        for f in files {
-            if f.extension().and_then(|s| s.to_str()) != Some("container") {
-                continue;
-            }
-            let Some(base) = f.file_name().and_then(|s| s.to_str()) else {
+        for quadlet in quadlets(&dir)? {
+            count += 1;
+            let base = quadlet
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            seen.insert(base.clone());
+            let Some(fault) = unbound(root, &base) else {
                 continue;
             };
-            seen_quadlets.insert(base.to_string());
-            if !bind_dir.join(base).exists() && fs::symlink_metadata(bind_dir.join(base)).is_err() {
-                let img = fs::read_to_string(&f)
-                    .ok()
-                    .and_then(|c| {
-                        c.lines()
-                            .find_map(|l| l.strip_prefix("Image=").map(|s| s.trim().to_string()))
-                    })
-                    .unwrap_or_default();
-                let is_firstboot = fb_tokens.iter().any(|t| !t.is_empty() && img.contains(t));
-                if !is_firstboot {
-                    missing.push(format!("{base}: no symlink in {}", bind_dir.display()));
-                }
+            let body =
+                fs::read_to_string(&quadlet).map_err(|e| format!("{}: {e}", quadlet.display()))?;
+            let image = body
+                .lines()
+                .find_map(|l| l.strip_prefix("Image="))
+                .unwrap_or("");
+            if !tokens.iter().any(|t| !t.is_empty() && image.contains(t)) {
+                errors.push(format!("{base}: {fault} in {BINDINGS}/"));
             }
         }
     }
-
-    let mut extra = Vec::new();
-    if let Ok(rd) = fs::read_dir(&bind_dir) {
-        for entry in rd.filter_map(Result::ok) {
-            let p = entry.path();
-            if p.extension().and_then(|s| s.to_str()) != Some("container") {
-                continue;
-            }
-            if let Some(base) = p.file_name().and_then(|s| s.to_str()) {
-                if !seen_quadlets.contains(base) {
-                    extra.push(format!("{base}: stale binding in {}", bind_dir.display()));
-                }
-            }
+    let failed = |e: std::io::Error| format!("{BINDINGS}: {e}");
+    let mut stale = Vec::new();
+    for entry in fs::read_dir(root.join(BINDINGS)).map_err(failed)? {
+        let name = entry.map_err(failed)?.file_name();
+        let name = name.to_string_lossy().into_owned();
+        if name.ends_with(".container") && !seen.contains(&name) {
+            stale.push(format!(
+                "{name}: stale binding in {BINDINGS}/ (no source Quadlet)"
+            ));
         }
     }
+    stale.sort();
+    errors.extend(stale);
+    Ok((count, errors))
+}
 
-    if !missing.is_empty() || !extra.is_empty() {
-        let mut all = missing;
-        all.extend(extra);
-        return fail(id, format!("BOUND-IMAGES drift: {}", all.join("; ")));
+/// Every `*.container` under `dir`, at any depth and through linked directories.
+/// One that cannot be listed is an error, not an empty answer.
+fn quadlets(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).map_err(failed)? {
+        let path = entry.map_err(failed)?.path();
+        if path.is_dir() {
+            // A link back up would only list the same units again.
+            let real = path.canonicalize().map_err(failed)?;
+            if !dir.canonicalize().map_err(failed)?.starts_with(real) {
+                out.extend(quadlets(&path)?);
+            }
+        } else if path.extension().is_some_and(|x| x == "container") {
+            out.push(path);
+        }
     }
-    ok(id, "Every Quadlet has a corresponding bound-images.d/ symlink")
+    out.sort();
+    Ok(out)
+}
+
+/// Why the binding `name` binds nothing, if so. The build makes each one a link
+/// to its Quadlet's installed path, which starts at the image root.
+fn unbound(root: &Path, name: &str) -> Option<&'static str> {
+    let link = root.join(BINDINGS).join(name);
+    if link.symlink_metadata().is_err() {
+        return Some("no symlink");
+    }
+    let Ok(target) = fs::read_link(&link) else {
+        return Some("not a symlink");
+    };
+    let target = match target.strip_prefix("/") {
+        Ok(installed) => root.join(installed),
+        Err(_) => root.join(BINDINGS).join(target),
+    };
+    (!target.is_file()).then_some("broken symlink")
 }
 
 // ---------------------------------------------------------------------------
@@ -1626,6 +1669,20 @@ mod tests {
         // Auto UID with login shell fails
         write_file(tmp.path(), "usr/lib/sysusers.d/bad.conf", "u baduser - \"Bad\" /home/bad /bin/bash\n");
         assert_eq!(check_sysusers_fixed_uids(tmp.path()).status, CheckStatus::Fail);
+
+        // A later auto-UID line for a user an earlier file already fixed is ignored,
+        // as systemd-sysusers ignores it (first definition by file name wins).
+        let tmp2 = TempDir::new().unwrap();
+        write_file(tmp2.path(), "usr/lib/sysusers.d/10-mios.conf", "u cephadm 1005 \"Ceph\" /var/lib/cephadm /sbin/nologin\n");
+        write_file(tmp2.path(), "usr/lib/sysusers.d/cephadm.conf", "u cephadm - \"Ceph\" /var/lib/cephadm /bin/bash\n");
+        assert_eq!(check_sysusers_fixed_uids(tmp2.path()).status, CheckStatus::Pass);
+        // The same auto-UID line still fails when it is the first definition.
+        write_file(tmp2.path(), "usr/lib/sysusers.d/00-early.conf", "u cephadm - \"Ceph\" /var/lib/cephadm /bin/bash\n");
+        assert_eq!(check_sysusers_fixed_uids(tmp2.path()).status, CheckStatus::Fail);
+        // "u!" (locked account) lines are users too.
+        let tmp3 = TempDir::new().unwrap();
+        write_file(tmp3.path(), "usr/lib/sysusers.d/bad.conf", "u! locked - \"L\" /home/l /bin/bash\n");
+        assert_eq!(check_sysusers_fixed_uids(tmp3.path()).status, CheckStatus::Fail);
 
         // Unresolved numeric GID fails
         write_file(tmp.path(), "usr/lib/sysusers.d/badgid.conf", "u nogrp 1001:9999 \"NoGrp\" /home/n /sbin/nologin\n");

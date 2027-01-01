@@ -715,7 +715,7 @@ pub fn mcp_call_tool<'a>(
 /// Run a chat's agent command with the local server named in the settings. No other server is ever asked.
 pub async fn dispatch_agent_command(app: &Arc<App>, command: &str) -> Value {
     let agents = config::toml_section(app, "mcp")["agents"].clone();
-    let server = Some(&agents["command_server"]).filter(|_| py::truthy(&agents["enabled"]));
+    let server = py::truthy(&agents["enabled"]).then_some(&agents["command_server"]);
     let server = server.map(py::str_or_empty).unwrap_or_default();
     if server.is_empty() {
         return json!({"error": "node-local agent command source is not configured"});

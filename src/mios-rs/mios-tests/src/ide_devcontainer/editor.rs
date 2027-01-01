@@ -497,7 +497,13 @@ const CASES: &[Case] = &[
                 .find(|p| p["name"].as_str() == Some("tools"))
                 .unwrap();
             assert_eq!(tools["fatal"].as_bool(), Some(true));
-            assert_eq!(setting(&["profiles", "full", "all"]).as_bool(), Some(true));
+            // The core image has the phase, and the full image is core plus its own.
+            let names = |path: &[&str], name: &str| {
+                let list = setting(path).as_array().unwrap();
+                list.iter().any(|v| v.as_str() == Some(name))
+            };
+            assert!(names(&["profiles", "core", "phases"], "tools"));
+            assert!(names(&["profiles", "full", "extends"], "core"));
             Ok(())
         },
     ),
@@ -556,10 +562,10 @@ const CASES: &[Case] = &[
                     assert_eq!(kept, !want.ends_with("remove"), "{cache}");
                 }
             }
-            // Hermes has its own phase, which the core image leaves out.
+            // Hermes has its own phase.
             let core = |key: &str| setting(&["profiles", "core", key]).as_array().unwrap();
             let has = |key: &str, name: &str| core(key).iter().any(|v| v.as_str() == Some(name));
-            assert!(has("phases", "tools") && !has("phases", "hermes-agent"));
+            assert!(has("phases", "tools") && has("phases", "hermes-agent"));
             assert!(
                 has("package_sections", "agent_cli") && has("package_sections", "agent_cli_build")
             );

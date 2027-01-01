@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 use clap::Parser;
+use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs;
@@ -148,9 +149,20 @@ pub fn compile_template(
                 return Some(format!("TOML Parse Error: {}", e));
             }
         }
-        "yaml" => {
-            if let Err(e) = serde_yaml::from_str::<serde_yaml::Value>(&rendered) {
+        "yaml" | "k3s-manifest" => {
+            // A manifest holds several documents.
+            let parsed = serde_yaml::Deserializer::from_str(&rendered)
+                .try_for_each(|one| <serde_yaml::Value as serde::Deserialize>::deserialize(one).map(drop));
+            if let Err(e) = parsed {
                 return Some(format!("YAML Parse Error: {}", e));
+            }
+        }
+        // Several documents, so each is read on its own.
+        "k3s-manifest" => {
+            for document in serde_yaml::Deserializer::from_str(&rendered) {
+                if let Err(e) = serde_yaml::Value::deserialize(document) {
+                    return Some(format!("YAML Parse Error: {}", e));
+                }
             }
         }
         "python-module" | "python-test" | "python-tool" => {
@@ -425,6 +437,11 @@ mod tests {
         let content = "name: {{name}}\n";
         let err = compile_template("yaml", content, &mocks, None);
         assert!(err.is_none());
+
+        let two = "name: {{name}}\n---\nname: [\n";
+        assert!(compile_template("k3s-manifest", two, &mocks, None).is_some());
+        let two = two.replace('[', "'{{name}}'");
+        assert!(compile_template("k3s-manifest", &two, &mocks, None).is_none());
 
         let invalid = ": invalid: yaml: [";
         let err_inv = compile_template("yaml", invalid, &mocks, None);

@@ -8,7 +8,7 @@ date: 2026-12-17
 deciders: [operator, ai-pair]
 tags: [native, rust, migration]
 laws: [14, 15]
-ssot_keys: [migration.native]
+ssot_keys: []
 related_ws: [WS-LANG-AUTO]
 supersedes: []
 superseded_by: []
@@ -27,7 +27,7 @@ Phase ports to native code have no agreed order and no A/B switch, so a regressi
 ## Decision
 
 1. **Toggle.** A shimmed phase calls `mios_native_phase <phase>` (`automation/lib/common.sh`). `MIOS_NATIVE_<PHASE>` wins, then `MIOS_NATIVE`, then `0`. `1` execs the miosd subcommand; anything else runs the legacy bash body. Both must yield byte-identical output.
-2. **Order** (`[migration.native].order`): error model, config resolver, shared libs, host-tool sandbox, renderers, postcheck, orchestrator. A port lands only after every earlier stage has landed.
+2. **Order**: error model, config resolver, shared libs, host-tool sandbox, renderers, postcheck, orchestrator. A port lands only after every earlier stage has landed.
 3. **Tracking.** The table below is the tracker; the ROADMAP row points here.
 
 | Stage | Depends on | State |

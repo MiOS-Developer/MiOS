@@ -122,7 +122,7 @@ fn pack_agent(room: &Room) {
     let pack = format!("tar -C \"$BOX/source\" -czf {archive} fixture");
     room.bash(&pack).ok().unwrap();
 }
-/// Runs the stage with these settings; `refusal` empty: source, pip and import proof were all accepted.
+/// Runs the stage of an online build with these settings; `refusal` empty: source, pip and import proof were all accepted.
 fn install(room: &Room, settings: &[(&str, &str)], refusal: &str) -> Check {
     let mut stage = room
         .bash(&format!("bash \"$BOX/{STAGE}\""))
@@ -130,6 +130,7 @@ fn install(room: &Room, settings: &[(&str, &str)], refusal: &str) -> Check {
         .env("MIOS_HERMES_DIR", room.at(VENDOR))
         .env("MIOS_HERMES_VENV", room.at("agents/venv"))
         .env("PYTHONPATH", room.at(VENDOR))
+        .env("MIOS_ONLINE_BUILD", "1")
         .env("PIP_FAILS", "0")
         .env("MINOR", "13");
     for (name, value) in settings {
@@ -433,16 +434,18 @@ const CASES: &[Case] = &[
         Ok(())
     }),
     ("only an online build may retry pip on the index", || {
-        for (online, retry) in [("0", true), ("1", false)] {
-            let room = install_room();
-            let settings = [("MIOS_ONLINE_BUILD", online), ("PIP_FAILS", "1")];
-            install(&room, &settings, "")?;
-            let pip = room.read("pip.log");
-            let offline = pip.lines().map(|call| call.contains("|--no-index|"));
-            assert_eq!(offline.collect::<Vec<_>>(), [true, retry], "{pip}");
-            let wheels = format!("|--find-links={}/|", room.name("vendored/wheels"));
-            assert!(pip.lines().all(|call| call.contains(&wheels)), "{pip}");
-        }
+        let room = install_room();
+        install(&room, &[("PIP_FAILS", "1")], "")?;
+        let pip = room.read("pip.log");
+        let offline = pip.lines().map(|call| call.contains("|--no-index|"));
+        assert_eq!(offline.collect::<Vec<_>>(), [true, false], "{pip}");
+        let wheels = format!("|--find-links={}/|", room.name("vendored/wheels"));
+        assert!(pip.lines().all(|call| call.contains(&wheels)), "{pip}");
+        // Without a lock file an offline build installs nothing.
+        let room = install_room();
+        let offline = [("MIOS_ONLINE_BUILD", "0")];
+        install(&room, &offline, "offline bakes require a hash-locked")?;
+        assert!(!room.has("pip.log"));
         Ok(())
     }),
     ("a failed pip leaves the venv that is there", || {
@@ -869,7 +872,7 @@ const CASES: &[Case] = &[
             assert_eq!(calls, "mios-toml-get\n");
         }
         for tool in ["mios-toml-get", "mios-subuid-alloc"] {
-            let why = format!("{tool}; build and publish the current full MiOS image");
+            let why = format!("{tool}; build and publish the current MiOS core image");
             let left = refused("user", "", &format!("MISSING={tool}"), &why);
             assert_eq!(left, Default::default());
         }

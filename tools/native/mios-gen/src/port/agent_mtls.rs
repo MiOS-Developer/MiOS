@@ -2,7 +2,6 @@
 // AI-related: usr/share/mios/security/README.md, tools/native/mios-gen/src/port/support.rs
 use super::support;
 use mios_service_core::headless::utc_stamp;
-use serde::Deserialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -40,29 +39,6 @@ authorityKeyIdentifier = none
 [names]
 ";
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Ssot {
-    security: Security,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Security {
-    mtls: Mtls,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Mtls {
-    dir: String,
-    common_name: String,
-    validity_days: i64,
-    ca_file: String,
-    cert_file: String,
-    key_file: String,
-}
-
 struct Cfg {
     ca_cert: PathBuf,
     ca_key: PathBuf,
@@ -89,31 +65,36 @@ fn env(name: &str) -> Result<Option<String>, String> {
 
 /// Settings from the SSOT text; `dir` and `cn` are the environment's overrides.
 fn settings(ssot: &str, dir: Option<String>, cn: Option<String>) -> Result<Cfg, String> {
-    let mtls = toml::from_str::<Ssot>(ssot)
-        .map_err(|e| e.to_string())?
-        .security
-        .mtls;
-    let dir = PathBuf::from(
-        dir.or(filled(mtls.dir))
-            .unwrap_or_else(|| "/etc/mios/mtls".into()),
-    );
-    let file = |set, name| filled(set).map_or_else(|| dir.join(name), PathBuf::from);
+    let ssot: toml::Value = toml::from_str(ssot).map_err(|e| e.to_string())?;
+    // A quoted number or an unquoted name is taken for what it says.
+    let set = |key| {
+        let value = support::at(&ssot, &format!("security.mtls.{key}"))?;
+        filled(
+            value
+                .as_str()
+                .map_or_else(|| value.to_string(), String::from),
+        )
+    };
+    let dir = dir.or(set("dir"));
+    let dir = PathBuf::from(dir.unwrap_or_else(|| "/etc/mios/mtls".into()));
+    let file = |key, name| set(key).map_or_else(|| dir.join(name), PathBuf::from);
     let hostname = || {
         let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
         filled(name.trim().to_owned())
     };
     Ok(Cfg {
-        ca_cert: file(mtls.ca_file, "ca.crt"),
+        ca_cert: file("ca_file", "ca.crt"),
         ca_key: dir.join("ca.key"),
-        cert: file(mtls.cert_file, "agent.crt"),
-        key: file(mtls.key_file, "agent.key"),
+        cert: file("cert_file", "agent.crt"),
+        key: file("key_file", "agent.key"),
         cn: cn
-            .or(filled(mtls.common_name))
+            .or(set("common_name"))
             .or_else(hostname)
             .unwrap_or_else(|| "mios-agent".into()),
-        days: match mtls.validity_days {
-            0 => 825,
-            days => days,
+        days: match set("validity_days").map_or(Ok(0.0), |days| days.trim().parse::<f64>()) {
+            Ok(0.0) => 825,
+            Ok(days) => days as i64,
+            Err(e) => return Err(format!("[security.mtls].validity_days: {e}")),
         },
     })
 }
@@ -321,7 +302,17 @@ mod tests {
         assert_eq!(c.ca_key, Path::new("/d/ca.key"));
         assert_eq!((c.cn.as_str(), c.days), ("b", 30));
 
-        assert!(settings("bad = = 1", None, None).is_err());
+        for (set, cn, days) in [
+            ("common_name = 7\nvalidity_days = '30'", "7", 30),
+            ("common_name = 'c'\nvalidity_days = 30.9", "c", 30),
+            ("common_name = 'c'\nvalidity_days = ''", "c", 825),
+        ] {
+            let c = settings(&format!("[security.mtls]\n{set}"), None, None).unwrap();
+            assert_eq!((c.cn.as_str(), c.days), (cn, days));
+        }
+        for bad in ["bad = = 1", "security.mtls.validity_days = 'x'"] {
+            assert!(settings(bad, None, None).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -201,14 +201,15 @@ impl Bake {
         bash(script).dir(&bad).ok()?;
         Ok(bad)
     }
-    /// The lines of a Justfile recipe that stage the Portal, without the container build after them.
-    fn recipe(&self, name: &str, build: &Path) -> Made<Run> {
-        let body = between(text("Justfile"), &format!("\n{name}:"), "    _gh_tok=")?;
-        let at = body.find("bash tools/stage-portal.sh").ok_or("no stage")?;
-        let stage = body[body[..at].rfind('\n').unwrap()..].replace("\\\n", "");
+    /// The lines of the Justfile's image build that stage the Portal, without the container build after them.
+    fn recipe(&self, build: &Path) -> Made<Run> {
+        let body = between(text("Justfile"), "\nbuild:", "    _gh_tok=")?;
+        let at = body.find("    stage=").ok_or("no stage")?;
+        let stage = body[at..].replace("\\\n", "");
         let seen =
             "test -s .staged-portal/manifest.json; test ! -e .staged-portal/build.log; echo STAGED";
-        Ok(self.with(bash(&format!("{stage}\n{seen}")), build))
+        let run = bash(&format!("{stage}\n{seen}")).env("MIOS_IMAGE_STAGE", "core");
+        Ok(self.with(run, build))
     }
     /// The same command, but finding its build through [desktop.portal.builder].artifact_root.
     fn newest(&self, run: Run) -> Run {
@@ -538,14 +539,22 @@ pub const CASES: &[Case] = &[
         let bake = Bake::new()?;
         let staged = bake.root().join(".staged-portal");
         let bad = bake.damaged("echo x >>firefox-*.tar.xz")?;
-        for name in ["build", "build-logged", "build-verbose"] {
-            has(&bake.recipe(name, &bake.good())?.ok()?, &["STAGED"])?;
-            assert!(!staged.exists(), "{name}");
-            let said = bake.recipe(name, &bad)?.refused("sha256 mismatch")?;
-            lacks(&said, &["STAGED"])?;
-            assert!(!staged.exists(), "{name}");
+        has(&bake.recipe(&bake.good())?.ok()?, &["STAGED"])?;
+        assert!(!staged.exists());
+        lacks(&bake.recipe(&bad)?.refused("sha256 mismatch")?, &["STAGED"])?;
+        assert!(!staged.exists());
+        for name in ["build-logged", "build-verbose"] {
+            let body = between(text("Justfile"), &format!("\n{name}:"), "\n\n")?;
+            let steps = body.lines().filter(|line| line.contains("just build"));
+            assert_eq!(steps.count(), 1, "{name}");
+            lacks(body, &["podman", "stage-portal"])?;
         }
-        let build = || bake.recipe("build", &bake.good());
+        // Only the core image carries the Portal; the full one builds on it and has to be signed.
+        let full = bake.recipe(&bake.good())?.env("MIOS_IMAGE_STAGE", "full");
+        let unsigned = full.env("MIOS_BUILD_RPM_SIGNING", "skip");
+        unsigned.refused("Full requires RPM signing")?;
+        assert!(!staged.exists());
+        let build = || bake.recipe(&bake.good());
         let newest = bake.newest(build()?).done()?;
         has(&newest.out, &["STAGED"])?;
         lacks(&newest.err, &["building it now"])?;
@@ -572,7 +581,7 @@ pub const CASES: &[Case] = &[
             ">install-overlay/extra.js",
         ] {
             let old = bake.damaged(&format!("echo x {change}"))?;
-            let build = bake.newest(bake.recipe("build", &old)?);
+            let build = bake.newest(bake.recipe(&old)?);
             let done = build.path_first(&bin).done()?;
             assert_eq!(done.code, 0, "{change}: {}", done.err);
             has(&done.out, &["STAGED"])?;

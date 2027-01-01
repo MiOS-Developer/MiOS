@@ -41,7 +41,7 @@ fn logic(suite: &str, more: &str) -> Check {
 }
 
 /// The theme files the shell reads, made from this tree's settings and an optional host layer.
-fn theme(host: &str) -> Result<(Value, String), Box<dyn Error>> {
+pub fn theme(host: &str) -> Result<(Value, String), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let at = |name: &str| tmp.path().join(name);
     write(&at("host.toml"), host);
@@ -331,6 +331,32 @@ pub const CASES: &[Case] = &[
     (
         "each battery shows what it belongs to and how full it is",
         || logic("battery", ""),
+    ),
+    (
+        "what does not fit in the HUD goes to More, and the clock stays in the middle",
+        || {
+            let mobile = setting(&["desktop", "mobile"]);
+            assert_eq!(mobile["status_area"]["hide"].as_array(), Some(&vec![]));
+            lacks(
+                qml("PanelWindow"),
+                &["statusCfg.hide", "Sysmon.mobileItems"],
+            )?;
+            has(
+                qml("PanelWindow"),
+                &[
+                    "headerOn ? statusInset",
+                    "Mobile.statusInset(screen.name)",
+                    "text: pill.displayMode",
+                    "readonly property bool compactHud: true",
+                    "model: morePanel.entries",
+                ],
+            )?;
+            logic("fit", &json!(mobile["island_yield"]).to_string())
+        },
+    ),
+    (
+        "each output shows its own frame rate, a remote one what its viewer gets",
+        || logic("rate", ""),
     ),
     ("Terminals opens the configured terminal", || {
         assert!(!setting(&["desktop", "launch", "terminal_command"])
@@ -627,9 +653,18 @@ pub const CASES: &[Case] = &[
                     "refreshToplevels",
                 ],
             )?;
+            // A refresh keeps nothing that a deleted request or window still owns.
+            has(
+                text("src/quickshell/patches/hyprland-refresh-use-after-free.patch"),
+                &[
+                    "-\t\t\tdelete requestSocket;",
+                    "-\tthis->bLastIpcObject = object;",
+                ],
+            )?;
             for name in [
                 "hyprland-toplevel-update-group",
                 "hyprland-event-socket-reconnect",
+                "hyprland-refresh-use-after-free",
             ] {
                 let counted = run("git")
                     .args(["apply", "--numstat", &format!("{PATCHES}/{name}.patch")])
@@ -643,6 +678,7 @@ pub const CASES: &[Case] = &[
                     r#"python3 -I "$check_tool" "$BUILD_DIR/src""#,
                     r#"git -C "$BUILD_DIR" apply --verbose "$patch_file""#,
                     r#"git -C "$BUILD_DIR" apply --verbose "$reconnect_patch""#,
+                    r#"git -C "$BUILD_DIR" apply --verbose "$refresh_patch""#,
                 ],
             )
         },

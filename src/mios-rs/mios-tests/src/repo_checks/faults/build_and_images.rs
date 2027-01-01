@@ -257,14 +257,14 @@ pub const FAULTS: &[Fault] = &[
                 "a parent profile that does not exist",
                 &[Swap(
                     SSOT,
-                    "\nall     = true",
-                    "\nall     = true\nextends = [\"planted-profile\"]",
+                    "extends = [\"core\"]",
+                    "extends = [\"core\", \"planted-profile\"]",
                 )],
                 &["planted-profile"],
             ),
             (
                 "a second floor",
-                &[Swap(SSOT, "\nall     = true", "\nall     = true\nfloor   = true")],
+                &[Swap(SSOT, "extends = [\"core\"]", "extends = [\"core\"]\nfloor   = true")],
                 &["more than one profile declares floor"],
             ),
             (
@@ -286,8 +286,8 @@ pub const FAULTS: &[Fault] = &[
                     ),
                     Swap(
                         SSOT,
-                        "package_sections = [\"repos\", \"base\",",
-                        "package_sections = [\"planted-section\", \"repos\", \"base\",",
+                        "\"dev_vm_essentials\", \"devcontainer\", \"repos\",",
+                        "\"planted-section\", \"dev_vm_essentials\", \"devcontainer\", \"repos\",",
                     ),
                 ],
                 &["profile \"full\" image never installs: planted-pkg (section planted-section, enable = false)"],

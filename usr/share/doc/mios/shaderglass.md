@@ -238,3 +238,6 @@ MIOS_LIVE_NESTED=1 cargo test -p mios-tests hyprland_and_3d_live  # inside a MiO
 The live tests never touch the primary compositor, your prefix, state or portal.
 Each runs its own nested session and Wine prefix. They have not yet been run on a
 MiOS desktop since they moved to Rust.
+
+See the [adaptive compositor engineering guide](framerate.md#adaptive-rendering) for the proposed cross-session behavior, measured limits and linked implementation tasks.
+

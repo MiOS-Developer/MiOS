@@ -7075,13 +7075,18 @@ mod tmuxos_layout_tests {
         let vendor = include_str!("../../../../usr/share/mios/mios.toml")
             .parse::<toml::Value>()
             .unwrap();
-        let cfg = serde_json::to_value(&vendor["mcp"]["tmux"]["workspace"]).unwrap();
+        let table = |value: &toml::Value| serde_json::to_value(value).unwrap();
+        let mut cfg = table(&vendor["mcp"]["tmux"]["workspace"]);
+        let layout = table(&vendor["terminal"]["desktop"]["layout"]["workspace"]);
+        let layout = layout.as_object().unwrap().clone();
+        cfg.as_object_mut().unwrap().extend(layout);
         let (w, h) = (160, 39);
         assert!(!workspace_compact(&cfg, w, h).unwrap());
         assert!(!workspace_compact(&cfg, 192, 48).unwrap());
         assert!(workspace_compact(&cfg, w, h - 1).unwrap());
         assert!(workspace_compact(&cfg, w - 1, h).unwrap());
-        assert_eq!(vendor["btop"]["shown_boxes"].as_str(), Some("proc"));
+        let boxes = &vendor["terminal"]["desktop"]["views"]["system"]["btop"]["shown_boxes"];
+        assert_eq!(boxes.as_str(), Some("proc"));
         for (w, h) in [(w, h), (166, 41), (192, 48)] {
             let workers: Vec<_> = (3..9).map(|n| format!("%{n}")).collect();
             assert_eq!(
