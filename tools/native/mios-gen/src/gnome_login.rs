@@ -1,5 +1,5 @@
 // AI-hint: `mios-gen gnome-login` -- GNOME remote login's RDP sign-in ([remote.gnome]): `ensure` generates the GNOME Remote Desktop system daemon's handshake credentials into the root-only secrets.env when they are unset (the user name from [remote.gnome].username_source, a random password), never printing them; `show` prints them once, on a terminal, for the operator's RDP client; `stamp`/`unstamp` keep the secret-free provisioning record the availability report reads (mios_service_core::remote_avail::Provisioned). mios-rdp gnome drives it at boot.
-// AI-related: usr/libexec/mios/mios-rdp, usr/share/mios/mios.toml, tools/native/mios-service-core/src/remote_avail.rs, tools/native/mios-gen/src/guacamole.rs, usr/lib/systemd/system/mios-rdp-gnome.service, tests/test-mios-rdp-gnome.py
+// AI-related: usr/libexec/mios/mios-rdp, usr/share/mios/mios.toml, tools/native/mios-service-core/src/remote_avail.rs, tools/native/mios-gen/src/guacamole.rs, usr/lib/systemd/system/mios-rdp-gnome.service, src/mios-rs/mios-tests/src/remote_desktop_streaming/rdp_gnome.rs
 // AI-functions: settings, value_of, ensure, show, stamp, unstamp, run
 //! The handshake credentials are GNOME Remote Desktop's own (NLA before the GDM greeter), not a
 //! Linux login: they live only in secrets.env (Law 11, 0600 root) and in the daemon's store,
