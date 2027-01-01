@@ -853,7 +853,14 @@ mod tests {
                 "0xabc false 1;0xabc false 1",
             ),
             ("password", |d| d.role = 40, "+1", same, "", "0xabc true 1"),
-            ("late focus", |d| d.late = 1, "+1", same, "", "0xabc false 1"),
+            (
+                "late focus",
+                |d| d.late = 1,
+                "+1",
+                same,
+                "",
+                "0xabc false 1",
+            ),
             ("no focus", |d| d.late = 9, "+1", same, "", ""),
             (
                 "not editable",
