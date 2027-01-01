@@ -6,7 +6,7 @@
 //          Deterministic captures (t0 steps capture quit ref) bypass all live scheduling.
 //          Each admitted callback advances the field just before scene sync. The timer fallback shares the
 //          one-step-in-flight guard. No pixel readback, per-frame IPC, refresh switch or display resize.
-//          See usr/share/doc/mios/framerate.md and tests/test-wallpaper-per-output.py.
+//          See usr/share/doc/mios/framerate.md and src/mios-rs/mios-tests/src/hyprland_and_3d/wallpaper.rs.
 // AI-related: usr/share/mios/wallpaper/MeshGradient.qml, usr/share/mios/wallpaper/WebHost.qml, tools/native/mios-wallpaperd, [theme.wallpaper]
 import QtQuick
 import QtQml.Models

@@ -1,7 +1,7 @@
 // AI-hint: Unit tests for the magic-lamp mesh math and the dock/launch contract readers (lampmath.hpp, header-only,
-// no Hyprland). Built and run by `make test` (host compiler; tests/test-mios-lamp.py calls it). Every positive check has a negative
+// no Hyprland). Built and run by `make test` (host compiler; src/mios-rs/mios-tests/src/hyprland_and_3d/lamp.rs calls it). Every positive check has a negative
 // control that proves the checker can fail (a wrong rect, a folded mesh, a non-monotonic curve, malformed data).
-// AI-related: usr/share/mios/hyprland/plugins/mios-wobbly/lampmath.hpp, tests/test-mios-lamp.py, usr/share/mios/hyprland/plugins/mios-wobbly/Makefile
+// AI-related: usr/share/mios/hyprland/plugins/mios-wobbly/lampmath.hpp, src/mios-rs/mios-tests/src/hyprland_and_3d/lamp.rs, usr/share/mios/hyprland/plugins/mios-wobbly/Makefile
 #include "../lampmath.hpp"
 
 #include <cstdio>

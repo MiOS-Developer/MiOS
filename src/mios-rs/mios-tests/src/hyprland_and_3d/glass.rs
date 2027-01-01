@@ -3,18 +3,19 @@
 use super::{live::needs, part};
 use crate::support::*;
 use regex::Regex;
+use std::fs;
 use toml::Value;
 
-const PATCHES: &str = "usr/share/mios/hyprland/patches";
-fn patch(name: &str) -> &'static str {
+pub(super) const PATCHES: &str = "usr/share/mios/hyprland/patches";
+pub(super) fn patch(name: &str) -> &'static str {
     text(&format!("{PATCHES}/{name}.patch"))
 }
 /// The code a patch leaves behind in one file: its added and context lines.
 fn patched(patch: &str, file: &str) -> String {
     let (mut wanted, mut body, mut out) = (false, false, String::new());
     for line in patch.lines() {
-        if line.starts_with("diff --git ") {
-            (wanted, body) = (line.ends_with(&format!(" b/{file}")), false);
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            (wanted, body) = (path.split('\t').next() == Some(file), false);
         } else if line.starts_with("@@") {
             body = wanted;
         } else if let Some(code) = line.strip_prefix(['+', ' ']).filter(|_| body) {
@@ -53,7 +54,7 @@ fn follows(patch: &str, code: &str) -> Check {
     Ok(())
 }
 /// The rules accept the patch and refuse each copy with one replacement made.
-fn two_sided(good: &str, rules: &str, broken: &[(&str, &str)]) -> Check {
+pub(super) fn two_sided(good: &str, rules: &str, broken: &[(&str, &str)]) -> Check {
     follows(good, rules)?;
     for (from, to) in broken {
         let copy = good.replace(from, to);
@@ -61,6 +62,18 @@ fn two_sided(good: &str, rules: &str, broken: &[(&str, &str)]) -> Check {
         assert!(follows(&copy, rules).is_err(), "accepted: {from} -> {to}");
     }
     Ok(())
+}
+
+/// Compiles a header that a patch adds together with a test program, which must pass.
+pub(super) fn header_passes(patch: &str, header: &str, test: &str) -> Check {
+    needs(&["c++"])?;
+    let dir = tempfile::tempdir()?;
+    let name = header.rsplit('/').next().unwrap();
+    write(&dir.path().join(name), &patched(patch, header));
+    let flags = "-std=c++23 -Wall -Wextra -Werror -o test -I .".split(' ');
+    let compile = run("c++").args(flags).args([repo().join(test)]);
+    compile.dir(dir.path()).ok()?;
+    run(dir.path().join("test")).ok().map(drop)
 }
 
 // No filter by class, title, opacity or state may stand before the edge pass.
@@ -384,15 +397,64 @@ pub const CASES: &[Case] = &[
             "sendTouchMotion(e.timeMs, route->id, local)",
         ];
         has(routing, &kept)?;
-        needs(&["c++"])?;
-        let dir = tempfile::tempdir()?;
-        let header = patched(routing, "src/managers/input/TouchRoutes.hpp");
-        write(&dir.path().join("TouchRoutes.hpp"), &header);
-        let test = repo().join("tests/fixtures/touch_routes.cpp");
-        let flags = "-std=c++23 -Wall -Wextra -Werror -o test -I .".split(' ');
-        run("c++").args(flags).args([test]).dir(dir.path()).ok()?;
-        run(dir.path().join("test")).ok()?;
-        Ok(())
+        header_passes(
+            routing,
+            "src/managers/input/TouchRoutes.hpp",
+            "tests/fixtures/touch_routes.cpp",
+        )
+    }),
+    ("the greeter's glass preview is off and only prints", || {
+        assert_eq!(
+            setting(&["desktop", "greeter", "compositor"]).as_str(),
+            Some("cage")
+        );
+        let toml = "usr/share/mios/mios.toml";
+        let top = tree(&[toml]);
+        let preview = || {
+            let print = native("mios-gen").args(["render-greeter-native-glass", "--root"]);
+            print.args([top.path()])
+        };
+        preview().refused("not opted in")?;
+        let on = "[desktop.greeter.native_hyprland]
+enabled = true
+card_namespace = \"mios-greeter-card\"
+dock_namespace = \"mios-greeter-dock\"
+background_namespace = \"mios-greeter-backdrop\"
+";
+        let whole = format!("{}\n{on}", text(toml));
+        write(&top.path().join(toml), &whole);
+        let told = preview().ok()?;
+        has(
+            &told,
+            &[
+                "REVIEW ONLY",
+                "greeter_glass_config_calls_completed = false",
+                "hg.layer(\"mios-greeter-card\")",
+            ],
+        )?;
+        lacks(
+            &told,
+            &[
+                "hl.exec_cmd",
+                "hl.bind",
+                "io.open",
+                "systemctl",
+                "GREETD_SOCK",
+            ],
+        )?;
+        assert_eq!(fs::read_to_string(top.path().join(toml))?, whole);
+        assert_eq!(fs::read_dir(top.path())?.count(), 1, "it wrote something");
+        // It needs the patches that give layers their glass.
+        let without = whole.replace("hyprglass-surface-decorations.patch", "x.patch");
+        write(&top.path().join(toml), &without);
+        preview().refused("paired compositor and Hyprglass surface-decoration source patches")?;
+        let print = text("tools/native/mios-gen/src/greeter.rs");
+        let print = part(print, "pub fn native_glass_review", "pub fn run");
+        has(print, &["resolve_projection(root)"])?;
+        lacks(print, &["exec_greeter", "write_atomic"])?;
+        // The desktop's own glass stays as it was.
+        let desktop = "hyprglass_lua(data, h, rate_policy.is_some(), GlassScope::Desktop)";
+        has(text("tools/native/mios-gen/src/render.rs"), &[desktop])
     }),
     ("window animation shaders load", || {
         let shipped = files(r"^usr/share/mios/hyprland/shaders/.*\.glsl$");
