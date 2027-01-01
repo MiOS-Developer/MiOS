@@ -1,5 +1,5 @@
 <!-- AI-hint: ADR-0029 adds a coordinator lease (agent.lease, Kubernetes Lease semantics) beside the relay's presence lease, so a standby harness can detect the holder's credit exhaustion from its transcript and take over; maps the relay, translation layer and tmux spawning onto A2A v1.0, MCP 2026-07-28 tasks, OpenAI handoffs/Responses, OpenTelemetry GenAI and AGENTS.md. -->
-<!-- AI-related: /usr/share/doc/mios/adr/README.md, .agents/COORDINATION.md, /usr/share/doc/mios/mcp-tmux.md, tools/native/mios-agent-relay, /usr/libexec/mios/mios-mcp-server, /usr/lib/mios/mios_translate.py, /usr/share/mios/mios.toml [mcp.agents], [agent_cli] -->
+<!-- AI-related: /usr/share/doc/mios/adr/README.md, .agents/COORDINATION.md, /usr/share/doc/mios/mcp-tmux.md, tools/native/mios-agent-relay, /usr/libexec/mios/mios-mcp-server, /src/mios-rs/mios-runtime/src/port/mios_translate.rs, /usr/share/mios/mios.toml [mcp.agents], [agent_cli] -->
 ---
 adr: 0029
 title: Agent succession and interop -- a coordinator lease over the MiOS-MCP relay, mapped to A2A, MCP tasks, OpenAI handoffs and OpenTelemetry GenAI

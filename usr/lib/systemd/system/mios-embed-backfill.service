@@ -1,14 +1,14 @@
-# AI-hint: Systemd unit that runs the mios_pipe.memory.embed_backfill worker to periodically re-embed database rows with stale or missing vector versions.
+# AI-hint: Systemd unit that runs the embedding backfill to periodically re-embed database rows with stale or missing vector versions.
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
 Description='MiOS' Embedding Backfill Worker
-Documentation=file:///usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py
+Documentation=file:///usr/share/doc/mios/manual/agent-pipe.md
 # R8: dropped After=mios-ai-firstboot.service -- the backfill worker needs pgvector
 # + the embedding lane (mios-llm-light), NOT the boot-time model fetch.
 After=mios-pgvector.service mios-llm-light.service mios-agent-pipe.service
 Requires=mios-pgvector.service
-# Degrade open: a profile without python3 (core) skips mios-embed-backfill.service, not 203/EXEC.
-ConditionFileIsExecutable=/usr/lib/mios/agents/.venv/bin/python3
+# Degrade open: a profile without the agent programs skips mios-embed-backfill.service, not 203/EXEC.
+ConditionFileIsExecutable=/usr/libexec/mios/mios-agent-relay
 
 [Service]
 Type=oneshot
@@ -17,8 +17,7 @@ Nice=15
 IOSchedulingClass=idle
 EnvironmentFile=-/etc/mios/userenv.sh
 EnvironmentFile=-/etc/mios/install.env
-Environment=PYTHONPATH=/usr/lib/mios/agent-pipe
-ExecStart=/usr/lib/mios/agents/.venv/bin/python3 -u -m mios_pipe.memory.embed_backfill
+ExecStart=/usr/libexec/mios/mios-agent-relay run mios-embed-backfill
 
 # Low-privilege execution
 User=mios-ai

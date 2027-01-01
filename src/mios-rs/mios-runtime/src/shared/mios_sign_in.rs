@@ -1,5 +1,5 @@
 // AI-hint: The second factor of every MiOS sign-in, from [security.sign_in]: checks the settings, renders the PAM substack mios-second-factor, switches the listed services to it (reversibly) and writes the root-only code files PAM reads.
-// AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-runtime/src/port/mios_credential.rs, usr/lib/pam.d/mios-second-factor, usr/lib/mios/pam/pam_mios_approve.c, usr/libexec/mios/mios-sign-in-helper, usr/lib/mios/agent-pipe/mios_pipe/approvals.py, tests/test-sign-in-pam.py
+// AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-runtime/src/port/mios_credential.rs, usr/lib/pam.d/mios-second-factor, usr/lib/mios/pam/pam_mios_approve.c, usr/libexec/mios/mios-sign-in-helper, usr/lib/mios/agent-pipe/mios_pipe/approvals.py, src/mios-rs/mios-tests/src/security_accounts/sign_in.rs
 //! The factor comes after the password, which pam_unix checks first (requisite), so nothing is asked anywhere before the
 //! password is right. The substack decides by the calling service (PAM_SERVICE, which an `include` keeps):
 //! - one that is not listed gets the password alone;

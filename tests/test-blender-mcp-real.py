@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Real-binary test of the caller's Blender Lab MCP through the MiOS MCP front door: the installed Blender launches headless, the add-on bridge serves a private loopback port (background mode), and the actual mios-mcp-server federates the caller's [mcp.servers.blender] stdio server (blender_* tools, one scene round trip). Spawn budget: a list-only session exports the cached catalog without starting the server. Negative controls: no bridge -> tool error; federation off -> no blender_* tools. Opt-in (MIOS_TEST_LIVE=1); skips when the caller declares no Blender server.
+# AI-hint: Opt-in test (MIOS_TEST_LIVE=1) of the caller's Blender MCP with a headless Blender behind the real mios-mcp-server: one scene round trip, no start for a list, an error without the bridge.
 # AI-related: tools/native/mios-agent-relay/src/front/federation.rs, usr/share/doc/mios/blender-mcp.md, tests/test-blender-mcp-live.py
 
 import asyncio

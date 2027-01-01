@@ -1,5 +1,5 @@
 // AI-hint: Tool names and bounds the worker launcher, relay mail and MCP application share.
-// AI-related: usr/lib/mios/mios_worker_launch.py
+// AI-related: tools/native/mios-agent-relay/src/front/mod.rs
 pub const CONTEXT: &str = "mios_tmux_worker_context";
 pub const LAUNCH: &str = "mios_tmux_worker_launch";
 pub const STATUS: &str = "mios_tmux_worker_status";

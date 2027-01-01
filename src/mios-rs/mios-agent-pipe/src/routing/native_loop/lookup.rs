@@ -1,5 +1,5 @@
 // AI-hint: What a single-agent turn looks up before the model answers: recalled memory, this machine's state, a web search, a calculation and a file by name.
-// AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/native_loop.py, src/mios-rs/mios-agent-pipe/src/dispatch.rs, src/mios-rs/mios-agent-pipe/src/routing/web_research.rs, src/mios-rs/mios-agent-pipe/src/routing/native_loop.rs
+// AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/native_loop.py, src/mios-rs/mios-agent-pipe/src/dispatch/mod.rs, src/mios-rs/mios-agent-pipe/src/routing/web_research.rs, src/mios-rs/mios-agent-pipe/src/routing/native_loop.rs
 use super::{model_post, pattern, prompt, prompt::note, Lane, NativeTurn, Plan};
 use crate::server::settings::Settings;
 use crate::{

@@ -1,8 +1,4 @@
-// AI-hint: Rust native tool for version SSOT verification (WS-LANG / ADR-0011 / task_1078).
-// Port of automation/98-drift-checks.sh check_version_ssot (task_2059): VERSION, every *Containerfile*
-// ARG MIOS_VERSION, usr/lib/os-release (VERSION/BUILD_ID/IMAGE_VERSION/OSTREE_VERSION/PRETTY_NAME/CPE_NAME/
-// VERSION_ID/PLATFORM_ID) and every Cargo manifest version against mios.toml [meta].mios_version.
-// The stray-literal scan stays in `mios-gate version-literals-ssot` (ADR-0021), not here.
+// AI-hint: Checks VERSION, every Containerfile's MIOS_VERSION, usr/lib/os-release and every Cargo manifest against mios.toml [meta].mios_version. Stray literals are `mios-gate version-literals-ssot`'s part.
 
 #![deny(clippy::unwrap_used, clippy::panic, clippy::todo)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::panic))]

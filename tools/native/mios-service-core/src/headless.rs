@@ -1,4 +1,4 @@
-// AI-hint: Headless-Blade toggle core shared by mios-launch (Windows Blades) and miosd (Linux Blades): resolve [blade.headless] per platform from the merged SSOT, plan `on` against a live snapshot without ever touching a protected name, record exactly what changed (reading the prototype's state files too), and restore it on `off`. Hosts plug in through the WindowsHost and LinuxHost traits, so every rule is tested without touching a machine.
+// AI-hint: Headless-Blade toggle core of mios-launch and miosd: resolves [blade.headless], plans `on` without touching a protected name, records what changed and restores it on `off`, through the WindowsHost and LinuxHost traits.
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-launch/src/main.rs, src/mios-rs/miosd/src/headless.rs, usr/libexec/mios/role-apply, tools/native/mios-service-core/tests/headless.rs
 // AI-functions: lookup, utc_stamp, archived_path, parse_state, WindowsPlan::from_ssot, LinuxPlan::from_ssot, windows_user_on, windows_user_off, windows_admin_on, windows_admin_off, windows_admin_hint, linux_on, linux_off, linux_boot_target
 

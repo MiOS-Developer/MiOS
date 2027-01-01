@@ -1,5 +1,5 @@
 // AI-hint: Command-template safety, deploy-folder checks, worktree creation and per-CLI folder trust.
-// AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_worker_launch.py
+// AI-related: usr/libexec/mios/mios-mcp-server, tools/native/mios-agent-relay/src/front/mod.rs
 use super::{
     common::*,
     ledger::{descendant, process_identity, worktree_identity, Ledger},

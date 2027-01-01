@@ -1,4 +1,4 @@
-// AI-hint: miosd launcher: the tmux-os launcher for everything -- one organised, centred popup (grouped sections with headers, an aligned key column, two columns where wide enough) over running instances, AI and agents, every installed TUI and the pane/window/session menu rows; keyboard, mouse (right-click = options) and controller vocabulary; instance management (go to, pop out to its own desktop window, float/tile, move to window/session, rename, close); opened by the prefix keys, the controller's tmux:menu and the desktop CTRL+SUPER chord.
+// AI-hint: miosd launcher: the tmux-os popup over running instances, agents, installed TUIs and the pane, window and session rows, with instance management; driven by keyboard, mouse and controller.
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-unit-gen/src/tmux_os.rs, tools/native/mios-gen/src/tmux_os.rs, usr/libexec/mios/mios-terminal, src/mios-rs/miosd/src/sessions.rs
 //! `miosd launcher`: the tmux-os launcher.
 //!

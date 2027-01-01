@@ -1,5 +1,5 @@
 // AI-hint: Reads the SSOT walk rules ([generation.walk]: excluded_sections, mostly_dead_sections, emit_keep) from the tree being projected, so every MIOS_* export projection and both resolver twins apply one copy of them.
-// AI-related: usr/share/mios/mios.toml [generation.walk], usr/lib/mios/mios_toml.py (walk_rules), tools/native/mios-resolver/src/emit.rs, tests/test-resolver-dropin-parity.py
+// AI-related: usr/share/mios/mios.toml [generation.walk], usr/lib/mios/mios_toml.py (walk_rules), tools/native/mios-resolver/src/emit.rs, src/mios-rs/mios-tests/src/ssot_and_config/resolver.rs
 //
 // The lists used to be compiled in here AND restated in mios_toml.py, with a
 // test that parsed the Python source to keep the two copies equal. They live
@@ -9,7 +9,7 @@
 //
 // Malformed shapes are read identically by mios_toml.walk_rules(): a value that
 // is not a table or not an array contributes nothing, and a non-string member is
-// skipped. tests/test-resolver-dropin-parity.py fuzzes those shapes across both.
+// skipped. src/mios-rs/mios-tests/src/ssot_and_config/resolver.rs fuzzes those shapes across both.
 
 pub mod ingest;
 pub use ingest::normalize_text;

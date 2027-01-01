@@ -1,8 +1,4 @@
-// AI-hint: GPU topology for the desktop hardware profiles: which DRM cards and render nodes this boot has (sysfs),
-// which GPU a profile names ([desktop.hyprland.hardware_profiles.<p>].pci / pci_file), the render node a nested
-// session uses ([desktop.nested].render_node + the running profile's nested_render; wl_device_proxy.rs steers the
-// nested Hyprland there, because Aquamarine's Wayland backend opens the parent's linux-dmabuf main device and has no
-// node selector) and the read-only boot display report (`mios-gen boot-display-report`: fbcon / fb / DRM driver order for this boot).
+// AI-hint: GPU topology for the desktop hardware profiles: the DRM cards and render nodes of this boot, the GPU a profile names, the render node of a nested session, and `mios-gen boot-display-report`.
 // AI-related: usr/share/mios/mios.toml [desktop.hyprland.hardware_profiles], [desktop.nested], [units."mios-boot-display-report.service"],
 //   tools/native/mios-gen/src/nested_session.rs, tools/native/mios-gen/src/greeter.rs, tools/native/mios-gen/src/render.rs (hyprland-session),
 //   usr/share/doc/mios/desktop-gpu-routing.md

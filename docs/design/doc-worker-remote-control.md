@@ -1,5 +1,5 @@
 <!-- AI-hint: How a MiOS owner opts supported new workspace workers into the provider's Remote Control from the host mios.toml override, and what the workspace still owns. -->
-<!-- AI-related: usr/lib/mios/mios_worker_launch.py, /etc/mios/mios.toml -->
+<!-- AI-related: tools/native/mios-agent-relay/src/front/mod.rs, /etc/mios/mios.toml -->
 # Per-worker Remote Control
 
 The MiOS Workspace owns worker launch and lifecycle. Remote Control is an

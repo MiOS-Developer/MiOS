@@ -1,5 +1,5 @@
 // AI-hint: Tables over the voice typing session: phrase windows, agreed words, the session bus, the microphone, the speech service and the keyboard's commands.
-// AI-related: src/mios-rs/mios-agent-pipe/src/audio_stream.rs, tests/test-audio-stream-whisper.py
+// AI-related: src/mios-rs/mios-agent-pipe/src/audio_stream.rs, src/mios-rs/mios-tests/src/audio_video_gpu/speech_to_text.rs
 use super::*;
 use std::{io::BufRead, net::TcpListener, os::fd::OwnedFd};
 

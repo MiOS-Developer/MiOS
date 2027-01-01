@@ -1,5 +1,5 @@
 <!-- AI-hint: Decentralized Remote Development Environment (RDE) platform engine manual: DevPod orchestration, OpenTofu infrastructure provisioning, code-server IDE, zero-AGPL copyleft taint gating, and Blade targeting. -->
-<!-- AI-related: usr/share/mios/mios.toml [rde], src/mios-rs/miosd/src/rde.rs, tests/test-rde-engine.py, .devcontainer/devcontainer.json -->
+<!-- AI-related: usr/share/mios/mios.toml [rde], src/mios-rs/miosd/src/rde.rs, src/mios-rs/mios-tests/src/ide_devcontainer/ide.rs, .devcontainer/devcontainer.json -->
 
 # Decentralized Remote Development Environment (RDE)
 

@@ -1,5 +1,5 @@
 <!-- AI-hint: Staged Quickshell 0.3.2 candidate that fixes the shell's Qt update-group freeze and Hyprland event-socket deafness: how it is built against the host Qt, how it was validated in an owned nested session, and the lead's install / rollback plan for the live desktop. -->
-<!-- AI-related: /usr/share/doc/mios/README.md, /automation/66-bake-quickshell.sh, /src/quickshell/check-update-groups.py, /src/quickshell/patches/hyprland-event-socket-reconnect.patch, /src/quickshell/patches/hyprland-refresh-use-after-free.patch, /src/quickshell/install-candidate.sh, /tests/test-quickshell-candidate-install.py, /src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell.rs -->
+<!-- AI-related: /usr/share/doc/mios/README.md, /automation/66-bake-quickshell.sh, /src/quickshell/check-update-groups.py, /src/quickshell/patches/hyprland-event-socket-reconnect.patch, /src/quickshell/patches/hyprland-refresh-use-after-free.patch, /src/quickshell/install-candidate.sh, /src/mios-rs/mios-tests/src/dock_and_shell_qml/greeter_and_install.rs, /src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell.rs -->
 
 # Quickshell candidate (status island / dock freeze)
 
@@ -84,7 +84,7 @@ file. It never extracts an archive over the root and never creates, chmods or
 chowns a directory that already exists. The earlier
 `tar -C "$STAGE" -cpf - usr | tar -C / -xpf -` plan would have reset `/usr`,
 `/usr/bin` and `/usr/lib64` to the stage's mode 0700 and locked every user out
-of the system; `tests/test-quickshell-candidate-install.py` reproduces that as
+of the system; `src/mios-rs/mios-tests/src/dock_and_shell_qml/greeter_and_install.rs` reproduces that as
 its negative control.
 
 1. Dry run, as yourself (changes nothing; lists every `replace` / `create`):

@@ -1,18 +1,8 @@
-# AI-hint: Agent-pipe container inheriting the mandatory native MiOS tmux/MCP interface.
-# Stage 1: Build virtual environment with all runtime dependencies.
-# Stage 2: Native MiOS base with non-root USER 65534:65534.
-
-FROM localhost/mios-base:latest AS builder
-RUN dnf5 install -y gcc sqlite-devel && dnf5 clean all
-RUN python3.13 -m venv /opt/venv
-COPY usr/lib/mios/agent-pipe/requirements.txt .
-RUN /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
+# AI-hint: Agent-pipe container inheriting the mandatory native MiOS tmux/MCP interface and its program.
+# AI-related: usr/share/mios/base/Containerfile, src/mios-rs/mios-agent-pipe/src/server/run.rs, usr/share/mios/mios.toml [conv.image]
+# Native MiOS base, which carries mios-agent-relay and the settings, with non-root USER 65534:65534.
 
 FROM localhost/mios-base:latest
-COPY --from=builder /opt/venv /opt/venv
-COPY usr/lib/mios/agent-pipe/ /app/
-ENV PATH=/opt/venv/bin:$PATH
-ENV PYTHONPATH=/opt/venv/lib/python3.13/site-packages
-WORKDIR /app
+ENV MIOS_BIND_HOST=0.0.0.0
 USER 65534:65534
-CMD ["/opt/venv/bin/uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8700", "--workers", "1", "--loop", "uvloop"]
+CMD ["/usr/libexec/mios/mios-agent-relay", "run", "mios-agent-pipe"]

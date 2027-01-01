@@ -1,5 +1,5 @@
 // AI-hint: miosd portal-spec: the root writer of the Portal status view's spec.json (mios.status.spec.v1: bootc deployments, work-tree dirt). Git runs as the throwaway account, never root. The ExecStopPost=- of mios-podman-ps.service.
-// AI-related: usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, usr/share/mios/mios.toml, usr/lib/systemd/system/mios-podman-ps.service, tests/test-task-3790-port-portal-spec-snapshot.py
+// AI-related: usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, usr/share/mios/mios.toml, usr/lib/systemd/system/mios-podman-ps.service, src/mios-rs/mios-tests/src/portal/build_and_launch.rs
 // AI-functions: run, write_spec, settings, bootc_block, git_dirty, private_index, count_dirty, span_s, merge
 
 use regex::Regex;

@@ -1,5 +1,5 @@
 // AI-hint: Hermetic fake-root + recorded-invocation oracle. A port under test runs with PATH pointing at shims that append their argv to a log and exit with a scripted status; the test then compares the ordered argv sequence and the fake root's file tree with what the bash original produced.
-// AI-related: tools/native/mios-fakeroot/Cargo.toml, usr/libexec/mios/mios-ai-firstboot, tests/test-task-1702-build-hermetic-fake-root.py
+// AI-related: tools/native/mios-fakeroot/Cargo.toml, usr/libexec/mios/mios-ai-firstboot
 //! Usage:
 //! ```no_run
 //! let fr = mios_fakeroot::FakeRoot::new("hermes-worker").unwrap();

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Opt-in live RDP generic-USB (MS-RDPEUSB/URBDRC) check: a private test-auth mios-rdp-server in an owned nested MiOS session against a real FreeRDP client whose /usb filter matches no device (no physical device is ever opened or claimed); proves URBDRC negotiation, per-client capability status, the per-session target, honest vhci_hcd reporting, and negative controls (server off, client without URBDRC, optional pre-fix binary).
+# AI-hint: Opt-in live check of RDP generic USB (MS-RDPEUSB): a private mios-rdp-server in a nested session against a FreeRDP client whose filter matches no device, with negative controls.
 # AI-related: src/mios-rdp-server/crates/mios-rdp-server/src/remote_usb.rs, tests/fixtures/mios-rdp/e2e.py, tests/fixtures/mios-rdp/storage.py, tools/native/mios-gen/src/device_forwarding.rs, usr/share/doc/mios/remote-usb.md
 # AI-functions: usb_fds, modules, run_case, main
 # Run as the desktop operator: MIOS_RDP_NATIVE_LIVE=1 MIOS_RDP_BIN=<private test-auth build> usb.py --nested-descriptor <owned session.json> --report <report.json> [--gen <mios-gen>] [--pre-fix-bin <old test-auth build>]

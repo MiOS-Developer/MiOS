@@ -1,5 +1,5 @@
 // AI-hint: Start one admitted worker in its pane and hand the wait to the native waiter.
-// AI-related: usr/lib/mios/mios_worker_launch.py
+// AI-related: tools/native/mios-agent-relay/src/front/mod.rs
 use super::{adopt, common::*, delivery, desk, headctx, ledger::*, names::*, relay, trust};
 use crate::{arr, obj};
 use mios_runtime::support::Json;

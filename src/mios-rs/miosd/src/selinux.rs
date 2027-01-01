@@ -1,4 +1,4 @@
-// AI-hint: `miosd render-selinux`: renders the build-time SELinux policy from mios.toml [selinux] (task_1643). `--emit stream` is the semanage-import stream (booleans, fcontexts, ports; one entry per line), `--emit modules --out DIR` writes mios_<name>.te per module plus required.txt, `--emit roots` lists the restorecon roots. `--apply` feeds the stream to `semanage import`, one entry per transaction; a missing semanage degrades open (exit 0).
+// AI-hint: `miosd render-selinux`: renders the build-time SELinux policy from mios.toml [selinux] as a semanage stream, .te modules or restorecon roots; `--apply` imports the stream, and a missing semanage is no error.
 // AI-related: usr/share/mios/mios.toml [selinux], automation/38-selinux.sh, src/mios-rs/mios-tests/src/security_accounts/program_trust.rs
 
 use std::io::Write;

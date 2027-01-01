@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # MIOS_APPLY_CLASS=bake-only
-# AI-hint: Builds the Looking Glass client from upstream gnif/LookingGlass and installs it to /usr/bin/looking-glass-client. mios.toml [build.bake_refs].lookingglass = "latest" means the tip of the upstream default branch (the IDD era: the Windows guest runs the Looking Glass IDD of the same commit); the resolved commit is only logged and recorded as build output in /usr/share/mios/looking-glass/build.json, never written back to the SSOT.
+# AI-hint: Builds the Looking Glass client from upstream to /usr/bin/looking-glass-client; [build.bake_refs].lookingglass = "latest" is the tip of the default branch, and the resolved commit is recorded in build.json.
 # AI-related: usr/libexec/mios/vfio/setup-looking-glass.py (--write-client-ini; --provision-guest installs the IDD of the recorded commit in the MiOS-Xbox guest), usr/share/mios/windows/mios-looking-glass-idd.ps1, usr/share/mios/mios.toml
 set -euo pipefail
 # shellcheck source=/dev/null

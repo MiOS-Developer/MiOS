@@ -1,4 +1,4 @@
-// AI-hint: Controller navigation grammar (steps I2, I3): [keybindings.global.controller.nav] profiles with inherits, [tap, hold] values, the repeat table, flick thresholds, the key:/pointer:/tmux: projections and their validation, explicit console action adapters sharing desktop ownership gestures, the verified foreground-app layer ([nav.apps.<name>], camera profiles) and the Linux console byte translation of a key: stroke.
+// AI-hint: Controller navigation grammar: the [keybindings.global.controller.nav] profiles with tap, hold, repeat and flick, their key:, pointer: and tmux: projections, the foreground-app layer and the console's byte translation.
 // AI-related: usr/share/mios/mios.toml [keybindings.global.controller.nav], tools/native/mios-inputd/src/router.rs, docs/design/mios-global-bindings-final.md (section 3)
 // AI-functions: NavConfig::from_value, NavConfig::profile_name, NavConfig::app_profile, NavConfig::text, MapGestures::new, pad_label, parse_key_chord, stroke, keysym, vt_bytes, validate_tmux
 use serde::Serialize;

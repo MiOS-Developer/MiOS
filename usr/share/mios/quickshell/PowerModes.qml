@@ -1,5 +1,5 @@
 // AI-hint: The MiOS power profiles ([desktop.topbar] power_profiles), shared by every output's panel: which one is active and how to choose one. power-saver, balanced and performance are the desktop power modes that etc/tuned/ppd.conf maps to the mios-host* TuneD profiles; gaming is performance plus a GameMode request.
-// AI-related: usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/mios.toml [desktop.topbar] [host.tuning.profiles], etc/tuned/ppd.conf, tests/test-power-profiles.py
+// AI-related: usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/mios.toml [desktop.topbar] [host.tuning.profiles], etc/tuned/ppd.conf, src/mios-rs/mios-tests/src/units_and_boot/performance.rs
 pragma Singleton
 import QtQuick
 import Quickshell

@@ -1,4 +1,4 @@
-// AI-hint: `mios-gen render-guacamole` renders mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml (one connection per mesh host and session type; guacd's credentials are read server-side from secrets.env at render time; root:<file_group> 0640 under /run) and connections.json (the secret-free catalog of stable ids and client URLs the session selector links to). `mios-gen guacamole-url` prints one id and URL from the SSOT alone.
+// AI-hint: `mios-gen render-guacamole`: renders mios-guacamole's user-mapping.xml (one connection per mesh host and session type) and the secret-free connections.json from [guacamole]; `guacamole-url` prints one id and URL.
 // AI-related: usr/share/mios/mios.toml, usr/share/doc/mios/guides/guacamole-connections.md, tools/native/mios-service-core/src/remote_avail.rs, tools/native/mios-service-core/src/tailnet.rs
 // AI-functions: label, connection_id, client_identifier, client_path, settings, hosts, hosts_seen, plan, gate, render, origin, origin_seen, run_render, run_url
 use mios_service_core::tailnet::{self, Source, View};

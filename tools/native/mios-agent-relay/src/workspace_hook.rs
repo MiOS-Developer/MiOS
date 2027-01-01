@@ -1,4 +1,4 @@
-// AI-hint: Native tmux-os workspace layout hook (`mios-agent-relay --workspace-hook ensure|resize [HEAD SOCKET]`): the client-attached/session-changed/resized/active and window-resized hooks run this instead of a Python adapter. Single-flight per window (non-blocking lock; concurrent events coalesce into one rerun) and idempotent (a window already laid out for its current size is skipped), so the workspace's own pane reshaping can never re-trigger itself into a process flood.
+// AI-hint: The tmux-os workspace layout hook (`mios-agent-relay --workspace-hook ensure|resize [HEAD SOCKET]`): one run per window at a time, and none for a window already laid out at its size.
 // AI-related: tools/native/mios-agent-relay/src/main.rs (workspace), tools/native/mios-service-core/src/tmux_theme.rs (hook projection), usr/share/mios/mios.toml [mcp.tmux.workspace], usr/libexec/mios/mios-mcp-server (legacy shim)
 // AI-functions: run, context, Flight::acquire, applied_key, page_target, key
 use super::{workspace, workspace_tmux};

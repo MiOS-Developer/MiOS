@@ -1,5 +1,5 @@
 // AI-hint: The proof that lets a worker's task go: its exact review, landed on main, from a CLI that is still the same one.
-// AI-related: usr/lib/mios/mios_worker_launch.py
+// AI-related: tools/native/mios-agent-relay/src/front/mod.rs
 use super::{common::*, fleet, headctx, ledger, mail, names::SELF, wsd};
 use crate::{arr, obj};
 use mios_runtime::support::Json;

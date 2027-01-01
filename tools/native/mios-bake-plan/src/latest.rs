@@ -1,4 +1,5 @@
-// AI-hint: Floats bake inputs on their newest upstream release: `latest-image <ref>` and `latest-git <url>` print the concrete ref to fetch, using the release shapes in mios.toml [build.float]; `latest-portal` prints the MiOS-Portal Firefox release, its build and source revision, and the npm `latest` Surfer as key=value lines.
+// AI-hint: Resolves the newest upstream release of bake inputs by [build.float]: `latest-image <ref>` and `latest-git <url>` print the ref to fetch, `latest-portal` the Firefox release, its build and Surfer.
+// AI-related: usr/share/mios/mios.toml, automation/lib/upstream-latest.sh
 //! Registries that publish no `latest` tag, and git projects whose releases are
 //! tags, still need one concrete ref to fetch. "The biggest tag" is wrong on real
 //! data: lowercase alpha series sort above uppercase release series, and every
