@@ -196,6 +196,22 @@ fn ignore_prefixes() -> &'static [String] {
     })
 }
 
+/// [desktop.displays].between_refresh_hz; none when it is missing.
+fn between_rates() -> &'static [f64] {
+    static RATES: OnceLock<Vec<f64>> = OnceLock::new();
+    RATES.get_or_init(|| {
+        layered()
+            .ok()
+            .and_then(|d| at(&d, "desktop.displays.between_refresh_hz").cloned())
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| v.as_float().or_else(|| v.as_integer().map(|n| n as f64)))
+            .filter(|hz| hz.is_finite() && *hz > 0.0)
+            .collect()
+    })
+}
+
 fn monitors() -> Result<Vec<Monitor>, String> {
     let raw = hyprctl(&["-j", "monitors", "all"])?;
     let v: Value = serde_json::from_str(&raw).map_err(|e| format!("hyprctl monitors: {e}"))?;
@@ -206,8 +222,16 @@ fn monitors() -> Result<Vec<Monitor>, String> {
         .map(Monitor::from_json)
         .collect::<Result<Vec<_>, _>>()?;
     let skip = ignore_prefixes();
+    let rates = between_rates();
     Ok(all
         .into_iter()
+        .map(|mut m| {
+            // A display without a readable EDID keeps only the modes it lists.
+            if let Ok(edid) = edid_of(&m.name) {
+                m.between = model::between_modes(&m.modes(), &edid, rates);
+            }
+            m
+        })
         .filter(|m| {
             !skip
                 .iter()
@@ -276,13 +300,23 @@ fn link_of(m: &Monitor) -> Result<Value, String> {
     } else {
         return Err("this connector type is not modelled".into());
     };
+    let between: Vec<link::Timing> = m
+        .between
+        .iter()
+        .map(|(mode, t)| link::Timing {
+            clock_khz: t.clock_khz.into(),
+            width: t.hdisplay,
+            height: t.vdisplay,
+            mhz: (mode.refresh * 1000.0).round() as u64,
+        })
+        .collect();
     let modes = m.modes();
     let listed = |t: &link::Timing| {
         modes.iter().any(|o| {
             (o.width, o.height) == (t.width, t.height) && (o.refresh - t.hz()).abs() < 0.05
         })
     };
-    Ok(link::report(&sink, trained, listed))
+    Ok(link::report(&sink, trained, &between, listed))
 }
 
 fn cmd_link(mut args: Vec<String>) -> Result<Value, String> {
@@ -1848,6 +1882,63 @@ mod save_tests {
     }
 
     /// The real projection over a temp host tier, using the workspace mios-gen.
+    #[test]
+    fn a_rate_between_the_listed_ones_uses_its_own_timing_and_fits_more_depth() {
+        // 2560x1440 at 143.991 Hz, 593.75 MHz, in a base block with a 48-240 Hz range.
+        let mut edid = vec![0u8; 128];
+        edid[..8].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 0]);
+        let fast = mios_resolver::edid_timing::Timing {
+            clock_khz: 593_750,
+            hdisplay: 2560,
+            hsync_start: 2608,
+            hsync_end: 2640,
+            htotal: 2720,
+            vdisplay: 1440,
+            vsync_start: 1443,
+            vsync_end: 1448,
+            vtotal: 1516,
+            hsync_positive: true,
+            vsync_positive: false,
+        };
+        edid[54..72].copy_from_slice(&fast.to_dtd().unwrap());
+        edid[72..82].copy_from_slice(&[0, 0, 0, 0xFD, 0, 48, 240, 30, 255, 106]);
+        let sum: u32 = edid.iter().map(|b| u32::from(*b)).sum();
+        edid[127] = ((256 - sum % 256) % 256) as u8;
+        let mut live = model::Monitor::from_json(&json!({
+            "name": "TEST-90", "width": 2560, "height": 1440, "refreshRate": 143.991, "x": 0, "y": 0,
+            "scale": 1.0, "colorManagementPreset": "hdr", "currentFormat": "XRGB2101010",
+            "sdrBrightness": 1.0, "sdrSaturation": 1.0, "sdrMinLuminance": 0.2, "sdrMaxLuminance": 200,
+            "availableModes": ["2560x1440@143.99Hz", "2560x1440@59.95Hz"],
+            "hardwareDetails": {"hdr": true, "bt2020": true}
+        }))
+        .unwrap();
+        let ask = |mode: &str| Change {
+            output: "TEST-90".into(),
+            mode: Some(mode.into()),
+            ..Default::default()
+        };
+        assert!(ask("2560x1440@90").validate(&[live.clone()]).is_err());
+        live.between = model::between_modes(&live.modes(), &edid, &[30.0, 60.0, 90.0, 200.0]);
+        // 30 Hz is under the display's range, 60 is listed already, 200 is above its fastest listed timing.
+        assert_eq!(live.between.len(), 1);
+        let name = live.between[0].0.render();
+        assert!(live.to_json()["modes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(name)));
+        let rule = ask(&name).validate(&[live.clone()]).unwrap();
+        assert!(rule.mode.starts_with("modeline 372 2560 "), "{}", rule.mode);
+        assert!(!shows(&live, &rule));
+        live.refresh = live.between[0].0.refresh;
+        assert!(shows(&live, &rule));
+        // Saved or restored later, the live mode keeps its timing instead of a bare WxH@Hz.
+        assert_eq!(Rule::of(&live).mode, rule.mode);
+        assert_eq!(
+            ask("2560x1440@59.95").validate(&[live]).unwrap().mode,
+            "2560x1440@59.95"
+        );
+    }
+
     #[test]
     fn a_deep_color_request_is_applied_read_back_and_bounded() {
         let output = |format: &str| {

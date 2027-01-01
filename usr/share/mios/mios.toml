@@ -16881,6 +16881,7 @@ fragment = "50-displays.toml"      # drop-in file name inside the save tier's mi
 save_tier = "host"                 # host = /etc/mios/mios.d (admin override, via sudo -n); user = ~/.config/mios/mios.d
 fallback_user_tier = true          # host write refused -> save to the user tier instead of failing
 confirm_seconds = 15               # "Keep these settings?" countdown before the automatic revert
+between_refresh_hz = [48, 72, 90, 100]   # rates offered between the display's own, inside its range, at a slower clock that leaves room for depth
 scales = [1, 1.25, 1.5, 1.75, 2]   # scale presets the UI offers; the CLI accepts any valid scale
 transforms = ["Normal", "90", "180", "270", "Flipped", "Flipped 90", "Flipped 180", "Flipped 270"]
 window_width_px = 760              # app window size (logical px)

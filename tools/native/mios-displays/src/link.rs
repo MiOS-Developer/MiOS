@@ -447,6 +447,7 @@ fn choices_json(sink: &Sink, choices: &[Choice]) -> Value {
 pub fn report(
     sink: &Sink,
     trained: Option<(Link, Option<Link>)>,
+    between: &[Timing],
     listed: impl Fn(&Timing) -> bool,
 ) -> Value {
     let source = trained.map_or_else(|| proven_source(sink, &listed), |(now, _)| now);
@@ -463,6 +464,10 @@ pub fn report(
     } else {
         json!({"detected":false,"basis":"HDMI cables do not report their rating"})
     };
+    // Only for the choices: a mode MiOS adds says nothing about what the source was proven to drive.
+    let mut offered = sink.clone();
+    offered.timings.extend_from_slice(between);
+    let choices = options(&offered, source, |t| between.contains(t) || listed(t));
     let timings: Vec<Value> = sink
         .timings
         .iter()
@@ -475,7 +480,7 @@ pub fn report(
         .collect();
     json!({"version":1,"basis":"edid-and-link-arithmetic","measured_wire_depth":null,"compression_assumed":false,
         "source_link":source.to_json(),"display_link":best.to_json(),"display_max_bpc":sink.max_bpc,
-        "cable":cable,"options":choices_json(sink, &options(sink, source, &listed)),
+        "cable":cable,"options":choices_json(sink, &choices),
         "pq":sink.pq,"bt2020_rgb":sink.bt2020_rgb,"desired_content_peak_nits":sink.peak_nits,"timings":timings})
 }
 

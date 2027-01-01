@@ -107,6 +107,11 @@ monitor value is written into the source.
 no other option is at least as good in all three. The Displays app offers those as Best combinations. A lower resolution can free
 bandwidth for more refresh or depth, so nothing is ranked by one maximum alone.
 
+- **Between the listed rates:** `[desktop.displays].between_refresh_hz` names rates to offer at each listed size, when the
+  display's refresh range allows them. MiOS runs the fastest listed timing at a slower clock. An extended-vblank mode keeps
+  the fast clock and so leaves no room for depth. On the reference machine 2560x1440 at 90 Hz takes 372 MHz this way and
+  carries 12 bits over HDMI 2.0; the extended-vblank one takes 593 MHz and carries 8. Such a mode is calculated, and the
+  display may still refuse it, so it goes back on its own unless it is kept.
 - **HDMI:** the source counts as HDMI 2.1 only when the kernel lists a mode that HDMI 2.0 cannot carry. A 4K mode at 120 Hz is no
   proof, because the kernel also lists it for 4:2:0 color on HDMI 2.0. Cables do not report their rating, so `cable.detected` is false.
 - **DisplayPort and USB-C:** the link in use is read from the display's registers. It has trained through the source, the cable

@@ -4922,9 +4922,13 @@ assert(pcall(preview) == false)
                             && hz.parse::<f64>().is_ok_and(|r| r.is_finite() && r > 0.0)
                     })
                     .unwrap_or(false);
-                if !named && !sized {
+                // A full timing, as mios-displays saves for a rate the display does not list.
+                let timing = m.starts_with("modeline ")
+                    && mios_resolver::edid_timing::Timing::parse_modeline(m)
+                        .is_some_and(|t| t.hdisplay > 0 && t.vdisplay > 0 && t.refresh_hz() > 0.0);
+                if !named && !sized && !timing {
                     return Err(format!(
-                        "desktop.hyprland.monitors.{output}.mode must be preferred|highres|highrr|maxwidth or WxH[@Hz]"
+                        "desktop.hyprland.monitors.{output}.mode must be preferred|highres|highrr|maxwidth, WxH[@Hz] or a modeline"
                     ));
                 }
             }
@@ -10357,10 +10361,16 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             ] {
                 assert!(hdmi.contains(field), "{hdmi}");
             }
+            let timing = "modeline 372 2560 2608 2640 2720 1440 1447 1452 1520 +hsync -vsync";
+            let mut timed = data.clone();
+            timed["desktop"]["hyprland"]["monitors"]["HDMI-A-1"]["mode"] = Value::String(timing.into());
+            assert!(project(&timed).is_ok());
             for bad in [
                 "[monitors.HDMI-A-1]\nvrr = 4\n",
                 "[monitors.HDMI-A-1]\nvrr = true\n",
                 "[monitors.HDMI-A-1]\nmode = \"huge\"\n",
+                "[monitors.HDMI-A-1]\nmode = \"modeline 372 2560 2608\"\n",
+                "[monitors.HDMI-A-1]\nmode = \"modeline 372 2560 2608 2640 2720 1440 1447 1452 1520 +hsync; x\"\n",
                 "[monitors.HDMI-A-1]\nscale = 9\n",
                 "[monitors.HDMI-A-1]\ntransform = 8\n",
                 "[monitors.\"desc:LG 24\"]\nmode = \"preferred\"\n",
