@@ -77,14 +77,10 @@ VIRTIO_VENDORED="$(virtio_artifact_value vendored 2>/dev/null || true)"
 [[ "$VIRTIO_URL" =~ ^https://[^[:space:]/]+/[^[:space:]]+$ ]] \
     || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win] requires a pinned https:// url with authority and path in mios.toml"
 VIRTIO_URL_LC="${VIRTIO_URL,,}"
-[[ "$VIRTIO_URL_LC" != */latest-virtio/* \
-    && "$VIRTIO_URL_LC" != */stable-virtio/* \
-    && "$VIRTIO_URL_LC" != */archive-virtio/latest* \
-    && "$VIRTIO_URL_LC" != */latest/* \
-    && "$VIRTIO_URL_LC" != */stable/* \
-    && "$VIRTIO_URL_LC" != */latest \
-    && "$VIRTIO_URL_LC" != */stable ]] \
-    || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win].url must be a pinned release URL"
+case "$VIRTIO_URL_LC" in
+    */latest-virtio/* | */stable-virtio/* | */archive-virtio/latest* | */latest/* | */stable/* | */latest | */stable) # pin-gate:allow (a deny list)
+        die "MIOS-PIN-MISSING: [build.artifacts.virtio_win].url must be a pinned release URL" ;;
+esac
 [[ "$VIRTIO_SHA256" =~ ^[0-9a-f]{64}$ ]] \
     || die "MIOS-PIN-MISSING: [build.artifacts.virtio_win] requires a valid 64-hex sha256 in mios.toml"
 

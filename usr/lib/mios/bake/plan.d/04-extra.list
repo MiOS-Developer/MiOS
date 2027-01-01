@@ -9,6 +9,7 @@ docker.io/headscale/headscale:latest
 docker.io/rancher/k3s:latest
 ghcr.io/mostlygeek/llama-swap:vulkan
 gcr.io/etcd-development/etcd:v3.6.17
+ghcr.io/mios-dev/mios-micro:latest
 docker.io/jaegertracing/jaeger:2.11.0
 docker.io/pgvector/pgvector:pg18
 quay.io/poseidon/matchbox:latest

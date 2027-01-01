@@ -563,6 +563,7 @@ const CASES: &[Case] = &[
         let script = r#"swap() { python3 "$0" --mock --state-dir "$1" --port 0 "${@:2}"; }
             pid() { swap "$1" status --json | sed -n 's/.*"active_pid": \([0-9]*\).*/\1/p'; }
             trap 'kill $(pid "$1")' EXIT
+            chmod 700 "$1"
             swap "$1" swap --timeout 20 >"$1/log" 2>&1 || { cat "$1/log"; exit 7; }
             old=$(pid "$1"); [ -n "$old" ] || exit 8
             swap "$1" swap --candidate false --timeout 2 >"$1/log" 2>&1 && exit 9

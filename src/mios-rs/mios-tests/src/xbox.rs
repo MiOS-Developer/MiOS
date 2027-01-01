@@ -323,14 +323,16 @@ const ORDER: &str = r#"
     # The shell is the desktop user's, whose policy value would win over it; never the administrator's own.
     Set-PortalShell ~ Set-ItemProperty -LiteralPath $wk -Name Shell -Value $cmd
     Get-PortalShellCommand ~ --headless
-    Set-PortalShell ~ policy-shell-removed.json ~ Remove-ItemProperty -LiteralPath $pk -Name Shell
+    Set-PortalShell ~ policy conflict: machine policy ~ policy conflict: per-user policy ~ refusing to overwrite it ~ Set-ItemProperty -LiteralPath $wk -Name Shell
     script ~ Software\Microsoft\Windows\CurrentVersion\Policies\System
     Set-PortalShell ~ StartupToGamingHome -Value 0
     Get-DesktopHive ~ HKEY_USERS ~ return 'HKCU:'
     Get-DesktopHive ~ IsSystem ~ return 'HKCU:'
-    shell-body ~ CurrentVersion\Run ~ while ($true)
+    shell-body ~ CurrentVersion\Run ~ while ($healthy)
     shell-body ~ $fails -ge 3 ~ explorer.exe
-    script ~ ([string]$item.Shell).Contains($ShellScriptName)
+    # Only a shell command MiOS wrote is taken out again, never one that merely names its script.
+    Test-MiOSOwnedShell ~ $exactConhost = ~ $v -ieq $exactConhost
+    script ~ (Test-MiOSOwnedShell ([string]$item.Shell) ([string]$cfg.home_dir)) ~ Remove-ItemProperty -LiteralPath $wk -Name Shell
     run ~ if ($GuardOnly) ~ if ($HomeOnly) ~ Assert-DeveloperMode ~ Install-Layout $cfg ~ Register-Package $cfg ~ if ($SetHome -and -not $LayoutOnly) { Set-GamingHome
     home-only ~ while ($Watch) ~ exit 0
     Assert-DeveloperMode ~ Test-Elevated ~ New-ItemProperty
@@ -540,6 +542,8 @@ const CASES: &[Case] = &[
             );
         }
         lacks(system, &["$self, $ConfigPath"])?;
+        // A policy or a shell that is not MiOS's own stays as it is.
+        lacks(function("Set-PortalShell"), &["-LiteralPath $pk -Name"])?;
         let read = Regex::new(r"Get-ItemProperty[^\n]*-Name GamingHomeApp").unwrap();
         assert!(
             !read.is_match(function("Set-GamingHome")),

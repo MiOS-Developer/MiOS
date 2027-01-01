@@ -45,41 +45,45 @@ const SECTIONS: &[&str] = &[
     "RESULT:",
 ];
 const HEALTHY: &str = r##"
-mkdir -p bin net py run usr/lib/mios usr/lib/containers/storage/overlay-images var/lib/mios/hermes
+mkdir -p tools net run dev proc usr/bin usr/lib64 usr/lib/containers/storage/overlay-images var/lib/mios/hermes usr/libexec/mios
+ln -s usr/bin bin; ln -s usr/lib lib; ln -s usr/lib64 lib64
 tool() { printf '#!/bin/sh\n%s\n' "$2" > "$1"; chmod 755 "$1"; }
-tool bin/sudo 'exit 0'
-tool bin/id '[ "$1" = -u ] && echo 1000 || echo tester'
-tool bin/getent 'exit 0'
-tool bin/podman 'echo Up 2 hours'
-tool bin/systemctl 'echo active'
-tool bin/curl 'for url; do :; done; exec cat "'"$PWD"'/net/${url##*/}"'
+tool tools/sudo 'exit 0'
+tool tools/id '[ "$1" = -u ] && echo 1000 || echo tester'
+tool tools/getent 'exit 0'
+tool tools/podman 'echo Up 2 hours'
+tool tools/systemctl 'echo active'
+tool tools/curl 'for url; do :; done; exec /bin/cat "/net/${url##*/}"'
+tool tools/yq 'read -r all; case "$all" in {*) echo "$all" ;; *) exit 1 ;; esac'
 tool usr/libexec/mios/flatpak-launch :
 tool usr/libexec/mios/mios-build-driver :
 echo '{"data":[{"id":"main:8b"},{"id":"qwen3-vl:4b"}]}' > net/models
 echo '{"models":[{"name":"older:8b"},{"name":"qwen3-vl:4b"}]}' > net/tags
 echo '{}' > net/version; echo '{}' > net/health
-printf 'import json\nsafe_load = json.load\n' > py/yaml.py
 echo '{"model": "x"}' > var/lib/mios/hermes/config.yaml
+"##;
+/// Starts the doctor with the folder as `/` and no network; only the shell and its libraries are this machine's.
+const INSIDE: &str = r##"
+for path in /dev /usr/bin /usr/lib64 /usr/lib/*-linux-gnu; do
+    [ ! -d "$path" ] || { mkdir -p ".$path"; mount --rbind "$path" ".$path"; }
+done
+touch usr/libexec/mios/miosd
+mount --bind "$1" usr/libexec/mios/miosd
+exec env -i PATH=/tools HOME=/none MIOS_PORTS_WHISPER=1 "$(command -v chroot)" . /usr/libexec/mios/mios-doctor
 "##;
 
 /// Runs the doctor on a healthy machine in a folder, after `change` broke something there.
 fn doctor(change: &str) -> Result<Done, Box<dyn std::error::Error>> {
     let root = tempdir()?;
-    let at = root.path().to_str().unwrap();
-    let paths = Regex::new(r#"(?m)(^|[\s"'=(-])/(usr|etc|var|run|tmp|mnt|home)/"#)?;
-    let script = paths.replace_all(text(DOCTOR), format!("${{1}}{at}/$2/"));
-    write(&root.path().join(DOCTOR), &script);
+    stand_in(root.path(), DOCTOR, text(DOCTOR));
     let setup = format!("{HEALTHY}\n{change}");
     run("sh").args(["-euc", &setup]).dir(root.path()).ok()?;
-    let mut done = run("bash")
-        .args([DOCTOR])
+    let mut done = run("unshare")
+        .args(["-rmn", "sh", "-euc", INSIDE, "sh"])
+        .args([native_path("miosd")?])
         .dir(root.path())
-        .path_first(&root.path().join("bin"))
-        .env("PYTHONPATH", root.path().join("py"))
-        .env("MIOS_PORTS_WHISPER", "1")
         .done()?;
-    let colours = Regex::new(r"\x1b\[\d+m")?;
-    done.out = colours.replace_all(&done.out, "").replace(at, "");
+    done.out = Regex::new(r"\x1b\[\d+m")?.replace_all(&done.out, "").into();
     Ok(done)
 }
 
@@ -313,6 +317,9 @@ const CASES: &[Case] = &[
     ("the doctor finds what is broken and finishes", || {
         const CONFIG: &str = "echo '[unclosed' > var/lib/mios/hermes/config.yaml";
         let store = |mode| format!("chmod {mode} usr/lib/containers/storage/overlay-images");
+        if run("unshare").args(["-rmn", "true"]).done()?.code != 0 {
+            return skip("this machine lets no test mount anything");
+        }
         for (change, says, code) in [
             ("", "RESULT: HEALTHY", 0),
             ("", "models: main:8b,qwen3-vl:4b", 0),
@@ -320,20 +327,20 @@ const CASES: &[Case] = &[
             ("", "(/run/systemd/system absent); skipping mios-agent-pipe.service checks", 0),
             ("", "systemd not booted as PID 1; skipping service checks (mios-daemon)", 0),
             ("mkdir -p run/systemd/system", "ok    mios-agent-pipe.service active", 0),
-            ("mkdir -p run/systemd/system; tool bin/systemctl 'echo failed'", "FAIL  mios-agent-pipe.service: failed", 1),
+            ("mkdir -p run/systemd/system; tool tools/systemctl 'echo failed'", "FAIL  mios-agent-pipe.service: failed", 1),
             ("rm net/models", "models: older:8b,qwen3-vl:4b", 0),
             ("echo '<html>502</html>' > net/models", "models: (none)", 0),
             ("rm net/models; echo '<html>502</html>' > net/tags", "models: (none)", 0),
             ("rm net/models net/tags", "FAIL  llm-light (dGPU/main) not reachable on :8500", 1),
-            ("tool bin/sudo 'exit 1'", "FAIL  current user cannot sudo", 1),
-            ("tool bin/podman 'echo Exited'", "FAIL  mios-open-webui container not Up", 1),
+            ("tool tools/sudo 'exit 1'", "FAIL  current user cannot sudo", 1),
+            ("tool tools/podman 'echo Exited'", "FAIL  mios-open-webui container not Up", 1),
             (&store("0755"), "ok    overlay-images mode 755", 0),
             (&store("1777"), "ok    overlay-images mode 777", 0),
             (&store("0700"), "FAIL  overlay-images mode 700", 1),
-            ("tool bin/stat 'echo drwxr-xr-x'", "FAIL  overlay-images mode unknown", 1),
+            (&store("0000"), "FAIL  overlay-images mode unknown", 1),
             (CONFIG, "FAIL  /var/lib/mios/hermes/config.yaml has YAML PARSE ERROR", 1),
-            (&format!("{CONFIG}; echo 'raise ImportError' > py/yaml.py"), "warn  PyYAML not available", 0),
-            ("rm -r net var usr/lib/containers usr/libexec/mios/flatpak-launch usr/libexec/mios/mios-build-driver; tool bin/podman 'exit 1'; tool bin/sudo 'exit 1'",
+            ("rm tools/yq", "warn  yq not available; skipping YAML syntax validation", 0),
+            ("rm -r net var usr/lib/containers usr/libexec/mios/flatpak-launch usr/libexec/mios/mios-build-driver; tool tools/podman 'exit 1'; tool tools/sudo 'exit 1'",
                 "RESULT: 6 failures", 1),
         ] {
             let done = doctor(change)?;

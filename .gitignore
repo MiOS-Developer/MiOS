@@ -1205,7 +1205,6 @@ usr/share/mios/virtio/*.iso
 !/usr/share/applications/mios-nested-session.desktop
 
 !/usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch
-!/usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch
 
 !/docs/design/mios-desktop-continuation-handoff.md
 !/tests/fixtures/mios-rdp/storage.py
@@ -1237,8 +1236,6 @@ usr/share/mios/virtio/*.iso
 # Runtime resolver databases and downloaded filter state stay on the host.
 /var/lib/mios/adguard/data/
 
-!/usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch
-!/tests/test-hypr3d-dock-capture.py
 !tests/test-machine-os-mirror.py
 
 # Native MiOS-Mons terminal foundation; binaries and build caches stay untracked.
@@ -1509,7 +1506,7 @@ usr/share/mios/virtio/*.iso
 !/.agents/agents/mios-workspace/
 !/.agents/agents/mios-workspace/agent.md
 # Per-CLI role shims are rendered from .agents/agents by `just dev-setup`
-# (tools/render-mios-workspace-agent.py); they are never tracked.
+# (mios-gen render-mios-workspace-agent.py); they are never tracked.
 /.claude/agents/
 /.codex/agents/
 /.gemini/agents/

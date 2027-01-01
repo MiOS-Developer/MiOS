@@ -145,10 +145,12 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 
-/// The two forms of the lint that Law 4 asks for as an image's last instruction.
-const FINAL_LINT: [&str; 2] = [
+/// The forms of the lint that Law 4 asks for as an image's last instruction. The long one skips
+/// only the lints that the image's own SSOT names.
+const FINAL_LINT: [&str; 3] = [
     "RUN bootc container lint",
     "RUN bootc container lint --fatal-warnings",
+    r#"RUN set -eu; skips="$(/usr/bin/mios-toml-get --from /usr/share/mios/mios.toml --lines 'build.lint.skip?')"; set --; for lint in ${skips}; do set -- "$@" --skip "$lint"; done; bootc container lint --fatal-warnings "$@""#,
 ];
 
 pub struct LintIsFinalCheck;
@@ -186,15 +188,20 @@ impl Check for LintIsFinalCheck {
                 let bootc = lines.iter().any(|s| label.is_match(s));
                 if bootc {
                     count += 1;
-                    // A line that continues the one above it is no instruction of its own.
-                    let last = match lines.as_slice() {
-                        [.., above, _] if above.ends_with('\\') => "",
-                        [.., last] => *last,
-                        [] => "",
-                    };
-                    if !FINAL_LINT.contains(&last) {
+                    // The last instruction starts after the last line that does not continue.
+                    let above = lines.len().saturating_sub(1);
+                    let start = lines[..above]
+                        .iter()
+                        .rposition(|l| !l.ends_with('\\'))
+                        .map_or(0, |i| i + 1);
+                    let last = lines[start..]
+                        .iter()
+                        .map(|l| l.trim_end_matches('\\').trim_end())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if !FINAL_LINT.contains(&last.as_str()) {
                         errors.push(format!(
-                            "{path}: final instruction must be RUN bootc container lint, with or without --fatal-warnings"
+                            "{path}: final instruction must be RUN bootc container lint, with or without --fatal-warnings and the [build.lint].skip names"
                         ));
                     }
                 } else if lines.iter().any(|s| s.contains(FINAL_LINT[0])) {
@@ -352,7 +359,10 @@ globs = ['src/x/*', 'lib/?.go']
                 ),
             ],
         );
-        const LAST: &str = "Containerfile: final instruction must be RUN bootc container lint, with or without --fatal-warnings";
+        const LAST: &str = "Containerfile: final instruction must be RUN bootc container lint, with or without --fatal-warnings and the [build.lint].skip names";
+        const SKIPS: &str = "RUN set -eu; \\\n    skips=\"$(/usr/bin/mios-toml-get --from /usr/share/mios/mios.toml --lines 'build.lint.skip?')\"; \\\n    set --; for lint in ${skips}; do set -- \"$@\" --skip \"$lint\"; done; \\\n    bootc container lint --fatal-warnings \"$@\"";
+        const PLAIN: &str = "RUN bootc container lint";
+        let hidden = SKIPS.replace("-eu", "-u");
         let tree = [(
             "Containerfile",
             "FROM x\nLABEL containers.bootc=1\nRUN bootc container lint\n",
@@ -371,6 +381,24 @@ globs = ['src/x/*', 'lib/?.go']
                     "lint comes last and warnings are fatal",
                     &[Swap("Containerfile", "lint\n", "lint --fatal-warnings\n")],
                     Ok("1 subject"),
+                ),
+                (
+                    "lint that skips what the SSOT names",
+                    &[Swap("Containerfile", PLAIN, SKIPS)],
+                    Ok("1 subject"),
+                ),
+                (
+                    "a lint that skips, without set -e",
+                    &[Swap("Containerfile", PLAIN, &hidden)],
+                    Err(&[LAST]),
+                ),
+                (
+                    "an instruction after a lint that skips",
+                    &[
+                        Swap("Containerfile", PLAIN, SKIPS),
+                        Add("Containerfile", "RUN rm -rf /x\n"),
+                    ],
+                    Err(&[LAST]),
                 ),
                 (
                     "lint with another flag",

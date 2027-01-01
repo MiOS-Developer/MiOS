@@ -548,6 +548,7 @@ _require_rendered_quadlets() {
     nb="$(native_bin mios-gen "${MIOS_GEN_BIN:-}")" || nb=""
     [[ -n "$nb" ]] || { _violation "generated Quadlet inputs unavailable; build mios-gen and render with: mios-gen pod-quadlets --root $ROOT"; return 1; }
     if ! listing="$(env -i PATH="$PATH" HOME="${HOME:-/}" "$nb" pod-quadlets --root "$ROOT" --list 2>&1)"; then
+        printf '%s\n' "$listing" >&2
         _violation "generated Quadlet inventory unavailable; render with: mios-gen pod-quadlets --root $ROOT"
         return 1
     fi
@@ -711,7 +712,7 @@ check_no_curl_pipe_sh() {
 check_fetch_recorded() {
     local out
     if out="$(_gate_check fetch-recorded)"; then
-        echo "[98-drift-checks]   $out"
+        echo "[98-drift-checks]   network fetches in automation/ record what they resolved: $out"
     else
         sed 's/^/    /' <<<"$out" >&2
         _violation "FETCH-RECORDED (task_2141, ADR-0003): unrecorded network fetch in automation/ -- record the resolved version (mios_record_resolved) or list the step with a reason in [security.binary_fetch_exempt]"
@@ -851,7 +852,7 @@ check_no_residual_placeholders() {
 # The pairing map is [ports.internal_pairs] in mios.toml (internal key -> published key).
 check_internal_ports_distinct() {
     local out; out="$(_gate_check internal-ports-distinct)" || { _violations_from "" "$out"; return; }
-    echo "[98-drift-checks]   $out"
+    echo "[98-drift-checks]   ports inside one network differ: $out"
 }
 
 # --- every SSOT budget key has a consumer or an itemised shrink-only exemption ---
@@ -1132,87 +1133,9 @@ check_no_mkdir_in_var() {
     fi
 }
 
-_privileged_quadlet_array() {
-    # The sed form treated `key = []` as an array OPENING, found no line
-    # starting with `]` to close the range, and ran to EOF.
-    awk -v key="$2" '
-        /^\[/ { insec = ($0 ~ /^\[security\.privileged_quadlets\]/); next }
-        !insec { next }
-        !inarr {
-            if ($0 ~ "^" key "[[:space:]]*=[[:space:]]*[[]") {
-                line = $0
-                sub("^" key "[[:space:]]*=[[:space:]]*[[]", "", line)
-                if (line ~ /\]/) { sub(/\].*$/, "", line); print line; next }
-                inarr = 1; print line
-            }
-            next
-        }
-        /^[[:space:]]*\]/ { inarr = 0; next }
-        { print }
-    ' "$1" 2>/dev/null | grep -oE '"[^"]+\.container"' | tr -d '"'
-}
-
+# Law 6; which units may carry a privileged directive is check_privileged_quadlets_minimal's rule.
 check_quadlet_privilege() {
-    # Law 6 has one definition: miosd's native check_quadlet_privilege, reached
-    # through the drift runner's [laws] dispatch. The bash body below is only
-    # the fallback for a tree where the runner or miosd is not built.
-    local _rn="$ROOT/tools/native/target/debug/mios-drift-runner"
-    if [[ -x "$_rn" && -x "$ROOT/src/mios-rs/target/debug/miosd" ]]; then
-        if MIOS_ROOT="$ROOT" "$_rn" --law 6; then
-            echo "[98-drift-checks]   Law 6 UNPRIVILEGED-QUADLETS enforced by the native mios-laws dispatch"
-        else
-            _violation "a Quadlet violates Law 6 (UNPRIVILEGED-QUADLETS) per the native check_quadlet_privilege"
-        fi
-        return
-    fi
-    local toml="$ROOT/usr/share/mios/mios.toml"
-    if [[ ! -f "$toml" ]]; then
-        _violation "mios.toml absent -- a tracked deliverable is missing, so this check cannot run"
-        return
-    fi
-    local root_allow ngd_allow
-    root_allow="$(_privileged_quadlet_array "$toml" root)"
-    ngd_allow="$(_privileged_quadlet_array "$toml" no_group_delegate)"
-    # An empty allowlist is a LEGAL policy (no Quadlet may run as root) and the
-    # check must then flag every root Quadlet rather than stand down. A missing
-    # SECTION is SSOT damage in a tracked deliverable, which is not a skip.
-    if ! grep -q '^\[security\.privileged_quadlets\]' "$toml"; then
-        _violation "[security.privileged_quadlets] is absent from mios.toml, so Law 6 could not be evaluated against any allowlist"
-        return
-    fi
-    local bad="" f base user
-    for d in "$ROOT/usr/share/containers/systemd" "$ROOT/etc/containers/systemd"; do
-        [[ -d "$d" ]] || continue
-        while IFS= read -r f; do
-            [[ -f "$f" ]] || continue
-            base="$(basename "$f")"
-            user=""
-            if grep -qE '^[[:space:]]*User=' "$f"; then
-                user="$(grep -hE '^[[:space:]]*User=' "$f" | head -1 | sed -E 's/^[[:space:]]*User=//' | tr -d '[:space:]')"
-            fi
-            if [[ -z "$user" || "$user" == "root" || "$user" == "0" ]]; then
-                if ! printf '%s\n' "$root_allow" | grep -qxF "$base"; then
-                    bad+="    $base: implicitly/explicitly root (User=$user) but NOT in [security.privileged_quadlets].root"$'\n'
-                fi
-            elif grep -qE '^[[:space:]]*(PodmanArgs=.*--privileged([[:space:]]|$)|SecurityLabelDisable[[:space:]]*=[[:space:]]*true([[:space:]]|$))' "$f"; then
-                if ! printf '%s\n' "$root_allow" | grep -qxF "$base"; then
-                    bad+="    $base: declares privileged directive (--privileged or SecurityLabelDisable=true) but NOT in [security.privileged_quadlets].root (task_2421)"$'\n'
-                fi
-            fi
-            if ! printf '%s\n' "$ngd_allow" | grep -qxF "$base"; then
-                if [[ -n "$user" && "$user" != "root" && "$user" != "0" ]]; then
-                    grep -qE '^[[:space:]]*Group='        "$f" || bad+="    $base: missing Group= for non-root User (Law 6)"$'\n'
-                fi
-                grep -qE '^[[:space:]]*Delegate=yes'  "$f" || bad+="    $base: missing Delegate=yes (Law 6)"$'\n'
-            fi
-        done < <(find "$d" -type f -name '*.container' 2>/dev/null)
-    done
-    if [[ -n "$bad" ]]; then
-        printf '%s' "$bad" >&2
-        _violation "a Quadlet violates Law 6 (UNPRIVILEGED-QUADLETS): missing User=, an undocumented User=root/0 (add to [security.privileged_quadlets].root with a justification), or a missing Group=/Delegate=yes (exempt via [...].no_group_delegate)"
-    else
-        echo "[98-drift-checks]   every Quadlet declares User=; root only where allowlisted; Group=/Delegate=yes present"
-    fi
+    _run_native_check check_quadlet_privilege "miosd check_quadlet_privilege"
 }
 
 check_var_closure() {
@@ -1776,10 +1699,6 @@ _cargo_manifest_version_drift() {
     cargo_bin="$(command -v cargo 2>/dev/null || true)"
     if [[ -z "$cargo_bin" ]]; then
         printf '    cargo is unavailable, so workspace member versions could not be checked\n'
-        return 0
-    fi
-    if ! command -v jq >/dev/null 2>&1; then
-        printf '    jq is unavailable, so workspace member versions could not be checked\n'
         return 0
     fi
 
@@ -2868,7 +2787,7 @@ check_repo_partition_label_ssot() {
     ssot_label="$(_native_check mios-gate read-ssot-key.py field.repo_partition.label)" \
         || { _violation "[field.repo_partition].label is absent from the SSOT -- the label its consumers track is undefined"; return; }
     local mismatch=""
-    grep -q "blkid -L \"$ssot_label\"" "$install_sh" \
+    { grep -qF 'blkid -L "$REPO_LABEL"' "$install_sh" && grep -qxF "REPO_LABEL=\"\${MIOS_FIELD_REPO_PARTITION_LABEL:-$ssot_label}\"" "$install_sh"; } \
         || mismatch+="    tools/install.sh does not reference [field.repo_partition].label '$ssot_label'"$'\n'
     grep -q "blkid -L \"$ssot_label\"" "$cfg" \
         || mismatch+="    usr/share/mios/ventoy/mios-kickstart.cfg does not reference [field.repo_partition].label '$ssot_label'"$'\n'

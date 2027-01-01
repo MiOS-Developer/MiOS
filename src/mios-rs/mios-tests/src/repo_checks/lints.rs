@@ -118,6 +118,11 @@ const UNLISTED_DUPLICATES: &str = "anstream anstyle-parse base64 block-buffer co
 /// Fixed files that `[drift.tomli_fallback].grandfathered` still names; empty once mios.toml drops them.
 const FIXED_FALLBACKS: [&str; 2] = ["usr/bin/mios", "usr/libexec/mios/mios-mcp-server"];
 
+fn rustup_home() -> std::ffi::OsString {
+    let home = || std::env::var_os("HOME").unwrap_or_default();
+    std::env::var_os("RUSTUP_HOME").unwrap_or_else(|| Path::new(&home()).join(".rustup").into())
+}
+
 pub const CASES: &[Case] = &[
     ("the shell lint reads every shell directory", || {
         let dirs = words(&["drift", "lint", "shell_directories"]);
@@ -367,7 +372,7 @@ pub const CASES: &[Case] = &[
             // This tree's templates, not those of an installed MiOS.
             tool.env("MIOS_TOML_ROOT", root)
                 .env("MIOS_THEME_ROOT", root)
-                .env("MIOS_CONFORM_BIN", "/nonexistent")
+                .env("MIOS_CONFORM_BIN", dir.path().join("none"))
         };
         let coverage = tool("mios-ai-hint-coverage").args(["--json"]).done()?.out;
         let coverage: serde_json::Value = serde_json::from_str(&coverage)?;
@@ -540,6 +545,8 @@ pub const CASES: &[Case] = &[
                 let root = root.to_str().unwrap();
                 run("bash")
                     .args(["-c", &code, "x", root, text("VERSION").trim()])
+                    // rustup looks for its toolchains here; with an empty home it downloads one.
+                    .env("RUSTUP_HOME", rustup_home())
                     .ok()
             };
             let own = text("VERSION").trim();
