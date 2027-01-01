@@ -198,7 +198,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-model-router` | Serves one OpenAI-compatible /v1 on loopback and relays each request to the first healthy inference lane, failing over in preference order. |
 | `usr/libexec/mios/mios-models` | `mios models`: lists the declared first-boot GGUFs against the disk, re-runs their provisioner, edits the user overlay's list and pre-seeds the store from a local mirror. |
 | `usr/libexec/mios/mios-models-firstboot` | First-boot model provisioner: downloads the configured GGUFs this host can serve, installs only bytes whose sha256 is proven, and records them; failures exit 0 and leave the run eligible for retry. |
-| `usr/libexec/mios/mios-mon.py` | MiOS Unified TUI App -- The single cross-platform shared surface. |
+| `usr/libexec/mios/mios-mon.py` | Entry point for the MiOS daemon native workspace (WS-LANG) |
 | `usr/libexec/mios/mios-nanokvm-render` | Renders the NanoKVM AI Mode panel's config from mios.toml [nanokvm] and the tailnet view, and installs it on the devices over ssh. |
 | `usr/libexec/mios/mios-netflowd` | In-kernel eBPF network flow collector daemon and summary stream processor (task_455). |
 | `usr/libexec/mios/mios-new` | Scaffolds a new MiOS file or crate from its canonical template, with name, number and destination from [templates.*]. |
@@ -335,32 +335,19 @@ is generated, its generator is here.
 <!-- MIOS-GEN:index:tools/*.py -->
 | File | What it is |
 |---|---|
-| `tools/check-alias-parity.py` | alias-derivation parity -- mios_toml.get_aliases vs the alias column of names.generated.txt. |
 | `tools/check-bake-registry.py` | Opt-in gate: resolve every registry image of [build.bake].core to a digest, record them in the SBOM. |
-| `tools/check-docs.py` | The comment-lex gate: the Python comment lexer (mios_comments) and the native mios-comment-lex split every non-Python source into the same blocks. |
-| `tools/check-runtime.py` | Resolver twin gate: userenv.sh, mios_toml.py and mios-resolver export the same MIOS_* names and values, and the COMPAT_ALIAS table they are compared on is well formed. Run as `check-runtime.py... |
-| `tools/check-testhygiene.py` | Temporary-directory hygiene of the Python tests: temp-fixture-cleanup (every mkdtemp() directory is removed) and failure-path-cleanup (also when the test fails). The subcommand selects the gate. |
 | `tools/ci-suites.py` | Resolves the [ci] suite registry for the runners and fails when a tracked suite is neither registered in a tier nor exempted. |
-| `tools/drift-checks.py` | The drift checks whose subject is Python itself: resolver parity, served surface and test hermeticity. |
+| `tools/drift-checks.py` | Every drift check whose subject is Python itself: the resolver and alias twins, the served surface, imports and blocking calls of the agent pipe, and the hygiene of the Python tests. |
 | `tools/lib/qemu_greenboot_runner.py` | Headless QEMU microVM boot + Greenboot health-receipt verifier (task_445). Fail-closed; pure functions, injectable process runner. |
 | `tools/mios-fleet-plan.py` | Resolve numbered task overrides to immutable task IDs before assigning workstreams to heads. |
 | `tools/mios-owui-migration/plan.py` | Pure, fail-closed manifest planner for Open WebUI consolidation. |
 | `tools/mios-owui-migration/sqlite_inventory.py` | Read-only Open WebUI SQLite inventory for consolidation planning; opens the DB read-only and the CLI emits aggregate counts, never records or credentials. |
 | `tools/mios-owui-migration/test_plan.py` | Synthetic checks for fail-closed Open WebUI consolidation planning. |
 | `tools/mios-owui-migration/test_sqlite_inventory.py` | Synthetic SQLite fixtures checking the read-only Open WebUI inventory: stale grant principals rejected, counts only. |
-| `tools/mios-unit-oracle.py` | Python reference renderer for [units.*]; the oracle the Rust mios-unit-gen differential suite diffs against. |
-| `tools/mios-unit-ref.py` | Python reference renderer for [units.*]; the rollback twin of the compiled mios-unit-gen projection (project_units / write_projection), selected per unit family by automation/33-generate-quadlets.sh... |
 | `tools/mios_tracked.py` | Lists tracked files or walks filesystem trees under one explicit enumeration contract (git-index vs filesystem-walk with canonical skip rules). |
-| `tools/pipe-parity-check.py` | Drift check helper for verifying surface parity and one-way imports. |
-| `tools/render-android-portal-themes.py` | Generate Android MiOS Portal day/night theme, glass physics, brand strings, and launcher icons from mios.toml SSOT. |
-| `tools/render-android-terminal-themes.py` | Export both Android Terminal color themes from MiOS's vendor palette. |
-| `tools/render-ios-portal-themes.py` | Generate iOS MiOS Portal SSOT theme, glass physics, brand constants, Asset Catalog colorsets, and AppIcon from mios.toml via the shared Android resolver. |
-| `tools/resolver-differential-oracle.py` | Differential oracle for one mios.toml: resolves it with mios-resolver --emit=json, mios_toml.py and userenv.sh and prints every disagreement. |
-| `tools/test_monitor_ports.py` | mios-mon service dots read the procfs LISTEN table instead of connecting to every [ports] service each refresh (a connect probe made xrdp fork and log a failed handshake every 3 s). |
-| `tools/test_monitor_runtime.py` | Verify actual monitor lifecycle restores caller signal handlers before launching another terminal client, including real Linux Textual stale-handler failure. |
 | `tools/test_routing_security.py` | Execute actual relay handler bodies with faulting clients to prove exception details remain server-side while success responses remain intact; pin the names the resolver exports for SSOT... |
 
-<!-- derived from the AI-hint headers of 24 file(s) matching tools/*.py -->
+<!-- derived from the AI-hint headers of 11 file(s) matching tools/*.py -->
 <!-- /MIOS-GEN:index:tools/*.py -->
 
 ## Libraries (`usr/lib/mios`)
@@ -690,7 +677,6 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/test_mios_a2a_principal.py` | Stdlib unit tests for mios_a2a_principal (signed A2A delegation principal helpers). |
 | `usr/lib/mios/agent-pipe/test_mios_aci.py` | Stdlib unit tests for mios_aci.normalize_output (ACI truncation and labeling). |
 | `usr/lib/mios/agent-pipe/test_mios_agent_call.py` | Offline unit tests for mios_agent_call (request assembly and response normalization). |
-| `usr/lib/mios/agent-pipe/test_mios_agent_tui.py` | Checks of the monitor's Python widgets that no screen can show; the program itself is tested from Rust. |
 | `usr/lib/mios/agent-pipe/test_mios_agentreg.py` | Stdlib unit tests for mios_agentreg (R3 agent and node registry builders). |
 | `usr/lib/mios/agent-pipe/test_mios_allowlist.py` | Offline regression test for the Agent Pipe security host allowlist parser and SSOT wiring. |
 | `usr/lib/mios/agent-pipe/test_mios_argval.py` | Sibling unit test for the mios_argval python module, ensuring compliance with drift-check 11. |
@@ -838,26 +824,21 @@ is generated, its generator is here.
 | `usr/lib/mios/ipc/varlink_activator.py` | MiOS system and orchestration module providing varlink activator capabilities. |
 | `usr/lib/mios/mios_access.py` | The people in PostgreSQL and what each of them may reach. mios-account-sync reads them and keeps a signed copy for the Tailscale rules, image builds and while PostgreSQL is down. |
 | `usr/lib/mios/mios_agent_helpers.py` | The one copy of the helpers the libexec agent tools used to carry each their own: pgvector row fetch, OWUI admin user id, A2A artifact text, embedding call, finetune config. |
-| `usr/lib/mios/mios_agent_tui.py` | Shared fixed-table widgets for the unified MiOS Monitor; presentation never consumes or acknowledges relay messages. |
 | `usr/lib/mios/mios_callers.py` | The one check of who on this machine may use the MiOS tools: the kernel says which account owns the caller's socket, [security.local_callers] names the services and PostgreSQL the people. |
-| `usr/lib/mios/mios_comments.py` | The MiOS comment lexer and classifier -- extracts comment blocks from any source file and decides, deterministically, whether each block ST... |
 | `usr/lib/mios/mios_credentials.py` | The ONE fail-closed credential resolution over the layered mios.toml SSOT (vendor < host < user + mios.d) -- account names, passwords, service account and persistent AutoLogon for every MiOS image... |
 | `usr/lib/mios/mios_db_config.py` | Peer of mios_toml.py resolving configuration settings from PostgreSQL config tables (WS-VECTOR V1 / task_222). |
 | `usr/lib/mios/mios_db_login.py` | How a program on this machine signs in to PostgreSQL (mios-pgvector). Every MiOS program that connects takes its settings from here. |
 | `usr/lib/mios/mios_env.py` | Shared environment helper for stripping empty MIOS_* environment variables. |
-| `usr/lib/mios/mios_mcp_federation.py` | Caller-owned MCP federation. An [mcp.servers.<id>] declared ONLY in the caller's own SSOT tier (~/.config/mios/mios.toml + its mios.d/) runs as the caller and is re-exported by the per-user MiOS MCP... |
 | `usr/lib/mios/mios_oscontrol_client.py` | Shared layered SSOT endpoint and fail-closed HTTP verdict contract for Windows OS-control clients. |
 | `usr/lib/mios/mios_public_web.py` | Keeps the web readers (web_extract, crawl, web_scrape) on the public web: a page, a search result or a prompt can name an address inside this machine or its networks, and it is refused, also when a... |
 | `usr/lib/mios/mios_sign_in.py` | ADR-0033 D2: the second factor of every MiOS sign-in, built from [security.sign_in]. It checks the settings, renders the PAM substack mios-second-factor and switches the listed services' stacks to it... |
 | `usr/lib/mios/mios_toml.py` | The single shared Python resolver for the layered mios.toml SSOT -- the Python peer of tools/lib/userenv.sh. |
 | `usr/lib/mios/mios_tools/__init__.py` | Package of MiOS Python tool implementations; the hyphenated CLIs under usr/libexec/mios are thin wrappers over these modules. |
 | `usr/lib/mios/mios_tools/ai_tag.py` | Codebase tagger -- writes a rich, structured AI header on every file. |
-| `usr/lib/mios/mios_tui_design.py` | Shared Tmux-OS design tokens for every MiOS TUI (monitor, agent views, launcher, selectors, dashboards): adaptive title bars, powerline separators, rounded borders, focus cues, review dots, spacing... |
 | `usr/lib/mios/service_families.py` | Minimal Fedora service families: each daemon stays its own unit or Quadlet, with auth, fault isolation, and versioned OCI/RPM sources. |
 | `usr/lib/mios/test_mios_callers.py` | Tests mios_callers: an account that is not allowed gets 401 from agent-pipe whatever it sends (from MiOS-MCP: its own tests), an allowed one works, and a session stays with its account. The kernel... |
-| `usr/lib/mios/test_mios_comments.py` | Unit tests for the comment lexer and classifier -- one fixture per classifier rule so every rule is proven to fire, plus lexer tests f... |
 
-<!-- derived from the AI-hint headers of 488 file(s) matching usr/lib/mios/*.py -->
+<!-- derived from the AI-hint headers of 482 file(s) matching usr/lib/mios/*.py -->
 <!-- /MIOS-GEN:index:usr/lib/mios/*.py -->
 
 ## Cross-refs
