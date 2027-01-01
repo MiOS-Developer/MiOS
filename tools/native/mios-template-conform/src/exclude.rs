@@ -23,7 +23,12 @@ pub fn parse(val: &toml::Value) -> Result<Vec<String>, String> {
     g.as_array()
         .ok_or_else(err)?
         .iter()
-        .map(|v| v.as_str().filter(|s| !s.is_empty()).map(String::from).ok_or_else(err))
+        .map(|v| {
+            v.as_str()
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .ok_or_else(err)
+        })
         .collect()
 }
 

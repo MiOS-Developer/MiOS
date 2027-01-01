@@ -264,7 +264,9 @@ impl OskConfig {
         }
         for id in &self.ignore_keyboards {
             if crate::osk::usb_id(id).is_none() {
-                return Err(format!("desktop.dock.osk.ignore_keyboards: {id:?} is not a vvvv:pppp USB id"));
+                return Err(format!(
+                    "desktop.dock.osk.ignore_keyboards: {id:?} is not a vvvv:pppp USB id"
+                ));
             }
         }
         for (button, control) in &self.controls {
@@ -748,7 +750,11 @@ impl GlobalConfig {
             .and_then(|d| d.get("osk"))
             .and_then(|o| o.get("ignore_keyboards"))
             .and_then(toml::Value::as_array)
-            .map(|ids| ids.iter().map(|i| i.as_str().unwrap_or("").to_owned()).collect())
+            .map(|ids| {
+                ids.iter()
+                    .map(|i| i.as_str().unwrap_or("").to_owned())
+                    .collect()
+            })
             .unwrap_or_default();
         cfg.shell_input_state_file = dock
             .and_then(|d| d.get("input_state_file"))
@@ -1049,9 +1055,7 @@ impl GlobalConfig {
             );
         }
         if !matches!(guide.guide_hold_action.as_str(), "" | "none")
-            && !self
-                .resolved_actions
-                .contains_key(&guide.guide_hold_action)
+            && !self.resolved_actions.contains_key(&guide.guide_hold_action)
         {
             return Err("controller.guide_hold_action must name a resolved desktop action".into());
         }
@@ -1859,7 +1863,12 @@ BTN_TR2 = [250, 90]
         .unwrap();
         assert_eq!(g.controller.touchpad, TouchpadConfig::default());
         assert!(!g.controller.touchpad.guide_mirror);
-        for (key, bad) in [("extra_fingers", 0), ("extra_fingers", 4), ("finger_spacing_mm", 2), ("width_mm", 10)] {
+        for (key, bad) in [
+            ("extra_fingers", 0),
+            ("extra_fingers", 4),
+            ("finger_spacing_mm", 2),
+            ("width_mm", 10),
+        ] {
             let e = vendor_with(|v| {
                 controller(v)["touchpad"]
                     .as_table_mut()
@@ -2396,38 +2405,79 @@ BTN_TR2 = [250, 90]
         assert_eq!(osk.socket, "mios/osk.sock");
         let map = crate::osk::control_map(&osk.controls);
         use crate::osk::Control::*;
-        for (code, c) in [(0x220, Up), (0x221, Down), (0x222, Left), (0x223, Right), (0x130, Activate), (0x131, Close)] {
+        for (code, c) in [
+            (0x220, Up),
+            (0x221, Down),
+            (0x222, Left),
+            (0x223, Right),
+            (0x130, Activate),
+            (0x131, Close),
+        ] {
             assert_eq!(map.get(&code), Some(&c), "{code:#x}");
         }
         assert!(!map.contains_key(&0x13c), "Guide is never the keyboard's");
-        assert_eq!(osk.ignore_keyboards, ["3346:1009"], "the NanoKVM Pro's emulated keyboard ([desktop.dock.osk])");
+        assert_eq!(
+            osk.ignore_keyboards,
+            ["3346:1009"],
+            "the NanoKVM Pro's emulated keyboard ([desktop.dock.osk])"
+        );
         let set = |path: &'static [&'static str], value: toml::Value| {
             move |v: &mut toml::Value| {
                 let mut t = controller(v);
                 for k in &path[..path.len() - 1] {
-                    t = t.entry(*k).or_insert_with(|| toml::Value::Table(Default::default())).as_table_mut().unwrap();
+                    t = t
+                        .entry(*k)
+                        .or_insert_with(|| toml::Value::Table(Default::default()))
+                        .as_table_mut()
+                        .unwrap();
                 }
                 t.insert(path[path.len() - 1].into(), value);
             }
         };
         type Edit = Box<dyn FnOnce(&mut toml::Value)>;
         let cases: Vec<(Edit, &str)> = vec![
-            (Box::new(set(&["osk", "controls", "BTN_FOO"], "up".into())), "unknown button"),
-            (Box::new(set(&["osk", "controls", "BTN_SOUTH"], "click".into())), "one of up"),
-            (Box::new(set(&["osk", "socket"], "/run/x.sock".into())), "relative path"),
-            (Box::new(set(&["osk", "socket"], "../x.sock".into())), "relative path"),
-            (Box::new(set(&["osk", "request_timeout_ms"], 0.into())), "request_timeout_ms"),
-            (Box::new(set(&["osk", "ignore_keyboards"], vec!["3346:1009"].into())), "unknown field"),
+            (
+                Box::new(set(&["osk", "controls", "BTN_FOO"], "up".into())),
+                "unknown button",
+            ),
+            (
+                Box::new(set(&["osk", "controls", "BTN_SOUTH"], "click".into())),
+                "one of up",
+            ),
+            (
+                Box::new(set(&["osk", "socket"], "/run/x.sock".into())),
+                "relative path",
+            ),
+            (
+                Box::new(set(&["osk", "socket"], "../x.sock".into())),
+                "relative path",
+            ),
+            (
+                Box::new(set(&["osk", "request_timeout_ms"], 0.into())),
+                "request_timeout_ms",
+            ),
+            (
+                Box::new(set(&["osk", "ignore_keyboards"], vec!["3346:1009"].into())),
+                "unknown field",
+            ),
             (
                 Box::new(|v: &mut toml::Value| {
-                    v["desktop"]["dock"]["osk"].as_table_mut().unwrap().insert("ignore_keyboards".into(), vec!["3346-1009"].into());
+                    v["desktop"]["dock"]["osk"]
+                        .as_table_mut()
+                        .unwrap()
+                        .insert("ignore_keyboards".into(), vec!["3346-1009"].into());
                 }),
                 "USB id",
             ),
-            (Box::new(set(&["osk", "grab"], true.into())), "unknown field"),
+            (
+                Box::new(set(&["osk", "grab"], true.into())),
+                "unknown field",
+            ),
         ];
         for (i, (edit, why)) in cases.into_iter().enumerate() {
-            let e = vendor_with(edit).err().unwrap_or_else(|| panic!("case {i} accepted ({why})"));
+            let e = vendor_with(edit)
+                .err()
+                .unwrap_or_else(|| panic!("case {i} accepted ({why})"));
             assert!(e.contains(why), "case {i}: {e}");
         }
     }

@@ -1,10 +1,10 @@
 // AI-hint: Shared global binding policy used by the input daemon and collision gate.
 // AI-related: usr/share/mios/mios.toml [keybindings.global], src/mios-rs/mios-gate
+#[cfg(target_os = "linux")]
+pub mod broker;
 pub mod config;
 #[cfg(target_os = "linux")]
 pub mod console;
-#[cfg(target_os = "linux")]
-pub mod broker;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod nav;

@@ -235,7 +235,8 @@ fn secrets(ctx: &Ctx) -> Result<Check, String> {
     std::fs::read_dir(&ctx.root).map_err(|e| format!("{}: {e}", ctx.root.display()))?;
     let key_header = regex(r"-----BEGIN ((?:RSA|OPENSSH|EC|PGP|PRIVATE)[A-Z ]*KEY[A-Z ]*)-----\n")?;
     let key_body = regex(r"\A(?:[^\n]*\n){0,6}?[A-Za-z0-9+/=]{40,}")?;
-    let connection = regex(r#"(?:postgres|mysql|mongodb|redis)://[a-zA-Z0-9_-]+:([^@\s"'`]{4,})@"#)?;
+    let connection =
+        regex(r#"(?:postgres|mysql|mongodb|redis)://[a-zA-Z0-9_-]+:([^@\s"'`]{4,})@"#)?;
     let token = regex(r"\b(?:AKIA[0-9A-Z]{16}|ghp_[a-zA-Z0-9]{36}|glpat-[a-zA-Z0-9_-]{20})\b")?;
     let manifest = regex(r#"(?m)^\s*apiVersion\s*:|["']apiVersion["']\s*:"#)?;
     let rules = EnvRules::new()?;

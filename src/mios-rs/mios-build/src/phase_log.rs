@@ -16,7 +16,10 @@ mod tests {
 
     #[test]
     fn prefix_matches_common_sh() {
-        assert_eq!(mios_log("2026-12-17 01:02:03", "x"), "[2026-12-17 01:02:03] ==> x\n");
+        assert_eq!(
+            mios_log("2026-12-17 01:02:03", "x"),
+            "[2026-12-17 01:02:03] ==> x\n"
+        );
     }
 
     #[test]

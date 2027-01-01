@@ -15,26 +15,49 @@ use std::process::Command;
 
 /// Per-process names the harness itself sets or that legitimately differ between tiers.
 const IGNORE: &[&str] = &[
-    "MIOS_VENDOR_TOML", "MIOS_HOST_TOML", "MIOS_USER_TOML", "MIOS_VENDOR_TOML_D",
-    "MIOS_HOST_TOML_D", "MIOS_USER_TOML_D", "MIOS_ROOT", "MIOS_CONFIG_DIR",
-    "MIOS_MIGRATION_USE_RUST_RESOLVER_SHELL", "MIOS_RESOLVER_NATIVE", "MIOS_ROOT_LIB",
+    "MIOS_VENDOR_TOML",
+    "MIOS_HOST_TOML",
+    "MIOS_USER_TOML",
+    "MIOS_VENDOR_TOML_D",
+    "MIOS_HOST_TOML_D",
+    "MIOS_USER_TOML_D",
+    "MIOS_ROOT",
+    "MIOS_CONFIG_DIR",
+    "MIOS_MIGRATION_USE_RUST_RESOLVER_SHELL",
+    "MIOS_RESOLVER_NATIVE",
+    "MIOS_ROOT_LIB",
     "MIOS_ENV_MIOS_MIGRATION_USE_RUST_RESOLVER_SHELL",
 ];
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap()
 }
 
 fn tool(name: &str) -> bool {
-    Command::new("sh").args(["-c", &format!("command -v {name}")]).output().map(|o| o.status.success()).unwrap_or(false)
+    Command::new("sh")
+        .args(["-c", &format!("command -v {name}")])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 /// `source tools/lib/userenv.sh; env -0` under a scrubbed environment, MIOS_* only.
-fn run_tier(root: &Path, scratch: &Path, user_toml: &Path, native: bool) -> BTreeMap<String, String> {
+fn run_tier(
+    root: &Path,
+    scratch: &Path,
+    user_toml: &Path,
+    native: bool,
+) -> BTreeMap<String, String> {
     let bindir = scratch.join(if native { "bin-native" } else { "bin-none" });
     std::fs::create_dir_all(&bindir).unwrap();
     if native {
-        let _ = std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_mios-resolver"), bindir.join("mios-resolver"));
+        let _ = std::os::unix::fs::symlink(
+            env!("CARGO_BIN_EXE_mios-resolver"),
+            bindir.join("mios-resolver"),
+        );
     }
     let path = format!("{}:/usr/bin:/bin", bindir.display());
     let absent = scratch.join("absent");
@@ -52,11 +75,16 @@ fn run_tier(root: &Path, scratch: &Path, user_toml: &Path, native: bool) -> BTre
         .env("MIOS_USER_TOML_D", absent.join("u.d"));
     if !native {
         // Oracle tier: no native binary on PATH, Rust cutover off, Python resolver pinned.
-        cmd.env("MIOS_MIGRATION_USE_RUST_RESOLVER_SHELL", "false").env("MIOS_RESOLVER_NATIVE", "0");
+        cmd.env("MIOS_MIGRATION_USE_RUST_RESOLVER_SHELL", "false")
+            .env("MIOS_RESOLVER_NATIVE", "0");
     }
     cmd.args(["-c", "source tools/lib/userenv.sh && env -0"]);
     let out = cmd.output().expect("spawn bash");
-    assert!(out.status.success(), "tier native={native} failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "tier native={native} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let mut map = BTreeMap::new();
     for rec in out.stdout.split(|b| *b == 0) {
         let s = String::from_utf8_lossy(rec);
@@ -98,8 +126,12 @@ fn doc() -> impl Strategy<Value = String> {
 }
 
 fn cases(root: &Path) -> u32 {
-    let vendor: toml::Value = toml::from_str(&std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap()).unwrap();
-    vendor["tests"]["difftest"]["cases"].as_integer().unwrap_or(256) as u32
+    let vendor: toml::Value =
+        toml::from_str(&std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap())
+            .unwrap();
+    vendor["tests"]["difftest"]["cases"]
+        .as_integer()
+        .unwrap_or(256) as u32
 }
 
 #[test]
@@ -112,7 +144,11 @@ fn resolver_matches_userenv_oracle_on_random_documents() {
     let mutate = std::env::var("MIOS_DIFFTEST_MUTATE").is_ok();
     let scratch = tempfile::tempdir().unwrap();
     let user = scratch.path().join("user.toml");
-    let config = ProptestConfig { cases: cases(&root), failure_persistence: None, ..ProptestConfig::default() };
+    let config = ProptestConfig {
+        cases: cases(&root),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
     proptest!(config, |(text in doc())| {
         std::fs::write(&user, &text).unwrap();
         let oracle = run_tier(&root, scratch.path(), &user, false);

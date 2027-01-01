@@ -49,7 +49,15 @@ fn is_secret(rel: &str) -> bool {
         "credential",
         "session-key",
     ];
-    let ends = [".netrc", ".key", ".pem", ".p12", ".pfx", ".jks", "credstore"];
+    let ends = [
+        ".netrc",
+        ".key",
+        ".pem",
+        ".p12",
+        ".pfx",
+        ".jks",
+        "credstore",
+    ];
     let starts = [
         "id_rsa",
         "id_ed25519",
@@ -104,9 +112,16 @@ impl Redactor {
             } else {
                 let line = self.address.replace_all(line, "REDACTED_URL_CRED@");
                 let line = self.authorization.replace_all(&line, "[REDACTED-AUTH]");
-                match line.find([':', '=']).filter(|_| self.secret.is_match(&line)) {
+                match line
+                    .find([':', '='])
+                    .filter(|_| self.secret.is_match(&line))
+                {
                     Some(at) => {
-                        let sign = if line[at..].starts_with('=') { "=" } else { ": " };
+                        let sign = if line[at..].starts_with('=') {
+                            "="
+                        } else {
+                            ": "
+                        };
                         out += &line[..at];
                         out += sign;
                         out += "[REDACTED]";
@@ -179,16 +194,17 @@ fn settings_part(out: &mut String, dir: &str, vendor: &str, hide: &Redactor) -> 
         let Ok(file) = fs::File::open(path) else {
             writeln!(out, "  {rel} [UNREADABLE]")?;
             writeln!(parts, "--- [UNREADABLE: {rel}] ---")?;
-            say(&format!(
-                "warning: skipping unreadable config file {rel}"
-            ));
+            say(&format!("warning: skipping unreadable config file {rel}"));
             continue;
         };
         writeln!(out, "  {rel}")?;
         let shipped = Path::new(vendor).join(&*rel);
         if shipped.is_file() && fs::File::open(&shipped).is_ok() && which("diff").is_some() {
             // diff exits 1 when the files differ.
-            let found = Command::new("diff").arg("-u").args([&shipped, path]).output();
+            let found = Command::new("diff")
+                .arg("-u")
+                .args([&shipped, path])
+                .output();
             let found = found.map(|done| done.stdout).unwrap_or_default();
             if !found.is_empty() {
                 let found = hide.clean(&String::from_utf8_lossy(&found));
@@ -321,7 +337,9 @@ fn prune(dir: &Path, keep: u64) {
         .map(|entry| entry.path())
         .collect();
     old.sort();
-    let spare = old.len().saturating_sub(keep.try_into().unwrap_or(usize::MAX));
+    let spare = old
+        .len()
+        .saturating_sub(keep.try_into().unwrap_or(usize::MAX));
     for path in &old[..spare] {
         let _ = fs::remove_file(path);
     }
@@ -406,12 +424,21 @@ mod tests {
         for (text, clean) in [
             ("mode = new", "mode = new\n"),
             ("+Api_Key :  x y", "+Api_Key : [REDACTED]\n"),
-            (" export DB_PASSWORD=a=b", " export DB_PASSWORD=[REDACTED]\n"),
-            ("\"client_secret\": \"x\",", "\"client_secret\": [REDACTED]\n"),
+            (
+                " export DB_PASSWORD=a=b",
+                " export DB_PASSWORD=[REDACTED]\n",
+            ),
+            (
+                "\"client_secret\": \"x\",",
+                "\"client_secret\": [REDACTED]\n",
+            ),
             ("-password_hash: $6$x", "-password_hash: [REDACTED]\n"),
             ("TOKEN=", "TOKEN=\n"),
             ("note: the token=x", "note: the token=x\n"),
-            ("Authorization: Basic eHg=", "Authorization: [REDACTED-AUTH]\n"),
+            (
+                "Authorization: Basic eHg=",
+                "Authorization: [REDACTED-AUTH]\n",
+            ),
             ("url=redis://u:pw@h/0", "url=REDACTED_URL_CRED@h/0\n"),
             (
                 "a\n-----BEGIN EC PRIVATE KEY-----\nx\n-----END EC PRIVATE KEY-----\nb",

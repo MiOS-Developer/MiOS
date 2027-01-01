@@ -1075,9 +1075,15 @@ impl Router {
             pulse.queued = (pulse.queued + 1).min(APP_SINGLE_QUEUE_MAX);
             return;
         }
-        self.app_single_pulses.insert(code, AppSinglePulse {
-            down: true, elapsed_ms: 0.0, fresh: true, queued: 0,
-        });
+        self.app_single_pulses.insert(
+            code,
+            AppSinglePulse {
+                down: true,
+                elapsed_ms: 0.0,
+                fresh: true,
+                queued: 0,
+            },
+        );
         out.app.push(Event::new(EV_KEY, code, 1));
         out.app.push(Event::new(EV_SYN, SYN_REPORT, 0));
     }
@@ -1465,10 +1471,12 @@ impl Router {
                 self.global.controller.guide_hold_action.as_str(),
                 "" | "none"
             )
-            && self.pressed.contains(&button_code(&self.global.controller.guide_button).unwrap())
-            && self.guide_long.is_some_and(|(at, held)| {
-                now.saturating_sub(at) >= hold || held >= hold as f64
-            })
+            && self
+                .pressed
+                .contains(&button_code(&self.global.controller.guide_button).unwrap())
+            && self
+                .guide_long
+                .is_some_and(|(at, held)| now.saturating_sub(at) >= hold || held >= hold as f64)
     }
     fn deliver_guide_single(&mut self, single: GuideSingle, out: &mut Output) {
         match single {
@@ -1569,7 +1577,8 @@ impl Router {
             // second press, was a whole tap and is delivered.
             if let Some(pending) = self.guide_single.take() {
                 if pending.second
-                    && now.saturating_sub(pending.at) >= self.global.controller.guide_double_press_ms
+                    && now.saturating_sub(pending.at)
+                        >= self.global.controller.guide_double_press_ms
                 {
                     self.deliver_guide_single(pending.single, &mut out);
                 }
@@ -2579,7 +2588,8 @@ impl Router {
                     .and_then(|profile| profile.start_action.as_deref())
                 {
                     // Start's app-owned pause/options action is separate from the shared cursor/capture contract.
-                    o.actions.push(format!("input:app-key {app} {start_action}"));
+                    o.actions
+                        .push(format!("input:app-key {app} {start_action}"));
                     return;
                 }
             }
@@ -6311,8 +6321,18 @@ mod guide_dock_contract {
             out.extend(key(&mut r, GUIDE, 1, 130 + window + 1));
             out.extend(key(&mut r, GUIDE, 0, 130 + window + 40));
             out.extend(wait(&mut r, 600));
-            assert_eq!(room(&out), 0, "{context}: late second press: {:?}", out.actions);
-            let twice: Vec<String> = alone.actions.iter().chain(&alone.actions).cloned().collect();
+            assert_eq!(
+                room(&out),
+                0,
+                "{context}: late second press: {:?}",
+                out.actions
+            );
+            let twice: Vec<String> = alone
+                .actions
+                .iter()
+                .chain(&alone.actions)
+                .cloned()
+                .collect();
             assert_eq!(out.actions, twice, "{context}: two separate taps");
             // NEGATIVE: a second press in the window that becomes a hold leaves the first tap on its own.
             let mut r = make();
@@ -6323,8 +6343,16 @@ mod guide_dock_contract {
             out.extend(wait(&mut r, 700));
             out.extend(key(&mut r, GUIDE, 0, 100));
             out.extend(wait(&mut r, 600));
-            assert_eq!(room(&out), 0, "{context}: second press held: {:?}", out.actions);
-            assert_eq!(out.actions, alone.actions, "{context}: the first tap still happens");
+            assert_eq!(
+                room(&out),
+                0,
+                "{context}: second press held: {:?}",
+                out.actions
+            );
+            assert_eq!(
+                out.actions, alone.actions,
+                "{context}: the first tap still happens"
+            );
             // NEGATIVE: Guide + South on the second press after the window: the first tap, then the chord, no double.
             let mut r = make();
             let mut out = key(&mut r, GUIDE, 1, 100);
@@ -6367,7 +6395,10 @@ mod guide_dock_contract {
             out.extend(key(&mut r, GUIDE, 0, 100));
             out.extend(wait(&mut r, 600));
             assert_eq!(out.actions, [ROOM], "{context}: tick clock");
-            assert!(!guide_to_app(&out), "{context}: the long press is not handed to a captured app");
+            assert!(
+                !guide_to_app(&out),
+                "{context}: the long press is not handed to a captured app"
+            );
             // A replay without ticks: the event clock measures it.
             let mut r = make(context);
             let mut out = key(&mut r, GUIDE, 1, 100);
@@ -6379,11 +6410,19 @@ mod guide_dock_contract {
             let mut out = key(&mut r, GUIDE, 1, 100);
             out.extend(key(&mut r, GUIDE, 0, 100 + h - 1));
             out.extend(wait(&mut r, 600));
-            assert_eq!(room(&out), 0, "{context}: a tap is not a long press: {:?}", out.actions);
+            assert_eq!(
+                room(&out),
+                0,
+                "{context}: a tap is not a long press: {:?}",
+                out.actions
+            );
             let mut lone = make(context);
             let mut alone = tap(&mut lone, GUIDE, 100);
             alone.extend(wait(&mut lone, 600));
-            assert_eq!(out.actions, alone.actions, "{context}: the short press is the plain tap");
+            assert_eq!(
+                out.actions, alone.actions,
+                "{context}: the short press is the plain tap"
+            );
             // NEGATIVE: Guide + a button is the system layer (or the app's chord), never 3D mode on the release.
             let mut r = make(context);
             let mut out = key(&mut r, GUIDE, 1, 100);
@@ -6401,8 +6440,16 @@ mod guide_dock_contract {
             out.extend(wait(&mut r, h));
             out.extend(key(&mut r, GUIDE, 0, 200 + h));
             out.extend(wait(&mut r, 600));
-            assert_eq!(room(&out), 0, "{context}: touchpad gesture: {:?}", out.actions);
-            assert!(!guide_to_app(&out), "{context}: a gesture's Guide is not replayed");
+            assert_eq!(
+                room(&out),
+                0,
+                "{context}: touchpad gesture: {:?}",
+                out.actions
+            );
+            assert!(
+                !guide_to_app(&out),
+                "{context}: a gesture's Guide is not replayed"
+            );
             // NEGATIVE: a stick flick during the hold.
             let mut r = make(context);
             let mut out = key(&mut r, GUIDE, 1, 100);
@@ -6463,12 +6510,23 @@ mod guide_dock_contract {
             let mut alone = tap(&mut lone, GUIDE, 100);
             alone.extend(wait(&mut lone, 600));
             let used = run(true);
-            assert_eq!(used.actions, alone.actions, "{context}: only the first tap's own action");
+            assert_eq!(
+                used.actions, alone.actions,
+                "{context}: only the first tap's own action"
+            );
             // A Guide press also gives a captured app the axes' rest frame; only Guide itself must not be replayed.
             let guide_keys = |o: &Output| -> Vec<Event> {
-                o.app.iter().filter(|e| e.kind == EV_KEY && e.code == GUIDE).copied().collect()
+                o.app
+                    .iter()
+                    .filter(|e| e.kind == EV_KEY && e.code == GUIDE)
+                    .copied()
+                    .collect()
             };
-            assert_eq!(guide_keys(&used), guide_keys(&alone), "{context}: a captured app gets only the first tap");
+            assert_eq!(
+                guide_keys(&used),
+                guide_keys(&alone),
+                "{context}: a captured app gets only the first tap"
+            );
             // Control: the same two presses without the gesture are a double tap.
             let double = run(false);
             assert_eq!(double.actions, ["mios:hyprland-3d-toggle"], "{context}");
@@ -6480,7 +6538,11 @@ mod guide_dock_contract {
         out.extend(key(&mut desk, GUIDE, 0, 130));
         out.extend(wait(&mut desk, 600));
         assert!(out.actions.is_empty(), "{:?}", out.actions);
-        assert!(!out.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE), "{:?}", out.app);
+        assert!(
+            !out.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE),
+            "{:?}",
+            out.app
+        );
         let mut next = tap(&mut desk, GUIDE, 2000);
         next.extend(wait(&mut desk, 600));
         assert_eq!(next.actions, ["quickshell:drawer-toggle"]);
@@ -6490,10 +6552,17 @@ mod guide_dock_contract {
         raw.guide_used();
         out.extend(key(&mut raw, GUIDE, 0, 130));
         out.extend(wait(&mut raw, 600));
-        assert!(!out.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE), "{:?}", out.app);
+        assert!(
+            !out.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE),
+            "{:?}",
+            out.app
+        );
         let mut next = tap(&mut raw, GUIDE, 2000);
         next.extend(wait(&mut raw, 600));
-        assert!(next.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE), "the next lone tap reaches the app again");
+        assert!(
+            next.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE),
+            "the next lone tap reaches the app again"
+        );
     }
     #[test]
     fn one_guide_tap_preserves_its_delayed_nav_action_and_raw_pulse() {
@@ -7957,7 +8026,11 @@ mod shipped_start_cursor {
         assert!(!r.cursor, "a chord member never toggles cursor mode");
 
         let app_keys = |out: &Output| {
-            out.app.iter().filter(|e| e.kind == EV_KEY).map(|e| (e.code,e.value)).collect::<Vec<_>>()
+            out.app
+                .iter()
+                .filter(|e| e.kind == EV_KEY)
+                .map(|e| (e.code, e.value))
+                .collect::<Vec<_>>()
         };
         let mut captured = vendor("app-capture");
         for code in [START, SELECT] {
@@ -7965,7 +8038,10 @@ mod shipped_start_cursor {
             let down = captured.event(Event::new(EV_KEY, code, 0), 11);
             assert_eq!(app_keys(&down), [(code, 1)]);
             assert_eq!(down.app.last(), Some(&Event::new(EV_SYN, SYN_REPORT, 0)));
-            assert!(app_keys(&captured.tick(0.05)).is_empty(), "the first tick may predate the press");
+            assert!(
+                app_keys(&captured.tick(0.05)).is_empty(),
+                "the first tick may predate the press"
+            );
             assert!(app_keys(&captured.tick(0.04)).is_empty());
             assert_eq!(app_keys(&captured.tick(0.011)), [(code, 0)]);
             captured.tick(0.05);
@@ -7973,7 +8049,10 @@ mod shipped_start_cursor {
         }
         // A rapid second single queues behind the first, with a visible up gap.
         captured.event(Event::new(EV_KEY, START, 1), 100);
-        assert_eq!(app_keys(&captured.event(Event::new(EV_KEY, START, 0), 101)), [(START, 1)]);
+        assert_eq!(
+            app_keys(&captured.event(Event::new(EV_KEY, START, 0), 101)),
+            [(START, 1)]
+        );
         captured.event(Event::new(EV_KEY, START, 1), 102);
         assert!(app_keys(&captured.event(Event::new(EV_KEY, START, 0), 103)).is_empty());
         captured.tick(0.05);

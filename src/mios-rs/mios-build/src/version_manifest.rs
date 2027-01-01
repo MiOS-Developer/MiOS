@@ -21,14 +21,23 @@ fn field_ok(s: &str) -> bool {
 }
 
 /// Validate and format one TSV row (no trailing newline).
-pub fn format_row(component: &str, version: &str, resolved_to: &str, ts: &str) -> Result<String, String> {
+pub fn format_row(
+    component: &str,
+    version: &str,
+    resolved_to: &str,
+    ts: &str,
+) -> Result<String, String> {
     if component.trim().is_empty() {
         return Err("component is empty".into());
     }
     if version.trim().is_empty() {
         return Err(format!("version for '{component}' is empty"));
     }
-    for (n, v) in [("component", component), ("version", version), ("resolved_to", resolved_to)] {
+    for (n, v) in [
+        ("component", component),
+        ("version", version),
+        ("resolved_to", resolved_to),
+    ] {
         if !field_ok(v) {
             return Err(format!("{n} contains a tab or newline"));
         }
@@ -50,13 +59,20 @@ pub fn parse(text: &str) -> Result<Vec<Row>, String> {
         if c.len() != 4 || c[0].is_empty() || c[1].is_empty() {
             return Err(format!("row {} malformed: {} columns", i + 1, c.len()));
         }
-        rows.push(Row { component: c[0].into(), version: c[1].into(), resolved_to: c[2].into(), recorded_at: c[3].into() });
+        rows.push(Row {
+            component: c[0].into(),
+            version: c[1].into(),
+            resolved_to: c[2].into(),
+            recorded_at: c[3].into(),
+        });
     }
     Ok(rows)
 }
 
 pub fn manifest_path() -> PathBuf {
-    PathBuf::from(std::env::var("MIOS_VERSION_MANIFEST").unwrap_or_else(|_| DEFAULT_MANIFEST.into()))
+    PathBuf::from(
+        std::env::var("MIOS_VERSION_MANIFEST").unwrap_or_else(|_| DEFAULT_MANIFEST.into()),
+    )
 }
 
 fn json_path(tsv: &Path) -> PathBuf {
@@ -66,10 +82,20 @@ fn json_path(tsv: &Path) -> PathBuf {
 }
 
 /// Append one validated row to the TSV and refresh the JSON sidecar.
-pub fn record(path: &Path, component: &str, version: &str, resolved_to: &str, ts: &str) -> Result<(), String> {
+pub fn record(
+    path: &Path,
+    component: &str,
+    version: &str,
+    resolved_to: &str,
+    ts: &str,
+) -> Result<(), String> {
     let row = format_row(component, version, resolved_to, ts)?;
     let existing = fs::read_to_string(path).unwrap_or_default();
-    let mut f = fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| e.to_string())?;
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
     if existing.is_empty() {
         writeln!(f, "{HEADER}").map_err(|e| e.to_string())?;
     }
@@ -88,9 +114,22 @@ pub fn run_record(args: &[String]) -> i32 {
         return 2;
     }
     let to = args.get(2).map(String::as_str).unwrap_or("");
-    match record(&manifest_path(), &args[0], &args[1], to, &crate::phase_log::timestamp()) {
+    match record(
+        &manifest_path(),
+        &args[0],
+        &args[1],
+        to,
+        &crate::phase_log::timestamp(),
+    ) {
         Ok(()) => {
-            println!("{}", crate::phase_log::mios_log(&crate::phase_log::timestamp(), &format!("Version: {} = {}", args[0], args[1])).trim_end());
+            println!(
+                "{}",
+                crate::phase_log::mios_log(
+                    &crate::phase_log::timestamp(),
+                    &format!("Version: {} = {}", args[0], args[1])
+                )
+                .trim_end()
+            );
             0
         }
         Err(e) => {
@@ -109,8 +148,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tsv = dir.path().join("v.tsv");
         let json = dir.path().join("v.tsv.json");
-        for bad in [["", "1", ""], ["a", " ", ""], ["a\tb", "1", ""], ["a", "1\n2", ""], ["a", "1", "x\ry"]] {
-            assert!(record(&tsv, bad[0], bad[1], bad[2], "now").is_err(), "{bad:?}");
+        for bad in [
+            ["", "1", ""],
+            ["a", " ", ""],
+            ["a\tb", "1", ""],
+            ["a", "1\n2", ""],
+            ["a", "1", "x\ry"],
+        ] {
+            assert!(
+                record(&tsv, bad[0], bad[1], bad[2], "now").is_err(),
+                "{bad:?}"
+            );
         }
         assert_eq!(run_record(&["only".into()]), 2);
         assert!(!tsv.exists() && !json.exists());
@@ -118,8 +166,12 @@ mod tests {
         record(&tsv, "kernel", "6.1", "from base", "now").unwrap();
         record(&tsv, "mios", "1.0", "", "later").unwrap();
         let written = fs::read_to_string(&tsv).unwrap();
-        assert_eq!(written, format!("{HEADER}\nkernel\t6.1\tfrom base\tnow\nmios\t1.0\t\tlater\n"));
-        let listed: serde_json::Value = serde_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            format!("{HEADER}\nkernel\t6.1\tfrom base\tnow\nmios\t1.0\t\tlater\n")
+        );
+        let listed: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
         assert_eq!(listed[0]["component"], "kernel");
         assert_eq!(listed[1]["recorded_at"], "later");
         assert_eq!(listed.as_array().unwrap().len(), 2);

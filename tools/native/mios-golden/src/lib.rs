@@ -12,7 +12,10 @@ pub fn repo_root() -> PathBuf {
     if let Some(r) = std::env::var_os("MIOS_GOLDEN_ROOT") {
         return PathBuf::from(r).canonicalize().expect("MIOS_GOLDEN_ROOT");
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().expect("repo root")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .expect("repo root")
 }
 
 /// Sorted `NAME=default` pairs of the committed MIOS_* projection (automation/lib/globals.sh)
@@ -23,7 +26,8 @@ pub fn env_projection(globals: &str, prefix: &str) -> Vec<String> {
         .filter_map(|l| {
             let body = l.strip_prefix(": \"${")?.strip_suffix("}\"")?;
             let (name, default) = body.split_once(":=")?;
-            name.starts_with(prefix).then(|| format!("{name}={default}"))
+            name.starts_with(prefix)
+                .then(|| format!("{name}={default}"))
         })
         .collect();
     out.sort();

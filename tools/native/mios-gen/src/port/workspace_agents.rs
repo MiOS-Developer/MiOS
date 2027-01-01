@@ -265,7 +265,9 @@ fn source(path: &Path) -> Result<String, String> {
 
 /// The text below the file's own header line, which describes the source and not the agent.
 fn without_hint(text: &str) -> &str {
-    let below = text.split_once('\n').filter(|(line, _)| line.starts_with("<!-- AI-hint:"));
+    let below = text
+        .split_once('\n')
+        .filter(|(line, _)| line.starts_with("<!-- AI-hint:"));
     below.map_or(text, |(_, rest)| rest)
 }
 

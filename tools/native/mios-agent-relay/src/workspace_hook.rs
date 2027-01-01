@@ -25,9 +25,14 @@ fn workspace_config(merged: &toml::Value, workspace: &toml::Value) -> Result<Val
         .and_then(toml::Value::as_table)
         .ok_or("missing [terminal.desktop.layout.workspace]")?;
     let mut config = serde_json::to_value(workspace).map_err(|e| e.to_string())?;
-    let config = config.as_object_mut().ok_or("workspace config is not a table")?;
+    let config = config
+        .as_object_mut()
+        .ok_or("workspace config is not a table")?;
     for (key, value) in layout {
-        config.insert(key.clone(), serde_json::to_value(value).map_err(|e| e.to_string())?);
+        config.insert(
+            key.clone(),
+            serde_json::to_value(value).map_err(|e| e.to_string())?,
+        );
     }
     Ok(Value::Object(config.clone()))
 }

@@ -256,9 +256,13 @@ impl Mirror {
             want[*out] = self.src[*src];
         }
         // The extra fingers follow the real finger in the lowest slot, on the side with room, `spacing` apart.
-        let anchor = self
-            .guide_anchor
-            .and_then(|src| self.real.get(&src).and_then(|out| want.get(*out)).copied().flatten());
+        let anchor = self.guide_anchor.and_then(|src| {
+            self.real
+                .get(&src)
+                .and_then(|out| want.get(*out))
+                .copied()
+                .flatten()
+        });
         if let Some(a) = anchor {
             let had_extra = (real_slots..SLOTS).any(|o| self.out[o].is_some());
             if !had_extra {

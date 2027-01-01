@@ -774,7 +774,9 @@ pub fn run(opt: Options) -> Result<i32, String> {
                         if relative && gpm_configure(&mut s, vt, true).is_err() {
                             if auto {
                                 auto_evdev = true;
-                                log(serde_json::json!({"gpm":"unavailable","reason":"GPM rejected relative mode; using the virtual evdev pointer"}));
+                                log(
+                                    serde_json::json!({"gpm":"unavailable","reason":"GPM rejected relative mode; using the virtual evdev pointer"}),
+                                );
                             } else {
                                 continue;
                             }

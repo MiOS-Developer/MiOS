@@ -297,9 +297,16 @@ pub fn validate_units_schema(ssot_toml: &str) -> Result<usize, UnitGenError> {
         // The upstream package supplies triggers for external preset-only rows.
         let preset_only = def.external == Some(true) && !table.values().any(toml::Value::is_table);
         if ty == "path" && !preset_only {
-            let path_sec = table.get("Path").and_then(|v| v.as_table()).ok_or_else(|| {
-                at("Path", None, "a .path unit must define a [Path] section".to_string())
-            })?;
+            let path_sec = table
+                .get("Path")
+                .and_then(|v| v.as_table())
+                .ok_or_else(|| {
+                    at(
+                        "Path",
+                        None,
+                        "a .path unit must define a [Path] section".to_string(),
+                    )
+                })?;
             const PATH_TRIGGERS: &[&str] = &[
                 "PathExists",
                 "PathExistsGlob",
@@ -312,12 +319,16 @@ pub fn validate_units_schema(ssot_toml: &str) -> Result<usize, UnitGenError> {
                 if let Some(val) = path_sec.get(trigger) {
                     let entries: Vec<&str> = match val {
                         toml::Value::String(s) => vec![s.as_str()],
-                        toml::Value::Array(arr) => arr.iter().filter_map(toml::Value::as_str).collect(),
+                        toml::Value::Array(arr) => {
+                            arr.iter().filter_map(toml::Value::as_str).collect()
+                        }
                         _ => Vec::new(),
                     };
                     for entry in entries {
                         let trimmed = entry.trim();
-                        if trimmed.is_empty() || (!trimmed.starts_with('/') && !trimmed.starts_with('%')) {
+                        if trimmed.is_empty()
+                            || (!trimmed.starts_with('/') && !trimmed.starts_with('%'))
+                        {
                             return Err(at(
                                 "Path",
                                 Some(trigger),
@@ -885,9 +896,15 @@ pub fn render_keybindings_for(
     let modifier = string(config, "desktop_modifier")?;
     let direct_modifier = string(config, "vscode_direct_modifier")?;
     if direct_modifier != "ctrl+alt" {
-        return Err(UnitGenError::GoldenMaster("vscode_direct_modifier must preserve the mobile-safe Ctrl+Alt pair".into()));
+        return Err(UnitGenError::GoldenMaster(
+            "vscode_direct_modifier must preserve the mobile-safe Ctrl+Alt pair".into(),
+        ));
     }
-    let desktop_editor_modifier = modifier.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join("+");
+    let desktop_editor_modifier = modifier
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join("+");
     let accelerator = string(config, "desktop_accelerator")?;
     let header =
         "# AI-hint: Generated from mios.toml [keybindings] by mios-unit-gen keybindings.\n";
@@ -985,12 +1002,18 @@ pub fn render_keybindings_for(
         {
             let key = string(binding, "key")?;
             let command = string(binding, "command")?;
-            if key.len() != 1 || !key.as_bytes()[0].is_ascii_lowercase()
-                || !direct_keys.insert(key.clone()) || !command.starts_with("workbench.")
+            if key.len() != 1
+                || !key.as_bytes()[0].is_ascii_lowercase()
+                || !direct_keys.insert(key.clone())
+                || !command.starts_with("workbench.")
             {
-                return Err(UnitGenError::GoldenMaster(format!("invalid or duplicate direct IDE shortcut: {key} {command}")));
+                return Err(UnitGenError::GoldenMaster(format!(
+                    "invalid or duplicate direct IDE shortcut: {key} {command}"
+                )));
             }
-            editor.push(serde_json::json!({"key":format!("{direct_modifier}+{key}"),"command":command}));
+            editor.push(
+                serde_json::json!({"key":format!("{direct_modifier}+{key}"),"command":command}),
+            );
         }
         // Global workspace keys lead the list: VS Code evaluates keybindings
         // bottom-up, so the later `!mios.workspaceReady` Ctrl+Alt+T fallback
@@ -1031,7 +1054,9 @@ pub fn render_keybindings_for(
         .as_array()
         .ok_or_else(|| UnitGenError::GoldenMaster("invalid vscode_capture_commands".into()))?
     {
-        let value = command.as_str().filter(|value| !value.is_empty() && !value.starts_with('-'))
+        let value = command
+            .as_str()
+            .filter(|value| !value.is_empty() && !value.starts_with('-'))
             .ok_or_else(|| UnitGenError::GoldenMaster("invalid IDE capture command".into()))?;
         if !passthrough.contains(&value.to_owned()) {
             passthrough.push(value.to_owned());
@@ -2885,7 +2910,10 @@ mod tests {
         let actions = doc["keybindings"]["actions"].as_array().unwrap().len();
         let workspace = doc["keybindings"]["vscode_workspace"].as_array().unwrap();
         assert!(actions > 0);
-        let direct = doc["keybindings"]["vscode_direct_commands"].as_array().unwrap().len();
+        let direct = doc["keybindings"]["vscode_direct_commands"]
+            .as_array()
+            .unwrap()
+            .len();
         let rows = editor.as_array().unwrap();
         assert_eq!(rows.len(), workspace.len() + actions * 3 + direct);
         for (row, binding) in rows.iter().zip(workspace) {
@@ -2893,17 +2921,53 @@ mod tests {
             assert_eq!(row["key"], binding["key"].as_str().unwrap().to_lowercase());
             assert!(row.get("when").is_none());
         }
-        assert_eq!(rows.iter().filter(|row| row["when"] == "!terminalFocus").count(), actions);
-        for key in ["ctrl+alt+t", "ctrl+alt+a", "ctrl+alt+g", "ctrl+alt+m", "ctrl+alt+p", "ctrl+alt+o", "ctrl+alt+shift+t"] {
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row["when"] == "!terminalFocus")
+                .count(),
+            actions
+        );
+        for key in [
+            "ctrl+alt+t",
+            "ctrl+alt+a",
+            "ctrl+alt+g",
+            "ctrl+alt+m",
+            "ctrl+alt+p",
+            "ctrl+alt+o",
+            "ctrl+alt+shift+t",
+        ] {
             assert!(rows.iter().any(|row| row["key"] == key), "{key}");
         }
-        let fallback = rows.iter().position(|row| row["key"] == "ctrl+alt+t" && row["when"] == "!mios.workspaceReady").unwrap();
-        let global = rows.iter().position(|row| row["key"] == "ctrl+alt+t" && row.get("when").is_none()).unwrap();
-        assert!(global < fallback, "the not-ready fallback must follow the global workspace key");
-        let settings: serde_json::Value = serde_json::from_str(&profiles["usr/share/mios/keybindings/vscode-settings.json"]).unwrap();
-        assert!(settings["terminal.integrated.commandsToSkipShell"].as_array().unwrap().iter().any(|row| row == "mios.terminal"));
-        assert!(settings["terminal.integrated.commandsToSkipShell"].as_array().unwrap().iter().any(|row| row == "runCommands"));
-        let duplicate = ssot.replacen("{ key = \"p\", command = \"workbench.action.showCommands\" }", "{ key = \"a\", command = \"workbench.action.showCommands\" }", 1);
+        let fallback = rows
+            .iter()
+            .position(|row| row["key"] == "ctrl+alt+t" && row["when"] == "!mios.workspaceReady")
+            .unwrap();
+        let global = rows
+            .iter()
+            .position(|row| row["key"] == "ctrl+alt+t" && row.get("when").is_none())
+            .unwrap();
+        assert!(
+            global < fallback,
+            "the not-ready fallback must follow the global workspace key"
+        );
+        let settings: serde_json::Value =
+            serde_json::from_str(&profiles["usr/share/mios/keybindings/vscode-settings.json"])
+                .unwrap();
+        assert!(settings["terminal.integrated.commandsToSkipShell"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row == "mios.terminal"));
+        assert!(settings["terminal.integrated.commandsToSkipShell"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row == "runCommands"));
+        let duplicate = ssot.replacen(
+            "{ key = \"p\", command = \"workbench.action.showCommands\" }",
+            "{ key = \"a\", command = \"workbench.action.showCommands\" }",
+            1,
+        );
         assert!(super::render_keybindings(&duplicate).is_err());
     }
 

@@ -164,19 +164,18 @@ mod tests {
             "[client]\nsocket = \"/run/mios/fanctl.sock\"\nrefresh_ms = 500\nmin_override_pct = 30\n",
         )
         .unwrap();
-        let over: toml::Value = toml::from_str(
-            "[client]\nsocket = \"\"\nrefresh_ms = \"\"\n",
-        )
-        .unwrap();
+        let over: toml::Value =
+            toml::from_str("[client]\nsocket = \"\"\nrefresh_ms = \"\"\n").unwrap();
         merge(&mut base, over);
-        assert_eq!(base["client"]["socket"].as_str(), Some("/run/mios/fanctl.sock"));
+        assert_eq!(
+            base["client"]["socket"].as_str(),
+            Some("/run/mios/fanctl.sock")
+        );
         assert_eq!(base["client"]["refresh_ms"].as_integer(), Some(500));
 
         // Negative control: non-empty values DO override.
-        let non_empty: toml::Value = toml::from_str(
-            "[client]\nsocket = \"/tmp/custom.sock\"\nrefresh_ms = 250\n",
-        )
-        .unwrap();
+        let non_empty: toml::Value =
+            toml::from_str("[client]\nsocket = \"/tmp/custom.sock\"\nrefresh_ms = 250\n").unwrap();
         merge(&mut base, non_empty);
         assert_eq!(base["client"]["socket"].as_str(), Some("/tmp/custom.sock"));
         assert_eq!(base["client"]["refresh_ms"].as_integer(), Some(250));

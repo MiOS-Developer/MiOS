@@ -73,7 +73,10 @@ fn merged_for_caller(root: Option<&Path>) -> Value {
         Err(strict) => match mios_resolver::resolve_merged_readable(root, false) {
             Ok((merged, refused)) => {
                 for path in refused {
-                    eprintln!("mios-toml-get: skipped {} (not readable by this account)", path.display());
+                    eprintln!(
+                        "mios-toml-get: skipped {} (not readable by this account)",
+                        path.display()
+                    );
                 }
                 merged
             }
@@ -99,7 +102,8 @@ fn load_file(name: &str) -> Result<Value, String> {
             serde_json::from_str(text).map_err(|e| format!("cannot parse {name}: {e}"))?;
         Ok(from_json(json))
     } else {
-        text.parse().map_err(|e| format!("cannot parse {name}: {e}"))
+        text.parse()
+            .map_err(|e| format!("cannot parse {name}: {e}"))
     }
 }
 
@@ -114,9 +118,11 @@ fn from_json(json: serde_json::Value) -> Value {
         },
         serde_json::Value::String(s) => Value::String(s),
         serde_json::Value::Array(items) => Value::Array(items.into_iter().map(from_json).collect()),
-        serde_json::Value::Object(map) => {
-            Value::Table(map.into_iter().map(|(key, value)| (key, from_json(value))).collect())
-        }
+        serde_json::Value::Object(map) => Value::Table(
+            map.into_iter()
+                .map(|(key, value)| (key, from_json(value)))
+                .collect(),
+        ),
     }
 }
 
@@ -151,7 +157,9 @@ fn strict_mode(data: &Value, mode: &str, args: &[String]) -> Result<String, Stri
     let mut out = String::new();
     if mode == "--lines" {
         match node {
-            Value::Array(items) => items.iter().for_each(|v| out += &(format_scalar(Some(v)) + "\n")),
+            Value::Array(items) => items
+                .iter()
+                .for_each(|v| out += &(format_scalar(Some(v)) + "\n")),
             Value::Table(table) => table.keys().for_each(|key| out += &format!("{key}\n")),
             _ => return Err(format!("{path} is neither a list nor a table")),
         }
@@ -166,10 +174,16 @@ fn strict_mode(data: &Value, mode: &str, args: &[String]) -> Result<String, Stri
         return Ok(format!("{count}\n"));
     }
     let rows: Vec<(String, &Value)> = match node {
-        Value::Array(items) => items.iter().enumerate().map(|(i, v)| (i.to_string(), v)).collect(),
-        Value::Table(table) => {
-            table.iter().filter(|(_, v)| v.is_table()).map(|(k, v)| (k.clone(), v)).collect()
-        }
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (i.to_string(), v))
+            .collect(),
+        Value::Table(table) => table
+            .iter()
+            .filter(|(_, v)| v.is_table())
+            .map(|(k, v)| (k.clone(), v))
+            .collect(),
         _ => return Err(format!("{path} is neither a list nor a table")),
     };
     let mut keys = Vec::new();
@@ -187,9 +201,7 @@ fn strict_mode(data: &Value, mode: &str, args: &[String]) -> Result<String, Stri
         return Err("--rows needs at least one key".into());
     }
     for (name, row) in rows {
-        let fits = |(key, value): &(&str, &str)| {
-            matches!(walk(row, &format!("{key}?")), Ok(Some(v)) if format_scalar(Some(v)) == *value)
-        };
+        let fits = |(key, value): &(&str, &str)| matches!(walk(row, &format!("{key}?")), Ok(Some(v)) if format_scalar(Some(v)) == *value);
         if !wanted.iter().all(fits) {
             continue;
         }
@@ -228,7 +240,13 @@ fn written(mode: &str, stdin: &str, args: &[String]) -> Result<String, String> {
     }
     if mode == "--percent" {
         let kept = |byte: &u8| byte.is_ascii_alphanumeric() || b"_.-~/".contains(byte);
-        let byte = |byte: u8| if kept(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") };
+        let byte = |byte: u8| {
+            if kept(&byte) {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        };
         return Ok(stdin.bytes().map(byte).collect());
     }
     let mut pairs = Vec::new();
@@ -236,7 +254,8 @@ fn written(mode: &str, stdin: &str, args: &[String]) -> Result<String, String> {
         let (key, value) = pair.split_once('=').ok_or(format!("{pair} has no ="))?;
         pairs.push(match key.strip_suffix(':') {
             Some(key) => {
-                let value: serde_json::Value = serde_json::from_str(value).map_err(|e| format!("{key}: {e}"))?;
+                let value: serde_json::Value =
+                    serde_json::from_str(value).map_err(|e| format!("{key}: {e}"))?;
                 format!("{}: {}", ascii_json(&key.into()), ascii_json(&value))
             }
             None => format!("{}: {}", ascii_json(&key.into()), ascii_json(&value.into())),
@@ -253,7 +272,11 @@ pub fn run(args: &[String]) -> Result<String, (String, u8)> {
 
     let failed = |e: String| (format!("mios-toml-get: {e}\n"), 1);
     if matches!(args[0].as_str(), "--quote" | "--percent" | "--object") {
-        let stdin = if args[0] == "--object" { Ok(String::new()) } else { std::io::read_to_string(std::io::stdin()) };
+        let stdin = if args[0] == "--object" {
+            Ok(String::new())
+        } else {
+            std::io::read_to_string(std::io::stdin())
+        };
         let stdin = stdin.map_err(|e| failed(e.to_string()))?;
         return written(&args[0], &stdin, &args[1..]).map_err(failed);
     }
@@ -280,7 +303,10 @@ pub fn run(args: &[String]) -> Result<String, (String, u8)> {
     let root_env = env::var("MIOS_TOML_ROOT").ok();
     let root_path = root_env.as_ref().map(Path::new);
 
-    let strict = matches!(rest[0].as_str(), "--value" | "--lines" | "--rows" | "--count");
+    let strict = matches!(
+        rest[0].as_str(),
+        "--value" | "--lines" | "--rows" | "--count"
+    );
 
     let data = if let Some(name) = from {
         load_file(name).map_err(failed)?
@@ -597,7 +623,11 @@ mod tests {
     #[test]
     fn the_hermes_client_config_stays_yaml_in_both_list_styles() {
         for (edge, listed) in [("", false), ("  ", false), ("", true)] {
-            let own = if listed { format!("{edge}- name: mios-orchestrator\n") } else { String::new() };
+            let own = if listed {
+                format!("{edge}- name: mios-orchestrator\n")
+            } else {
+                String::new()
+            };
             let source = format!(
                 "model:\n  default: old\n  fallback_model:\n    name: x\ncustom_providers:\n{edge}- name: local\n\
                  {edge}  models:\n{edge}  - id: a\n{own}toolsets:\n{edge}- web\n\
@@ -683,27 +713,53 @@ mod tests {
             ("--count none", Err("none is not set")),
             ("--count a.on", Err("a.on is neither a list nor a table")),
             ("--rows repo", Err("--rows needs at least one key")),
-            ("--rows repo name --where off", Err("--where needs KEY=VALUE")),
+            (
+                "--rows repo name --where off",
+                Err("--where needs KEY=VALUE"),
+            ),
         ] {
             let words: Vec<String> = call.split(' ').map(str::to_string).collect();
             let got = strict_mode(&data, &words[0], &words[1..]);
-            assert_eq!(got, want.map(str::to_string).map_err(str::to_string), "{call}");
+            assert_eq!(
+                got,
+                want.map(str::to_string).map_err(str::to_string),
+                "{call}"
+            );
         }
     }
 
     #[test]
     fn text_is_written_as_python_does() {
         for (mode, stdin, args, want) in [
-            ("--quote", "a \"b\"\n\t\u{8}\u{1}é😀", &[][..], Ok("\"a \\\"b\\\"\\n\\t\\b\\u0001\\u00e9\\ud83d\\ude00\"\n")),
+            (
+                "--quote",
+                "a \"b\"\n\t\u{8}\u{1}é😀",
+                &[][..],
+                Ok("\"a \\\"b\\\"\\n\\t\\b\\u0001\\u00e9\\ud83d\\ude00\"\n"),
+            ),
             ("--percent", "a b/é?~\n", &[], Ok("a%20b/%C3%A9%3F~%0A")),
-            ("--object", "", &["app=x=1", "é=", "n:=[2, true]"], Ok("{\"app\": \"x=1\", \"\\u00e9\": \"\", \"n\": [2,true]}\n")),
+            (
+                "--object",
+                "",
+                &["app=x=1", "é=", "n:=[2, true]"],
+                Ok("{\"app\": \"x=1\", \"\\u00e9\": \"\", \"n\": [2,true]}\n"),
+            ),
             ("--object", "", &[], Ok("{}\n")),
             ("--object", "", &["app"], Err("app has no =")),
-            ("--object", "", &["n:=x"], Err("n: expected value at line 1 column 1")),
+            (
+                "--object",
+                "",
+                &["n:=x"],
+                Err("n: expected value at line 1 column 1"),
+            ),
         ] {
             let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
             let got = written(mode, stdin, &args);
-            assert_eq!(got, want.map(str::to_string).map_err(str::to_string), "{mode} {args:?}");
+            assert_eq!(
+                got,
+                want.map(str::to_string).map_err(str::to_string),
+                "{mode} {args:?}"
+            );
         }
     }
 }

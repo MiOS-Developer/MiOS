@@ -302,7 +302,13 @@ mod tests {
                 &[][..],
                 true,
             ),
-            ("ai", DispatchTarget::Ai, "/usr/bin/mios", &["ai"][..], false),
+            (
+                "ai",
+                DispatchTarget::Ai,
+                "/usr/bin/mios",
+                &["ai"][..],
+                false,
+            ),
             (
                 "agents",
                 DispatchTarget::Agents,
@@ -331,7 +337,13 @@ mod tests {
                 &["mini"][..],
                 false,
             ),
-            ("btop", DispatchTarget::Btop, "/usr/bin/btop", &[][..], false),
+            (
+                "btop",
+                DispatchTarget::Btop,
+                "/usr/bin/btop",
+                &[][..],
+                false,
+            ),
         ];
 
         for (verb, target, program, fixed_args, interactive_terminal) in expected {
@@ -349,13 +361,34 @@ mod tests {
     fn canonical_aliases_resolve_and_build_commands() {
         let table = DispatchTable::canonical();
 
-        assert_eq!(table.resolve("term").unwrap().target, DispatchTarget::Terminal);
-        assert_eq!(table.resolve("tty").unwrap().target, DispatchTarget::Terminal);
-        assert_eq!(table.resolve("agent").unwrap().target, DispatchTarget::Agents);
-        assert_eq!(table.resolve("monitor").unwrap().target, DispatchTarget::Mon);
-        assert_eq!(table.resolve("dashboard").unwrap().target, DispatchTarget::Dash);
-        assert_eq!(table.resolve("minimon").unwrap().target, DispatchTarget::Mini);
-        assert_eq!(table.resolve("mini-mon").unwrap().target, DispatchTarget::Mini);
+        assert_eq!(
+            table.resolve("term").unwrap().target,
+            DispatchTarget::Terminal
+        );
+        assert_eq!(
+            table.resolve("tty").unwrap().target,
+            DispatchTarget::Terminal
+        );
+        assert_eq!(
+            table.resolve("agent").unwrap().target,
+            DispatchTarget::Agents
+        );
+        assert_eq!(
+            table.resolve("monitor").unwrap().target,
+            DispatchTarget::Mon
+        );
+        assert_eq!(
+            table.resolve("dashboard").unwrap().target,
+            DispatchTarget::Dash
+        );
+        assert_eq!(
+            table.resolve("minimon").unwrap().target,
+            DispatchTarget::Mini
+        );
+        assert_eq!(
+            table.resolve("mini-mon").unwrap().target,
+            DispatchTarget::Mini
+        );
         assert_eq!(table.resolve("top").unwrap().target, DispatchTarget::Btop);
 
         let extra = vec!["--compact".to_owned()];
@@ -364,11 +397,15 @@ mod tests {
             vec!["/usr/libexec/mios/mios-terminal", "--compact"]
         );
         assert_eq!(
-            resolve("agent").unwrap().build_command(&["list".to_owned()]),
+            resolve("agent")
+                .unwrap()
+                .build_command(&["list".to_owned()]),
             vec!["/usr/bin/mios", "agents", "list"]
         );
         assert_eq!(
-            resolve("btop").unwrap().build_command(&["-p".to_owned(), "1".to_owned()]),
+            resolve("btop")
+                .unwrap()
+                .build_command(&["-p".to_owned(), "1".to_owned()]),
             vec!["/usr/bin/btop", "-p", "1"]
         );
     }
@@ -391,9 +428,18 @@ mod tests {
         }
 
         // Terminal and Agents remain cleanly separated from Ai.
-        assert_eq!(first.resolve("terminal").unwrap().target, DispatchTarget::Terminal);
-        assert_eq!(first.resolve("agent").unwrap().target, DispatchTarget::Agents);
-        assert_eq!(first.resolve("agents").unwrap().target, DispatchTarget::Agents);
+        assert_eq!(
+            first.resolve("terminal").unwrap().target,
+            DispatchTarget::Terminal
+        );
+        assert_eq!(
+            first.resolve("agent").unwrap().target,
+            DispatchTarget::Agents
+        );
+        assert_eq!(
+            first.resolve("agents").unwrap().target,
+            DispatchTarget::Agents
+        );
         assert_eq!(
             first.aliases_for(DispatchTarget::Ai),
             vec!["ai", "ai-terminal", "ai-workspace"]
@@ -436,7 +482,15 @@ mod tests {
     fn unknown_alias_is_rejected() {
         let table = DispatchTable::canonical();
 
-        for raw in ["", "   \t\n ", "unknown", "float", "chrome", "htop", "ai-agents"] {
+        for raw in [
+            "",
+            "   \t\n ",
+            "unknown",
+            "float",
+            "chrome",
+            "htop",
+            "ai-agents",
+        ] {
             let err = table
                 .resolve(raw)
                 .expect_err("unknown or blank alias must be rejected");

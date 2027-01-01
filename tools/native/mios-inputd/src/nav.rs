@@ -87,7 +87,10 @@ const BUTTON_NAMES: [(&str, u16); 17] = [
 ];
 /// The evdev code of a positional button name (BTN_SOUTH .. BTN_DPAD_RIGHT).
 pub fn button_code(name: &str) -> Option<u16> {
-    BUTTON_NAMES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
+    BUTTON_NAMES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, c)| *c)
 }
 pub const BTN_DPAD_UP: u16 = 0x220;
 pub const BTN_DPAD_DOWN: u16 = 0x221;
@@ -346,13 +349,17 @@ fn parse_app(name: &str, body: &toml::Value) -> Result<NavApp, String> {
     let t = body
         .as_table()
         .ok_or_else(|| format!("{what} must be a table"))?;
-    if let Some(k) = t
-        .keys()
-        .find(|k| {
-            !["exe", "user_exe", "camera", "contexts", "repeat", "start_action"]
-                .contains(&k.as_str())
-        })
-    {
+    if let Some(k) = t.keys().find(|k| {
+        ![
+            "exe",
+            "user_exe",
+            "camera",
+            "contexts",
+            "repeat",
+            "start_action",
+        ]
+        .contains(&k.as_str())
+    }) {
         return Err(format!(
             "{what}.{k}: unknown key (exe, user_exe, camera, contexts, repeat, start_action)"
         ));

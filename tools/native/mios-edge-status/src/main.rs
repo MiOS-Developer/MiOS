@@ -799,9 +799,9 @@ fn m_ttyd(cx: &Cx, path: &Path, p: &mut Probe) {
     );
     match fs::read_to_string(cx.root.join(PORTAL_EDGE)) {
         Ok(src)
-            if src
-                .lines()
-                .any(|l| l.starts_with("const TTYD_ANCHOR: &str = ") && l.contains(".terminal{")) => {}
+            if src.lines().any(|l| {
+                l.starts_with("const TTYD_ANCHOR: &str = ") && l.contains(".terminal{")
+            }) => {}
         _ => p.drift(
             "ttyd_anchor",
             "missing",
@@ -1233,14 +1233,11 @@ mod tests {
 
     #[test]
     fn empty_string_never_overrides_any_lower_value() {
-        let mut dst: Table = toml::from_str(
-            "name = \"vendor\"\nport = 8080\nenabled = true\n[nested]\nk = 1\n",
-        )
-        .unwrap();
-        let src: Table = toml::from_str(
-            "name = \"\"\nport = \"\"\nenabled = \"\"\nnested = \"\"\n",
-        )
-        .unwrap();
+        let mut dst: Table =
+            toml::from_str("name = \"vendor\"\nport = 8080\nenabled = true\n[nested]\nk = 1\n")
+                .unwrap();
+        let src: Table =
+            toml::from_str("name = \"\"\nport = \"\"\nenabled = \"\"\nnested = \"\"\n").unwrap();
         deep_merge(&mut dst, src);
         assert_eq!(dst["name"].as_str(), Some("vendor"));
         assert_eq!(dst["port"].as_integer(), Some(8080));

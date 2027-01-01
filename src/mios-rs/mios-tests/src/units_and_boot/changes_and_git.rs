@@ -272,15 +272,12 @@ const CASES: &[Case] = &[
             Ok(())
         },
     ),
-    (
-        "the root check passes shellcheck",
-        || {
-            if !installed("shellcheck") {
-                return skip("shellcheck is not installed");
-            }
-            run("shellcheck").args([ROOT_GATE]).ok().map(drop)
-        },
-    ),
+    ("the root check passes shellcheck", || {
+        if !installed("shellcheck") {
+            return skip("shellcheck is not installed");
+        }
+        run("shellcheck").args([ROOT_GATE]).ok().map(drop)
+    }),
     ("a snapshot shows changes and never a secret", || {
         let base = tempfile::tempdir()?;
         let base = base.path();

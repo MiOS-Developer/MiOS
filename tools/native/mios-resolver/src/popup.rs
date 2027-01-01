@@ -372,7 +372,9 @@ mod tests {
 
     #[test]
     fn golden_blueprint_partitions_the_fibonacci_rectangle_without_overlap() {
-        let policy = SpiralPolicy::from_workspace(&vendor()["terminal"]["desktop"]["layout"]["workspace"]).unwrap();
+        let policy =
+            SpiralPolicy::from_workspace(&vendor()["terminal"]["desktop"]["layout"]["workspace"])
+                .unwrap();
         let bounds = CellRect {
             x: 7,
             y: 11,
@@ -417,7 +419,9 @@ mod tests {
 
     #[test]
     fn terminal_minimums_refuse_unusable_spirals_without_enlarging_cells() {
-        let policy = SpiralPolicy::from_workspace(&vendor()["terminal"]["desktop"]["layout"]["workspace"]).unwrap();
+        let policy =
+            SpiralPolicy::from_workspace(&vendor()["terminal"]["desktop"]["layout"]["workspace"])
+                .unwrap();
         let bounds = CellRect {
             x: 0,
             y: 0,

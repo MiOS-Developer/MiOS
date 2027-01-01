@@ -24,11 +24,17 @@ fn nonempty(v: &Value) -> Option<Value> {
 
 /// `_arg_with_synonyms`: canonical name first, then declared aliases; `Value::String("")` when none.
 pub fn arg_with_synonyms(synonyms: &Value, tool: &str, canonical: &str, args: &Value) -> Value {
-    let Some(map) = args.as_object() else { return Value::String(String::new()) };
+    let Some(map) = args.as_object() else {
+        return Value::String(String::new());
+    };
     if let Some(v) = map.get(canonical).and_then(nonempty) {
         return v;
     }
-    if let Some(aliases) = synonyms.get(tool).and_then(|t| t.get(canonical)).and_then(Value::as_array) {
+    if let Some(aliases) = synonyms
+        .get(tool)
+        .and_then(|t| t.get(canonical))
+        .and_then(Value::as_array)
+    {
         for alias in aliases {
             if let Some(v) = alias.as_str().and_then(|a| map.get(a)).and_then(nonempty) {
                 return v;
@@ -39,13 +45,20 @@ pub fn arg_with_synonyms(synonyms: &Value, tool: &str, canonical: &str, args: &V
 }
 
 /// `_validate_enum_args`: `None` when every supplied arg is allowed, else the reject message.
-pub fn validate_enum_args(catalog: &Value, synonyms: &Value, tool: &str, args: &Value) -> Option<String> {
+pub fn validate_enum_args(
+    catalog: &Value,
+    synonyms: &Value,
+    tool: &str,
+    args: &Value,
+) -> Option<String> {
     if args.as_object().is_none_or(|m| m.is_empty()) {
         return None;
     }
     let params = catalog.get(tool)?.get("params")?.as_object()?;
     for (argname, argcfg) in params {
-        let Some(enum_) = argcfg.get("enum").and_then(Value::as_array) else { continue };
+        let Some(enum_) = argcfg.get("enum").and_then(Value::as_array) else {
+            continue;
+        };
         if enum_.is_empty() {
             continue;
         }
@@ -56,7 +69,11 @@ pub fn validate_enum_args(catalog: &Value, synonyms: &Value, tool: &str, args: &
         let allowed: Vec<String> = enum_.iter().map(py_str).collect();
         let ok = matches!(&val, Value::String(s) if allowed.contains(s));
         if !ok {
-            let list = allowed.iter().map(|a| py_repr(&Value::String(a.clone()))).collect::<Vec<_>>().join(", ");
+            let list = allowed
+                .iter()
+                .map(|a| py_repr(&Value::String(a.clone())))
+                .collect::<Vec<_>>()
+                .join(", ");
             return Some(format!(
                 "verb {} arg {}={} is not allowed (mios.toml [verbs.{}.params.{}].enum). Re-issue with one of: [{}].",
                 py_repr(&Value::String(tool.into())),

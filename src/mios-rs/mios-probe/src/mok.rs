@@ -33,20 +33,27 @@ fn load(root: &Path) -> Result<Cfg, String> {
         t.get(k)
             .and_then(|x| x.as_str())
             .map(String::from)
-            .ok_or(format!("[security.secureboot].{k} is missing or not a string"))
+            .ok_or(format!(
+                "[security.secureboot].{k} is missing or not a string"
+            ))
     };
     let n = |k: &str| {
         t.get(k)
             .and_then(|x| x.as_integer())
             .filter(|x| *x > 0)
-            .ok_or(format!("[security.secureboot].{k} is missing or not a positive integer"))
+            .ok_or(format!(
+                "[security.secureboot].{k} is missing or not a positive integer"
+            ))
     };
     let l = |k: &str| {
-        let a = t
-            .get(k)
-            .and_then(|x| x.as_array())
-            .ok_or(format!("[security.secureboot].{k} is missing or not a list"))?;
-        Ok::<_, String>(a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>())
+        let a = t.get(k).and_then(|x| x.as_array()).ok_or(format!(
+            "[security.secureboot].{k} is missing or not a list"
+        ))?;
+        Ok::<_, String>(
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect::<Vec<_>>(),
+        )
     };
     Ok(Cfg {
         key_dir: s("key_dir")?,
@@ -105,7 +112,11 @@ fn gen(root: &Path, cfg: &Cfg, dir_arg: Option<&str>) -> Result<(), String> {
         return Err("run as root".into());
     }
     let shown = dir_arg.unwrap_or(&cfg.key_dir).to_string();
-    let dir = if dir_arg.is_some() { PathBuf::from(&shown) } else { at(root, &shown) };
+    let dir = if dir_arg.is_some() {
+        PathBuf::from(&shown)
+    } else {
+        at(root, &shown)
+    };
     if dir.join("ca.key").exists() {
         return Err(format!(
             "{shown}/ca.key already exists. The CA is generated once: rotating it means every host\nre-enrolls the new CA with mokutil. To rotate only the signing cert, issue a new one from this CA."
@@ -121,15 +132,95 @@ fn gen(root: &Path, cfg: &Cfg, dir_arg: Option<&str>) -> Result<(), String> {
     let days = cfg.days.to_string();
     let ca_subj = format!("/O={}/CN={}", cfg.org, cfg.ca_cn);
     let sg_subj = format!("/O={}/CN={}", cfg.org, cfg.signing_cn);
-    run("openssl", &["req","-new","-newkey",&bits,"-nodes","-sha256","-subj",&ca_subj,"-keyout","ca.key","-out","ca.csr"], d)?;
-    run("openssl", &["x509","-req","-in","ca.csr","-signkey","ca.key","-sha256","-days",&days,"-extfile","ca.ext","-out","ca.crt"], d)?;
-    run("openssl", &["req","-new","-newkey",&bits,"-nodes","-sha256","-subj",&sg_subj,"-keyout","signing.key","-out","signing.csr"], d)?;
-    run("openssl", &["x509","-req","-in","signing.csr","-CA","ca.crt","-CAkey","ca.key","-CAcreateserial","-sha256","-days",&days,"-extfile","signing.ext","-out","signing.crt"], d)?;
-    run("openssl", &["x509","-in","ca.crt","-outform","DER","-out","ca.der"], d)?;
-    run("openssl", &["x509","-in","signing.crt","-outform","DER","-out","signing.der"], d)?;
-    run("openssl", &["verify","-CAfile","ca.crt","signing.crt"], d)?;
-    for (f, m) in [("ca.key",0o600),("signing.key",0o600),("ca.der",0o644),("signing.der",0o644),("ca.crt",0o644),("signing.crt",0o644)] {
-        fs::set_permissions(dir.join(f), fs::Permissions::from_mode(m)).map_err(|e| e.to_string())?;
+    run(
+        "openssl",
+        &[
+            "req", "-new", "-newkey", &bits, "-nodes", "-sha256", "-subj", &ca_subj, "-keyout",
+            "ca.key", "-out", "ca.csr",
+        ],
+        d,
+    )?;
+    run(
+        "openssl",
+        &[
+            "x509", "-req", "-in", "ca.csr", "-signkey", "ca.key", "-sha256", "-days", &days,
+            "-extfile", "ca.ext", "-out", "ca.crt",
+        ],
+        d,
+    )?;
+    run(
+        "openssl",
+        &[
+            "req",
+            "-new",
+            "-newkey",
+            &bits,
+            "-nodes",
+            "-sha256",
+            "-subj",
+            &sg_subj,
+            "-keyout",
+            "signing.key",
+            "-out",
+            "signing.csr",
+        ],
+        d,
+    )?;
+    run(
+        "openssl",
+        &[
+            "x509",
+            "-req",
+            "-in",
+            "signing.csr",
+            "-CA",
+            "ca.crt",
+            "-CAkey",
+            "ca.key",
+            "-CAcreateserial",
+            "-sha256",
+            "-days",
+            &days,
+            "-extfile",
+            "signing.ext",
+            "-out",
+            "signing.crt",
+        ],
+        d,
+    )?;
+    run(
+        "openssl",
+        &["x509", "-in", "ca.crt", "-outform", "DER", "-out", "ca.der"],
+        d,
+    )?;
+    run(
+        "openssl",
+        &[
+            "x509",
+            "-in",
+            "signing.crt",
+            "-outform",
+            "DER",
+            "-out",
+            "signing.der",
+        ],
+        d,
+    )?;
+    run(
+        "openssl",
+        &["verify", "-CAfile", "ca.crt", "signing.crt"],
+        d,
+    )?;
+    for (f, m) in [
+        ("ca.key", 0o600),
+        ("signing.key", 0o600),
+        ("ca.der", 0o644),
+        ("signing.der", 0o644),
+        ("ca.crt", 0o644),
+        ("signing.crt", 0o644),
+    ] {
+        fs::set_permissions(dir.join(f), fs::Permissions::from_mode(m))
+            .map_err(|e| e.to_string())?;
     }
     for f in ["ca.csr", "signing.csr"] {
         let _ = fs::remove_file(dir.join(f));
@@ -157,17 +248,41 @@ fn norm_fps(text: &str) -> Vec<String> {
 }
 
 fn fingerprint(key: &str) -> Option<String> {
-    let o = out("openssl", &["x509","-inform","DER","-in",key,"-fingerprint","-sha256","-noout"]);
-    o.trim().rsplit('=').next().filter(|f| !f.is_empty() && o.contains('=')).map(String::from)
+    let o = out(
+        "openssl",
+        &[
+            "x509",
+            "-inform",
+            "DER",
+            "-in",
+            key,
+            "-fingerprint",
+            "-sha256",
+            "-noout",
+        ],
+    );
+    o.trim()
+        .rsplit('=')
+        .next()
+        .filter(|f| !f.is_empty() && o.contains('='))
+        .map(String::from)
 }
 
 /// Same vocabulary the shell `status_probe` printed.
 fn status(root: &Path, cfg: &Cfg, over: Option<&str>) -> &'static str {
-    if !have("mokutil") || out("mokutil", &["--sb-state"]).to_lowercase().contains("secureboot disabled") {
+    if !have("mokutil")
+        || out("mokutil", &["--sb-state"])
+            .to_lowercase()
+            .contains("secureboot disabled")
+    {
         return "No-secureboot";
     }
-    let Some(key) = pick_key(root, cfg, over) else { return "Not-enrolled" };
-    let Some(fp) = fingerprint(&key) else { return "Error" };
+    let Some(key) = pick_key(root, cfg, over) else {
+        return "Not-enrolled";
+    };
+    let Some(fp) = fingerprint(&key) else {
+        return "Error";
+    };
     let target = fp.replace(':', "").to_lowercase();
     if norm_fps(&out("mokutil", &["--list-enrolled"])).contains(&target) {
         return "Enrolled";
@@ -175,8 +290,22 @@ fn status(root: &Path, cfg: &Cfg, over: Option<&str>) -> &'static str {
     if norm_fps(&out("mokutil", &["--list-new"])).contains(&target) {
         return "Pending";
     }
-    let subj = out("openssl", &["x509","-inform","DER","-in",&key,"-subject","-noout"]);
-    let cn = subj.split("CN").nth(1).map(|s| s.trim_start_matches([' ', '=']).split('/').next().unwrap_or("").trim().to_string()).unwrap_or_default();
+    let subj = out(
+        "openssl",
+        &["x509", "-inform", "DER", "-in", &key, "-subject", "-noout"],
+    );
+    let cn = subj
+        .split("CN")
+        .nth(1)
+        .map(|s| {
+            s.trim_start_matches([' ', '='])
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        })
+        .unwrap_or_default();
     if !cn.is_empty() && out("mokutil", &["--list-enrolled"]).contains(&cn) {
         return "Conflict";
     }
@@ -224,9 +353,18 @@ fn enroll(root: &Path, cfg: &Cfg, over: Option<&str>) -> Result<u8, String> {
     let st = status(root, cfg, over);
     log(&format!("Current status: {st}"));
     match st {
-        "Enrolled" => { log("Key already enrolled"); return Ok(0); }
-        "Pending" => { log("Key already queued for enrollment"); return Ok(0); }
-        "No-secureboot" => { log("Secure Boot appears disabled"); return Ok(0); }
+        "Enrolled" => {
+            log("Key already enrolled");
+            return Ok(0);
+        }
+        "Pending" => {
+            log("Key already queued for enrollment");
+            return Ok(0);
+        }
+        "No-secureboot" => {
+            log("Secure Boot appears disabled");
+            return Ok(0);
+        }
         "Conflict" => {
             log("ERROR: A key with the same CN is already enrolled but with a different fingerprint");
             log("This indicates a key rotation. Manual steps required:");
@@ -257,7 +395,12 @@ fn enroll(root: &Path, cfg: &Cfg, over: Option<&str>) -> Result<u8, String> {
 }
 
 fn enroll_ublue(root: &Path, cfg: &Cfg) -> Result<u8, String> {
-    let Some(cert) = cfg.ublue_certs.iter().map(|c| at(root, c)).find(|c| c.is_file()) else {
+    let Some(cert) = cfg
+        .ublue_certs
+        .iter()
+        .map(|c| at(root, c))
+        .find(|c| c.is_file())
+    else {
         eprintln!("mios-mok: no akmods MOK cert found in:");
         for c in &cfg.ublue_certs {
             eprintln!("  {c}");
@@ -269,15 +412,27 @@ fn enroll_ublue(root: &Path, cfg: &Cfg) -> Result<u8, String> {
         return Ok(1);
     }
     let enrolled = out("mokutil", &["--list-enrolled"]);
-    let hit: Vec<&str> = enrolled.lines().filter(|l| { let l = l.to_lowercase(); l.contains("ublue") || l.contains("akmods") }).collect();
+    let hit: Vec<&str> = enrolled
+        .lines()
+        .filter(|l| {
+            let l = l.to_lowercase();
+            l.contains("ublue") || l.contains("akmods")
+        })
+        .collect();
     if !hit.is_empty() {
         println!("MOK already appears enrolled");
-        for l in hit { println!("{l}"); }
+        for l in hit {
+            println!("{l}");
+        }
         return Ok(0);
     }
     println!("Enrolling MOK cert for Secure Boot:\n    {}\n\nYou will set a ONE-TIME password now. At the NEXT reboot, the blue MOK\nManager screen will ask for it\n", cert.display());
     let c = cert.to_string_lossy();
-    let (prog, args): (&str, Vec<&str>) = if is_root() { ("mokutil", vec!["--import", &c]) } else { ("sudo", vec!["mokutil", "--import", &c]) };
+    let (prog, args): (&str, Vec<&str>) = if is_root() {
+        ("mokutil", vec!["--import", &c])
+    } else {
+        ("sudo", vec!["mokutil", "--import", &c])
+    };
     run(prog, &args, None)?;
     println!("\nImported. Reboot to complete enrollment via the MOK Manager screen\nVerify afterwards with:  mokutil");
     Ok(0)
@@ -286,8 +441,12 @@ fn enroll_ublue(root: &Path, cfg: &Cfg) -> Result<u8, String> {
 pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = PathBuf::from(std::env::var("MIOS_ROOT").unwrap_or_else(|_| "/".into()));
-    let usage = "usage: mios-mok gen [KEY_DIR] | enroll [--key DER] | enroll-ublue | status [--key DER]";
-    let Some(mut sub) = args.first().map(String::as_str) else { eprintln!("{usage}"); return ExitCode::from(2) };
+    let usage =
+        "usage: mios-mok gen [KEY_DIR] | enroll [--key DER] | enroll-ublue | status [--key DER]";
+    let Some(mut sub) = args.first().map(String::as_str) else {
+        eprintln!("{usage}");
+        return ExitCode::from(2);
+    };
     let mut key: Option<String> = None;
     let mut pos: Vec<String> = Vec::new();
     let mut it = args[1..].iter();
@@ -296,23 +455,38 @@ pub fn main() -> ExitCode {
             "--key" => key = it.next().cloned(),
             // enroll-mok.sh takes it after --key too; ignored, a question would enroll the key.
             "--status" => sub = "status",
-            x if x.starts_with('-') => { eprintln!("Unknown option: {x}"); return ExitCode::from(1) }
+            x if x.starts_with('-') => {
+                eprintln!("Unknown option: {x}");
+                return ExitCode::from(1);
+            }
             x => pos.push(x.to_string()),
         }
     }
     let cfg = match load(&root) {
         Ok(c) => c,
-        Err(e) => { eprintln!("mios-mok: {e}"); return ExitCode::from(1) }
+        Err(e) => {
+            eprintln!("mios-mok: {e}");
+            return ExitCode::from(1);
+        }
     };
     let r = match sub {
         "gen" => gen(&root, &cfg, pos.first().map(String::as_str)).map(|_| 0),
         "enroll" => enroll(&root, &cfg, key.as_deref()),
         "enroll-ublue" => enroll_ublue(&root, &cfg),
-        "status" => { println!("{}", status(&root, &cfg, key.as_deref())); Ok(0) }
-        _ => { eprintln!("{usage}"); Ok(2) }
+        "status" => {
+            println!("{}", status(&root, &cfg, key.as_deref()));
+            Ok(0)
+        }
+        _ => {
+            eprintln!("{usage}");
+            Ok(2)
+        }
     };
     match r {
         Ok(c) => ExitCode::from(c),
-        Err(e) => { eprintln!("ERROR: {e}"); ExitCode::from(1) }
+        Err(e) => {
+            eprintln!("ERROR: {e}");
+            ExitCode::from(1)
+        }
     }
 }

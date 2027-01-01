@@ -132,8 +132,7 @@ pub fn request(socket: &Path, control: Control, pressed: bool, timeout: Duration
     }
     let _ = s.set_read_timeout(Some(timeout));
     let _ = s.set_write_timeout(Some(timeout));
-    if s
-        .write_all(request_line(control, pressed).as_bytes())
+    if s.write_all(request_line(control, pressed).as_bytes())
         .is_err()
     {
         return false;
@@ -330,7 +329,9 @@ impl ImState {
         self.serial = self.serial.wrapping_add(1);
         if let Some(a) = self.pending_active.take() {
             self.active = a;
-            if a { self.activation_generation = self.activation_generation.wrapping_add(1); }
+            if a {
+                self.activation_generation = self.activation_generation.wrapping_add(1);
+            }
         }
         (self.purpose, self.hint) = if self.active {
             (self.pending_purpose, self.pending_hint)
@@ -425,7 +426,12 @@ fn udev_props(text: &str) -> BTreeMap<String, String> {
 /// A typing keyboard on `seat`: udev calls it a keyboard and it sits on a real bus under /sys/devices. Bluetooth
 /// keyboards may appear under the UHID transport; other virtual nodes (uinput, emulated USB) never count. Power
 /// buttons and CEC remotes are not ID_INPUT_KEYBOARD or sit on a refused bus.
-pub fn keyboard_candidate(real: &str, bus: &str, props: &BTreeMap<String, String>, seat: &str) -> bool {
+pub fn keyboard_candidate(
+    real: &str,
+    bus: &str,
+    props: &BTreeMap<String, String>,
+    seat: &str,
+) -> bool {
     if props.get("ID_INPUT_KEYBOARD").map(String::as_str) != Some("1")
         || props.get("ID_SEAT").map_or("seat0", String::as_str) != seat
     {
@@ -444,7 +450,11 @@ pub fn keyboard_candidate(real: &str, bus: &str, props: &BTreeMap<String, String
 /// `vvvv:pppp` (hex) -> (vendor, product); anything else is not a USB id.
 pub fn usb_id(s: &str) -> Option<(u16, u16)> {
     let (v, p) = s.split_once(':')?;
-    let hex = |x: &str| (x.len() == 4 && x.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u16::from_str_radix(x, 16).ok()).flatten();
+    let hex = |x: &str| {
+        (x.len() == 4 && x.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| u16::from_str_radix(x, 16).ok())
+            .flatten()
+    };
     Some((hex(v)?, hex(p)?))
 }
 /// A USB device whose first HID interface speaks the boot MOUSE protocol is a mouse, whatever keyboard interfaces it
@@ -453,8 +463,16 @@ pub fn usb_id(s: &str) -> Option<(u16, u16)> {
 /// a combo receiver's that lists its keyboard first. `node` is the event node's real path under `sys`; anything
 /// unreadable is "not a mouse", so the device still counts.
 fn usb_mouse_first(node: &Path, sys: &Path) -> bool {
-    let read = |p: &Path, f: &str| std::fs::read_to_string(p.join(f)).ok().map(|s| s.trim().to_ascii_lowercase());
-    let Some(intf) = node.ancestors().take_while(|a| a.starts_with(sys)).find(|a| a.join("bInterfaceClass").is_file()) else {
+    let read = |p: &Path, f: &str| {
+        std::fs::read_to_string(p.join(f))
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+    };
+    let Some(intf) = node
+        .ancestors()
+        .take_while(|a| a.starts_with(sys))
+        .find(|a| a.join("bInterfaceClass").is_file())
+    else {
         return false;
     };
     let Some(Ok(entries)) = intf.parent().map(std::fs::read_dir) else {
@@ -464,14 +482,24 @@ fn usb_mouse_first(node: &Path, sys: &Path) -> bool {
         .flatten()
         .map(|e| e.path())
         .filter(|d| read(d, "bInterfaceClass").as_deref() == Some("03"))
-        .filter_map(|d| Some((u8::from_str_radix(&read(&d, "bInterfaceNumber")?, 16).ok()?, read(&d, "bInterfaceProtocol")?)))
+        .filter_map(|d| {
+            Some((
+                u8::from_str_radix(&read(&d, "bInterfaceNumber")?, 16).ok()?,
+                read(&d, "bInterfaceProtocol")?,
+            ))
+        })
         .min_by_key(|(n, _)| *n)
         .is_some_and(|(_, proto)| proto == "02")
 }
 /// Some(true): a typing keyboard is attached; Some(false): none; None: the inventory could not be read whole
 /// (unknown is never taken as "no keyboard"). `sys` is the sysfs mount (/sys; a fixture tree in tests). USB devices in
 /// `ignore` ([keybindings.global.controller.osk].ignore_keyboards) and mice with keyboard interfaces never count.
-pub fn physical_keyboard(seat: &str, sys: &Path, udev: &Path, ignore: &[(u16, u16)]) -> Option<bool> {
+pub fn physical_keyboard(
+    seat: &str,
+    sys: &Path,
+    udev: &Path,
+    ignore: &[(u16, u16)],
+) -> Option<bool> {
     let inputs = sys.join("class/input");
     let sys = std::fs::canonicalize(sys).ok()?;
     if !inputs.is_dir() || !udev.is_dir() {
@@ -486,36 +514,50 @@ pub fn physical_keyboard(seat: &str, sys: &Path, udev: &Path, ignore: &[(u16, u1
         };
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if !name.strip_prefix("event").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+        if !name
+            .strip_prefix("event")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
             continue;
         }
         events += 1;
         let p = entry.path();
         let one = || -> Result<bool, ()> {
             let node = std::fs::canonicalize(&p).map_err(|_| ())?;
-            let real = format!("/sys/{}", node.strip_prefix(&sys).map_err(|_| ())?.to_string_lossy());
+            let real = format!(
+                "/sys/{}",
+                node.strip_prefix(&sys).map_err(|_| ())?.to_string_lossy()
+            );
             let bus = std::fs::read_to_string(p.join("device/id/bustype"))
                 .map_err(|_| ())?
                 .trim()
                 .to_ascii_lowercase();
-            if VIRTUAL_BUS.contains(&bus.as_str()) || real.starts_with("/sys/devices/virtual/input/") {
+            if VIRTUAL_BUS.contains(&bus.as_str())
+                || real.starts_with("/sys/devices/virtual/input/")
+            {
                 return Ok(false);
             }
             let devnum = std::fs::read_to_string(p.join("dev")).map_err(|_| ())?;
             let devnum = devnum.trim();
-            let ok = devnum
-                .split_once(':')
-                .is_some_and(|(a, b)| [a, b].iter().all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())));
+            let ok = devnum.split_once(':').is_some_and(|(a, b)| {
+                [a, b]
+                    .iter()
+                    .all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+            });
             if !ok {
                 return Err(());
             }
-            let props = udev_props(&std::fs::read_to_string(udev.join(format!("c{devnum}"))).map_err(|_| ())?);
+            let props = udev_props(
+                &std::fs::read_to_string(udev.join(format!("c{devnum}"))).map_err(|_| ())?,
+            );
             if !keyboard_candidate(&real, &bus, &props, seat) {
                 return Ok(false);
             }
             if bus == "0003" {
                 let id = |f: &str| std::fs::read_to_string(p.join("device/id").join(f)).ok();
-                let usb = id("vendor").zip(id("product")).and_then(|(v, d)| usb_id(&format!("{}:{}", v.trim(), d.trim())));
+                let usb = id("vendor")
+                    .zip(id("product"))
+                    .and_then(|(v, d)| usb_id(&format!("{}:{}", v.trim(), d.trim())));
                 if usb.is_some_and(|u| ignore.contains(&u)) || usb_mouse_first(&node, &sys) {
                     return Ok(false);
                 }
@@ -605,7 +647,9 @@ impl Dispatch<ZwpInputMethodV2, ()> for Wl {
         match event {
             E::Activate => state.im_state.activate(),
             E::Deactivate => state.im_state.deactivate(),
-            E::ContentType { hint, purpose } => state.im_state.content_type(wenum(hint), wenum(purpose)),
+            E::ContentType { hint, purpose } => {
+                state.im_state.content_type(wenum(hint), wenum(purpose))
+            }
             E::Done => state.im_state.done(),
             E::Unavailable => state.im_state.unavailable(),
             // surrounding_text and text_change_cause: the keyboard needs neither; the text is dropped unread.
@@ -639,7 +683,10 @@ fn bind_socket(path: &Path) -> Result<UnixListener, String> {
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     let meta = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
     if !meta.is_dir() || meta.uid() != own_uid() || meta.mode() & 0o022 != 0 {
-        return Err(format!("{} is not a private directory of this user", dir.display()));
+        return Err(format!(
+            "{} is not a private directory of this user",
+            dir.display()
+        ));
     }
     if std::fs::symlink_metadata(path).is_ok() {
         // A shell restart starts the new bridge while the old one is still exiting (it goes on its parent's death):
@@ -647,7 +694,10 @@ fn bind_socket(path: &Path) -> Result<UnixListener, String> {
         let deadline = Instant::now() + Duration::from_secs(2);
         while UnixStream::connect(path).is_ok() {
             if Instant::now() >= deadline {
-                return Err(format!("another keyboard bridge answers on {}", path.display()));
+                return Err(format!(
+                    "another keyboard bridge answers on {}",
+                    path.display()
+                ));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -656,7 +706,8 @@ fn bind_socket(path: &Path) -> Result<UnixListener, String> {
         }
     }
     let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     Ok(listener)
 }
@@ -705,7 +756,9 @@ impl Drop for Dictation {
     fn drop(&mut self) {
         // The helper and its recorder are a private process group. The child
         // hasn't been reaped, so this group id cannot have been recycled.
-        unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL); }
+        unsafe {
+            libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+        }
         let _ = self.child.wait();
     }
 }
@@ -721,7 +774,9 @@ impl Dictation {
         let compositor = peer_credentials(wayland)
             .filter(|cred| cred.uid == own_uid() && cred.pid > 0)
             .ok_or(std::io::ErrorKind::PermissionDenied)?;
-        let (node, serial) = target.source.filter(|(node, serial)| *node > 0 && *serial > 0)
+        let (node, serial) = target
+            .source
+            .filter(|(node, serial)| *node > 0 && *serial > 0)
             .ok_or(std::io::ErrorKind::InvalidInput)?;
         let mut child = Command::new("/usr/libexec/mios/mios-agent-relay")
             .env("MIOS_OSK_SOURCE", format!("{node}:{serial}"))
@@ -734,24 +789,35 @@ impl Dictation {
             .spawn()?;
         let stdout = child.stdout.take().expect("piped stdout");
         let (tx, events) = std::sync::mpsc::sync_channel(8);
-        let job = Self { child, events, target, heartbeat: Instant::now(), inserting: false };
+        let job = Self {
+            child,
+            events,
+            target,
+            heartbeat: Instant::now(),
+            inserting: false,
+        };
         std::thread::Builder::new().spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let Ok(event) = serde_json::from_str(&line) else { break };
-                if tx.send(event).is_err() { break; }
+                let Ok(event) = serde_json::from_str(&line) else {
+                    break;
+                };
+                if tx.send(event).is_err() {
+                    break;
+                }
             }
         })?;
         Ok(job)
     }
 
     fn valid(&self, im: &ImState, routing: &Routing) -> bool {
-        self.heartbeat.elapsed() < Duration::from_secs(1)
-            && self.target.allowed(im, routing)
+        self.heartbeat.elapsed() < Duration::from_secs(1) && self.target.allowed(im, routing)
     }
 
     fn command(&mut self, request: VoiceRequest) -> bool {
-        if request.id != self.target.id || request.generation != self.target.generation
-            || request.epoch != self.target.epoch {
+        if request.id != self.target.id
+            || request.generation != self.target.generation
+            || request.epoch != self.target.epoch
+        {
             return false;
         }
         match request.action.as_str() {
@@ -760,7 +826,10 @@ impl Dictation {
             "insert" if !self.inserting => self.inserting = true,
             _ => return false,
         }
-        self.child.stdin.as_mut().is_some_and(|pipe| writeln!(pipe, "{}", request.action).is_ok())
+        self.child
+            .stdin
+            .as_mut()
+            .is_some_and(|pipe| writeln!(pipe, "{}", request.action).is_ok())
     }
 }
 
@@ -770,10 +839,15 @@ impl VoiceRequest {
     }
 
     fn matches_target(&self, im: &ImState, routing: &Routing) -> bool {
-        routing.visible && routing.local && im.available && im.active
+        routing.visible
+            && routing.local
+            && im.available
+            && im.active
             && (im.hint, im.purpose) == (im.pending_hint, im.pending_purpose)
-            && im.pending_active.is_none() && !im.sensitive()
-            && self.generation == im.activation_generation && self.epoch == im.voice_epoch
+            && im.pending_active.is_none()
+            && !im.sensitive()
+            && self.generation == im.activation_generation
+            && self.epoch == im.voice_epoch
             && self.id != 0
     }
 }
@@ -797,10 +871,20 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
         for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
             libc::signal(sig, on_stop as *const () as usize);
         }
-        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong, 0, 0, 0);
+        libc::prctl(
+            libc::PR_SET_PDEATHSIG,
+            libc::SIGTERM as libc::c_ulong,
+            0,
+            0,
+            0,
+        );
     }
     let seat = std::env::var("XDG_SEAT").unwrap_or_else(|_| "seat0".into());
-    if !seat.starts_with("seat") || !seat.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
+    if !seat.starts_with("seat")
+        || !seat
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
         return Err("XDG_SEAT is not a seat name".into());
     }
     let conn = Connection::connect_to_env().map_err(|e| format!("wayland: {e}"))?;
@@ -813,7 +897,9 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
     let manager: Option<ZwpInputMethodManagerV2> = globals.bind(&qh, 1..=1, ()).ok();
     let mut wl = Wl {
         im_state: ImState::default(),
-        im: manager.as_ref().map(|m| m.get_input_method(&wl_seat, &qh, ())),
+        im: manager
+            .as_ref()
+            .map(|m| m.get_input_method(&wl_seat, &qh, ())),
     };
     if manager.is_none() {
         wl.im_state.unavailable();
@@ -856,12 +942,19 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
         }
         if recheck_at <= Instant::now() {
             routing.local = local_graphical();
-            routing.physical_keyboard =
-                physical_keyboard(&seat, Path::new("/sys"), Path::new("/run/udev/data"), &opt.ignore_keyboards);
+            routing.physical_keyboard = physical_keyboard(
+                &seat,
+                Path::new("/sys"),
+                Path::new("/run/udev/data"),
+                &opt.ignore_keyboards,
+            );
             recheck_at = Instant::now() + opt.recheck;
         }
         routing.im = wl.im_state.clone();
-        if voice.as_ref().is_some_and(|v| !v.valid(&wl.im_state, &routing)) {
+        if voice
+            .as_ref()
+            .is_some_and(|v| !v.valid(&wl.im_state, &routing))
+        {
             end_voice(&mut voice);
         }
         let state = routing.state_json().to_string();
@@ -882,13 +975,29 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
         };
         let wl_fd = guard.connection_fd().as_raw_fd();
         let mut fds = [
-            libc::pollfd { fd: wl_fd, events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: stdin_fd, events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: listener.as_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd {
+                fd: wl_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: stdin_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: listener.as_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
         let wait = recheck_at
             .saturating_duration_since(Instant::now())
-            .min(Duration::from_millis(if voice.is_some() { 40 } else { 500 }))
+            .min(Duration::from_millis(if voice.is_some() {
+                40
+            } else {
+                500
+            }))
             .as_millis() as libc::c_int;
         // SAFETY: fds is a valid array of 3 pollfd for the duration of the call.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), 3, wait.max(1)) };
@@ -898,7 +1007,8 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
         }
         if fds[0].revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP) != 0 {
             if let Err(e) = guard.read() {
-                if !matches!(&e, wayland_client::backend::WaylandError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock) {
+                if !matches!(&e, wayland_client::backend::WaylandError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
+                {
                     break Err(format!("wayland: {e}"));
                 }
             }
@@ -925,7 +1035,9 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
                     };
                     if let Some(v) = msg.visible {
                         routing.visible = v;
-                        if !v { routing.navigation = false; }
+                        if !v {
+                            routing.navigation = false;
+                        }
                     }
                     if let Some(v) = msg.navigation {
                         routing.navigation = v && routing.visible;
@@ -938,7 +1050,9 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
                                 voice = Dictation::open(req, wl_fd).ok();
                             }
                             if voice.is_none() {
-                                emit(&serde_json::json!({"type":"voice", "id":id, "state":"closed"}));
+                                emit(
+                                    &serde_json::json!({"type":"voice", "id":id, "state":"closed"}),
+                                );
                             }
                         } else if let Some(job) = voice.as_mut() {
                             if !job.valid(&wl.im_state, &routing) || !job.command(req) {
@@ -976,7 +1090,8 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
                         }
                         let mut keep_recording = false;
                         if std::mem::take(&mut job.inserting) && job.valid(&wl.im_state, &routing) {
-                            if let (Some(text), Some(im)) = (event["text"].as_str(), wl.im.as_ref()) {
+                            if let (Some(text), Some(im)) = (event["text"].as_str(), wl.im.as_ref())
+                            {
                                 if committable(text) {
                                     im.commit_string(text.to_owned());
                                     im.commit(wl.im_state.serial);
@@ -991,7 +1106,9 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
                     Ok(mut event) if event.is_object() => {
                         event["type"] = "voice".into();
                         event["id"] = job.target.id.into();
-                        if !emit(&event) { break Ok(()); }
+                        if !emit(&event) {
+                            break Ok(());
+                        }
                     }
                     Err(TryRecvError::Empty) => {}
                     _ => end_voice(&mut voice),
@@ -1019,14 +1136,18 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
                         }
                     }
                 }
-                let Some((control, pressed)) = std::str::from_utf8(&buf[..n]).ok().and_then(parse_request) else {
+                let Some((control, pressed)) =
+                    std::str::from_utf8(&buf[..n]).ok().and_then(parse_request)
+                else {
                     let _ = stream.write_all(PASS);
                     continue;
                 };
                 // A release always reaches the keyboard (it stops a repeat); a press only while routed.
                 let routed = !pressed || routing.routed();
                 if routed {
-                    emit(&serde_json::json!({"type": "control", "control": control.name(), "pressed": pressed}));
+                    emit(
+                        &serde_json::json!({"type": "control", "control": control.name(), "pressed": pressed}),
+                    );
                 }
                 let _ = stream.write_all(if routed { ROUTED } else { PASS });
             }
@@ -1079,7 +1200,14 @@ mod tests {
                 assert_eq!(parse_request(&request_line(c, p)), Some((c, p)));
             }
         }
-        for bad in ["", "press", "press  up", "hold up\n", "press UP\n", "press up extra\n"] {
+        for bad in [
+            "",
+            "press",
+            "press  up",
+            "hold up\n",
+            "press UP\n",
+            "press up extra\n",
+        ] {
             assert_eq!(parse_request(bad), None, "{bad:?}");
         }
     }
@@ -1095,22 +1223,46 @@ mod tests {
             true
         };
         let mut r = PadRoute::default();
-        assert_eq!(r.filter(EV_KEY, BTN_DPAD_UP, 1, true, &map, &mut yes), Filtered::Taken);
+        assert_eq!(
+            r.filter(EV_KEY, BTN_DPAD_UP, 1, true, &map, &mut yes),
+            Filtered::Taken
+        );
         assert!(r.holding());
-        assert_eq!(r.filter(EV_KEY, BTN_DPAD_UP, 2, true, &map, &mut yes), Filtered::Taken);
-        assert_eq!(r.filter(EV_KEY, BTN_DPAD_UP, 0, true, &map, &mut yes), Filtered::Taken);
+        assert_eq!(
+            r.filter(EV_KEY, BTN_DPAD_UP, 2, true, &map, &mut yes),
+            Filtered::Taken
+        );
+        assert_eq!(
+            r.filter(EV_KEY, BTN_DPAD_UP, 0, true, &map, &mut yes),
+            Filtered::Taken
+        );
         assert!(!r.holding());
         // a button with no control never asks
-        assert_eq!(r.filter(EV_KEY, 0x13b, 1, true, &map, &mut yes), Filtered::Pass);
+        assert_eq!(
+            r.filter(EV_KEY, 0x13b, 1, true, &map, &mut yes),
+            Filtered::Pass
+        );
         assert_eq!(asked, vec![(Control::Up, true), (Control::Up, false)]);
 
         let mut no = |_: Control, _: bool| false;
         let mut r = PadRoute::default();
-        assert_eq!(r.filter(EV_KEY, BTN_DPAD_UP, 1, true, &map, &mut no), Filtered::Pass);
-        assert_eq!(r.filter(EV_KEY, BTN_DPAD_UP, 0, true, &map, &mut no), Filtered::Pass);
+        assert_eq!(
+            r.filter(EV_KEY, BTN_DPAD_UP, 1, true, &map, &mut no),
+            Filtered::Pass
+        );
+        assert_eq!(
+            r.filter(EV_KEY, BTN_DPAD_UP, 0, true, &map, &mut no),
+            Filtered::Pass
+        );
         let mut never = |_: Control, _: bool| -> bool { panic!("an ineligible pad must not ask") };
-        assert_eq!(r.filter(EV_KEY, 0x130, 1, false, &map, &mut never), Filtered::Pass);
-        assert_eq!(r.filter(EV_KEY, 0x130, 0, false, &map, &mut never), Filtered::Pass);
+        assert_eq!(
+            r.filter(EV_KEY, 0x130, 1, false, &map, &mut never),
+            Filtered::Pass
+        );
+        assert_eq!(
+            r.filter(EV_KEY, 0x130, 0, false, &map, &mut never),
+            Filtered::Pass
+        );
     }
 
     /// A press the router saw before the keyboard opened keeps its release with the router (no stuck key there).
@@ -1119,9 +1271,15 @@ mod tests {
         let map = controls();
         let mut r = PadRoute::default();
         let mut no = |_: Control, _: bool| false;
-        assert_eq!(r.filter(EV_KEY, 0x130, 1, true, &map, &mut no), Filtered::Pass);
+        assert_eq!(
+            r.filter(EV_KEY, 0x130, 1, true, &map, &mut no),
+            Filtered::Pass
+        );
         let mut yes = |_: Control, _: bool| true;
-        assert_eq!(r.filter(EV_KEY, 0x130, 0, true, &map, &mut yes), Filtered::Pass);
+        assert_eq!(
+            r.filter(EV_KEY, 0x130, 0, true, &map, &mut yes),
+            Filtered::Pass
+        );
     }
 
     /// HAT pads (DualSense, xpad): directions fold into the d-pad controls; the router never holds a direction it
@@ -1135,26 +1293,52 @@ mod tests {
             true
         };
         let mut r = PadRoute::default();
-        assert_eq!(r.filter(EV_ABS, 17, -1, true, &map, &mut yes), Filtered::Taken);
-        assert_eq!(r.filter(EV_ABS, 17, 1, true, &map, &mut yes), Filtered::Taken);
-        assert_eq!(r.filter(EV_ABS, 17, 0, true, &map, &mut yes), Filtered::Taken);
+        assert_eq!(
+            r.filter(EV_ABS, 17, -1, true, &map, &mut yes),
+            Filtered::Taken
+        );
+        assert_eq!(
+            r.filter(EV_ABS, 17, 1, true, &map, &mut yes),
+            Filtered::Taken
+        );
+        assert_eq!(
+            r.filter(EV_ABS, 17, 0, true, &map, &mut yes),
+            Filtered::Taken
+        );
         assert_eq!(
             asked,
-            vec![(Control::Up, true), (Control::Up, false), (Control::Down, true), (Control::Down, false)]
+            vec![
+                (Control::Up, true),
+                (Control::Up, false),
+                (Control::Down, true),
+                (Control::Down, false)
+            ]
         );
         assert!(!r.holding());
 
         // the router saw LEFT (keyboard closed), then the keyboard takes RIGHT: the router gets its release
         let mut r = PadRoute::default();
         let mut no = |_: Control, _: bool| false;
-        assert_eq!(r.filter(EV_ABS, 16, -1, true, &map, &mut no), Filtered::Pass);
+        assert_eq!(
+            r.filter(EV_ABS, 16, -1, true, &map, &mut no),
+            Filtered::Pass
+        );
         let mut yes = |_: Control, _: bool| true;
-        assert_eq!(r.filter(EV_ABS, 16, 1, true, &map, &mut yes), Filtered::PassAs(0));
-        assert_eq!(r.filter(EV_ABS, 16, 0, true, &map, &mut yes), Filtered::Taken);
+        assert_eq!(
+            r.filter(EV_ABS, 16, 1, true, &map, &mut yes),
+            Filtered::PassAs(0)
+        );
+        assert_eq!(
+            r.filter(EV_ABS, 16, 0, true, &map, &mut yes),
+            Filtered::Taken
+        );
 
         // the keyboard took UP, then closed before DOWN: the router (still centred) gets DOWN as is
         let mut r = PadRoute::default();
-        assert_eq!(r.filter(EV_ABS, 17, -1, true, &map, &mut yes), Filtered::Taken);
+        assert_eq!(
+            r.filter(EV_ABS, 17, -1, true, &map, &mut yes),
+            Filtered::Taken
+        );
         let mut no = |_: Control, _: bool| false;
         assert_eq!(r.filter(EV_ABS, 17, 1, true, &map, &mut no), Filtered::Pass);
         assert_eq!(r.filter(EV_ABS, 17, 0, true, &map, &mut no), Filtered::Pass);
@@ -1173,7 +1357,10 @@ mod tests {
             true
         });
         released.sort();
-        assert_eq!(released, vec![(Control::Right, false), (Control::Activate, false)]);
+        assert_eq!(
+            released,
+            vec![(Control::Right, false), (Control::Activate, false)]
+        );
         assert!(!r.holding());
     }
 
@@ -1189,7 +1376,11 @@ mod tests {
         s.activate();
         s.done();
         assert!(s.active && s.purpose == 0 && !s.sensitive());
-        let route = Routing { visible: true, local: true, ..Routing::default() };
+        let route = Routing {
+            visible: true,
+            local: true,
+            ..Routing::default()
+        };
         let voice = VoiceRequest {
             action: "record".into(),
             source: Some((12, 81)),
@@ -1245,9 +1436,18 @@ mod tests {
         };
         assert!(full.routed());
         for r in [
-            Routing { visible: false, ..full.clone() },
-            Routing { local: false, ..full.clone() },
-            Routing { im: ImState::default(), ..full.clone() },
+            Routing {
+                visible: false,
+                ..full.clone()
+            },
+            Routing {
+                local: false,
+                ..full.clone()
+            },
+            Routing {
+                im: ImState::default(),
+                ..full.clone()
+            },
         ] {
             assert!(!r.routed());
         }
@@ -1255,22 +1455,45 @@ mod tests {
         assert_eq!(j["type"], "state");
         assert_eq!(j["purpose"], "normal");
         assert_eq!(j["routed"], true);
-        let manual = Routing { im: ImState::default(), navigation: true, ..full.clone() };
+        let manual = Routing {
+            im: ImState::default(),
+            navigation: true,
+            ..full.clone()
+        };
         assert!(manual.routed());
-        assert!(!Routing { local: false, ..manual.clone() }.routed());
-        assert!(!Routing { visible: false, ..manual.clone() }.routed());
-        assert!(!Routing { navigation: false, ..manual }.routed());
+        assert!(!Routing {
+            local: false,
+            ..manual.clone()
+        }
+        .routed());
+        assert!(!Routing {
+            visible: false,
+            ..manual.clone()
+        }
+        .routed());
+        assert!(!Routing {
+            navigation: false,
+            ..manual
+        }
+        .routed());
     }
 
     #[test]
     fn only_printable_text_is_committed() {
         assert!(committable("a") && committable("é") && committable(" "));
         assert!(committable(&"é".repeat(128)) && !committable(&"é".repeat(129)));
-        assert!(!committable("") && !committable("\n") && !committable("a\u{7f}") && !committable(&"x".repeat(257)));
+        assert!(
+            !committable("")
+                && !committable("\n")
+                && !committable("a\u{7f}")
+                && !committable(&"x".repeat(257))
+        );
     }
 
     fn props(kv: &[(&str, &str)]) -> BTreeMap<String, String> {
-        kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        kv.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -1279,11 +1502,26 @@ mod tests {
         let usb = "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1:1.0/0003:046D:C31C.0001/input/input5/event5";
         assert!(keyboard_candidate(usb, "0003", &kb, "seat0"));
         // another seat, not a keyboard, virtual and CEC buses, uinput
-        assert!(!keyboard_candidate(usb, "0003", &props(&[("ID_INPUT_KEYBOARD", "1"), ("ID_SEAT", "seat1")]), "seat0"));
-        assert!(!keyboard_candidate(usb, "0003", &props(&[("ID_INPUT_KEY", "1")]), "seat0"));
+        assert!(!keyboard_candidate(
+            usb,
+            "0003",
+            &props(&[("ID_INPUT_KEYBOARD", "1"), ("ID_SEAT", "seat1")]),
+            "seat0"
+        ));
+        assert!(!keyboard_candidate(
+            usb,
+            "0003",
+            &props(&[("ID_INPUT_KEY", "1")]),
+            "seat0"
+        ));
         assert!(!keyboard_candidate(usb, "0006", &kb, "seat0"));
         assert!(!keyboard_candidate(usb, "001e", &kb, "seat0"));
-        assert!(!keyboard_candidate("/sys/devices/virtual/input/input9/event9", "0003", &kb, "seat0"));
+        assert!(!keyboard_candidate(
+            "/sys/devices/virtual/input/input9/event9",
+            "0003",
+            &kb,
+            "seat0"
+        ));
         // Bluetooth through UHID counts; other virtual misc devices do not
         let bt = props(&[("ID_INPUT_KEYBOARD", "1"), ("ID_BUS", "bluetooth")]);
         let uhid = "/sys/devices/virtual/misc/uhid/0005:05AC:0267.0004/input/input12/event12";
@@ -1308,35 +1546,80 @@ mod tests {
         let kb = "E:ID_INPUT_KEYBOARD=1\nE:ID_INPUT_KEY=1\n";
         let mut n = 0;
         // (device, vid, pid, interfaces as (number, protocol), keyboard event nodes on interfaces)
-        let mut device = |dev: &str, vid: &str, pid: &str, intfs: &[(&str, &str)], kbd_on: &[&str]| {
-            for (num, proto) in intfs {
-                let i = usb.join(dev).join(format!("{dev}:1.{}", num.trim_start_matches('0').parse::<u8>().unwrap_or(0)));
-                std::fs::create_dir_all(&i).unwrap();
-                for (f, v) in [("bInterfaceClass", "03"), ("bInterfaceNumber", *num), ("bInterfaceProtocol", *proto)] {
-                    std::fs::write(i.join(f), format!("{v}\n")).unwrap();
+        let mut device =
+            |dev: &str, vid: &str, pid: &str, intfs: &[(&str, &str)], kbd_on: &[&str]| {
+                for (num, proto) in intfs {
+                    let i = usb.join(dev).join(format!(
+                        "{dev}:1.{}",
+                        num.trim_start_matches('0').parse::<u8>().unwrap_or(0)
+                    ));
+                    std::fs::create_dir_all(&i).unwrap();
+                    for (f, v) in [
+                        ("bInterfaceClass", "03"),
+                        ("bInterfaceNumber", *num),
+                        ("bInterfaceProtocol", *proto),
+                    ] {
+                        std::fs::write(i.join(f), format!("{v}\n")).unwrap();
+                    }
                 }
-            }
-            for num in kbd_on {
-                n += 1;
-                let i = usb.join(dev).join(format!("{dev}:1.{}", num.trim_start_matches('0').parse::<u8>().unwrap_or(0)));
-                let node = i.join(format!("0003:{vid}:{pid}.000{n}/input/input{n}/event{n}"));
-                std::fs::create_dir_all(node.join("device/id")).unwrap();
-                for (f, v) in [("bustype", "0003"), ("vendor", vid), ("product", pid)] {
-                    std::fs::write(node.join("device/id").join(f), format!("{v}\n")).unwrap();
+                for num in kbd_on {
+                    n += 1;
+                    let i = usb.join(dev).join(format!(
+                        "{dev}:1.{}",
+                        num.trim_start_matches('0').parse::<u8>().unwrap_or(0)
+                    ));
+                    let node = i.join(format!("0003:{vid}:{pid}.000{n}/input/input{n}/event{n}"));
+                    std::fs::create_dir_all(node.join("device/id")).unwrap();
+                    for (f, v) in [("bustype", "0003"), ("vendor", vid), ("product", pid)] {
+                        std::fs::write(node.join("device/id").join(f), format!("{v}\n")).unwrap();
+                    }
+                    std::fs::write(node.join("dev"), format!("13:{}\n", 63 + n)).unwrap();
+                    std::fs::write(udev.join(format!("c13:{}", 63 + n)), kb).unwrap();
+                    std::os::unix::fs::symlink(&node, inputs.join(format!("event{n}"))).unwrap();
                 }
-                std::fs::write(node.join("dev"), format!("13:{}\n", 63 + n)).unwrap();
-                std::fs::write(udev.join(format!("c13:{}", 63 + n)), kb).unwrap();
-                std::os::unix::fs::symlink(&node, inputs.join(format!("event{n}"))).unwrap();
-            }
-        };
+            };
         let kvm = [(0x3346, 0x1009)];
-        device("1-1", "1532", "009f", &[("00", "02"), ("01", "00"), ("02", "01")], &["01", "02"]);
-        assert_eq!(physical_keyboard("seat0", &sys, &udev, &kvm), Some(false), "a mouse's macro keyboards");
-        device("1-10.4", "3346", "1009", &[("02", "01"), ("03", "02"), ("04", "02")], &["02"]);
-        assert_eq!(physical_keyboard("seat0", &sys, &udev, &kvm), Some(false), "the listed KVM");
-        assert_eq!(physical_keyboard("seat0", &sys, &udev, &[]), Some(true), "an unlisted KVM is a keyboard");
-        device("1-6.3", "04d9", "a293", &[("00", "01"), ("01", "00"), ("02", "00"), ("03", "00")], &["00", "02"]);
-        assert_eq!(physical_keyboard("seat0", &sys, &udev, &kvm), Some(true), "the Anne Pro 2");
+        device(
+            "1-1",
+            "1532",
+            "009f",
+            &[("00", "02"), ("01", "00"), ("02", "01")],
+            &["01", "02"],
+        );
+        assert_eq!(
+            physical_keyboard("seat0", &sys, &udev, &kvm),
+            Some(false),
+            "a mouse's macro keyboards"
+        );
+        device(
+            "1-10.4",
+            "3346",
+            "1009",
+            &[("02", "01"), ("03", "02"), ("04", "02")],
+            &["02"],
+        );
+        assert_eq!(
+            physical_keyboard("seat0", &sys, &udev, &kvm),
+            Some(false),
+            "the listed KVM"
+        );
+        assert_eq!(
+            physical_keyboard("seat0", &sys, &udev, &[]),
+            Some(true),
+            "an unlisted KVM is a keyboard"
+        );
+        device(
+            "1-6.3",
+            "04d9",
+            "a293",
+            &[("00", "01"), ("01", "00"), ("02", "00"), ("03", "00")],
+            &["00", "02"],
+        );
+        assert_eq!(
+            physical_keyboard("seat0", &sys, &udev, &kvm),
+            Some(true),
+            "the Anne Pro 2"
+        );
         assert_eq!(usb_id("3346:1009"), Some((0x3346, 0x1009)));
         for bad in ["3346-1009", "346:1009", "3346:10090", "zzzz:1009", ""] {
             assert_eq!(usb_id(bad), None, "{bad}");
@@ -1365,16 +1648,35 @@ mod tests {
             }
             std::os::unix::fs::symlink(&node, inputs.join(format!("event{n}"))).unwrap();
         };
-        add("virtual/input/input1", "0006", Some("E:ID_INPUT_KEYBOARD=1\n"));
-        add("platform/cec/input2", "001e", Some("E:ID_INPUT_KEYBOARD=1\n"));
-        add("pci0000:00/usb1/1-2/input3", "0003", Some("E:ID_INPUT_JOYSTICK=1\n"));
+        add(
+            "virtual/input/input1",
+            "0006",
+            Some("E:ID_INPUT_KEYBOARD=1\n"),
+        );
+        add(
+            "platform/cec/input2",
+            "001e",
+            Some("E:ID_INPUT_KEYBOARD=1\n"),
+        );
+        add(
+            "pci0000:00/usb1/1-2/input3",
+            "0003",
+            Some("E:ID_INPUT_JOYSTICK=1\n"),
+        );
         let sys = t.path().join("sys");
         assert_eq!(physical_keyboard("seat0", &sys, &udev, &[]), Some(false));
         add("pci0000:00/usb1/1-3/input4", "0003", None);
         assert_eq!(physical_keyboard("seat0", &sys, &udev, &[]), None);
-        add("pci0000:00/usb1/1-4/input5", "0003", Some("E:ID_INPUT_KEYBOARD=1\nE:ID_SEAT=seat0\n"));
+        add(
+            "pci0000:00/usb1/1-4/input5",
+            "0003",
+            Some("E:ID_INPUT_KEYBOARD=1\nE:ID_SEAT=seat0\n"),
+        );
         assert_eq!(physical_keyboard("seat0", &sys, &udev, &[]), Some(true));
-        assert_eq!(physical_keyboard("seat0", &t.path().join("missing"), &udev, &[]), None);
+        assert_eq!(
+            physical_keyboard("seat0", &t.path().join("missing"), &udev, &[]),
+            None
+        );
     }
 
     /// The bridge's socket answers only "routed" for a routed press; the client reads anything else as no.
@@ -1388,7 +1690,10 @@ mod tests {
                 let (mut s, _) = listener.accept().unwrap();
                 let mut buf = [0u8; 32];
                 let n = s.read(&mut buf).unwrap();
-                assert_eq!(parse_request(std::str::from_utf8(&buf[..n]).unwrap()), Some((Control::Left, true)));
+                assert_eq!(
+                    parse_request(std::str::from_utf8(&buf[..n]).unwrap()),
+                    Some((Control::Left, true))
+                );
                 s.write_all(reply).unwrap();
             }
         });
@@ -1397,6 +1702,11 @@ mod tests {
         assert!(!request(&path, Control::Left, true, t50));
         assert!(!request(&path, Control::Left, true, t50));
         server.join().unwrap();
-        assert!(!request(&t.path().join("none.sock"), Control::Left, true, t50));
+        assert!(!request(
+            &t.path().join("none.sock"),
+            Control::Left,
+            true,
+            t50
+        ));
     }
 }

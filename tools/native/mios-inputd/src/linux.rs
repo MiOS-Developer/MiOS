@@ -300,7 +300,8 @@ pub fn sysfs_mask_bits(mask: &str) -> Vec<u16> {
 /// a global item (Push/Pop keep a stack of it); a 4-byte Usage carries its own page in its high half; local items end
 /// at each main item. Long items are skipped; a truncated item ends the walk.
 pub fn hid_applications(desc: &[u8]) -> Vec<(u16, u16)> {
-    let (mut page, mut pages, mut usages, mut depth, mut out) = (0u16, vec![], vec![], 0usize, vec![]);
+    let (mut page, mut pages, mut usages, mut depth, mut out) =
+        (0u16, vec![], vec![], 0usize, vec![]);
     let mut i = 0;
     while i < desc.len() {
         let prefix = desc[i];
@@ -311,8 +312,13 @@ pub fn hid_applications(desc: &[u8]) -> Vec<(u16, u16)> {
             continue;
         }
         let size = [0, 1, 2, 4][(prefix & 3) as usize];
-        let Some(data) = desc.get(i + 1..i + 1 + size) else { break };
-        let value = data.iter().rev().fold(0u32, |v, b| (v << 8) | u32::from(*b));
+        let Some(data) = desc.get(i + 1..i + 1 + size) else {
+            break;
+        };
+        let value = data
+            .iter()
+            .rev()
+            .fold(0u32, |v, b| (v << 8) | u32::from(*b));
         match (prefix >> 2) & 3 {
             0 => {
                 match prefix >> 4 {
@@ -362,7 +368,10 @@ pub fn hidraw_claim(hid: &Path) -> Option<String> {
         .flatten()
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("input")))
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("input"))
+        })
         .collect();
     inputs.sort();
     if !inputs.is_empty() {
@@ -379,9 +388,12 @@ pub fn hidraw_claim(hid: &Path) -> Option<String> {
             };
             let keys = sysfs_mask_bits(&read(node.join("capabilities/key")));
             let abs = sysfs_mask_bits(&read(node.join("capabilities/abs")));
-            refusal(&id, &keys, &abs)
-                .is_none()
-                .then(|| format!("{name} ({:04x}:{:04x}) is a controller the bridge owns", id.vendor, id.product))
+            refusal(&id, &keys, &abs).is_none().then(|| {
+                format!(
+                    "{name} ({:04x}:{:04x}) is a controller the bridge owns",
+                    id.vendor, id.product
+                )
+            })
         });
     }
     // HID_ID=<bus>:<vendor, 8 hex>:<product, 8 hex>
@@ -389,7 +401,11 @@ pub fn hidraw_claim(hid: &Path) -> Option<String> {
     let ids: Vec<u32> = uevent
         .lines()
         .find_map(|l| l.strip_prefix("HID_ID="))
-        .map(|v| v.split(':').map(|x| u32::from_str_radix(x.trim(), 16).unwrap_or(0)).collect())
+        .map(|v| {
+            v.split(':')
+                .map(|x| u32::from_str_radix(x.trim(), 16).unwrap_or(0))
+                .collect()
+        })
         .unwrap_or_default();
     let id = InputId {
         bustype: ids.first().copied().unwrap_or(0) as u16,
@@ -420,9 +436,8 @@ pub fn event_claim(syspath: &Path) -> Option<String> {
     let node = std::fs::canonicalize(syspath).ok()?;
     let name = node.file_name()?.to_str()?;
     if !["event", "js"].iter().any(|prefix| {
-        name.strip_prefix(prefix).is_some_and(|n| {
-            !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit())
-        })
+        name.strip_prefix(prefix)
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()))
     }) {
         return None;
     }
@@ -1188,7 +1203,11 @@ impl Device {
             for &raw_key in &self.keys {
                 let logical = self.logical(raw_key);
                 if seen_keys.insert(logical) {
-                    out.push(Event::new(EV_KEY, logical, i32::from(held.contains(&logical))));
+                    out.push(Event::new(
+                        EV_KEY,
+                        logical,
+                        i32::from(held.contains(&logical)),
+                    ));
                 }
             }
             for (code, axis) in axes {
@@ -1246,7 +1265,11 @@ impl ExclusiveInputNode {
         if name_of(fd)?.starts_with(VIRTUAL_PREFIX) {
             return Err(io::Error::other("refusing a virtual controller node"));
         }
-        Ok(Self { file, path: path.into(), grabbed: false })
+        Ok(Self {
+            file,
+            path: path.into(),
+            grabbed: false,
+        })
     }
     pub fn grab(&mut self) -> io::Result<()> {
         ioctl_int(self.file.as_raw_fd(), ioc(1, b'E', 0x90, 4), 1)?;
@@ -1302,7 +1325,11 @@ impl TouchpadNode {
         }
         let info = |code: u16| -> io::Result<AbsInfo> {
             let mut info = AbsInfo::default();
-            ioctl_ptr(fd, read_ioctl(0x40 + code as u8, std::mem::size_of::<AbsInfo>()), &mut info)?;
+            ioctl_ptr(
+                fd,
+                read_ioctl(0x40 + code as u8, std::mem::size_of::<AbsInfo>()),
+                &mut info,
+            )?;
             Ok(info)
         };
         let slot = info(crate::touchpad::ABS_MT_SLOT).unwrap_or_default();
@@ -1353,7 +1380,10 @@ impl TouchpadNode {
                 r => r?,
             };
             if len == 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "touchpad removed"));
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "touchpad removed",
+                ));
             }
             for chunk in bytes[..len - len % size].chunks_exact(size) {
                 // SAFETY: input_event is plain integers/timeval; read_unaligned copies one complete kernel event.
@@ -3475,7 +3505,10 @@ mod ff_tests {
         // reported for the journal and changes nothing else.
         assert_eq!(
             clone.service_ff(false),
-            [format!("moving rumble effects with the pad (held: false): {}", std::io::Error::from_raw_os_error(libc::ENOTTY))]
+            [format!(
+                "moving rumble effects with the pad (held: false): {}",
+                std::io::Error::from_raw_os_error(libc::ENOTTY)
+            )]
         );
         assert_eq!(
             acceptance_events(&node).unwrap()[2..],
@@ -4207,25 +4240,31 @@ mod hidraw_claim_tests {
     /// The start of a DualSense's report descriptor: Generic Desktop, Game Pad, Collection (Application), its first
     /// report's axes, then End Collection.
     const DUALSENSE: &[u8] = &[
-        0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75,
-        0x08, 0x95, 0x02, 0x81, 0x02, 0xc0,
+        0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26,
+        0xff, 0x00, 0x75, 0x08, 0x95, 0x02, 0x81, 0x02, 0xc0,
     ];
     /// A flight stick: Generic Desktop, Joystick.
-    const STICK: &[u8] = &[0x05, 0x01, 0x09, 0x04, 0xa1, 0x01, 0x09, 0x30, 0x81, 0x02, 0xc0];
+    const STICK: &[u8] = &[
+        0x05, 0x01, 0x09, 0x04, 0xa1, 0x01, 0x09, 0x30, 0x81, 0x02, 0xc0,
+    ];
     /// A keyboard, a Consumer Control and a vendor application: none of them a pad.
     const KEYBOARD: &[u8] = &[
-        0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x81, 0x02, 0xc0, 0x05, 0x0c, 0x09,
-        0x01, 0xa1, 0x01, 0xc0, 0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0xc0,
+        0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x81, 0x02, 0xc0,
+        0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0xc0, 0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0xc0,
     ];
 
     #[test]
     fn report_descriptor_applications_follow_the_hid_item_rules() {
         assert_eq!(hid_applications(DUALSENSE), [(0x01, 0x05)]);
-        assert_eq!(hid_applications(KEYBOARD), [(0x01, 0x06), (0x0c, 0x01), (0xff00, 0x01)]);
+        assert_eq!(
+            hid_applications(KEYBOARD),
+            [(0x01, 0x06), (0x0c, 0x01), (0xff00, 0x01)]
+        );
         // A nested (physical) collection is not an application; the next top-level one after both End Collections is.
         assert_eq!(
             hid_applications(&[
-                0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0xc0, 0xc0, 0x09, 0x04, 0xa1, 0x01, 0xc0
+                0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0xc0, 0xc0, 0x09, 0x04,
+                0xa1, 0x01, 0xc0
             ]),
             [(0x01, 0x05), (0x01, 0x04)]
         );
@@ -4241,12 +4280,17 @@ mod hidraw_claim_tests {
         );
         // A long item is skipped whole; a truncated item ends the walk.
         assert_eq!(
-            hid_applications(&[0xfe, 0x02, 0x10, 0xaa, 0xbb, 0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0xc0]),
+            hid_applications(&[
+                0xfe, 0x02, 0x10, 0xaa, 0xbb, 0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0xc0
+            ]),
             [(0x01, 0x05)]
         );
         assert_eq!(hid_applications(&[0x05, 0x01, 0x09, 0x05, 0xa1]), []);
         // Usages before a main item that is not a Collection never name a later application.
-        assert_eq!(hid_applications(&[0x05, 0x01, 0x09, 0x05, 0x81, 0x02, 0xa1, 0x01, 0xc0]), []);
+        assert_eq!(
+            hid_applications(&[0x05, 0x01, 0x09, 0x05, 0x81, 0x02, 0xa1, 0x01, 0xc0]),
+            []
+        );
     }
 
     /// A HID device directory as sysfs shows it: uevent (HID_ID), report_descriptor and input/inputN nodes with name,
@@ -4255,12 +4299,23 @@ mod hidraw_claim_tests {
     impl Hid {
         fn new(hid_id: &str, desc: &[u8]) -> Self {
             let d = tempfile::tempdir().unwrap();
-            std::fs::write(d.path().join("uevent"), format!("DRIVER=hid-generic\nHID_ID={hid_id}\nHID_NAME=pad\n"))
-                .unwrap();
+            std::fs::write(
+                d.path().join("uevent"),
+                format!("DRIVER=hid-generic\nHID_ID={hid_id}\nHID_NAME=pad\n"),
+            )
+            .unwrap();
             std::fs::write(d.path().join("report_descriptor"), desc).unwrap();
             Self(d)
         }
-        fn input(&self, n: u32, name: &str, vendor: &str, product: &str, key: &str, abs: &str) -> &Self {
+        fn input(
+            &self,
+            n: u32,
+            name: &str,
+            vendor: &str,
+            product: &str,
+            key: &str,
+            abs: &str,
+        ) -> &Self {
             let p = self.0.path().join(format!("input/input{n}"));
             std::fs::create_dir_all(p.join("id")).unwrap();
             std::fs::create_dir_all(p.join("capabilities")).unwrap();
@@ -4283,12 +4338,39 @@ mod hidraw_claim_tests {
     fn a_dualsense_raw_node_is_the_bridges_before_and_after_its_input_nodes_register() {
         // hid-playstation registers hidraw first: no input nodes yet, so the descriptor's Game Pad decides.
         let ds = Hid::new("0005:0000054C:00000CE6", DUALSENSE);
-        assert!(ds.claim().is_some_and(|w| w.contains("Game Pad") && w.contains("054c:0ce6")));
+        assert!(ds
+            .claim()
+            .is_some_and(|w| w.contains("Game Pad") && w.contains("054c:0ce6")));
         // Then its three input nodes: the touchpad and the motion sensors are refused, the gamepad node is owned.
-        ds.input(14, "DualSense Wireless Controller Touchpad", "054c", "0ce6", "2420 10000 0 0 0 0", "260800000000003")
-            .input(15, "DualSense Wireless Controller Motion Sensors", "054c", "0ce6", "0", "3f");
-        assert_eq!(ds.claim(), None, "touchpad and motion sensors alone are not a pad the bridge owns");
-        ds.input(13, "DualSense Wireless Controller", "054c", "0ce6", PAD_KEY, PAD_ABS);
+        ds.input(
+            14,
+            "DualSense Wireless Controller Touchpad",
+            "054c",
+            "0ce6",
+            "2420 10000 0 0 0 0",
+            "260800000000003",
+        )
+        .input(
+            15,
+            "DualSense Wireless Controller Motion Sensors",
+            "054c",
+            "0ce6",
+            "0",
+            "3f",
+        );
+        assert_eq!(
+            ds.claim(),
+            None,
+            "touchpad and motion sensors alone are not a pad the bridge owns"
+        );
+        ds.input(
+            13,
+            "DualSense Wireless Controller",
+            "054c",
+            "0ce6",
+            PAD_KEY,
+            PAD_ABS,
+        );
         assert!(ds
             .claim()
             .is_some_and(|w| w.starts_with("DualSense Wireless Controller (054c:0ce6)")));
@@ -4299,8 +4381,18 @@ mod hidraw_claim_tests {
         // A flight stick: Joystick in its descriptor, but its input node has no BTN_SOUTH, so the bridge leaves it
         // alone and Steam keeps its hidraw node. Its input node overrides the descriptor.
         let stick = Hid::new("0003:0000044F:0000B10A", STICK);
-        assert!(stick.claim().is_some(), "no input node yet: the Joystick application decides");
-        stick.input(3, "T.16000M", "044f", "b10a", "fff00000000 0 0 0 0", "30063");
+        assert!(
+            stick.claim().is_some(),
+            "no input node yet: the Joystick application decides"
+        );
+        stick.input(
+            3,
+            "T.16000M",
+            "044f",
+            "b10a",
+            "fff00000000 0 0 0 0",
+            "30063",
+        );
         assert_eq!(stick.claim(), None);
         // A keyboard's HID interface, and the OBINS keyboard whose auxiliary interface reports a joystick.
         assert_eq!(Hid::new("0003:0000046D:0000C33F", KEYBOARD).claim(), None);
@@ -4308,7 +4400,14 @@ mod hidraw_claim_tests {
         // The bridge's own clone and the fixture pads are never a reason, even with the pad's shape.
         let clone = Hid::new("0006:0000054C:00000CE6", DUALSENSE);
         clone.input(20, "mios-vctl-event13", "054c", "0ce6", PAD_KEY, PAD_ABS);
-        clone.input(21, "mios-input-fixture-dualsense", "054c", "0ce6", PAD_KEY, PAD_ABS);
+        clone.input(
+            21,
+            "mios-input-fixture-dualsense",
+            "054c",
+            "0ce6",
+            PAD_KEY,
+            PAD_ABS,
+        );
         assert_eq!(clone.claim(), None);
         // Unreadable sysfs is not a claim.
         assert_eq!(hidraw_claim(Path::new("/nonexistent/hid")), None);

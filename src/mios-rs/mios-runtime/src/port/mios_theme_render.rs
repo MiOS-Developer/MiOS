@@ -536,7 +536,11 @@ fn apply_gtk(
             for (key, value) in &settings {
                 ini.set("Settings", key, value);
             }
-            write_atomic(&ini_path, &format!("{SETTINGS_HINT}\n{}", ini.render()), None)?;
+            write_atomic(
+                &ini_path,
+                &format!("{SETTINGS_HINT}\n{}", ini.render()),
+                None,
+            )?;
             written.extend([palette, ini_path]);
         }
         let edge = directory.join("mios-edge.css");
