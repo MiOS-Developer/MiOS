@@ -376,7 +376,8 @@ process mode preserves a launched child and old control-group mode kills it:
 ```
 runuser -u mios -- env XDG_RUNTIME_DIR=/run/user/1000 \
   DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
-  MIOS_SHELL_LIFECYCLE_LIVE=1 python3 /tests/test-shell-reserve.py TestShellLifecycle
+  MIOS_SHELL_LIFECYCLE_LIVE=1 MIOS_CASE='launched apps survive' \
+  cargo test --manifest-path /src/mios-rs/Cargo.toml -p mios-tests hyprland_and_3d_live
 ```
 
 Both pass. Prefer separate native application scopes for launchers eventually;

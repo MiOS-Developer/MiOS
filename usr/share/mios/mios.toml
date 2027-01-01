@@ -4047,6 +4047,7 @@ fields = [
   { key = "desktop.dock.expand_min_height_px", min = 0 },
   { key = "desktop.dock.expand_max_height_px", min = 0 },
   { key = "desktop.dock.expand_min_width_px", min = 0 },
+  { key = "desktop.dock.open_specular_gain", label = "Open dock/keyboard native specular multiplier", min = 1.0, max = 1.25 },
   { key = "desktop.dock.expand_ms", label = "Dock/keyboard expand animation (ms)", min = 0, max = 2000 },
   { key = "desktop.dock.collapse_ms", label = "Dock/keyboard collapse animation (ms)", min = 0, max = 2000 },
   { key = "desktop.dock.expand_curve", label = "Dock ease-out Bezier control points [[x1,y1],[x2,y2]]" },
@@ -16618,7 +16619,7 @@ patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patc
            "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch",
            "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch",
            "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch"]
-release_tag = "mios9"
+release_tag = "mios12"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -16641,6 +16642,8 @@ patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch",   # MiO
            "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch",  # layer, popup and item passes
            "usr/share/mios/hyprland/patches/hyprglass-adaptive-budget.patch"]  # independent backdrop scale, native masks and ROI
 layers = [] # Empty whitelist applies glass to every layer-shell namespace.
+# Native HUD and dock contour only; 1.0 preserves the base preset. No change to tint or body.
+hud_specular_gain = 1.12
 [desktop.hyprland.hyprglass.config]
 # Glass pane alpha = fade ^ fade_gamma (MiOS patch). 6 keeps the full-size pane transparent while the
 # window open/close shaders ([desktop.hyprland.windowshade]) grow or collapse the window's own glass.
@@ -32745,6 +32748,7 @@ velocity_smoothing = 0.6           # weight of the newest drag sample in the dra
 # the topbar is the other half (inbound, external, notifications, systems). usr/share/doc/mios/guides/hud.md.
 # Read live by usr/share/mios/quickshell/DockConfig.qml (mios-toml-get --section desktop.dock) and tools/native/mios-gen/src/dock.rs.
 [desktop.dock]
+open_specular_gain = 1.08          # native dock only while drawer or keyboard is deployed; closed gain = 1
 input_state_file = "mios-shell-input.json"
 input_state_interval_ms = 250
 expand_height_fraction = 0.62     # the expanded dock grows UPWARD from its bar to this fraction of the output height...
