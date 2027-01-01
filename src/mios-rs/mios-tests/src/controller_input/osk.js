@@ -63,7 +63,7 @@ assert.deepEqual(pressed, [["up", true]])
 
 // VirtualKeyboard: a key types through the bridge, and nothing without an active field.
 const keyboard = { targetInput: null, imBridge: { active: true, commit }, shiftActive: false, capsActive: false,
-                   ctrlActive: false, altActive: false, superActive: false, clearTemporaryMods() {} }
+                   micOpen: false, ctrlActive: false, altActive: false, superActive: false, clearTemporaryMods() {} }
 const { dispatchChar } = functions("VirtualKeyboard", ["dispatchChar"], keyboard)
 dispatchChar("x", "x")
 assert.deepEqual(sent, [], "typed into a session that is not at this machine")
@@ -74,6 +74,12 @@ bridge.active = false
 dispatchChar("b", "b")
 commit("")
 assert.equal(sent.length, 1)
+// While the microphone listens, a key ends that and types nothing.
+let cancelled = 0
+keyboard.imBridge.cancelVoice = () => cancelled++
+bridge.active = keyboard.micOpen = true
+dispatchChar("c", "c")
+assert.deepEqual([cancelled, sent.length], [1, 1])
 
 // Sidebar: the controller's presses, only while the keyboard is open.
 const did = []

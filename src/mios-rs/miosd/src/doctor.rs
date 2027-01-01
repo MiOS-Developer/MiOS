@@ -70,19 +70,20 @@ struct Settings {
 
 impl Settings {
     fn load() -> Self {
-        let path = std::env::var("MIOS_INSTALL_ENV")
+        let doc = mios_resolver::resolve_merged_readable(None, false)
             .ok()
+            .map(|(doc, _)| doc);
+        let named = std::env::var("MIOS_PATHS_INSTALL_ENV").ok().or_else(|| {
+            let path = doc.as_ref()?.get("paths")?.get("install_env")?;
+            path.as_str().map(str::to_owned)
+        });
+        let path = named
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "/etc/mios/install.env".into());
         let install = crate::env::parse_layer(&fs::read_to_string(path).unwrap_or_default())
             .into_iter()
             .collect();
-        Self {
-            install,
-            doc: mios_resolver::resolve_merged_readable(None, false)
-                .ok()
-                .map(|(doc, _)| doc),
-        }
+        Self { install, doc }
     }
     fn var(&self, key: &str) -> Option<String> {
         self.install

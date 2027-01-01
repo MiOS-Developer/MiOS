@@ -264,8 +264,24 @@ const CASES: &[Case] = &[
                 .collect();
             let at = |start: &str| rules.iter().position(|line| line.starts_with(start));
             let asked = at("IMPORT{program}=\"/usr/libexec/mios/mios-inputd hidraw-claim /sys%p\"");
-            let taken = at("ENV{MIOS_INPUTD_HIDRAW}==\"owned\", TAG-=\"uaccess\"");
+            let taken = at("ENV{MIOS_INPUTD_HIDRAW}==\"owned\", ");
             assert!(asked.is_some() && asked < taken, "{asked:?} {taken:?}");
+            has(
+                rules[taken.unwrap()],
+                &[
+                    "OWNER=\"root\", GROUP=\"mios-input\", MODE=\"0660\"",
+                    "TAG-=\"uaccess\"",
+                    "setfacl -b $env{DEVNAME}",
+                ],
+            )?;
+            // The pad's event nodes go the same way, before the seat gets its rights.
+            let event = rules
+                .iter()
+                .find(|line| line.contains("ENV{MIOS_INPUTD_EVENT}==\"owned\""));
+            has(
+                event.unwrap(),
+                &["KERNEL==\"event*|js*\"", "TAG-=\"uaccess\""],
+            )?;
             Ok(())
         },
     ),

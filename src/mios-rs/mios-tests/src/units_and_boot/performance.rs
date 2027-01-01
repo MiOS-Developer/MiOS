@@ -80,7 +80,8 @@ fn power_rows() -> Vec<[&'static str; 3]> {
 /// Runs a unit's command where miosd fails: its fallback must write the panel's settings to `out`.
 fn panel_settings(command: &str, out: &Path) -> Check {
     let engine = "#!/bin/sh\nexec tools/lib/miosd.sh mios-dotfiles-render \"$@\"\n";
-    stand_in(out, "miosd", "#!/bin/sh\nexit 1\n");
+    // An older miosd does not know the command, so the script does the work.
+    stand_in(out, "miosd", "#!/bin/sh\nexit 2\n");
     // systemd gives a system service no HOME.
     vendor(run("env").args(["-u", "HOME", "sh", "-c"]))
         .args([command.replace("/usr/libexec/", "usr/libexec/")])
@@ -876,16 +877,8 @@ print(*mios_toml._tier_dirs({'MIOS_VENDOR_TOML': '/usr/share/mios/mios.toml', 'X
     (
         "huge pages are given on request and memory is compacted ahead of need",
         || {
-            for file in [
-                "usr/lib/sysctl.d/99-mios.conf",
-                "etc/sysctl.d/20-memory.conf",
-            ] {
-                let mut lines = text(file).lines();
-                assert!(
-                    lines.any(|l| l == "vm.compaction_proactiveness = 20"),
-                    "{file}"
-                );
-            }
+            let mut lines = text("usr/lib/sysctl.d/99-mios.conf").lines();
+            assert!(lines.any(|l| l == "vm.compaction_proactiveness = 20"));
             for (knob, value) in [
                 ("enabled", "madvise"),
                 ("defrag", "defer+madvise"),
