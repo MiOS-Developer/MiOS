@@ -1,5 +1,5 @@
 // AI-hint: Return ordinary windows to their measured dock icons on a real close.
-// AI-related: DockLamp.qml, Mobile.qml, Config.qml, [desktop.hyprland.lamp], tests/test-mios-lamp.py
+// AI-related: DockLamp.qml, Mobile.qml, Config.qml, [desktop.hyprland.lamp], src/mios-rs/mios-tests/src/hyprland_and_3d/lamp.rs
 import QtQuick
 import Quickshell
 import Quickshell.Io

@@ -146,7 +146,43 @@ const SOULS: &[Case] = &[
         || {
             let boot = text("usr/libexec/mios/mios-hermes-firstboot");
             lacks(boot, &["v[\"enabled\"] = False"])?;
-            assert_eq!(boot.matches("v.pop(\"enabled\", None)").count(), 2);
+            has(boot, &["v.pop(\"enabled\", None)"])?;
+            // The person's own config is made from the one above, which PyYAML has written.
+            let make = boot.split_once("if /usr/libexec/mios/mios-toml-get ");
+            let make = make.and_then(|(_, rest)| rest.split_once(">/dev/null"));
+            let make = make.ok_or("no step makes the person's own config")?.0;
+            let dir = tempfile::tempdir()?;
+            let python = "import sys, yaml
+config = yaml.safe_load(open(sys.argv[1]))
+config['toolsets'] = ['web']
+config['mcp_servers']['mios']['enabled'] = False
+yaml.safe_dump(config, open('data.yaml', 'w'), sort_keys=False, default_flow_style=False)";
+            let shipped = repo().join("usr/share/mios/hermes/config.yaml");
+            let run_in = |program| run(program).dir(dir.path());
+            let shipped = ["-c", python, &shipped.display().to_string()];
+            run_in("python3").args(shipped).ok()?;
+            let go = format!("\"$MIOS_TOML_GET\" {make}");
+            let go = run_in("bash").args(["-c", &go]);
+            go.env("HERMES_DATA_CFG", "data.yaml")
+                .env("_u_cfg", "own.yaml")
+                .env("_AGENT_ENDPOINT", "http://h/v1/")
+                .env("_AGENT_MODEL", "m")
+                .ok()?;
+            let python = "import yaml
+old, new = (yaml.safe_load(open(f + '.yaml')) for f in ('data', 'own'))
+orchestrator = new['custom_providers'].pop()
+own = ('provider', 'default', 'base_url', 'api_key')
+print(*map(new['model'].pop, own), new['toolsets'], orchestrator['name'])
+for key in own:
+    old['model'].pop(key, None)
+del old['mcp_servers']['mios']['enabled']
+del new['toolsets'], old['toolsets']
+assert new == old, (old, new)";
+            let own = run_in("python3").args(["-c", python]).ok()?;
+            assert_eq!(
+                own,
+                "custom:mios-orchestrator m http://h/v1  [] mios-orchestrator\n"
+            );
             has(
                 text("usr/libexec/mios/mios-hermes-soul-sync"),
                 &["mios-hermes-surface.py"],
@@ -250,7 +286,7 @@ const PATCH: &str = "automation/support/hermes-brand-patch.py";
 /// The lines of Hermes that the patch replaces, in modules small enough to run.
 const HERMES: [(&str, &str); 4] = [
     ("hermes_cli/__init__.py", ""),
-    ("hermes_cli/banner.py", r#"VERSION, RELEASE_DATE = "0.19.1", "2026.7.30"
+    ("hermes_cli/banner.py", r#"VERSION, RELEASE_DATE = "1.19.1", "2026.7.30"
 
 
 def title():
@@ -311,7 +347,7 @@ const PATCHES: &[Case] = &[
                 (
                     &json!({}),
                     json!([
-                        "Hermes Agent v0.19.1 (2026.7.30)",
+                        "Hermes Agent v1.19.1 (2026.7.30)",
                         format!("[a]model[/] [dim d]·[/] {upstream}"),
                         "⚕ m",
                         " ⚕ ",

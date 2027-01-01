@@ -158,7 +158,7 @@ fn unescaped(snapshot: &str) -> Vars {
 /// Drops what names the files read rather than a value in them; a shell strips carriage returns.
 fn variables(pairs: impl Iterator<Item = (String, String)>) -> Vars {
     const INPUTS: &str = " MIOS_VENDOR_TOML MIOS_VENDOR_TOML_D MIOS_HOST_TOML MIOS_HOST_TOML_D MIOS_USER_TOML \
-        MIOS_USER_TOML_D MIOS_ROOT MIOS_NATIVE_BIN_DIR MIOS_MIOSD_BIN MIOS_REPO_URL MIOS_REPO_ROOT MIOS_REPO_DIR \
+        MIOS_USER_TOML_D MIOS_TOML_GET MIOS_ROOT MIOS_NATIVE_BIN_DIR MIOS_MIOSD_BIN MIOS_REPO_URL MIOS_REPO_ROOT MIOS_REPO_DIR \
         MIOS_RESOLVER_NATIVE MIOS_MIGRATION_USE_RUST_RESOLVER_SHELL MIOS_ENV_MIOS_MIGRATION_USE_RUST_RESOLVER_SHELL ";
     pairs
         .filter(|(k, _)| k.starts_with("MIOS_") && !INPUTS.contains(&format!(" {k} ")))
@@ -204,7 +204,7 @@ fn compare(case: &Layers, dir: &Path, python: &Value) -> Outcome<Vec<String>> {
     // The snapshot reads the vendor files only: a deployed root's own /etc/mios must not reach it.
     if dir.join(VENDOR).is_file() {
         for tier in "MIOS_HOST_TOML MIOS_HOST_TOML_D HOME XDG_CONFIG_HOME".split(' ') {
-            env.insert(tier.into(), "/nonexistent".into());
+            env.insert(tier.into(), dir.join("none").display().to_string());
         }
         let (shell, native) = (sourced(USERENV, &env)?, unescaped(&snapshot(dir)?));
         found.extend(differences("userenv.sh / env-snapshot", &shell, &native));
@@ -817,7 +817,9 @@ fn sync_environment() -> Check {
     let bin = tempfile::tempdir()?;
     stand_in(bin.path(), "mios-gen", "#!/bin/sh\necho GEN-RAN \"$@\"\n");
     let sync = |vars: &[&str]| {
-        let run = run("env").args(["-u", "MIOS_MIOSD_BIN"]).args(vars);
+        let run = run("env")
+            .args(["-u", "MIOS_MIOSD_BIN", "-u", "MIOS_TOML_GET"])
+            .args(vars);
         let run = run.args(["bash", "tools/sync-generated.sh"]);
         run.env("MIOS_NATIVE_BIN_DIR", bin.path())
             .env("MIOS_ROOT", repo())

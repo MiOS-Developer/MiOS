@@ -5,6 +5,7 @@ use std::{future::Future, sync::Arc};
 
 use crate::{
     app::{process_env, App},
+    audio_stream,
     memory::embed_backfill,
     observability::audit,
     opencode_gateway,
@@ -39,6 +40,7 @@ const TOOLS: &[Tool] = &[
         portal_assets::icons_main(&app, &tree, args)
     }),
     ("mios-chain-verify", audit::main),
+    ("mios-audio-stream", audio_stream::main),
     ("mios-tool-catalogue", |args| {
         toolcatalogue::main(&tool().0, args)
     }),
@@ -103,6 +105,7 @@ mod tests {
             (&["mios-agent-relay", "run"], None),
             (&["mios-agent-relay", "run", "mios-mcp-server"], None),
             (&["/usr/libexec/mios/mios-tool-catalogue"], Some(2)),
+            (&["mios-agent-relay", "run", "mios-audio-stream"], Some(2)),
             (
                 &["mios-agent-relay", "run", "mios-chain-verify", "--table=x"],
                 Some(2),

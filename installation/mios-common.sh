@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: The ONE shared library for every Linux MiOS entrypoint (mios-install.sh, build-mios.sh,
-# AI-related: automation/lib/root-merge.sh, mios-common.ps1, mios-install.sh, build-mios.sh, field/MiOS-Field.sh, usr/lib/mios/mios_toml.py, mios.toml
+# AI-related: mios-common.ps1, mios-install.sh, build-mios.sh, field/MiOS-Field.sh, usr/lib/mios/mios_toml.py, mios.toml
 
 mios_ssot_layers() {
     local p
@@ -117,8 +117,8 @@ mios_ensure_rust() {
 }
 
 # mios_root_merge <root> <repo> [branch] -- make <root> the MiOS Git worktree
-# of <repo>@<branch> ("/ IS $ROOT"), then prove it. The one implementation:
-# automation/lib/root-merge.sh and the Linux FHS installer both call this.
+# of <repo>@<branch> ("/ IS $ROOT"), then prove it. The Linux FHS
+# installer calls this.
 mios_root_merge() {
     local root="${1:-}" repo="${2:-}" branch="${3:-main}"
     [[ -n "$root" ]] || { log_err "[root-merge] empty root"; return 2; }

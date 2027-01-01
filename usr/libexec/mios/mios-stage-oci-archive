@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # AI-hint: Stages the built mios oci-archive tarball into the MiOS-Data volume at [field.data_partition].image_archive, where tools/install.sh reads it first (task_1203)
-# AI-related: tools/install.sh, installation/mios-common.sh, usr/lib/mios/mios_toml.py, usr/share/mios/mios.toml [field.data_partition], automation/98-drift-checks.sh (check_oci_archive_path)
+# AI-related: tools/install.sh, installation/mios-common.sh, usr/libexec/mios/mios-toml-get, usr/share/mios/mios.toml [field.data_partition], automation/98-drift-checks.sh (check_oci_archive_path)
 set -euo pipefail
 
 _self="${BASH_SOURCE[0]}"
 _self_dir="$(cd "$(dirname "$_self")" && pwd)"
 # usr/libexec/mios -> the checkout root (or / on a deployed system).
 ROOT="$(cd "$_self_dir/../../.." && pwd)"
-MIOS_PYLIB="$(cd "$_self_dir/../../lib/mios" && pwd)"
 
 usage() {
     cat <<EOF
@@ -31,14 +30,7 @@ esac
 # One [field.data_partition] key from the layered SSOT. Prints nothing when it is
 # unset; the caller never defaults it.
 ssot_field_data() {
-    command -v python3 >/dev/null 2>&1 || return 0
-    python3 - "$MIOS_PYLIB" "$1" <<'PY' 2>/dev/null || true
-import sys
-sys.path.insert(0, sys.argv[1]); import mios_toml  # the ONE shared layered resolver
-value = mios_toml.load_merged().get('field', {}).get('data_partition', {}).get(sys.argv[2])
-if isinstance(value, str) and value.strip():
-    print(value.strip())
-PY
+    "$_self_dir/mios-toml-get" field.data_partition "$1" 2>/dev/null || true
 }
 
 VERSION_FILE="$ROOT/VERSION"

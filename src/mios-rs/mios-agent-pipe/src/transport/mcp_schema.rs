@@ -170,18 +170,38 @@ pub fn canonical_mcp_arguments(
     }
 }
 
+/// A place that no remote schema can name.
+fn place() -> String {
+    format!("json-schema:///{:032x}", rand::random::<u128>())
+}
+
+/// A schema that only applies the one at `target`. The crate checks each schema it builds with a validator that grows, for
+/// good, with every new way in which schemas nest; what a remote server sends must not get there.
+fn pointing_to(target: &str) -> Value {
+    let name = place();
+    json!({"$id": name, "id": name, "allOf": [{"$ref": target}]})
+}
+
 /// Whether `value` fits `schema`; None when that cannot be decided. The schema comes from a
 /// remote server and the validator recurses along its references, so endless ones are refused
 /// first and the rest run on a stack sized for the longest path they allow.
 #[allow(clippy::result_large_err)] // The error type is the crate's.
 pub(super) fn satisfies(schema: &Value, value: &Value) -> Option<bool> {
     // A dialect nobody knows is read as the newest one.
-    let draft = jsonschema::Draft::default()
-        .detect(schema)
-        .unwrap_or_default();
+    let known = jsonschema::Draft::default().detect(schema).ok();
+    let draft = known.unwrap_or_default();
+    let dialect = known.and_then(|_| schema["$schema"].as_str());
     let mut references = References::default();
     references.collect(schema, 1);
-    if references.endless(schema) {
+    // A part that takes the whole schema's place.
+    let replaces = |part: &&Value| {
+        let key = match draft {
+            jsonschema::Draft::Draft4 => "id",
+            _ => "$id",
+        };
+        matches!(part[key].as_str(), Some("" | "#")) && !std::ptr::eq(*part, schema)
+    };
+    if references.resources.iter().any(replaces) || references.endless(schema) {
         return None;
     }
     let passes = if references.unevaluated {
@@ -197,6 +217,11 @@ pub(super) fn satisfies(schema: &Value, value: &Value) -> Option<bool> {
         return None;
     }
     on_stack(stack, || {
+        let rules = jsonschema::options().with_draft(draft);
+        let rules = rules.build(&pointing_to(dialect.unwrap_or(DIALECT)));
+        if !rules.ok()?.is_valid(schema) {
+            return None;
+        }
         let needed = Arc::new(AtomicBool::new(false));
         let missing = needed.clone();
         let mut options = jsonschema::options()
@@ -229,7 +254,9 @@ pub(super) fn satisfies(schema: &Value, value: &Value) -> Option<bool> {
             // Not a keyword of this dialect.
             options = options.with_keyword("dependencies", |_, _, _| Ok(Rule::new(|_| true)));
         }
-        let validator = options.build(schema).ok()?;
+        let root = place();
+        let options = options.with_resource(&*root, draft.create_resource(schema.clone()));
+        let validator = options.build(&pointing_to(&root)).ok()?;
         let valid = validator.is_valid(value);
         (!needed.load(Ordering::Relaxed)).then_some(valid)
     })
@@ -363,9 +390,13 @@ impl<'a> References<'a> {
         }
     }
 
-    /// The schemas that `node` applies to the same value it is itself applied to.
-    fn applied(&self, root: &'a Value, node: &'a Value) -> Vec<&'a Value> {
-        let mut applied = Vec::new();
+    /// The schemas that `node` applies to the same value it is itself applied to; with `inner` all that it holds.
+    fn applied(&self, root: &'a Value, node: &'a Value, inner: bool) -> Vec<&'a Value> {
+        let mut applied: Vec<&Value> = match node {
+            Value::Array(items) if inner => items.iter().collect(),
+            Value::Object(fields) if inner => fields.values().collect(),
+            _ => Vec::new(),
+        };
         for (key, child) in node.as_object().into_iter().flatten() {
             match (key.as_str(), child) {
                 ("not" | "if" | "then" | "else", child) => applied.push(child),
@@ -389,16 +420,23 @@ impl<'a> References<'a> {
         applied
     }
 
-    /// Whether references can lead back to where they started without going into the value.
+    /// Whether references can lead back to where they started without going into the value. Where a schema asks for what
+    /// is unevaluated, the validator follows dynamic ones into the schemas of inner values as well.
     fn endless(&self, root: &'a Value) -> bool {
+        let mut dynamic = self.from.clone();
+        dynamic.retain(|node| self.unevaluated && node["$dynamicRef"].is_string());
+        self.circles(root, &self.from, false) || self.circles(root, &dynamic, true)
+    }
+
+    fn circles(&self, root: &'a Value, starts: &[&'a Value], inner: bool) -> bool {
         // true while the schema is on the current path
         let mut seen: HashMap<*const Value, bool> = HashMap::new();
-        for start in &self.from {
+        for start in starts {
             if seen.contains_key(&std::ptr::from_ref(*start)) {
                 continue;
             }
             seen.insert(*start, true);
-            let mut path = vec![(*start, self.applied(root, start))];
+            let mut path = vec![(*start, self.applied(root, start, inner))];
             while let Some((node, left)) = path.last_mut() {
                 let Some(next) = left.pop() else {
                     seen.insert(*node, false);
@@ -410,7 +448,7 @@ impl<'a> References<'a> {
                     Some(false) => {}
                     None => {
                         seen.insert(next, true);
-                        path.push((next, self.applied(root, next)));
+                        path.push((next, self.applied(root, next, inner)));
                     }
                 }
             }
@@ -1716,6 +1754,10 @@ mod tests {
             json!({"properties": {"v": {"type": "integer"}, "kids": {"items": {"$ref": "#"}}}});
         let kids = |v: Value| json!({"kids": [{"v": 1, "kids": [{"v": v}]}]});
         let one = || json!({"x": 1});
+        let nested = |levels: usize, keys: &[&str]| {
+            let wrap = |inner, at: usize| json!({ keys[at % keys.len()]: inner });
+            (0..levels).rev().fold(json!({"type": "integer"}), wrap)
+        };
         let x =
             |rule: Value, given: Value| (json!({"properties": {"x": rule}}), json!({"x": given}));
         for ((schema, given), refusal) in [
@@ -1761,6 +1803,31 @@ mod tests {
                 UNDECIDED,
             ),
             ((chain, one()), None),
+            (
+                (
+                    json!({"properties": {"x": {"$dynamicRef": "#", "unevaluatedProperties": false}}}),
+                    one(),
+                ),
+                UNDECIDED,
+            ),
+            // A part may not pass for the whole.
+            (
+                (
+                    json!({"required": ["y"], "$defs": {"a": {"$id": ""}}}),
+                    one(),
+                ),
+                UNDECIDED,
+            ),
+            (
+                (
+                    json!({"required": ["y"], "$defs": {"a": {"$id": "json-schema:///"}}}),
+                    one(),
+                ),
+                VIOLATED,
+            ),
+            ((json!({"default": {"id": ""}}), one()), None),
+            (x(nested(190, &["items"]), json!(1)), None),
+            (x(nested(190, &["not", "items"]), json!(1)), VIOLATED),
             ((tree.clone(), kids(json!(1))), None),
             ((tree, kids(json!("x"))), VIOLATED),
             // Numbers and patterns are judged as the Python judges them.
@@ -1788,6 +1855,19 @@ mod tests {
                 "{case}: {given}"
             );
         }
+
+        // What checking a schema took is given back, however differently the next one nests.
+        let resident = || {
+            let pages = std::fs::read_to_string("/proc/self/statm").unwrap();
+            pages.split(' ').nth(1).unwrap().parse::<usize>().unwrap() / 256
+        };
+        let before = resident();
+        for shape in 0..256 {
+            let keys: Vec<_> = (0..8).map(|at| ["not", "items"][shape >> at & 1]).collect();
+            canonical_mcp_arguments(&nested(8, &keys), &one(), false).ok();
+        }
+        let grown = resident().saturating_sub(before);
+        assert!(grown < 200, "{grown} MB");
     }
 
     fn request() -> Value {

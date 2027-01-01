@@ -1,5 +1,6 @@
 // AI-hint: What the computer-use modules share: settings with MIOS_CU_* overrides, session detection, the remote executor route, screen geometry and handing work to the Windows control tool.
 // AI-related: usr/libexec/mios/mios-computer-use, usr/share/mios/mios.toml
+pub use crate::support::which;
 use crate::support::{http, run, Json, Outcome};
 use base64::Engine;
 use std::{
@@ -42,16 +43,6 @@ fn object(rows: &[(&str, &str)]) -> Json {
 /// A set, non-empty environment variable.
 pub fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
-}
-
-pub fn which(program: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(program))
-        .find(|path| {
-            path.metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
 }
 
 fn merge(layers: &[PathBuf]) -> toml::Value {

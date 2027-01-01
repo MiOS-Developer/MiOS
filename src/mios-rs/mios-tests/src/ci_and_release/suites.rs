@@ -14,6 +14,8 @@ const GITHUB: &str = ".github/workflows/mios-ci.yml";
 const FORGEJO: &str = ".forgejo/workflows/build-mios.yml";
 const SSOT: &str = "usr/share/mios/mios.toml";
 const DEV: &str = ".devcontainer/Containerfile";
+const DEV_BUILT: &str = ".devcontainer/devcontainer.json";
+const DEV_PULLED: &str = ".devcontainer/cloud/devcontainer.json";
 const RUNTIME: &str = "tools/lib/ci-runtime.sh";
 
 // ---- The registry: the workflows run the Python program, the drift gate the one in mios-gate ----
@@ -22,11 +24,19 @@ const REGISTRY: &str = r#"
 [image]
 name = "example/os"
 ref = "example/os:1"
+core_ref = "example/os:core"
+core_local_tag = "localhost/core:1"
 released = ["example/os"]
-[build.images.os]
-tag_key = "tag"
+[ide]
+base_ref_key = "image.core_ref"
+base_local_key = "image.core_local_tag"
+[dotfiles.vscode]
+client_portable_surfaces = [".vscode/settings.json", ".devcontainer/devcontainer.json"]
+[dotfiles.devcontainer]
+image_key = "image.core_ref"
+image_surfaces = [".devcontainer/cloud/devcontainer.json"]
 [build.images.devcontainer.build_args]
-MIOS_IMAGE_REF = "build.images.os"
+MIOS_IMAGE_REF = "image.core_local_tag"
 [packages.build]
 pkgs = ["compiler", "shared"]
 enable = true
@@ -84,7 +94,7 @@ jobs:
 "#;
 
 const CONTAINER: &str = "# dnf install in a comment is fine
-ARG MIOS_IMAGE_REF=example/os:1
+ARG MIOS_IMAGE_REF
 FROM ${MIOS_IMAGE_REF}
 RUN set -eu; \\
     systemd-tmpfiles --create --prefix=/var/home; \\
@@ -104,6 +114,11 @@ fn registry(path: &str, from: &str, to: &str) -> tempfile::TempDir {
         (GITHUB, WORKFLOW),
         (FORGEJO, WORKFLOW),
         (DEV, CONTAINER),
+        (
+            DEV_BUILT,
+            r#"{"build": {"args": {"MIOS_IMAGE_REF": "example/os:core"}}}"#,
+        ),
+        (DEV_PULLED, r#"{"image": "example/os:core"}"#),
         ("tests/run-suites.sh", "python3 tools/ci-suites.py\n"),
         ("tests/bake.sh", ""),
         ("tests/test-a.sh", ""),
@@ -269,13 +284,20 @@ const REGISTRY_CASES: &[Case] = &[
             (DEV, FROM, "FROM example/os:1", "is not FROM ${MIOS_IMAGE_REF}"),
             (DEV, FROM, "FROM ghcr.io/mios-dev/machine-os:6.1", "is not FROM ${MIOS_IMAGE_REF}"),
             (DEV, FROM, "FROM $MIOS_IMAGE_REF", "is not FROM ${MIOS_IMAGE_REF}"),
-            (DEV, "os:1", "os:stale", "default 'example/os:stale' differs from [image].ref"),
-            (DEV, "ARG MIOS_IMAGE_REF=example/os:1\n", "", "ARG MIOS_IMAGE_REF default None"),
+            (DEV, "MIOS_IMAGE_REF\n", "MIOS_IMAGE_REF=example/os:stale\n", "carries the default 'example/os:stale'"),
+            (DEV, "ARG MIOS_IMAGE_REF\n", "", "declares no ARG MIOS_IMAGE_REF before FROM"),
             (DEV, "# dnf", "FROM example/builder AS b\nRUN true\n# dnf", "2 FROM lines"),
             (DEV, "ENV ", "COPY usr/ /usr/\nENV ", "brings files into the image"),
-            // A registry image, or a copy of the os tag, would not layer on the image built here.
-            (SSOT, "\"build.images.os\"", "\"image.ref\"", "would not layer on the image it built"),
-            (SSOT, "\"build.images.os\"", "\"image.local_tag\"", "would not layer on the image it built"),
+            // A registry image would not layer on the core image built here.
+            (SSOT, "MIOS_IMAGE_REF = \"image.core_local_tag\"", "MIOS_IMAGE_REF = \"image.core_ref\"", "would not layer on the core image"),
+            (SSOT, "core_ref = \"example/os:core\"", "", "has no core image to be"),
+            (SSOT, "localhost/core:1", "", "has no core image to be"),
+            (SSOT, "core_ref = \"example/os", "core_ref = \"example/new", "Containerfile MIOS_IMAGE_REF 'example/new:core' does not pull a released image"),
+            (SSOT, "image_key = \"image.core_ref\"", "image_key = \"image.ref\"", "image_key 'image.ref' is not the core image reference"),
+            (DEV_BUILT, "os:core", "os:1", "build.args.MIOS_IMAGE_REF 'example/os:1' is not the core image"),
+            (DEV_BUILT, "MIOS_IMAGE_REF", "OTHER", "build.args.MIOS_IMAGE_REF None is not the core image"),
+            (DEV_PULLED, "os:core", "os:1", "image 'example/os:1' is not the core image"),
+            (DEV_PULLED, "{", "", "cannot be read as JSON (JSONDecodeError)"),
         ];
         check_refuses(edits)?;
         for install in [
@@ -716,7 +738,7 @@ const STEP_CASES: &[Case] = &[
         has(
             &fs::read_to_string(&calls)?,
             &[
-                "BASE_IMAGE=example/base:stable",
+                "mios-build-driver --compose pair podman mios:smoke",
                 "--volume /runner/bake:/var/tmp/bake:rw",
             ],
         )?;

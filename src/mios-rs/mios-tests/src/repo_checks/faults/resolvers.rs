@@ -293,24 +293,37 @@ pub const CASES: &[Case] = &[
         )
     }),
     (
-        "check_resolved_env_lossless: a name the resolver no longer emits",
+        "check_resolved_env_lossless: a name the resolver no longer emits, and a changed value",
         || {
-            let tree = Tree::new(&Files(&[SNAPSHOT, SSOT]), &[])?;
-            let snapshot = run("bash").args([tree.root().join(SNAPSHOT)]);
+            const MORE: &str = "usr/lib/mios/mios.d/99-probe.toml";
+            let files = || Tree::new(&Files(&[SNAPSHOT, SSOT]), &[&[Write(MORE, "[finetune]\n")]]);
+            // The baseline comes from another folder: no path of the checkout may be in it.
+            let (tree, other) = (files()?, files()?);
+            let snapshot = run("bash").args([other.root().join(SNAPSHOT)]);
             let env = snapshot.env("MIOS_NATIVE_BIN_DIR", programs()).ok()?;
             let baseline = "usr/share/mios/reference/env-baseline.txt";
             tree.put(baseline, &env)?;
             broken(
                 &tree,
                 "check_resolved_env_lossless",
-                &[(
-                    baseline,
-                    |text| text + "MIOS_INJECTED_DUMMY_KEY=injected_val\n",
-                    &[
-                        "\n-MIOS_INJECTED_DUMMY_KEY=injected_val\n",
-                        "resolved environment drifted from",
-                    ],
-                )],
+                &[
+                    (
+                        baseline,
+                        |text| text + "MIOS_INJECTED_DUMMY_KEY=injected_val\n",
+                        &[
+                            "\n-MIOS_INJECTED_DUMMY_KEY=injected_val\n",
+                            "resolved environment drifted from",
+                        ],
+                    ),
+                    (
+                        MORE,
+                        |text| text + "output_tag = \"probe-drift\"\n",
+                        &[
+                            "[lossless-env-drift]",
+                            "\n+MIOS_FINETUNE_OUTPUT_TAG=probe-drift\n",
+                        ],
+                    ),
+                ],
             )
         },
     ),

@@ -550,7 +550,7 @@ async fn probe_server(app: &Arc<App>, cfg: &Value) {
         "stdio" | "http" | "sse" | "streamable-http" => {}
         _ => {
             let error = format!(
-                "unsupported transport {} (http/sse/stdio only)",
+                "unsupported transport {} (streamable-http/http/sse/stdio only)",
                 py::repr_str(&transport)
             );
             crate::info!("mcp client: {sid} skipped ({error})");
@@ -635,9 +635,8 @@ async fn probe_server(app: &Arc<App>, cfg: &Value) {
 /// Connect to every configured server and register its tools; run it as a background task at start.
 pub fn mcp_client_startup(app: &Arc<App>) -> BoxFuture<'_, ()> {
     Box::pin(async move {
-        let switch = app.env().get("MIOS_MCP_CLIENT_DISABLED");
-        let switch = switch.map(|text| strip(text).to_lowercase());
-        if matches!(switch.as_deref(), Some("1" | "true" | "yes")) {
+        let switch = config::env_str(app, "MIOS_MCP_CLIENT_DISABLED", "");
+        if matches!(&*strip(&switch).to_lowercase(), "1" | "true" | "yes") {
             crate::info!("mcp client: disabled by env (MIOS_MCP_CLIENT_DISABLED)");
             return;
         }
@@ -715,7 +714,7 @@ pub fn mcp_call_tool<'a>(
 /// Run a chat's agent command with the local server named in the settings. No other server is ever asked.
 pub async fn dispatch_agent_command(app: &Arc<App>, command: &str) -> Value {
     let agents = config::toml_section(app, "mcp")["agents"].clone();
-    let server = Some(&agents["command_server"]).filter(|_| py::truthy(&agents["enabled"]));
+    let server = py::truthy(&agents["enabled"]).then_some(&agents["command_server"]);
     let server = server.map(py::str_or_empty).unwrap_or_default();
     if server.is_empty() {
         return json!({"error": "node-local agent command source is not configured"});
@@ -1227,7 +1226,7 @@ mod tests {
             {"id": "off", "enabled": false, "url": "http://127.0.0.1:1"} | disabled | http | null
             {"id": "nourl", "command": "run"} | config-error | http | "missing url"
             {"id": "nocmd", "transport": "STDIO", "label": "L"} | config-error | stdio | "missing 'command' for stdio transport"
-            {"id": "odd", "transport": "ws"} | unsupported-transport | ws | "unsupported transport 'ws' (http/sse/stdio only)"
+            {"id": "odd", "transport": "ws"} | unsupported-transport | ws | "unsupported transport 'ws' (streamable-http/http/sse/stdio only)"
             {"id": "h", "url": "http://127.0.0.1:1", "headers": ["Authorization: x"]} | config-error | http | "'headers' must be an object"
             {"id": "e", "transport": "stdio", "command": "sh", "env": "TOKEN=x"} | config-error | stdio | "'env' must be an object"
             {"id": "u", "url": 5} | config-error | http | "'url' must be text"
@@ -1258,7 +1257,7 @@ mod tests {
         let clients = app.part::<McpClients>();
         assert!(clients.held().http.is_empty() && clients.held().stdio.is_empty());
 
-        for (switch, servers) in [(" TRUE ", 0), ("1", 0), ("yes", 0), ("on", 1)] {
+        for (switch, servers) in [(" TRUE ", 0), ("1", 0), ("'yes'", 0), ("on", 1)] {
             let env = [("MIOS_MCP_CLIENT_DISABLED", switch)];
             let app = App::for_test("[mcp.servers.x]\ntransport = \"ws\"", &env);
             mcp_client_startup(&app).await;
@@ -1463,7 +1462,13 @@ mod tests {
             let said = json!([{"type": "text", "text": "40.0"}]);
             for (tool, answered) in [("echo", &said), ("typed", &Value::Null)] {
                 let args = json!({"reply": {"content": said}});
-                let body = json!({"tool": format!("mcp.calc.{tool}"), "args": args}).to_string();
+                // Each name that a tool and its arguments may have.
+                let [named, given] = if mode == "modern" {
+                    ["tool", "args"]
+                } else {
+                    ["name", "arguments"]
+                };
+                let body = json!({ named: format!("mcp.calc.{tool}"), given: args }).to_string();
                 let (status, reply) = ask(&app, "POST", "/v1/mcp/dispatch", &body).await;
                 assert_eq!(
                     (status, &reply["content"]),

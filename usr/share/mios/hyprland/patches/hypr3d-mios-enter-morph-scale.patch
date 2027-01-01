@@ -1,5 +1,5 @@
 # AI-hint: Hypr3D enter/exit morph: tiled 2D windows enter the room as ONE flat group plane (global orientation and tilt, never angled per window; relative sizes/positions kept, reading_distance/scale back) with true z-rank stacking (widgets < tiled < floating/modal < pinned PiP < popups); windows opened while the room is showing JOIN the same group frame (angles, plane, apparent scale); a window not moved in the room exits to exactly its saved 2D box and mode.
-# AI-related: tests/test-hypr3d-enter-morph-scale.py, usr/share/mios/mios.toml [desktop.hyprland.hypr3d.spawn]
+# AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live/spawn.rs, usr/share/mios/mios.toml [desktop.hyprland.hypr3d.spawn]
 diff --git a/src/main.cpp b/src/main.cpp
 index e6fa982..90e9388 100644
 --- a/src/main.cpp

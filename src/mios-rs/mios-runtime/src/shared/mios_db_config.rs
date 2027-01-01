@@ -1,7 +1,7 @@
 // AI-hint: Configuration as the database (mios-pgvector) and the layered mios.toml files hold it: which of them decides, one section or value, and the settings on which they differ.
 // AI-related: usr/lib/mios/mios_db_config.py, usr/libexec/mios/seed-db-config.py, usr/share/mios/postgres/schema-init.sql, usr/share/mios/mios.toml [ai].db_authoritative [settings_page].fixed
-//! With `[ai].db_authoritative` the database decides and the files stand in while it does not answer.
-//! Otherwise the files decide, and what the database holds differently is counted and logged.
+//! The database decides, and the files stand in while it does not answer, unless `[ai].db_authoritative` is
+//! false. Then the files decide, and what the database holds differently is counted and logged.
 use crate::{
     shared::mios_db_login::{login, url},
     support::{at, Json, Outcome},
@@ -99,7 +99,7 @@ pub fn is_db_authoritative() -> bool {
         Value::Integer(0),
         Value::String(String::new()),
     ];
-    at(&files(), "ai.db_authoritative").is_some_and(|value| !off.contains(value))
+    at(&files(), "ai.db_authoritative").is_none_or(|value| !off.contains(value))
 }
 
 /// Ask the database, unless it gave no answer in the last `RETRY`.
@@ -542,8 +542,9 @@ mod tests {
             {"port": 1}, {}, [2, 1], 1, 2, []]);
         let differ = json!(["ai.a", "ai.n", "mcp", "mons.zoom"]);
         for (source, authoritative, expected, logged) in [
-            ("database", Some("Yes"), theirs, ""),
-            ("database", None, files(differ), "ai.a, ai.n"),
+            ("database", Some("Yes"), theirs.clone(), ""),
+            ("database", None, theirs, ""),
+            ("database", Some("no"), files(differ), "ai.a, ai.n"),
             ("nothing", Some("1"), files(json!([])), ""),
         ] {
             let label = format!("{source}, authoritative {authoritative:?}");

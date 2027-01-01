@@ -348,7 +348,7 @@ mod tests {
         let mut passed = tempfile::tempfile().unwrap();
         passed.write_all(b"ok-pass-fd").unwrap();
         std::io::Seek::rewind(&mut passed).unwrap();
-        let probe = "[ -e /proc/self/fd/57 ] && echo leaked; cat <&58; echo; env";
+        let probe = "[ -e /proc/self/fd/957 ] && echo leaked; cat <&958; echo; env";
         let args = [
             "--level",
             "observe",
@@ -364,18 +364,19 @@ mod tests {
         ];
         let env = [
             ("MIOS_SANDBOX_LOG", &*log),
-            ("MIOS_SANDBOX_PASS_FDS", "58"),
+            ("MIOS_SANDBOX_PASS_FDS", "958"),
             ("MIOS_AI_ENDPOINT", "http://127.0.0.1:8700/v1"),
             ("MIOS_PORTAL_PASSWORD", "env-secret"),
             ("GH_TOKEN", "env-secret"),
             ("DATABASE_URL", "postgresql://u:url-secret@127.0.0.1/db"),
         ];
         let mut command = bash(&tree.join("mios-sandbox-exec"), &args, &env);
+        // High numbers: the test program itself has many low ones open, and overwriting one of those breaks the start.
         let from = passed.as_raw_fd();
         // SAFETY: dup2 may be called between fork and exec, and only the child's descriptors change.
         unsafe {
             command.pre_exec(move || {
-                for to in [57, 58] {
+                for to in [957, 958] {
                     if libc::dup2(from, to) < 0 {
                         return Err(std::io::Error::last_os_error());
                     }
@@ -387,7 +388,7 @@ mod tests {
         let (out, err) = texts(&output);
         assert!(output.status.success(), "{err}");
         let (first, rest) = out.split_once('\n').unwrap();
-        assert_eq!(first, "ok-pass-fd", "57 is closed and 58 is not");
+        assert_eq!(first, "ok-pass-fd", "957 is closed and 958 is not");
         let kept: BTreeMap<_, _> = rest
             .lines()
             .filter_map(|line| line.split_once('='))

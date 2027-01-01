@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 pub mod design;
 pub mod menus;
+pub(super) mod notify;
 pub(super) mod reserve;
 
 // What tests of the shell share.
@@ -67,10 +68,29 @@ pub(super) fn desktop_is_up(s: &Session) -> Fallible<String> {
 }
 /// Gives the session a bus of its own. Services it starts use the session's folder, never the person's portals.
 pub(super) fn private_bus(s: &mut Session) -> Fallible<u32> {
+    bus(s, "--session")
+}
+/// The same without services: nothing can be started over it, a portal neither.
+fn bare_bus(s: &mut Session) -> Fallible<u32> {
+    let file = s.runtime.join("bare-bus.conf");
+    write(&file, BARE_BUS);
+    bus(s, &format!("--config-file={}", file.display()))
+}
+/// It must name an address; the one it is started with counts.
+const BARE_BUS: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
+</busconfig>"#;
+fn bus(s: &mut Session, how: &str) -> Fallible<u32> {
     let socket = s.runtime.join("test-bus");
     let address = format!("unix:path={}", socket.display());
     let mut bus = s.command("dbus-daemon");
-    bus.args(["--session", "--nofork", &format!("--address={address}")]);
+    bus.args([how, "--nofork", "--nopidfile"])
+        .arg(format!("--address={address}"));
     let pid = s.start("bus", &mut bus)?;
     until(5.0, "the private bus is up", || socket.exists())?;
     let env = &mut s.host.env;
@@ -875,11 +895,16 @@ fn shared_parts() -> Check {
 
     let first = private_bus(&mut s)?;
     s.stop(first);
-    private_bus(&mut s)?;
+    let second = private_bus(&mut s)?;
     let ask = "call --session -d org.freedesktop.DBus -o / -m org.freedesktop.DBus.GetId";
     s.run("gdbus").args(ask.split(' ')).ok()?;
     let bus = s.runtime.join("test-bus").display().to_string();
     has(&s.host.env["DBUS_SESSION_BUS_ADDRESS"], &[&bus])?;
+    s.stop(second);
+    bare_bus(&mut s)?;
+    let ask = ask.replace("GetId", "ListActivatableNames");
+    let services = s.run("gdbus").args(ask.split(' ')).ok()?;
+    assert_eq!(services.trim(), "(['org.freedesktop.DBus'],)");
 
     stop_shells(&s.runtime)?;
     assert!(shells(&s.runtime).is_empty());

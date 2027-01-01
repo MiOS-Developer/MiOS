@@ -246,14 +246,6 @@ drift-gate: agent-pipe-check
         done; \
         if [ "$fails" -gt 0 ]; then echo "[drift-gate] $fails test script failed" >&2; exit 1; fi; \
         echo "[drift-gate] all agent-pipe unit tests passed"
-    @echo "[drift-gate] libexec unit tests"
-    @cd ./usr/libexec/mios && fails=0; \
-        py_exec="python3"; [ -x /usr/lib/mios/agents/.venv/bin/python3 ] && py_exec="/usr/lib/mios/agents/.venv/bin/python3"; \
-        for t in test_mios_*.py; do \
-            if "$py_exec" "$t" >/dev/null 2>&1; then echo "  [ OK ] $t"; \
-            else echo "  [FAIL] $t"; fails=$((fails + 1)); fi; \
-        done; \
-        if [ "$fails" -gt 0 ]; then echo "[drift-gate] $fails libexec test(s) failed" >&2; exit 1; fi
     @echo "[drift-gate] native golden-master (systemd unit snapshots)"
     @# A new unit file with no golden snapshot only failed in CI, six minutes in.
     @if command -v cargo >/dev/null 2>&1; then \
@@ -276,8 +268,10 @@ drift-gate: agent-pipe-check
         [ "$before" = "$(git status --porcelain)" ] || { git status --short; echo "[drift-gate] the gate changed the tree" >&2; exit 1; }
     @echo "[drift-gate] cargo test -p mios-tests"
     cd src/mios-rs && cargo test -p mios-tests
-    @echo "[drift-gate] tests/test-sandbox-seccomp.sh"
-    bash ./tests/test-sandbox-seccomp.sh
+    @echo "[drift-gate] tests/drift-gate-negatives.sh"
+    bash ./tests/drift-gate-negatives.sh
+    @echo "[drift-gate] usr/lib/mios/test_mios_comments.py"
+    python3 ./usr/lib/mios/test_mios_comments.py
     @echo "[drift-gate] automation/lint-python.sh"
     bash ./automation/lint-python.sh
     @echo "[drift-gate] tests/test-theme-merge.py"
@@ -649,64 +643,5 @@ build-agent-apps selection="all" artifacts=".":
 
 # Compile the SVG scanline and phosphor repeat tiles to an analytic area filter.
 # No XML parser, raster texture, or extra compositor pass at runtime.
-shaderglass-scanlines $mode="check":
-    #!/usr/bin/env python3
-    import os, pathlib, sys, xml.etree.ElementTree as ET
-    mode = os.environ["mode"]
-    path = pathlib.Path("usr/share/mios/shaderglass/crt/crt-geom.frag")
-    shader = path.read_text()
-    xml = shader.split("/* MIOS_SCANLINE_SVG\n",1)[1].split("\n*/",1)[0]
-    svg = ET.fromstring(xml)
-    ns = "{http://www.w3.org/2000/svg}"
-    rect, = svg
-    period = int(svg.attrib["height"])
-    stripe = int(rect.attrib["height"])
-    if (svg.tag != ns+"svg" or rect.tag != ns+"rect" or len(rect) or
-        svg.attrib != dict(width="1",height=str(period),viewBox=f"0 0 1 {period}") or
-        rect.attrib != dict(width="1",height=str(stripe),fill="black") or
-        not 1 <= stripe < period <= 64):
-        sys.exit("Expected one black full-width stripe in a transparent 1px-wide SVG tile")
-    prefix, tail = shader.split("// MIOS_SCANLINE_CONSTANTS\n")
-    _, suffix = tail.split("\n",1)
-    code = f"const float miosPeriod = {period}.0, miosStripe = {stripe}.0;"
-    result = prefix+"// MIOS_SCANLINE_CONSTANTS\n"+code+"\n"+suffix
-    # Compile axis-aligned SVG tiles into exact projected pixel coverage.
-    atlas = shader.split("/* MIOS_MASK_SVG\n",1)[1].split("\n*/",1)[0]
-    root = ET.fromstring(atlas)
-    output = []
-    if root.tag != ns+"svg" or len(root)!=26:
-        sys.exit("Incomplete CRT mask atlas")
-    for idx,tile in enumerate(root):
-        w,h = int(tile.attrib["width"]),int(tile.attrib["height"])
-        if tile.tag!=ns+"svg" or tile.attrib!={"id":f"mask-{idx}","width":str(w),"height":str(h),"y":str(6*idx)} or not (1<=w<=16 and 1<=h<=6):
-            sys.exit("Invalid SVG mask geometry")
-        cells = {}
-        total = 0
-        for r in tile:
-            x,y = int(r.attrib["x"]),int(r.attrib["y"])
-            color = r.attrib["fill"]
-            if (r.tag!=ns+"rect" or len(r) or not (0<=x<w and 0<=y<h) or (x,y) in cells or
-                r.attrib!=dict(x=str(x),y=str(y),width="1",height="1",fill=color) or
-                len(color)!=4 or color[0]!="#" or set(color[1:])-set("0f")):
-                sys.exit("Mask requires opaque unit RGB cells")
-            cells[x,y] = color
-            total += color.count("f")
-        if len(cells)!=w*h or not total: sys.exit("Incomplete or black tile")
-        output.append(f"    if (layoutId == {idx}) "+chr(123))
-        output.append(f"        bright = {total}.0 / {3*w*h}.0;")
-        for axis,count in (("x",w),("y",h)):
-            for i in range(count):
-                value="1.0" if count==1 else f"miosSVGArea(cell.{axis}, footprint.{axis}, {count}.0, {i}.0)"
-                output.append(f"        float {axis}{i} = {value};")
-        output.append("        vec3 mask = vec3(0.0);")
-        for color in sorted(set(cells.values())-{"#000"}):
-            rgb = ", ".join("1.0" if v=="f" else "0.0" for v in color[1:])
-            terms = " + ".join(f"x{x}*y{y}" for (x,y),v in sorted(cells.items()) if v==color)
-            output.append(f"        mask += vec3({rgb}) * ({terms});")
-        output.extend(["        return clamp(mask, 0.0, 1.0);","    }"])
-    left, right = result.split("// MIOS_MASK_BEGIN\n")
-    result = left+"// MIOS_MASK_BEGIN\n"+"\n".join(output)+"\n    // MIOS_MASK_END"+right.split("// MIOS_MASK_END",1)[1]
-    if mode == "masks": print(atlas)
-    elif mode == "svg": print(xml)
-    elif mode == "write": path.write_text(result)
-    elif mode != "check" or result != shader: sys.exit("Run just shaderglass-scanlines write")
+shaderglass-scanlines mode="check":
+    @./tools/lib/native.sh mios-gen shaderglass-scanlines --root . {{quote(mode)}}

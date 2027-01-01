@@ -49,9 +49,9 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-      # tests/test-sandbox-seccomp.sh's live tier runs bwrap, which needs user
-      # namespaces the default container seccomp/AppArmor profile denies. A
-      # suite that cannot run it exits 77 and fails: it is never a pass.
+      # The sandbox cases of mios-tests (security_accounts/sandboxes.rs) start
+      # bwrap, which needs user namespaces the default container
+      # seccomp/AppArmor profile denies.
       options: --privileged
     permissions:
       contents: read

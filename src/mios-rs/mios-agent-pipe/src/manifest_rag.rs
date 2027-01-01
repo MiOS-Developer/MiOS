@@ -1,4 +1,4 @@
-// AI-hint: Manifest-guided retrieval: prune a tree of directory summaries top-down, then rank the surviving documents by vector similarity.
+// AI-hint: Manifest-guided retrieval: let a model choose branches of a tree of directory summaries top-down, then rank the surviving documents by vector similarity.
 // AI-related: usr/lib/mios/agent-pipe/mios_manifest_rag.py, src/mios-rs/mios-agent-pipe/src/server/ops.rs
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -10,7 +10,14 @@ use futures_util::future::BoxFuture;
 use mios_runtime::support::float_repr;
 use serde_json::{json, Map, Value};
 
-use crate::{app::App, memory::pg, py, server::enrich::embed_one, warning};
+use crate::{
+    app::App,
+    info,
+    memory::pg,
+    py,
+    server::{enrich::embed_one, ops::select_branches},
+    warning,
+};
 
 const QUERY_PREFIX: &str = "search_query: ";
 const DOC_PREFIX: &str = "search_document: ";
@@ -22,7 +29,6 @@ const LEXICAL_CAP: i64 = 500;
 pub struct Tuning {
     pub top_k: i64,
     pub beam_width: i64,
-    pub branch_ratio: f64,
     pub max_depth: i64,
     pub min_score: f64,
 }
@@ -32,7 +38,6 @@ impl Default for Tuning {
         Tuning {
             top_k: 5,
             beam_width: 3,
-            branch_ratio: 0.5,
             max_depth: 6,
             min_score: 0.0,
         }
@@ -86,9 +91,10 @@ impl ManifestNode {
         Ok(ManifestNode {
             path: path.into(),
             summary: py::str_or_empty(field("summary")),
-            children: items(field("children"))?
+            children: names(field("children"))?
                 .iter()
-                .filter_map(|child| child_path(path, child.as_str().filter(|c| !c.is_empty())?))
+                .filter(|child| !child.is_empty())
+                .filter_map(|child| child_path(path, child))
                 .collect(),
             leaf_docs: items(field("leaf_docs"))?
                 .iter()
@@ -97,6 +103,18 @@ impl ManifestNode {
             emb: as_vector(field("emb")),
         })
     }
+}
+
+/// What the loop over `children` finds: the texts of a list, the keys of a table, the characters of a text.
+fn names(value: &Value) -> Result<Vec<String>, String> {
+    Ok(match value {
+        Value::Object(table) => table.keys().cloned().collect(),
+        Value::String(text) => text.chars().map(String::from).collect(),
+        _ => {
+            let names = items(value)?.iter().filter_map(Value::as_str);
+            names.map(str::to_string).collect()
+        }
+    })
 }
 
 /// A list's items; text and tables count as empty, a bare number or true makes the manifest invalid.
@@ -185,12 +203,6 @@ fn highest<T>(scored: &[(f64, T)]) -> f64 {
         .fold(f64::NEG_INFINITY, f64::max)
 }
 
-/// Keep the scores above zero that reach `floor`, highest first.
-fn keep_best<T>(scored: &mut Vec<(f64, T)>, floor: f64) {
-    scored.retain(|(s, _)| *s > 0.0 && *s >= floor);
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-}
-
 /// `round(value, digits)`
 fn round(value: f64, digits: usize) -> f64 {
     format!("{value:.digits$}").parse().unwrap_or(value)
@@ -218,16 +230,25 @@ fn finish(mut stats: Value, docs: Vec<Value>) -> Retrieved {
     (docs, stats)
 }
 
-/// The walk down the tree so far.
-#[derive(Default)]
-struct Walk<'a> {
-    seen: HashSet<&'a str>,
-    /// The paths in `seen`, in the order they were reached.
-    visited: Vec<&'a str>,
-    branches_pruned: usize,
-    fallback_expansions: usize,
-    disclosed_tokens: usize,
+/// What a walk down the tree still has to do.
+enum Step<'a> {
+    /// Look at a node, so many levels below the root.
+    Enter(&'a ManifestNode, i64),
+    /// Its branches are done: take its own documents.
+    Documents(&'a ManifestNode),
+}
+
+/// What a walk reached: the documents, the paths in the order they were visited, and the statistics.
+struct Selection<'a> {
     candidates: Vec<&'a Leaf>,
+    visited: Vec<&'a str>,
+    stats: Value,
+}
+
+/// How many of `len` the slice `[:end]` keeps.
+fn kept(len: usize, end: i64) -> usize {
+    let end = if end < 0 { end + len as i64 } else { end };
+    usize::try_from(end).unwrap_or(0).min(len)
 }
 
 impl ManifestRag {
@@ -303,65 +324,87 @@ impl ManifestRag {
         })
     }
 
-    /// Walk down from the root: the documents of the surviving branches, the paths visited, and the statistics.
-    fn select(&self, query: &str, qvec: Option<&[f64]>) -> (Vec<&Leaf>, Vec<&str>, Value) {
-        let mut walk = Walk::default();
-        if let Some(root) = self.nodes.first() {
-            self.walk(root, &words(query), qvec, 0, &mut walk);
+    /// Walk down from the root. The model chooses at most `beam_width` branches of each node; where it fails,
+    /// all of them are searched.
+    async fn select(&self, app: &Arc<App>, query: &str) -> Selection<'_> {
+        let mut todo: Vec<Step> = self
+            .nodes
+            .first()
+            .map(|n| Step::Enter(n, 0))
+            .into_iter()
+            .collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let (mut visited, mut candidates) = (Vec::new(), Vec::new());
+        let (mut selects, mut fallbacks, mut pruned, mut disclosed) = (0, 0, 0, 0);
+        while let Some(step) = todo.pop() {
+            let (node, depth) = match step {
+                Step::Enter(node, depth) => (node, depth),
+                Step::Documents(node) => {
+                    candidates.extend(&node.leaf_docs);
+                    continue;
+                }
+            };
+            if depth >= self.tuning.max_depth || !seen.insert(&node.path) {
+                continue;
+            }
+            visited.push(node.path.as_str());
+            todo.push(Step::Documents(node));
+            if node.children.is_empty() {
+                continue;
+            }
+            // A listed directory without a manifest still counts, by its name.
+            let summary =
+                |path: &String| self.node(path).map_or(path, |child| &child.summary).clone();
+            let branches: Vec<_> = node
+                .children
+                .iter()
+                .map(|path| (path.clone(), summary(path)))
+                .collect();
+            disclosed += branches
+                .iter()
+                .map(|(_, summary)| estimate_tokens(summary))
+                .sum::<usize>();
+            selects += 1;
+            let chosen = match select_branches(app, query, &branches).await {
+                Ok(mut chosen) => {
+                    chosen.truncate(kept(chosen.len(), self.tuning.beam_width));
+                    chosen
+                }
+                Err(why) => {
+                    info!(
+                        "ManifestRAG: model selection failed at {}; expanding children: {why}",
+                        node.path
+                    );
+                    fallbacks += 1;
+                    node.children.clone()
+                }
+            };
+            pruned += node.children.len() - chosen.len();
+            let children = chosen.iter().rev().filter_map(|path| self.node(path));
+            todo.extend(children.map(|child| Step::Enter(child, depth + 1)));
         }
-        let leaf_tokens = walk.candidates.iter().map(|c| estimate_tokens(&c.summary));
+        let leaf_tokens = candidates
+            .iter()
+            .map(|c: &&Leaf| estimate_tokens(&c.summary));
         let mut stats = self.base_stats();
         update(
             &mut stats,
             json!({
                 "mode": "hierarchical",
-                "nodes_visited": walk.visited.len(),
-                "branches_pruned": walk.branches_pruned,
-                "fallback_expansions": walk.fallback_expansions,
-                "disclosed_tokens": walk.disclosed_tokens + leaf_tokens.sum::<usize>(),
-                "leaves_scored": walk.candidates.len(),
+                "nodes_visited": visited.len(),
+                "branches_pruned": pruned,
+                "fallback_expansions": fallbacks,
+                "llm_selects": selects,
+                "llm_fallbacks": fallbacks,
+                "disclosed_tokens": disclosed + leaf_tokens.sum::<usize>(),
+                "leaves_scored": candidates.len(),
             }),
         );
-        (walk.candidates, walk.visited, stats)
-    }
-
-    fn walk<'a>(
-        &'a self,
-        node: &'a ManifestNode,
-        query: &HashSet<String>,
-        qvec: Option<&[f64]>,
-        depth: i64,
-        walk: &mut Walk<'a>,
-    ) {
-        if depth >= self.tuning.max_depth || !walk.seen.insert(&node.path) {
-            return;
+        Selection {
+            candidates,
+            visited,
+            stats,
         }
-        walk.visited.push(&node.path);
-        if !node.children.is_empty() {
-            // A listed directory without a manifest still counts, by its name.
-            let mut branches: Vec<(f64, Option<&ManifestNode>)> = Vec::new();
-            for path in &node.children {
-                let child = self.node(path);
-                let summary = child.map_or(path, |child| &child.summary);
-                let vec = child.and_then(|child| child.emb.as_deref());
-                walk.disclosed_tokens += estimate_tokens(summary);
-                branches.push((score(query, qvec, summary, vec), child));
-            }
-            let best = highest(&branches);
-            if best <= 0.0 {
-                // No evidence for any branch: expanding all of them keeps recall.
-                walk.fallback_expansions += 1;
-            } else {
-                keep_best(&mut branches, best * self.tuning.branch_ratio);
-                let beam = usize::try_from(self.tuning.beam_width).unwrap_or(0);
-                branches.truncate(beam);
-            }
-            walk.branches_pruned += node.children.len() - branches.len();
-            for child in branches.into_iter().filter_map(|(_, child)| child) {
-                self.walk(child, query, qvec, depth + 1, walk);
-            }
-        }
-        walk.candidates.extend(&node.leaf_docs);
     }
 
     /// The best `top_k` documents, by vector similarity, else by the words they share with the query.
@@ -381,7 +424,9 @@ impl ManifestRag {
                 .collect()
         };
         if highest(&scored) > 0.0 {
-            keep_best(&mut scored, qvec.map_or(0.0, |_| self.tuning.min_score));
+            let floor = qvec.map_or(0.0, |_| self.tuning.min_score);
+            scored.retain(|(s, _)| *s > 0.0 && *s >= floor);
+            scored.sort_by(|a, b| b.0.total_cmp(&a.0));
         }
         scored.truncate(usize::try_from(self.tuning.top_k).unwrap_or(0));
         scored
@@ -447,7 +492,9 @@ fn manifest_files(root: &Path) -> Vec<PathBuf> {
 }
 
 fn read_manifest(root: &Path, file: &Path) -> Result<ManifestNode, String> {
-    let data = py::loads(&std::fs::read_to_string(file).map_err(|e| e.to_string())?)?;
+    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+    // An id with more digits than a `Value` holds stays itself, as text.
+    let data = py::loads_with(&text, char::REPLACEMENT_CHARACTER, |number| number.into())?;
     let data = data.as_object().ok_or("manifest is not an object")?;
     let dir = file.parent().and_then(|dir| dir.strip_prefix(root).ok());
     let path = match dir.and_then(Path::to_str) {
@@ -458,28 +505,41 @@ fn read_manifest(root: &Path, file: &Path) -> Result<ManifestNode, String> {
     ManifestNode::from_manifest(path, data)
 }
 
+/// `posixpath.normpath(path)`
+fn normpath(path: &str) -> String {
+    let root = match path.len() - path.trim_start_matches('/').len() {
+        2 => "//",
+        0 => "",
+        _ => "/",
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/').filter(|part| !matches!(*part, "" | ".")) {
+        let top = parts.last().copied();
+        if part != ".." || top == Some("..") || (top.is_none() && root.is_empty()) {
+            parts.push(part);
+        } else {
+            parts.pop();
+        }
+    }
+    let path = root.to_owned() + &parts.join("/");
+    if path.is_empty() {
+        ".".into()
+    } else {
+        path
+    }
+}
+
+fn leaves_tree(path: &str) -> bool {
+    path.starts_with('/') || path == ".." || path.starts_with("../")
+}
+
 /// The tree path of a child named in the manifest at `parent`, or None when it leaves the tree.
 fn child_path(parent: &str, child: &str) -> Option<String> {
     let child = child.replace('\\', "/");
     if child.starts_with('/') {
         return None;
     }
-    let mut parts: Vec<&str> = Vec::new();
-    // Steps above the root can be undone only by leaving the tree, so the first one ends it.
-    for part in parent.split('/').chain(child.split('/')) {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            part => parts.push(part),
-        }
-    }
-    Some(if parts.is_empty() {
-        ".".into()
-    } else {
-        parts.join("/")
-    })
+    Some(normpath(&format!("{parent}/{child}"))).filter(|path| !leaves_tree(path))
 }
 
 /// Read every manifest.json under `root_path`, with the default tuning. Blocking: call it from `spawn_blocking`.
@@ -531,7 +591,11 @@ pub fn aretrieve<'a>(
         if flat {
             return rag.flat_retrieve(query, qvec);
         }
-        let (candidates, _, mut stats) = rag.select(query, qvec);
+        let Selection {
+            candidates,
+            mut stats,
+            ..
+        } = rag.select(app, query).await;
         let mut embedded = 0;
         if qvec.is_some() {
             for leaf in &candidates {
@@ -603,22 +667,37 @@ fn filled(row: Value) -> Map<String, Value> {
     }
 }
 
-/// Search the tree stored in Postgres; None when the database is unavailable or holds no tree.
+/// Search the tree stored in Postgres; `flat` takes the documents of every node. None when the database is unavailable or holds no tree.
 pub fn pg_retrieve<'a>(
     app: &'a Arc<App>,
     query: &'a str,
+    flat: bool,
     tuning: Tuning,
 ) -> BoxFuture<'a, Option<Retrieved>> {
     Box::pin(async move {
         let tuning = Tuning {
             beam_width: tuning.beam_width.max(1),
-            branch_ratio: tuning.branch_ratio.clamp(0.0, 1.0),
             ..tuning
         };
         let rows = pg::execute(app, NODE_SELECT_SQL, &Value::Null).await?;
         let rag = ManifestRag::from_rows(&rows, tuning)?;
         let qvec = embed(app, query, QUERY_PREFIX).await;
-        let (_, paths, mut stats) = rag.select(query, qvec.as_deref());
+        let (paths, mut stats) = if flat {
+            let paths: Vec<&str> = rag.nodes.iter().map(|node| node.path.as_str()).collect();
+            let mut stats = rag.base_stats();
+            let more = json!({
+                "mode": "flat",
+                "nodes_visited": paths.len(),
+                "branches_pruned": 0,
+                "fallback_expansions": 0,
+                "disclosed_tokens": 0,
+            });
+            update(&mut stats, more);
+            (paths, stats)
+        } else {
+            let walked = rag.select(app, query).await;
+            (walked.visited, walked.stats)
+        };
         let counts = pg::execute(app, LEAF_STATS_SQL, &json!({"paths": paths})).await?;
         let counts = counts.first()?;
         let count = |key: &str| py::int(&counts[key]).unwrap_or(0);
@@ -773,6 +852,96 @@ pub fn sync_to_pg<'a>(
     })
 }
 
+/// A document and the nodes above it, root first, as `upsert_path_to_pg` stores them.
+struct DocumentPath {
+    nodes: Vec<Value>,
+    leaf: Value,
+}
+
+/// Check a posted path: `Err` says what is wrong with it.
+fn document_path(nodes: &Value, leaf: &Value) -> Result<DocumentPath, &'static str> {
+    let slashed = |value: &Value| py::str_or_empty(value).replace('\\', "/");
+    let stripped = |value: &Value| py::strip(&py::str_or_empty(value)).to_owned();
+    let (Some(items), Some(_)) = (nodes.as_array().filter(|n| !n.is_empty()), leaf.as_object())
+    else {
+        return Err("nodes and leaf are required");
+    };
+    let mut nodes: Vec<Value> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut above: Option<String> = None;
+    for item in items {
+        if !item.is_object() {
+            return Err("each node must be an object");
+        }
+        let path = normpath(&slashed(&item["path"]));
+        if leaves_tree(&path) || !seen.insert(path.clone()) {
+            return Err("node paths must be unique and relative");
+        }
+        let parent = &item["parent_path"];
+        let parent = (!parent.is_null()).then(|| normpath(&py::str(parent).replace('\\', "/")));
+        if parent != above {
+            return Err("nodes must be an ordered ancestor path");
+        }
+        let summary = stripped(&item["summary"]);
+        if summary.is_empty() {
+            return Err("each manifest node needs a summary");
+        }
+        nodes.push(json!({"path": path, "parent_path": parent, "summary": summary}));
+        above = Some(path);
+    }
+    let node_path = normpath(&slashed(&leaf["node_path"]));
+    let (doc_id, summary) = (stripped(&leaf["doc_id"]), stripped(&leaf["summary"]));
+    if Some(&node_path) != above.as_ref() || doc_id.is_empty() || summary.is_empty() {
+        return Err("leaf must name the final node and include doc_id and summary");
+    }
+    let doc_path = Some(slashed(&leaf["doc_path"])).filter(|path| !path.is_empty());
+    if let Some(path) = &doc_path {
+        if path.starts_with('/') || path.split('/').any(|part| part == "..") {
+            return Err("document path must be relative");
+        }
+        if normpath(path.rsplit_once('/').map_or("", |(dir, _)| dir)) != node_path {
+            return Err("document path must belong to the final manifest node");
+        }
+    }
+    let leaf =
+        json!({"node_path": node_path, "doc_id": doc_id, "doc_path": doc_path, "summary": summary});
+    Ok(DocumentPath { nodes, leaf })
+}
+
+/// Store one document and the nodes above it, without looking at their siblings: `{nodes_updated, leaves_updated,
+/// embedded, pending_embeds}`, None when the database is unavailable, or what is wrong with the posted path.
+pub fn upsert_path_to_pg<'a>(
+    app: &'a Arc<App>,
+    nodes: &'a Value,
+    leaf: &'a Value,
+    emb_version: &'a str,
+) -> BoxFuture<'a, Result<Option<Value>, &'static str>> {
+    Box::pin(async move {
+        let DocumentPath { nodes, leaf } = document_path(nodes, leaf)?;
+        let updated = nodes.len();
+        let (mut embedded, mut pending) = (0, 0);
+        let nodes = nodes.into_iter().map(|row| (NODE_UPSERT_SQL, row));
+        for (sql, mut row) in nodes.chain([(LEAF_UPSERT_SQL, leaf)]) {
+            let vec = embed(app, row["summary"].as_str().unwrap_or(""), DOC_PREFIX).await;
+            match vec {
+                Some(_) => embedded += 1,
+                None => pending += 1,
+            }
+            row["emb"] = vec.as_deref().map(vector_literal).into();
+            row["emb_version"] = emb_version.into();
+            if pg::execute(app, sql, &row).await.is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(json!({
+            "nodes_updated": updated,
+            "leaves_updated": 1,
+            "embedded": embedded,
+            "pending_embeds": pending,
+        })))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -824,8 +993,8 @@ mod tests {
         let n: Vec<_> = stats.split(' ').collect();
         let (start, end) = (&n[..3], &n[n.len() - 2..]);
         let middle = match n[3..n.len() - 2] {
-            [visited, pruned, fallback, disclosed, scored] => format!(
-                r#""mode": "hierarchical", "nodes_visited": {visited}, "branches_pruned": {pruned}, "fallback_expansions": {fallback}, "disclosed_tokens": {disclosed}, "leaves_scored": {scored}"#
+            [visited, pruned, fallback, selects, disclosed, scored] => format!(
+                r#""mode": "hierarchical", "nodes_visited": {visited}, "branches_pruned": {pruned}, "fallback_expansions": {fallback}, "llm_selects": {selects}, "llm_fallbacks": {fallback}, "disclosed_tokens": {disclosed}, "leaves_scored": {scored}"#
             ),
             [visited, scored, disclosed] => format!(
                 r#""mode": "flat", "nodes_visited": {visited}, "leaves_scored": {scored}, "disclosed_tokens": {disclosed}"#
@@ -908,9 +1077,11 @@ mod tests {
     ];
 
     /// Trees from disk, from memory and from stored rows: their nodes with their children, each reachable
-    /// node with its parent (`-` for none), and the nodes a walk visits.
-    #[test]
-    fn trees_are_built_and_walked_within_their_bounds() {
+    /// node with its parent (`-` for none), and the nodes a walk visits when the model picks what it can of `picks`.
+    #[tokio::test]
+    async fn trees_are_built_and_walked_within_their_bounds() {
+        let lanes = Lanes::start().await;
+        let app = lanes.app();
         let (_disk, disk) = on_disk(&DISK);
         let (dir, rootless) = on_disk(&ROOTLESS);
         let absent = load_manifest_tree(&dir.path().join("absent"));
@@ -928,12 +1099,21 @@ mod tests {
             ("a", json!({"children": ["../b"]})),
             ("b", json!({"children": ["../a"]})),
         ]);
+        #[rustfmt::skip]
+        let odd = tree(vec![
+            ("t", json!({"children": "xy"})),
+            ("t/x", json!({"children": {"../y": ["z"], "": 1}})),
+            ("t/y", json!({})),
+        ]);
+        let long = r#"{"leaf_docs": [{"id": 12345678901234567890123}]}"#;
+        let (_long, long) = on_disk(&[("one", long)]);
+        let long = &long.node("one").unwrap().leaf_docs[0].id;
+        assert_eq!(long, "12345678901234567890123");
         let tuned = |rag: &ManifestRag, beam_width, max_depth| {
             let mut rag = rag.clone();
             rag.tuning = Tuning {
                 beam_width,
                 max_depth,
-                branch_ratio: 0.0,
                 ..Tuning::default()
             };
             rag
@@ -942,16 +1122,18 @@ mod tests {
         let stored_parents = ".<- a<. b<. a/x<a";
         #[rustfmt::skip]
         let cases = [
-            ("disk", disk, ".[zeta alpha gone] alpha/deep[] alpha[alpha/deep zeta] zeta[]", ".<- zeta<. alpha<. alpha/deep<alpha", ". zeta alpha alpha/deep"),
-            ("no root manifest", rootless, ".[one] one[]", ".<- one<.", ". one"),
-            ("no directory", absent, ".[]", ".<-", "."),
-            ("rows", tuned(&stored, 3, 6), stored_nodes, stored_parents, ". a a/x b"),
-            ("beam", tuned(&stored, 1, 6), stored_nodes, stored_parents, ". a a/x"),
-            ("depth", tuned(&stored, 3, 1), stored_nodes, stored_parents, "."),
-            ("several roots", from_rows(&rows[..3]).unwrap(), "[a b] a[a/x] a/x[] b[]", "<- a< b< a/x<a", " a a/x b"),
-            ("cycle", tuned(&looped, 3, 50), "a[b] b[a]", "a<- b<a", "a b"),
+            ("disk", disk, ".[zeta alpha gone] alpha/deep[] alpha[alpha/deep zeta] zeta[]", ".<- zeta<. alpha<. alpha/deep<alpha", "alpha zeta alpha/deep", ". alpha zeta alpha/deep"),
+            ("no root manifest", rootless, ".[one] one[]", ".<- one<.", "one", ". one"),
+            ("no directory", absent, ".[]", ".<-", "", "."),
+            ("rows", tuned(&stored, 3, 6), stored_nodes, stored_parents, "a a/x b", ". a a/x b"),
+            ("another order", tuned(&stored, 3, 6), stored_nodes, stored_parents, "b a", ". b a a/x"),
+            ("beam", tuned(&stored, 1, 6), stored_nodes, stored_parents, "a a/x b", ". a a/x"),
+            ("depth", tuned(&stored, 3, 1), stored_nodes, stored_parents, "a b", "."),
+            ("several roots", from_rows(&rows[..3]).unwrap(), "[a b] a[a/x] a/x[] b[]", "<- a< b< a/x<a", "", " a a/x b"),
+            ("children no list", odd, "t[t/x t/y] t/x[t/y] t/y[]", "t<- t/x<t t/y<t", "t/y t/x", "t t/y t/x"),
+            ("cycle", tuned(&looped, 3, 50), "a[b] b[a]", "a<- b<a", "a b", "a b"),
         ];
-        for (label, rag, nodes, parents, visited) in cases {
+        for (label, rag, nodes, parents, picks, visited) in cases {
             let made = rag.nodes.iter();
             let made: Vec<_> = made
                 .map(|n| format!("{}[{}]", n.path, n.children.join(" ")))
@@ -962,11 +1144,9 @@ mod tests {
                 .map(|(n, parent)| format!("{}<{}", n.path, parent.unwrap_or("-")))
                 .collect();
             assert_eq!(made.join(" "), parents, "{label}");
-            assert_eq!(
-                rag.select("gpu snapshots", None).1.join(" "),
-                visited,
-                "{label}"
-            );
+            lanes.pick(picks);
+            let walked = rag.select(&app, "gpu snapshots").await;
+            assert_eq!(walked.visited.join(" "), visited, "{label}");
         }
         let cycle = [row("a", Some("b"), "", None), row("b", Some("a"), "", None)];
         assert!(from_rows(&cycle).is_none());
@@ -991,6 +1171,21 @@ mod tests {
         ] {
             assert_eq!(as_vector(&value), vector, "{value}");
         }
+        for (path, normal) in [
+            ("", "."),
+            ("/", "/"),
+            ("//", "//"),
+            ("///a", "/a"),
+            ("//a/..", "//"),
+            ("a//b/./c/..", "a/b"),
+            ("../a", "../a"),
+            ("a/../../b/..", ".."),
+            ("/../a", "/a"),
+            ("a/", "a"),
+            ("...", "..."),
+        ] {
+            assert_eq!(normpath(path), normal, "{path}");
+        }
         assert_eq!(cosine(&[1.0], &[1.0, 2.0]), None);
         assert_eq!(cosine(&[0.0], &[1.0]), None);
     }
@@ -1000,6 +1195,14 @@ mod tests {
     async fn searches_answer_as_the_python_did() {
         let usual = Tuning::default;
         let top = |top_k| Tuning { top_k, ..usual() };
+        let beam = |beam_width| Tuning {
+            beam_width,
+            ..usual()
+        };
+        let depth = |max_depth| Tuning {
+            max_depth,
+            ..usual()
+        };
         let (_dir, disk) = on_disk(&DISK);
         let strict = Tuning {
             min_score: 0.9,
@@ -1026,9 +1229,7 @@ mod tests {
             }
         }
         let collapsed = tree(collapsed);
-        let mut narrow = areas(1);
-        narrow[1].1["summary"] = json!("gpu snapshots");
-        let narrow = tree(narrow);
+        let one = tree(areas(1));
         #[rustfmt::skip]
         let looped = tree(vec![
             ("a", json!({"summary": "alpha", "children": ["../b"]})),
@@ -1050,6 +1251,8 @@ mod tests {
         ]);
         let (dir, rootless) = on_disk(&ROOTLESS);
         let absent = load_manifest_tree(&dir.path().join("absent"));
+        let lanes = Lanes::start().await;
+        let app = lanes.app();
         let near = Some(&[1.0, 0.2][..]);
         let identity = Some(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0][..]);
         let handshake = "wireguard tunnels handshake failure";
@@ -1057,52 +1260,48 @@ mod tests {
         let hidden = "storage-0=0.408248 storage-1=0.408248 storage-2=0.408248 storage-3=0.408248";
         #[rustfmt::skip]
         let cases = [
-            // Eight statistics: a flat search, ten: a walk.
-            ("words", &disk, usual(), "kernel scheduler", None, "sched=1.0 7=0.5", "4 3 13 3 3 0 22 2 2 -0.6923"),
-            ("flat vector", &disk, usual(), "kernel scheduler", near, "sched=0.745241 7=0.5 cups=0.196116", "4 3 13 4 3 13 3 0.0"),
-            ("no match opens every branch", &disk, usual(), "zzz", None, "cups=0.0 sched=0.0 7=0.0", "4 3 13 4 0 2 26 3 3 -1.0"),
-            ("lowest score", &disk, strict, "kernel", near, "7=1.0", "4 3 13 3 3 0 22 2 1 -0.6923"),
-            ("a clone's learned vector", &twin, usual(), "kernel scheduler", near, "7=1.0 sched=0.745241", "4 3 13 3 3 0 22 2 2 -0.6923"),
-            ("no root manifest", &rootless, usual(), "needle", None, "x=1.0", "2 1 2 2 0 1 3 1 1 -0.5"),
-            ("no directory", &absent, usual(), "q", None, "", "1 0 0 1 0 0 0 0 0 0.0"),
-            ("20 per area", &twenty, usual(), handshake, None, "network-7=1.0", "7 120 1083 2 5 0 254 20 1 0.7655"),
-            ("20 per area, flat", &twenty, usual(), handshake, None, "network-7=1.0", "7 120 1083 7 120 1083 1 0.0"),
-            ("collapsed", &collapsed, top(4), "who may sign in", identity, "identity-0=0.408248 identity-1=0.408248 identity-2=0.408248 identity-3=0.408248", "7 24 212 2 5 0 107 4 4 0.4953"),
-            ("collapsed, flat", &collapsed, top(4), "who may sign in", identity, hidden, "7 24 212 7 24 212 4 0.0"),
-            ("unknown word", &tree(areas(2)), top(50), "zzz_no_such_term", None, every, "7 12 106 7 0 1 177 12 12 -0.6698"),
-            ("beam of one", &narrow, Tuning { beam_width: 1, branch_ratio: 0.0, ..usual() }, "gpu scheduling snapshots", None, "storage-0=0.0", "7 6 53 2 5 0 71 1 1 -0.3396"),
-            ("depth of one", &tree(areas(1)), Tuning { max_depth: 1, ..usual() }, "gpu", None, "", "7 6 53 1 5 0 71 0 0 -0.3396"),
-            ("cycle", &looped, Tuning { max_depth: 50, ..usual() }, "alpha", None, "d=1.0", "2 1 3 2 0 0 7 1 1 -1.3333"),
-            ("root only", &single, usual(), "Target", None, "doc1=1.0", "1 1 4 1 0 0 4 1 1 0.0"),
-            ("deliberation", &small, usual(), "DCI deliberation council", None, "council=1.0", "3 4 29 3 0 1 55 4 1 -0.8966"),
-            ("nothing relevant", &small, usual(), "xyz_unknown_topic_zzz", None, "server=0.0 council=0.0 cuda=0.0 rocm=0.0", "3 4 29 3 0 1 55 4 4 -0.8966"),
-            ("two at most", &small, top(2), "gateway inference CUDA", None, "cuda=0.333333 server=0.333333", "3 4 29 3 0 0 55 4 2 -0.8966"),
+            // Eight statistics: a flat search, eleven: a walk.
+            ("words", &disk, usual(), "kernel scheduler", None, "alpha alpha/deep", "sched=1.0 7=0.5", "4 3 13 3 3 0 2 22 2 2 -0.6923"),
+            ("no choice opens every branch", &disk, usual(), "zzz", None, "", "cups=0.0 sched=0.0 7=0.0", "4 3 13 4 0 2 2 26 3 3 -1.0"),
+            ("a branch without a manifest", &disk, usual(), "queues", None, "gone gone zeta", "cups=1.0", "4 3 13 2 1 0 1 11 1 1 0.1538"),
+            ("lowest score", &disk, strict, "kernel", near, "alpha alpha/deep", "7=1.0", "4 3 13 3 3 0 2 22 2 1 -0.6923"),
+            ("a clone's learned vector", &twin, usual(), "kernel scheduler", near, "alpha alpha/deep", "7=1.0 sched=0.745241", "4 3 13 3 3 0 2 22 2 2 -0.6923"),
+            ("no root manifest", &rootless, usual(), "needle", None, "one", "x=1.0", "2 1 2 2 0 0 1 3 1 1 -0.5"),
+            ("no directory", &absent, usual(), "q", None, "", "", "1 0 0 1 0 0 0 0 0 0 0.0"),
+            ("20 per area", &twenty, usual(), handshake, None, "network", "network-7=1.0", "7 120 1083 2 5 0 1 254 20 1 0.7655"),
+            ("collapsed", &collapsed, top(4), "who may sign in", identity, "identity", "identity-0=0.408248 identity-1=0.408248 identity-2=0.408248 identity-3=0.408248", "7 24 212 2 5 0 1 107 4 4 0.4953"),
+            ("no choice", &tree(areas(2)), top(50), "zzz_no_such_term", None, "", every, "7 12 106 7 0 1 1 177 12 12 -0.6698"),
+            ("beam of one", &one, beam(1), "gpu", None, "storage network", "storage-0=0.0", "7 6 53 2 5 0 1 80 1 1 -0.5094"),
+            ("beam of none", &one, beam(0), "gpu", None, "storage network", "", "7 6 53 1 6 0 1 71 0 0 -0.3396"),
+            ("beam below none", &one, beam(-1), "gpu", None, "storage network build", "storage-0=0.0 network-0=0.0", "7 6 53 3 4 0 1 89 2 2 -0.6792"),
+            ("depth of one", &one, depth(1), "gpu", None, "storage", "", "7 6 53 1 5 0 1 71 0 0 -0.3396"),
+            ("cycle", &looped, depth(50), "alpha", None, "a b", "d=1.0", "2 1 3 2 0 0 2 7 1 1 -1.3333"),
+            ("root only", &single, usual(), "Target", None, "", "doc1=1.0", "1 1 4 1 0 0 0 4 1 1 0.0"),
+            ("deliberation", &small, usual(), "DCI deliberation council", None, "pipe", "council=1.0", "3 4 29 2 1 0 1 43 2 1 -0.4828"),
+            ("nothing relevant", &small, usual(), "xyz_unknown_topic_zzz", None, "", "server=0.0 council=0.0 cuda=0.0 rocm=0.0", "3 4 29 3 0 1 1 55 4 4 -0.8966"),
+            ("in the model's order", &small, top(2), "gateway inference CUDA", None, "ai pipe", "cuda=0.333333 server=0.333333", "3 4 29 3 0 0 1 55 4 2 -0.8966"),
+            ("flat vector", &disk, usual(), "kernel scheduler", near, "", "sched=0.745241 7=0.5 cups=0.196116", "4 3 13 4 3 13 3 0.0"),
+            ("20 per area, flat", &twenty, usual(), handshake, None, "", "network-7=1.0", "7 120 1083 7 120 1083 1 0.0"),
+            ("collapsed, flat", &collapsed, top(4), "who may sign in", identity, "", hidden, "7 24 212 7 24 212 4 0.0"),
         ];
-        for (label, rag, tuning, query, qvec, docs, stats) in cases {
+        for (label, rag, tuning, query, qvec, picks, docs, stats) in cases {
+            lanes.pick(picks);
             let mut rag = rag.clone();
             rag.tuning = tuning;
             let got = if stats.split(' ').count() == 8 {
                 rag.flat_retrieve(query, qvec)
             } else {
-                let (candidates, _, stats) = rag.select(query, qvec);
-                finish(stats, rag.rank(query, &candidates, qvec))
+                let walked = rag.select(&app, query).await;
+                finish(walked.stats, rag.rank(query, &walked.candidates, qvec))
             };
             check(label, got, docs, stats, "");
         }
 
         // Only the documents the walk reaches are embedded, each once. The database is away.
-        let (url, sent) = embedder().await;
-        let app = App::for_test(
-            "",
-            &[
-                ("MIOS_VERB_EMBED_URL", &url),
-                ("MIOS_PGVECTOR_HOST", "127.0.0.1"),
-                ("MIOS_PORTS_PGVECTOR", "1"),
-            ],
-        );
+        lanes.pick("desktop");
         let five = tree(areas(5));
         let query = "topic desktop compositor windows";
-        let walked = "7 30 265 2 5 0 116 5 5 0.5623";
+        let walked = "7 30 265 2 5 0 1 116 5 5 0.5623";
         let all = "desktop-0=1.0 desktop-1=1.0 desktop-2=1.0 desktop-3=1.0 desktop-4=1.0";
         let none = "storage-0=0.0 storage-1=0.0 storage-2=0.0 storage-3=0.0 storage-4=0.0";
         let note = |i| format!("search_document: reference note {i} for topic desktop");
@@ -1117,50 +1316,207 @@ mod tests {
         for (label, query, flat, most, docs, stats, more, texts) in cases {
             let got = aretrieve(&app, &five, query, flat, most).await;
             check(label, got, docs, stats, more);
-            assert_eq!(std::mem::take(&mut *sent.lock().unwrap()), texts, "{label}");
+            assert_eq!(lanes.sent(), texts, "{label}");
         }
-        assert_eq!(pg_retrieve(&app, "q", usual()).await, None);
+        for flat in [false, true] {
+            assert_eq!(pg_retrieve(&app, "q", flat, usual()).await, None);
+        }
         assert_eq!(sync_to_pg(&app, &five, 2000, None).await, None);
-        assert_eq!(*sent.lock().unwrap(), [""; 0]);
+        assert_eq!(lanes.sent(), [""; 0]);
+        let (nodes, leaf) = (
+            json!([{"summary": "top"}]),
+            json!({"doc_id": 1, "summary": "one"}),
+        );
+        assert_eq!(upsert_path_to_pg(&app, &nodes, &leaf, "v1").await, Ok(None));
+        assert_eq!(lanes.sent(), ["search_document: top"]);
     }
 
-    /// An embedding lane counting each area's name in a text, no vector when it names none; and the texts it got.
-    async fn embedder() -> (String, Arc<Mutex<Vec<String>>>) {
-        let sent = Arc::new(Mutex::new(Vec::new()));
-        let seen = sent.clone();
-        let reply = move |axum::Json(body): axum::Json<Value>| async move {
-            let text = body["input"].as_str().unwrap().to_owned();
-            let words: Vec<_> = text.split([' ', '-']).collect();
-            let mut vec = AREAS
-                .map(|(area, _)| words.iter().filter(|w| **w == area).count())
-                .to_vec();
-            if vec.iter().all(|n| *n == 0) {
-                vec.clear();
-            } else {
-                // As long as the vectors the tables hold.
-                vec.resize(768, 0);
-            }
-            seen.lock().unwrap().push(text);
-            axum::Json(json!({"data": [{"embedding": vec}]}))
+    /// The stored rows of a posted path, or the Python's refusal.
+    #[test]
+    fn a_posted_path_is_checked() {
+        let root = json!({"path": ".", "summary": "top"});
+        let area = json!({"path": "a", "parent_path": ".", "summary": "area"});
+        let leaf =
+            json!({"node_path": "a", "doc_id": "d", "doc_path": "a/d.md", "summary": "paper"});
+        let with = |row: &Value, more: Value| {
+            let mut row = row.clone();
+            update(&mut row, more);
+            row
         };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/v1/embeddings", listener.local_addr().unwrap());
-        let router = axum::Router::new().route("/v1/embeddings", axum::routing::post(reply));
-        tokio::spawn(async move { axum::serve(listener, router).await });
-        (url, sent)
+        let required = "nodes and leaf are required";
+        let object = "each node must be an object";
+        let unique = "node paths must be unique and relative";
+        let ordered = "nodes must be an ordered ancestor path";
+        let summary = "each manifest node needs a summary";
+        let named = "leaf must name the final node and include doc_id and summary";
+        let relative = "document path must be relative";
+        let belong = "document path must belong to the final manifest node";
+        let mut cases = vec![
+            (Value::Null, leaf.clone(), required),
+            (json!([]), leaf.clone(), required),
+            (json!([root, area]), json!([leaf]), required),
+            (json!([5]), leaf.clone(), object),
+            (json!([root, area, area]), leaf.clone(), unique),
+            (json!([area]), leaf.clone(), ordered),
+            (
+                json!([root, {"path": "a", "summary": "s"}]),
+                leaf.clone(),
+                ordered,
+            ),
+        ];
+        for path in ["/", "..", "../a", "a/../..", "..\\a"] {
+            cases.push((
+                json!([with(&root, json!({"path": path}))]),
+                leaf.clone(),
+                unique,
+            ));
+        }
+        for text in [json!(null), json!(" \u{1c}"), json!(0)] {
+            let nodes = json!([root, with(&area, json!({"summary": text}))]);
+            cases.push((nodes, leaf.clone(), summary));
+            cases.push((
+                json!([root, area]),
+                with(&leaf, json!({"summary": text})),
+                named,
+            ));
+            cases.push((
+                json!([root, area]),
+                with(&leaf, json!({"doc_id": text})),
+                named,
+            ));
+        }
+        for (key, value, why) in [
+            ("node_path", ".", named),
+            ("doc_path", "/a/d", relative),
+            ("doc_path", "a\\..\\a\\d", relative),
+            ("doc_path", "d", belong),
+            ("doc_path", "a", belong),
+            ("doc_path", "a/b/d", belong),
+        ] {
+            cases.push((json!([root, area]), with(&leaf, json!({key: value})), why));
+        }
+        for (nodes, leaf, why) in cases {
+            let refused = document_path(&nodes, &leaf).err();
+            assert_eq!(refused, Some(why), "{nodes} {leaf}");
+        }
+        let nodes =
+            json!([{"summary": " top\n"}, {"path": "win\\x\\", "parent_path": "./", "summary": 5}]);
+        let leaf = json!({"node_path": "win/./x", "doc_id": 7, "doc_path": "win\\x\\..a", "summary": " s "});
+        let stored = document_path(&nodes, &leaf).unwrap();
+        assert_eq!(
+            json!([stored.nodes, stored.leaf]),
+            json!([[
+                {"path": ".", "parent_path": null, "summary": "top"},
+                {"path": "win/x", "parent_path": ".", "summary": "5"},
+            ], {"node_path": "win/x", "doc_id": "7", "doc_path": "win/x/..a", "summary": "s"}])
+        );
+        let bare = json!({"doc_id": "d", "doc_path": "", "summary": "s"});
+        assert_eq!(
+            document_path(&json!([root]), &bare).unwrap().leaf["doc_path"],
+            Value::Null
+        );
+    }
+
+    /// An embedding lane counting each area's name in a text, no vector when it names none, and a model that chooses
+    /// the branches in `picks` that it is offered, in that order, or fails.
+    struct Lanes {
+        base: String,
+        embedded: Arc<Mutex<Vec<String>>>,
+        picks: Arc<Mutex<String>>,
+    }
+
+    impl Lanes {
+        async fn start() -> Lanes {
+            let (embedded, picks) = (
+                Arc::<Mutex<Vec<String>>>::default(),
+                Arc::<Mutex<String>>::default(),
+            );
+            let (seen, wanted) = (embedded.clone(), picks.clone());
+            let embed = move |axum::Json(body): axum::Json<Value>| async move {
+                let text = body["input"].as_str().unwrap().to_owned();
+                let words: Vec<_> = text.split([' ', '-']).collect();
+                let mut vec = AREAS
+                    .map(|(area, _)| words.iter().filter(|w| **w == area).count())
+                    .to_vec();
+                if vec.iter().all(|n| *n == 0) {
+                    vec.clear();
+                } else {
+                    // As long as the vectors the tables hold.
+                    vec.resize(768, 0);
+                }
+                seen.lock().unwrap().push(text);
+                axum::Json(json!({"data": [{"embedding": vec}]}))
+            };
+            let choose = move |axum::Json(body): axum::Json<Value>| async move {
+                let asked = py::loads(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+                let offered = asked["children"].as_array().unwrap();
+                let picks = wanted.lock().unwrap().clone();
+                let picks: Vec<_> = picks
+                    .split_whitespace()
+                    .filter(|pick| offered.iter().any(|child| child["id"] == **pick))
+                    .collect();
+                let content = json!({"selected_ids": picks}).to_string();
+                axum::Json(json!({"choices": [{"message": {"content": content}}]}))
+            };
+            let router = axum::Router::new()
+                .route("/v1/embeddings", axum::routing::post(embed))
+                .route("/v1/chat/completions", axum::routing::post(choose));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, router).await });
+            Lanes {
+                base,
+                embedded,
+                picks,
+            }
+        }
+
+        fn env(&self) -> [(&'static str, String); 3] {
+            [
+                (
+                    "MIOS_VERB_EMBED_URL",
+                    format!("{}/v1/embeddings", self.base),
+                ),
+                ("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", self.base.clone()),
+                ("MIOS_AGENT_PIPE_PLANNER_MODEL", "m".into()),
+            ]
+        }
+
+        /// An App with these lanes and without a database.
+        fn app(&self) -> Arc<App> {
+            let env = self.env();
+            let mut env: Vec<_> = env.iter().map(|(key, to)| (*key, to.as_str())).collect();
+            env.extend([
+                ("MIOS_PGVECTOR_HOST", "127.0.0.1"),
+                ("MIOS_PORTS_PGVECTOR", "1"),
+            ]);
+            App::for_test("", &env)
+        }
+
+        fn pick(&self, picks: &str) {
+            *self.picks.lock().unwrap() = picks.into();
+        }
+
+        /// The texts embedded since the last call.
+        fn sent(&self) -> Vec<String> {
+            std::mem::take(&mut *self.embedded.lock().unwrap())
+        }
     }
 
     #[tokio::test]
     #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
     async fn a_tree_is_kept_and_searched_in_postgres() {
         let database = Database::with_schema("manifest").await;
-        let (url, _) = embedder().await;
-        let app = database.app("", &[("MIOS_VERB_EMBED_URL", &url)]);
+        let lanes = Lanes::start().await;
+        lanes.pick("storage network");
+        let env = lanes.env();
+        let env: Vec<_> = env.iter().map(|(key, to)| (*key, to.as_str())).collect();
+        let app = database.app("", &env);
         let top = |top_k| Tuning {
             top_k,
             ..Tuning::default()
         };
-        assert_eq!(pg_retrieve(&app, "q", top(5)).await, None);
+        assert_eq!(pg_retrieve(&app, "q", false, top(5)).await, None);
 
         let mut four = areas(4);
         for (area, node) in &mut four[1..] {
@@ -1202,28 +1558,64 @@ mod tests {
                 continue;
             }
             // The four documents of the area are equally near; any three may come.
-            let (docs, stats) = pg_retrieve(&app, "storage quotas", top(3)).await.unwrap();
-            for found in &docs {
-                let id = found["id"].as_str().unwrap();
-                assert!(id.starts_with("storage-"), "{id}");
-                assert_eq!(py::dumps(found), doc(id, "1.0"));
+            for flat in [false, true] {
+                lanes.pick("storage");
+                let found = pg_retrieve(&app, "storage quotas", flat, top(3)).await;
+                let (docs, stats) = found.unwrap();
+                for found in &docs {
+                    let id = found["id"].as_str().unwrap();
+                    assert!(id.starts_with("storage-"), "{id}");
+                    assert_eq!(py::dumps(found), doc(id, "1.0"));
+                }
+                let more = r#""vector": true, "source": "postgres", "#;
+                let want = if flat {
+                    format!(
+                        r#"{{"nodes_total": 7, "leaves_total": 24, "flat_tokens": 212, "mode": "flat", "nodes_visited": 7, "branches_pruned": 0, "fallback_expansions": 0, "disclosed_tokens": 212, "leaves_scored": 24, {more}"returned": 3, "token_savings": 0.0}}"#
+                    )
+                } else {
+                    stats_text("7 24 212 2 5 0 1 118 4 3 0.4434", more)
+                };
+                assert_eq!(py::dumps(&stats), want);
             }
-            assert_eq!(
-                py::dumps(&stats),
-                stats_text(
-                    "7 24 212 2 5 0 118 4 3 0.4434",
-                    r#""vector": true, "source": "postgres", "#
-                )
-            );
+            lanes.pick("network");
+            let query = "firewall routing note 2";
             check(
                 "by words",
-                pg_retrieve(&app, "firewall routing note 2", top(5))
-                    .await
-                    .unwrap(),
+                pg_retrieve(&app, query, false, top(5)).await.unwrap(),
                 "network-2=0.5 network-0=0.25 network-1=0.25 network-3=0.25",
-                "7 24 212 2 5 0 118 4 4 0.4434",
+                "7 24 212 2 5 0 1 118 4 4 0.4434",
                 r#""vector": false, "source": "postgres", "#,
             );
         }
+
+        // One posted document: its rows and those above it change, a vector stays with its text, siblings stay.
+        let nodes = json!([
+            {"path": ".", "summary": "MiOS papers"},
+            {"path": "new", "parent_path": ".", "summary": "storage of otters"},
+        ]);
+        let stored = "SELECT node_path, doc_id, doc_path, leaf.summary, leaf.emb IS NOT NULL AS embedded, leaf.emb_version,
+                parent_path, node.summary AS area, node.emb IS NOT NULL AS area_embedded,
+                (SELECT count(*) FROM manifest_node) AS nodes, (SELECT count(*) FROM manifest_leaf) AS leaves
+            FROM manifest_leaf leaf JOIN manifest_node node ON node.path = node_path WHERE node_path = 'new'";
+        for (summary, embedded, row_embedded) in
+            [("desktop otters", 2, true), ("plain otters", 1, false)]
+        {
+            let leaf = json!({"node_path": "new", "doc_id": 1, "doc_path": "new\\1.md", "summary": summary});
+            assert_eq!(
+                upsert_path_to_pg(&app, &nodes, &leaf, "v2").await,
+                Ok(Some(
+                    json!({"nodes_updated": 2, "leaves_updated": 1, "embedded": embedded, "pending_embeds": 3 - embedded})
+                )),
+            );
+            assert_eq!(
+                Value::from(database.rows(stored).await),
+                json!([{"node_path": "new", "doc_id": "1", "doc_path": "new/1.md", "summary": summary,
+                    "embedded": row_embedded, "emb_version": "v2", "parent_path": ".", "area": "storage of otters",
+                    "area_embedded": true, "nodes": 8, "leaves": 7}])
+            );
+        }
+        lanes.pick("new");
+        let (docs, _) = pg_retrieve(&app, "otters", false, top(1)).await.unwrap();
+        assert_eq!(docs[0]["path"], "new/1.md");
     }
 }

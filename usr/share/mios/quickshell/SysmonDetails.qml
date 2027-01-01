@@ -4,8 +4,8 @@
 // rate per watched interface. Sources that are unavailable read "unavailable"; nothing here samples on its own.
 // `live` is false while the popup is closed: the rows are then not rebuilt every sample, and the row delegates are
 // reused (the Repeater counts rows) rather than recreated when the values change.
-// AI-related: usr/share/mios/quickshell/Sysmon.qml, usr/share/mios/quickshell/SysmonItems.qml,
-// usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/mios.toml [desktop.topbar.sysmon]
+// AI-related: usr/share/mios/quickshell/Sysmon.qml, usr/share/mios/quickshell/PanelWindow.qml,
+// usr/share/mios/mios.toml [desktop.topbar.sysmon]
 import QtQuick
 
 Column {

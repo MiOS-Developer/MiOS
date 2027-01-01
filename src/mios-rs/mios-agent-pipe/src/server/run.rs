@@ -18,9 +18,9 @@ use crate::{
         config::{self, env_str, toml_section, Config},
         daemons,
     },
-    memory::{knowledge, memory},
+    memory::{knowledge, memory, pg},
     observability::audit,
-    portal_status, psi, py,
+    pg_events, portal_status, psi, py,
     routing::{
         agentreg::AgentRegistry,
         applet_webresearch, audio, chat, cua, dci,
@@ -53,7 +53,7 @@ use axum::{
     Json, Router,
 };
 use futures_util::{
-    future::{ready, BoxFuture},
+    future::{join_all, ready, BoxFuture},
     FutureExt,
 };
 use head::{is_plainly_framed, refuse_handshake, respelled, Heads};
@@ -88,6 +88,8 @@ const HEADERS: usize = 1024;
 const THREAD_STACK: usize = 8 << 20;
 /// How long an open connection may wait for its next whole request head.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
+/// As long as the driver of the Python service waited for a cancelled statement.
+const LAST_STATEMENTS: Duration = Duration::from_secs(5);
 
 // ---- start -----------------------------------------------------------------------------------
 
@@ -268,6 +270,10 @@ async fn start(app: &Arc<App>) -> Result<Vec<ctx::Owned<()>>, String> {
     }
     spawn!(|app| daemons::gossip_loop(&app).await);
     daemons::reputation_restore(app).await;
+    if config.pg_primary {
+        spawn!(|app| pg_events::listen(&app).await);
+        crate::info!("pgvector document-mutation coordination listener started");
+    }
     if let (true, Ok(every)) = (
         config.pg_primary && settings.reputation_flush_s > 0.0,
         Duration::try_from_secs_f64(settings.reputation_flush_s),
@@ -289,7 +295,13 @@ async fn start(app: &Arc<App>) -> Result<Vec<ctx::Owned<()>>, String> {
 
 /// The second half. The tasks go first, so that none starts another tool server while they are closed.
 async fn stop_tasks(app: &Arc<App>, tasks: Vec<ctx::Owned<()>>) {
-    drop(tasks);
+    tasks.iter().for_each(ctx::Owned::cancel);
+    // A task lets go of its statement when it ends, which is a moment later.
+    let ended = async {
+        join_all(tasks).await;
+        pg::cancels_sent(app).await;
+    };
+    let _ = timeout(LAST_STATEMENTS, ended).await;
     psi::stop(app).await;
     app.part::<McpClientPool>().shutdown().await;
     mcp_gateway::mcp_client_shutdown(app).await;
@@ -1056,7 +1068,7 @@ mod tests {
 
         // Each route of the Python has one router here, and no router has another.
         let python = python_routes();
-        assert_eq!(python.len(), 155);
+        assert_eq!(python.len(), 156);
         let mut missing: BTreeSet<_> = python
             .iter()
             .map(|(method, path)| (method.clone(), filled(path, "{}")))
@@ -1678,17 +1690,15 @@ mod tests {
         // The settings of the scheduler reach the calls.
         let settings =
             "[dispatch]\nadmit_enable = true\nadmit_max_wait = 0.05\nadmit_load_ceil = LOAD\nnodes_research_only = true\n\
-            vram_reclaim_idle = false\nlane_priority = 'gpu:9,cpu:6,igpu:2'\n\
-            [psi]\nenable = true\nsample_interval_ms = 1000\nwarning_threshold = -2\n\
-            cpu_busy_threshold_pct = 80\nclear_margin_pct = 1\ncritical_threshold = ";
-        // The least pressure that is critical, the highest load, and whether a call waits. No load is known, which
+            vram_reclaim_idle = false\nlane_priority = 'gpu:9,cpu:6,igpu:2'\n";
+        // Whether the pressure is critical, the highest load, and whether a call waits. No load is known, which
         // counts as 0.
         for (critical, load, waits) in [
-            ("101", "-1", true),
-            ("101", "1e9", false),
-            ("-1", "1e9", Path::new("/proc/pressure/cpu").exists()),
+            (false, "-1", true),
+            (false, "1e9", false),
+            (true, "1e9", true),
         ] {
-            let toml = format!("{settings}{critical}").replace("LOAD", load);
+            let toml = settings.replace("LOAD", load);
             let app = App::for_test(&toml, &[]);
             let knobs = app.part::<DispatchKnobs>();
             assert!(knobs.nodes_research_only && !knobs.vram_reclaim_idle);
@@ -1699,7 +1709,9 @@ mod tests {
                     "{lane}"
                 );
             }
-            app.part::<psi::PsiSampler>().latest_metrics();
+            if critical {
+                app.part::<psi::PsiSampler>().hold_critical();
+            }
             let began = Instant::now();
             let admitted = admit(&app, "http://localhost:8500", "test-model", 5.0, 0, false).await;
             assert_eq!(admitted, Ok(()));
@@ -1914,5 +1926,42 @@ mod tests {
             running.stop().await;
             assert_eq!(*asked.lock().unwrap(), asks, "cancel {cancel}");
         }
+    }
+
+    /// Apart from the others because it needs a real PostgreSQL.
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_statement_that_waits_for_a_lock_ends_with_the_server() {
+        let database = pg::testing::Database::empty("last_statement").await;
+        for sql in ["CREATE TABLE held (id int)", "BEGIN; LOCK TABLE held"] {
+            database.client.batch_execute(sql).await.unwrap();
+        }
+        let app = database.app("", &[]);
+        let (stop, stopping) = tokio::sync::oneshot::channel();
+        // A runtime of its own that does nothing once the tasks are stopped, as at the end of the process.
+        let stopped = tokio::task::spawn_blocking(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let idle = ctx::spawn_owned(std::future::pending());
+                let own = app.clone();
+                let waiting = ctx::spawn_owned(async move {
+                    pg::execute(&own, "SELECT id FROM held", &json!({})).await;
+                });
+                stopping.await.unwrap();
+                let started = Instant::now();
+                stop_tasks(&app, vec![idle, waiting]).await;
+                started.elapsed()
+            })
+        });
+        let waiting =
+            "SELECT count(*) FROM pg_locks WHERE relation = 'held'::regclass AND NOT granted";
+        database.until(waiting, 1).await;
+        stop.send(()).unwrap();
+        let took = stopped.await.unwrap();
+        assert!(took < LAST_STATEMENTS, "{took:?}");
+        database.until(waiting, 0).await;
     }
 }

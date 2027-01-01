@@ -1283,7 +1283,10 @@ mod tests {
         assert!(lua.contains("wallpaper_fps = 5"));
         assert!(lua.contains("layers = {live_resample_fps = 5}, windows = {live_resample_fps = 5}"));
         let room = p.rates("gaming", active.max_hz);
-        assert!(lua.contains(&format!("glass_fps = {}}}, world = {{live_fps = 5}}", room.glass_fps)));
+        assert!(lua.contains(&format!(
+            "glass_fps = {}}}, world = {{live_fps = 5}}",
+            room.glass_fps
+        )));
         let published = state(&active, &p, &game, c, 42, 1);
         assert_eq!((published.wallpaper_fps, published.glass_fps), (5, 5));
         assert_eq!(plan(&p, &idle, &mons, &e), base);
