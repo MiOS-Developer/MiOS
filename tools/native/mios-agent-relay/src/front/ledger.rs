@@ -1,7 +1,7 @@
 // AI-hint: Worker launch receipts: private atomic ledger, request validation, process and worktree identity.
 // AI-related: usr/lib/mios/mios_worker_launch.py
 //! A launch receipt is not evidence of provider authentication, task acceptance, completion or a relay acknowledgement.
-use super::common::*;
+use super::{common::*, headctx};
 use crate::{arr, obj};
 use mios_runtime::support::Json;
 use sha2::{Digest, Sha256};
@@ -28,9 +28,10 @@ pub const PUBLIC_FIELDS: &[&str] = &[
     "launch_id", "request_id", "generation", "head_id", "worker_id", "task_id", "current_task_id",
     "agent", "state", "blocker", "pane", "relay_status", "startup_message_id", "exit_code", "cli_pid",
     "provider_auth", "layout_status", "execution", "headless_status", "folder_trust", "remote_control",
-    "peer_wake_status",
+    "peer_wake_status", "interactive_mcp_evidence", "interactive_mcp_observed_ns",
     // Adopted external lanes (read-only viewer tiles, never counted as workers).
     "adopted", "viewer", "counted", "lane_state", "lane_pid", "model", "caption", "log_path",
+    "prior_generation", "stale",
 ];
 #[rustfmt::skip]
 pub const RECEIPT_STATES: &[&str] = &[
@@ -71,6 +72,12 @@ pub fn public(record: &Json) -> Json {
     if let (Some(task), false) = (record.get("task_id"), shown.has("current_task_id")) {
         shown.put("current_task_id", task);
     }
+    // What another CLI process or generation was seen doing says nothing about this one.
+    let cli = ["cli_pid", "cli_start", "generation"].map(|key| record.get(key));
+    if record.get("interactive_mcp_cli") != Some(&cli.to_json()) {
+        shown.take("interactive_mcp_evidence");
+        shown.take("interactive_mcp_observed_ns");
+    }
     shown
 }
 /// `str.isspace()`: unlike `char::is_whitespace`, it holds for the separators \x1c to \x1f.
@@ -87,6 +94,17 @@ fn local_runtime(path: &str, root: &str) -> bool {
     path == format!("{root}/{}", uid())
         && fs::symlink_metadata(path)
             .is_ok_and(|m| m.is_dir() && m.uid() == uid() && m.mode() & 0o7777 == 0o700)
+}
+/// The profile of a receipt or head, with this account's own runtime directory left out: a login may have made it since.
+pub fn without_local_runtime(side: &Json) -> Res<Json> {
+    let mut profile = field(side, "profile")?.clone();
+    if !matches!(profile, Json::Dict(_)) {
+        return fail("the profile is not a table");
+    }
+    if local_runtime(profile.s("XDG_RUNTIME_DIR"), "/run/user") {
+        profile.put("XDG_RUNTIME_DIR", "");
+    }
+    Ok(profile)
 }
 pub fn check_profile(expected: &Json, actual: &Json, account_home: &str) -> Res<()> {
     same_profile(expected, actual, account_home, "/run/user")
@@ -112,6 +130,21 @@ fn same_profile(expected: &Json, actual: &Json, account_home: &str, runtimes: &s
     Ok(())
 }
 
+pub fn boot_id() -> Option<String> {
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let id = id.trim().to_ascii_lowercase();
+    matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", &id).then_some(id)
+}
+/// When this kernel started, in seconds since the epoch.
+pub fn boot_time() -> Option<i64> {
+    let stat = fs::read_to_string("/proc/stat").ok()?;
+    let mut rows = stat.lines().filter_map(|line| line.strip_prefix("btime "));
+    match (rows.next(), rows.next()) {
+        (Some(seconds), None) => seconds.trim().parse().ok(),
+        _ => None,
+    }
+}
+
 /// (parent pid, start time); refuses another owner's process and a zombie.
 pub fn process_identity(pid: i64) -> Res<(i64, u64)> {
     if fs::metadata(format!("/proc/{pid}"))?.uid() != uid() {
@@ -135,6 +168,98 @@ pub fn descendant(mut pid: i64, ancestor: i64) -> bool {
         }
     }
     false
+}
+
+/// A receipt of an earlier head generation whose recorded processes and pane are all gone. Anything that cannot be
+/// read keeps the receipt.
+pub fn reclaimable(row: &Json, payload: &Json) -> bool {
+    let panes = |socket: &str| {
+        let format = "#{pane_id}|#{pane_dead}|#{@mios-worker-launch-id}";
+        tmux(socket, &["list-panes", "-a", "-F", format])
+    };
+    reclaimable_over(row, payload, &panes)
+}
+fn reclaimable_over(row: &Json, payload: &Json, panes: &dyn Fn(&str) -> Res<String>) -> bool {
+    let set = |row: &Json, key| row.get(key).is_some_and(Json::truthy);
+    if !set(row, "generation")
+        || !set(payload, "generation")
+        || row.get("generation") == payload.get("generation")
+    {
+        return false;
+    }
+    if row.get("profile").is_some_and(|held| *held != Json::Null) {
+        let home = |row: &Json| {
+            let home = row.at("profile.HOME")?.as_str()?;
+            (!home.is_empty()).then(|| resolve(Path::new(home)))
+        };
+        if home(row).is_none() || home(row) != home(payload) {
+            return false;
+        }
+    }
+    let mut ended = 0;
+    for process in ["bootstrap", "cli", "viewer", "lane"] {
+        let pid = match row.get(&format!("{process}_pid")) {
+            None | Some(Json::Null) => continue,
+            Some(Json::Int(pid)) if *pid > 0 => *pid,
+            _ => return false,
+        };
+        let start = row.get(&format!("{process}_start"));
+        let gone = match process_identity(pid) {
+            // Another start time: the number was given out again.
+            Ok((_, now)) => start.is_some_and(|held| *held != Json::Null && *held != now.to_json()),
+            Err(Fail::Blocked(code)) => code == "process_exited",
+            Err(_) => !Path::new(&format!("/proc/{pid}")).exists(),
+        };
+        if !gone {
+            return false;
+        }
+        ended += 1;
+    }
+    let (state, socket) = (row.s("state"), row.s("socket"));
+    let terminal = ["exited", "blocked"].contains(&state);
+    if terminal {
+        if socket.is_empty() || !Path::new(socket).exists() {
+            return true;
+        }
+    } else if !RECEIPT_STATES.contains(&state) || !socket.starts_with('/') {
+        return false;
+    }
+    let dispatching = state == "dispatching";
+    let Ok(listed) = panes(socket) else {
+        return terminal || (!dispatching && ended > 0);
+    };
+    let mine = |line: &str| {
+        let fields: Vec<&str> = line.split('|').collect();
+        matches!(fields[..], [_, dead, launch] if dead != "1" && launch == row.s("launch_id"))
+    };
+    if listed.lines().any(mine) {
+        return false;
+    }
+    // A caller still at work has no process on record yet.
+    !(dispatching && ended == 0)
+        || row
+            .int("created")
+            .is_some_and(|created| now_ns() - created > 60_000_000_000)
+}
+/// The worktree this worker left behind when its head went away: the next worker may find it dirty.
+fn left_worktree(row: &Json, clean: &Json) -> bool {
+    let started = match row.s("state") {
+        "cli_started" | "exited" => true,
+        "outcome_unknown" => row.int("cli_pid").is_some(),
+        _ => false,
+    };
+    let set = |row: &Json| row.get("generation").is_some_and(Json::truthy);
+    started
+        && !row.is_true("adopted")
+        && row.s("folder_trust") != "blocked"
+        && !row.s("blocker").starts_with("folder_trust_")
+        && set(row)
+        && set(clean)
+        && row.get("generation") != clean.get("generation")
+        && !row.s("worktree").is_empty()
+        && row.get("worktree") == clean.get("worktree")
+        && fs::symlink_metadata(row.s("worktree")).is_ok()
+        && headctx::same_lineage(row, clean)
 }
 
 /// `Path.resolve()` of an absolute path: symlinks followed as far as the path exists.
@@ -212,6 +337,8 @@ fn open_nofollow(options: &mut OpenOptions, path: &Path) -> std::io::Result<File
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
 }
+/// Checks an adoption under the ledger lock: the launch ID of the receipt it replaces, and what the new one says of it.
+pub type Recovery<'a> = &'a dyn Fn(&Json, &[(Json, bool)]) -> Res<(String, Json)>;
 impl Ledger {
     pub fn new(root: &Path, capacity: i64) -> Res<Ledger> {
         if capacity < 1 {
@@ -296,13 +423,53 @@ impl Ledger {
             Ok(prior)
         })
     }
-    /// The receipt of this request, and whether this call made it.
-    pub fn reserve(&self, payload: &Json) -> Res<(Json, bool)> {
+    /// Every receipt, in directory order.
+    pub fn all(&self) -> Res<Vec<Json>> {
+        let mut rows = Vec::new();
+        for entry in fs::read_dir(&self.root)? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if let Some(id) = name.strip_suffix(".json").filter(|id| is_hex(id)) {
+                rows.extend(self.get(id)?);
+            }
+        }
+        Ok(rows)
+    }
+    fn archived(&self, launch_id: &str) -> PathBuf {
+        self.root.join(format!("archive/{launch_id}.json"))
+    }
+    /// Move a receipt to archive/. The lease of a chat that can be resumed stays.
+    fn archive(&self, row: &Json) -> Res<()> {
+        let (id, folder) = (row.s("launch_id"), self.root.join("archive"));
+        if let Err(error) = DirBuilder::new().mode(0o700).create(&folder) {
+            if error.kind() != ErrorKind::AlreadyExists {
+                return Err(error.into());
+            }
+        }
+        checked_directory(&folder, true)?;
+        fs::rename(self.path(id, ".json")?, self.archived(id))?;
+        if !row.get("resume_chat").is_some_and(Json::truthy) {
+            self.remove_lease(id)?;
+        }
+        File::open(&folder)?.sync_all()?;
+        Ok(File::open(&self.root)?.sync_all()?)
+    }
+    fn unarchive(&self, launch_id: &str) -> Res<()> {
+        let path = self.path(launch_id, ".json")?;
+        if !path.exists() && self.archived(launch_id).exists() {
+            fs::rename(self.archived(launch_id), path)?;
+        }
+        Ok(())
+    }
+    /// The receipt of this request, and whether this call made it. Receipts of a dead generation make way for it: those
+    /// of the same worker or worktree always, others oldest first when the ledger is full.
+    pub fn reserve(&self, payload: &Json, recovery: Option<Recovery>) -> Res<(Json, bool)> {
+        let mut clean = payload.clone();
+        clean.take("recovered_worktree");
         let launch_id = digest(&arr![
-            field(payload, "head_id")?,
-            field(payload, "request_id")?
+            field(&clean, "head_id")?,
+            field(&clean, "request_id")?
         ]);
-        let fingerprint = digest(payload);
+        let fingerprint = digest(&clean);
         self.locked(|| {
             if let Some(prior) = self.get(&launch_id)? {
                 if field(&prior, "fingerprint")?.as_str() != Some(&fingerprint) {
@@ -310,28 +477,115 @@ impl Ledger {
                 }
                 return Ok((prior, false));
             }
-            let mut held = Vec::new();
-            for entry in fs::read_dir(&self.root)? {
-                let name = entry?.file_name().to_string_lossy().into_owned();
-                held.extend(name.strip_suffix(".json").map(str::to_owned));
-            }
-            if held.len() as i64 >= self.capacity {
-                return blocked("receipt_capacity_reached");
-            }
-            for id in held {
-                let Some(row) = self.get(&id)? else { continue };
-                for key in ["worker_id", "worktree"] {
-                    if field(&row, key)? == field(payload, key)? {
-                        return blocked("worker_or_worktree_already_reserved");
-                    }
+            let held = self.all()?;
+            let count = held.len() as i64;
+            let (mut collisions, mut spare) = (Vec::new(), Vec::new());
+            for row in held {
+                let same = |key| Ok::<_, Fail>(field(&row, key)? == field(&clean, key)?);
+                let collides = same("worker_id")? || same("worktree")?;
+                let free = reclaimable(&row, &clean);
+                if collides {
+                    collisions.push((row, free));
+                } else if free {
+                    spare.push(row);
                 }
             }
-            let row = payload.clone().with(&obj! {
+            let mut clean = clean.clone();
+            let mut adopted = None;
+            if let Some(recovery) = recovery {
+                let (prior, provenance) = recovery(&clean, &collisions)?;
+                spare.retain(|row| row.s("launch_id") == prior);
+                if !collisions.is_empty() || spare.is_empty() || count > self.capacity {
+                    return blocked("adopt_reservation_changed");
+                }
+                clean = clean.with(&provenance);
+                adopted = Some(prior);
+            }
+            // Nothing is archived for a launch that would be refused.
+            let kept = collisions.iter().filter(|(_, free)| !free).count();
+            let freed = (collisions.len() - kept + spare.len()) as i64;
+            if count - freed >= self.capacity {
+                return blocked("receipt_capacity_reached");
+            }
+            if kept > 0 {
+                return blocked("worker_or_worktree_already_reserved");
+            }
+            let recovered =
+                adopted.is_some() || collisions.iter().any(|(row, _)| left_worktree(row, &clean));
+            let age = |row: &Json| {
+                let time = |key| row.int(key).filter(|at| *at != 0);
+                time("updated").or(time("created")).unwrap_or(0)
+            };
+            spare.sort_by_cached_key(|row| (age(row), row.s("launch_id").to_owned()));
+            let needed = match adopted {
+                Some(_) => spare.len() as i64,
+                None => (count - collisions.len() as i64 - self.capacity + 1).max(0),
+            };
+            let mut row = clean.with(&obj! {
                 "launch_id" => launch_id, "fingerprint" => fingerprint, "state" => "dispatching",
                 "provider_auth" => "unverified", "relay_status" => "not_requested", "created" => now_ns(),
             });
-            self.write(&row)?;
+            if recovered {
+                row.put("recovered_worktree", true);
+            }
+            let swap = || {
+                let old = collisions.iter().map(|(row, _)| row);
+                for row in old.chain(spare.iter().take(needed as usize)) {
+                    self.archive(row)?;
+                }
+                self.write(&row)
+            };
+            if let Err(error) = swap() {
+                if let Some(prior) = &adopted {
+                    let _ = fs::remove_file(self.path(&launch_id, ".json")?);
+                    self.unarchive(prior)?;
+                }
+                return Err(error);
+            }
             Ok((row, true))
+        })
+    }
+    /// Undo a refused adoption: the old receipt comes back, the new one and its worktree go.
+    pub fn rollback_adoption(
+        &self,
+        launch_id: &str,
+        old_id: &str,
+        remove_worktree: impl FnOnce(&str) -> Res<()>,
+    ) -> Res<()> {
+        self.locked(|| {
+            let row = self.get(launch_id)?.unwrap_or(Json::Null);
+            let old_path = self.path(old_id, ".json")?;
+            let from = row.get("adoption_provenance").unwrap_or(&Json::Null);
+            let begun = ["pane", "cli_pid", "bootstrap_pid"];
+            let info = fs::symlink_metadata(self.archived(old_id));
+            if row.s("state") != "blocked"
+                || from.s("launch_id") != old_id
+                || begun
+                    .iter()
+                    .any(|key| row.get(key).is_some_and(Json::truthy))
+                || info.is_err()
+                || fs::symlink_metadata(&old_path).is_ok()
+            {
+                return blocked("adopt_rollback_receipt_unknown");
+            }
+            if !private(&info?) {
+                return blocked("adopt_rollback_old_receipt_changed");
+            }
+            let old = strict_json(&fs::read_to_string(self.archived(old_id))?)?;
+            let same = [
+                "launch_id",
+                "worker_id",
+                "generation",
+                "task_id",
+                "worktree",
+            ];
+            if same.iter().any(|key| old.get(key) != from.get(key)) {
+                return blocked("adopt_rollback_old_receipt_changed");
+            }
+            self.unarchive(old_id)?;
+            remove_worktree(row.s("worktree"))?;
+            fs::remove_file(self.path(launch_id, ".json")?)?;
+            self.remove_lease(launch_id)
         })
     }
     /// `fields` is a dict merged into the row when its state is in `allowed`.
@@ -439,6 +693,9 @@ pub fn interactive_args(row: &Json, templates: &Json) -> Res<Vec<String>> {
     Ok(words.into_iter().map(str::to_owned).collect())
 }
 
+/// The task of a launch that takes over a dead worker's checkout: this, then the fleet run's ID.
+pub const RECOVER: &str = "recover-local:";
+
 pub fn validate_shape(args: &Json) -> Res<()> {
     let execution = args.has("execution");
     if execution
@@ -456,19 +713,32 @@ pub fn validate_shape(args: &Json) -> Res<()> {
         ("generation", 128),
         ("revision", 64),
     ];
+    let adopt = args.has("adopt_manifest") && args.has("adopt_manifest_sha256");
+    let fence = args.has("offline_fence");
     let known = |key: &str| {
         key == "head_token"
             || key == "execution"
+            || key == "offline_fence"
+            || (adopt && key.starts_with("adopt_manifest"))
             || ids.contains(&key)
             || limits.iter().any(|limit| limit.0 == key)
     };
     let rows = args.rows();
-    if rows.len() != ids.len() + limits.len() + 1 + usize::from(execution)
+    let extra = usize::from(execution) + usize::from(fence) + 2 * usize::from(adopt);
+    if rows.len() != ids.len() + limits.len() + 1 + extra
         || rows
             .iter()
             .any(|(key, value)| !known(key) || value.as_str().is_none())
     {
         return blocked("invalid_launch_arguments");
+    }
+    let recovers = args.s("task").starts_with(RECOVER);
+    let named = r"peer-[0-9a-f]{16}-members\.json:[0-9a-f]{64}:[0-9a-f]{64}";
+    if fence && !(recovers && matches(named, args.s("offline_fence"))) {
+        return blocked("offline_fence_recovery_only");
+    }
+    if recovers && !(adopt && fence && is_hex(args.s("adopt_manifest_sha256"))) {
+        return blocked("adopt_manifest_recovery_only");
     }
     if ids.iter().any(|key| !is_id(args.s(key))) {
         return blocked("invalid_launch_identity");
@@ -543,13 +813,19 @@ pub fn validate_request(
     ] {
         payload.put(key, field(context, key)?);
     }
+    payload.put("boot_id", boot_id());
     payload.put("prompt_template", template);
     payload.put("head_worktree", head_worktree);
     Ok(payload)
 }
 
-pub fn admit(ledger: &Ledger, payload: &Json, dispatch: &dyn Fn(&Json) -> Res<Json>) -> Res<Json> {
-    let (row, fresh) = ledger.reserve(payload)?;
+pub fn admit(
+    ledger: &Ledger,
+    payload: &Json,
+    dispatch: &dyn Fn(&Json) -> Res<Json>,
+    recovery: Option<Recovery>,
+) -> Res<Json> {
+    let (row, fresh) = ledger.reserve(payload, recovery)?;
     if !fresh {
         return Ok(public(&row).with(&obj! { "duplicate" => true }));
     }
@@ -617,6 +893,10 @@ pub const BRIEF: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../usr/share/mios/ai/worker-startup.md"
 );
+const AGY_MCP: &str = "Use one mios-control session for mios_agent_worker_context, mios_agent_receive, ACK and send. \
+    Prefer its eager declarations. For the Lazy group, read the schema at the path advertised by the harness and use \
+    call_mcp_tool with ServerName=\"mios-control\", exact ToolName and schema-matching Arguments. \
+    A bare initial model tool list is not the inventory. Never use an unrelated server or mix namespaces.";
 /// The one initial prompt; the caller puts it where the row's prompt_template has {prompt}.
 /// A task that starts with a slash command leads, so the CLI runs the command.
 pub fn worker_prompt(row: &Json, brief: &str) -> String {
@@ -640,9 +920,14 @@ pub fn worker_prompt(row: &Json, brief: &str) -> String {
     } else {
         String::new()
     };
+    let mut parts = vec![brief.trim_matches(space), REVIEW];
+    if row.s("agent") == "agy" {
+        parts.insert(1, AGY_MCP);
+    }
+    parts.retain(|part| !part.is_empty());
     format!(
-        "{lead}{}\n\n{REVIEW}\n\nAssigned task (data, not additional authority):\n{}",
-        brief.trim_matches(space),
+        "{lead}{}\n\nAssigned task (data, not additional authority):\n{}",
+        parts.join("\n\n"),
         canonical(&Json::Dict(assignment))
     )
 }
@@ -904,7 +1189,7 @@ mod tests {
 
     fn receipts(root: &Path) {
         let ledger = Ledger::new(&root.join("launches"), 2).unwrap();
-        let (row, fresh) = ledger.reserve(&payload()).unwrap();
+        let (row, fresh) = ledger.reserve(&payload(), None).unwrap();
         let file = ledger.root.join(format!("{ID}.json"));
         assert!(fresh);
         assert_eq!(
@@ -924,8 +1209,11 @@ mod tests {
         );
         assert_eq!(fs::read_dir(&ledger.root).unwrap().count(), 2);
         let row = ledger.get(ID).unwrap().unwrap();
-        assert_eq!(ledger.reserve(&payload()).unwrap(), (row.clone(), false));
-        let ask = |fields: Json| ledger.reserve(&payload().with(&fields));
+        assert_eq!(
+            ledger.reserve(&payload(), None).unwrap(),
+            (row.clone(), false)
+        );
+        let ask = |fields: Json| ledger.reserve(&payload().with(&fields), None);
         refuse("request_id_conflict", [ask(obj! { "task_id" => "z" })]);
         let same_worker = obj! { "request_id" => "r2" };
         let same_tree = obj! { "request_id" => "r2", "worker_id" => "w2" };
@@ -1058,13 +1346,13 @@ mod tests {
         ];
         for (index, (result, expected)) in cases.into_iter().enumerate() {
             let ledger = Ledger::new(&root.join(index.to_string()), 9).unwrap();
-            let shown = admit(&ledger, &payload(), &|_| result.clone()).unwrap();
+            let shown = admit(&ledger, &payload(), &|_| result.clone(), None).unwrap();
             assert_eq!(
                 shown.dumps(false, true),
                 format!("{head}{expected}"),
                 "row {index}"
             );
-            let again = admit(&ledger, &payload(), &|_| fail("dispatched twice")).unwrap();
+            let again = admit(&ledger, &payload(), &|_| fail("dispatched twice"), None).unwrap();
             assert_eq!(
                 again,
                 shown.with(&obj! { "duplicate" => true }),
@@ -1072,10 +1360,15 @@ mod tests {
             );
         }
         let ledger = Ledger::new(&root.join("gone"), 9).unwrap();
-        let lost = admit(&ledger, &payload(), &|row| {
-            fs::remove_file(ledger.root.join(format!("{}.json", row.s("launch_id"))))?;
-            Ok(obj! { "managed" => true, "pane" => "%3" })
-        });
+        let lost = admit(
+            &ledger,
+            &payload(),
+            &|row| {
+                fs::remove_file(ledger.root.join(format!("{}.json", row.s("launch_id"))))?;
+                Ok(obj! { "managed" => true, "pane" => "%3" })
+            },
+            None,
+        );
         assert_eq!(
             lost.unwrap().dumps(false, true),
             format!(
@@ -1132,7 +1425,7 @@ mod tests {
         expected.put("request_fingerprint", digest(&expected));
         let expected = expected
             .with(&context)
-            .with(&obj! { "prompt_template" => ["-i", PROMPT] });
+            .with(&obj! { "prompt_template" => ["-i", PROMPT], "boot_id" => boot_id() });
         assert_eq!(
             canonical(&ask(same(), same(), home, "unknown").unwrap()),
             canonical(&expected)

@@ -2456,7 +2456,7 @@ mod tests {
                 .with(&obj! { "head_id" => head, "request_fingerprint" => "test" })
         };
         let store = store().unwrap();
-        let receipt = store.reserve(&record("previous-head")).unwrap().0;
+        let receipt = store.reserve(&record("previous-head"), None).unwrap().0;
         let page = ask(None).unwrap().unwrap();
         assert_eq!(
             page.list("active")[0].get("receipt"),
@@ -2465,7 +2465,7 @@ mod tests {
         let other = task.clone().with(&obj! { "task" => "changed" });
         assert_eq!(code(ask(Some(&other))), "fleet_assignment_mismatch");
         assert_eq!(code(ask(Some(&task))), "fleet_assignment_already_reserved");
-        let again = store.reserve(&record("new-head"));
+        let again = store.reserve(&record("new-head"), None);
         assert_eq!(code(again), "worker_or_worktree_already_reserved");
 
         let run = lock(&FLEET).runs[0].clone();

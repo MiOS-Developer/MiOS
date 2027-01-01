@@ -237,7 +237,10 @@ impl App {
 
     fn agent_tool(&self, ctx: &Ctx, name: &str, args: &Json) -> Res<Json> {
         let mut data = if self.local_worker_tools(ctx) {
-            dispatch::relay_call(name, args)?
+            let external = !self.terminal_only
+                && catalog::active_scopes().is_empty()
+                && verified_workspace().is_none();
+            dispatch::relay_call(name, args, external)?
         } else {
             relay::agent_relay_call(name, args)?
         };
@@ -359,12 +362,13 @@ impl Handler for App {
         } else {
             obj! {}
         };
+        let routed = ctx.http.as_ref().is_none_or(|http| http.routes_to(name));
         let Some(sessions) = &self.sessions else {
             let user = ctx
                 .http
                 .as_ref()
                 .and_then(|http| http.control_user.as_ref());
-            let Some(user) = user.filter(|user| !user.is_empty()) else {
+            let Some(user) = user.filter(|user| !user.is_empty() && routed) else {
                 return Ok(refused("remote control denied"));
             };
             let fields = obj! { "user" => user, "tool" => name, "arguments" => args };
@@ -379,11 +383,10 @@ impl Handler for App {
         if verified_workspace().is_some_and(|held| workspace_witness() != Some(held)) {
             return Ok(refused("Workspace identity changed"));
         }
-        if !catalog::scope_allows(name) {
-            let scope = catalog::tool_scope();
-            return Ok(refused(format!(
-                "{name} is outside MIOS_MCP_TOOL_SCOPE={scope}"
-            )));
+        if !routed || !catalog::scope_allows(name) {
+            return Ok(refused(
+                "tool is outside scope or MCP routing headers do not match",
+            ));
         }
         if TOOL_NAMES.contains(&name) {
             if !self.local_worker_tools(ctx) {
@@ -479,7 +482,7 @@ pub fn workspace_witness() -> Option<String> {
 
 /// PLAIN: the ordinary local command without arguments, whose head may be found by process ancestry.
 pub fn bind_workspace_stdio(http: bool, plain: bool) {
-    ancestry::allow(plain && !http);
+    ancestry::allow(plain, http);
     bind_workspace(http, workspace_witness);
 }
 pub(super) fn bind_workspace(http: bool, witness: impl FnOnce() -> Option<String>) {
@@ -502,7 +505,8 @@ pub(super) fn bind_workspace(http: bool, witness: impl FnOnce() -> Option<String
     let scoped = scopes
         .iter()
         .any(|scope| scope == "workspace_head" || scope == "workspace_worker");
-    if !scoped && env("TMUX_PANE").is_none() && ancestry::head_context().is_none() {
+    let pane = env("TMUX_PANE").or_else(|| env("MIOS_TMUX_UI_PANE"));
+    if !scoped && pane.is_none() && ancestry::head_context().is_none() {
         return;
     }
     let witness = witness();
@@ -582,6 +586,38 @@ mod tests {
             ("control, empty user", control(Some(unnamed)), denied),
         ] {
             assert_eq!(got, want, "{name}");
+        }
+        // The routing headers of an older client may be missing, but never say something else.
+        let given = |values: &[&str]| {
+            values
+                .iter()
+                .map(|x| Some(x.to_string()))
+                .collect::<Vec<_>>()
+        };
+        for (methods, names, routed) in [
+            (given(&[]), given(&[]), true),
+            (given(&["tools/call"]), given(&["x"]), true),
+            (given(&["tools/list"]), given(&["x"]), false),
+            (given(&["tools/call"]), given(&["y"]), false),
+            (given(&["tools/call"]), given(&["x", "y"]), false),
+            (given(&[]), vec![None], false),
+        ] {
+            let http = HttpInfo {
+                methods,
+                names,
+                control_user: Some("u".into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                http.routes_to("x"),
+                routed,
+                "{:?} {:?}",
+                http.methods,
+                http.names
+            );
+            if !routed {
+                assert_eq!(control(Some(http)), denied);
+            }
         }
         assert!(!app(false).has_resources());
 
