@@ -79,6 +79,15 @@ pub const FAULTS: &[Fault] = &[
                 ],
                 &["new orphan consumer MIOS_NOBODY"],
             ),
+            (
+                "a name that only a comment of the settings and a tests.rs give a value",
+                &[
+                    Write(UNIT, "[Service]\nExecStart=/bin/x ${MIOS_NOBODY}\n"),
+                    Write("src/a/tests.rs", "fn a() {\n    c.env(\"MIOS_NOBODY\", \"1\");\n}\n"),
+                    Write(SSOT, "[namespace_census]\nallow_orphans = []\n[unit]\ncomment_1 = \"Environment=MIOS_NOBODY=1\"\n[drift.var_closure]\ntest_file_globs = [\"tests.rs\"]\n"),
+                ],
+                &["new orphan consumer MIOS_NOBODY"],
+            ),
         ],
     },
     Fault {

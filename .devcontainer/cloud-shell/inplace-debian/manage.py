@@ -8,6 +8,7 @@ import pwd
 from pathlib import Path
 import shlex
 import sys
+import tomllib
 
 P = Path('/workspace/mios-inplace-dev')
 R = Path('/workspace/MiOS')
@@ -112,13 +113,14 @@ settings = R/'.dotfiles/vscode/settings.json'
 if settings.is_file(): file(P/'data/code-server/User/settings.json', settings.read_text())
 theme = R/'usr/share/mios/extensions/mios-theme-mobile'
 if theme.is_dir(): link(P/'data/extensions/mios-theme-mobile', theme)
+ide = tomllib.loads((R/'usr/share/mios/mios.toml').read_text())['build']['pins']['code_server']['version']
 commands = {
     'mios': [str(P/'native/mios-agent-relay'), 'run', 'mios'],
     'mios-toml-get': [str(P/'venv/bin/python'), str(R/'usr/libexec/mios/mios-toml-get')],
     'mios-mcp-server': [str(P/'native/mios-agent-relay'), 'run', 'mios-mcp-server'],
     'mios-agent-pipe-dev': ['bash', str(R/'.devcontainer/mios-agent-pipe-dev')],
     'tmux': [str(P/'debian/usr/bin/tmux')],
-    'code-server': [str(P/'ide/code-server-4.139.1-linux-amd64/bin/code-server')],
+    'code-server': [str(P/f'ide/code-server-{ide}-linux-amd64/bin/code-server')],
     'rustc': [str(P/'cargo/bin/rustc')],
     'cargo': [str(P/'cargo/bin/cargo')],
     'opencode': ['env', 'OPENCODE_CONFIG='+str(P/'config/opencode-projected.json'), str(P/'node/node_modules/opencode-linux-x64/bin/opencode')],

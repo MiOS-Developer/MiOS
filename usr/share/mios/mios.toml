@@ -4875,7 +4875,7 @@ ttyd        = "the login shell of the Blade it runs on, behind that host's own P
 #   listen_env        the Environment entry of that Quadlet that sets its listen port (Open WebUI:
 #                     PORT). It is copied into the Pod with MIOS_PORTS_* expanded, its port is the
 #                     containerPort, and the Quadlet's Exec, if any, becomes the container args.
-#   env               extra workload environment, with MIOS_PORTS_* and the string keys of a top table expanded.
+#   env               extra workload environment, with MIOS_PORTS_* and the paths of a top table expanded.
 #   sidecars.<name>   additional Pod containers, each with an image_key, port_key and memory_mib;
 #                     container names also bind their [pods.*] members to the rendered workload.
 #   command / args    explicit entrypoint for a workload with no [containers.*] Quadlet.
@@ -19016,6 +19016,11 @@ sha256 = "e0153c46676e0fc8d789a362b7e64508f99001f63c35521789d0d063ef5d933d"
 name   = "code-server-{version}-arm64.rpm"
 sha256 = "34e38458bfad5dd68dce20aa3b5d7b89dd9632ac516e109c21fa0ebbb5fca95e"
 
+# The Cloud Shell workspace without root: .devcontainer/cloud-shell/inplace-debian/install.sh
+[build.pins.code_server.assets.x86_64_tar]
+name   = "code-server-{version}-linux-amd64.tar.gz"
+sha256 = "53029be6c5781b7bca49b815fcc9a2a3fc111813ad8c9965b2c0f0d2985a0674"
+
 [build.pins.satty]
 repository_from = "desktop.screenshot.satty_repository"   # mios-shot's editor, read by automation/59-tools.sh
 tag_prefix = "v"
@@ -28056,7 +28061,7 @@ deny_lint_workspaces = ["src/mios-rs"]
 # A name is a real orphan only when a Linux consumer reads it with no default and no
 # SSOT read; the rest is optional override, a test sentinel or a Windows-only var.
 test_dirs = ["tests", "test", "fixtures", "mios-tests"]
-test_file_globs = ["test_*.py", "*_test.py", "test-*.sh", "*-negatives.sh", "38-ssot-lint.sh"]
+test_file_globs = ["test_*.py", "*_test.py", "test-*.sh", "*-negatives.sh", "38-ssot-lint.sh", "tests.rs"]
 skip_file_globs = ["*.ps1", "*.psm1"]
 # Only a bash/unit `$X` or python `environ["X"]` read with no default counts as a reference.
 

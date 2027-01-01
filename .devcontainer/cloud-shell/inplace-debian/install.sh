@@ -45,12 +45,12 @@ else
     install -m 0755 "$p/downloads/tmux-mcp" "$p/native/tmux-mcp"
 fi
 ide="$(setting build.pins.code_server.version)"
-if [[ ! -r "$p/downloads/code-server.tar.gz" ]]; then
-    curl -fL "https://github.com/coder/code-server/releases/download/v$ide/code-server-$ide-linux-amd64.tar.gz" -o "$p/downloads/code-server.tar.gz"
+if [[ ! -r "$p/downloads/code-server-$ide.tar.gz" ]]; then
+    curl -fL "https://github.com/coder/code-server/releases/download/v$ide/code-server-$ide-linux-amd64.tar.gz" -o "$p/downloads/code-server-$ide.tar.gz"
 fi
-echo "53029be6c5781b7bca49b815fcc9a2a3fc111813ad8c9965b2c0f0d2985a0674  $p/downloads/code-server.tar.gz" | sha256sum -c --quiet
+echo "$(setting build.pins.code_server.assets.x86_64_tar.sha256)  $p/downloads/code-server-$ide.tar.gz" | sha256sum -c --quiet
 if [[ ! -x "$p/ide/code-server-$ide-linux-amd64/bin/code-server" ]]; then
-    mkdir -p "$p/ide"; tar -xzf "$p/downloads/code-server.tar.gz" -C "$p/ide"
+    mkdir -p "$p/ide"; tar -xzf "$p/downloads/code-server-$ide.tar.gz" -C "$p/ide"
 fi
 if [[ ! -x "$p/node/node_modules/opencode-linux-x64/bin/opencode" ]]; then
     npm --cache "$p/cache/npm" --prefix "$p/node" ci --ignore-scripts

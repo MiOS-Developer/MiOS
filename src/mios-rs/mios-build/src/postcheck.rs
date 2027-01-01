@@ -1338,15 +1338,15 @@ pub fn bound_images(root: &Path) -> Result<(usize, Vec<String>), String> {
     Ok((count, errors))
 }
 
-/// Whether `root` is a source tree that no build has bound images in: its bindings directory holds
-/// only the tracked .gitkeep, which the image build removes.
+/// Whether `root` is a checkout that no build has bound images in: it has a .git, and its bindings
+/// directory holds only the tracked .gitkeep. An image being built has that .gitkeep too, but no .git.
 pub fn is_source_tree(root: &Path) -> bool {
     let names = fs::read_dir(root.join(BINDINGS)).map(|entries| {
         entries
             .map(|e| e.map(|e| e.file_name()))
             .collect::<Result<Vec<_>, _>>()
     });
-    matches!(names, Ok(Ok(names)) if names == [".gitkeep"])
+    root.join(".git").exists() && matches!(names, Ok(Ok(names)) if names == [".gitkeep"])
 }
 
 /// Every `*.container` under `dir`, at any depth and through linked directories.

@@ -444,7 +444,8 @@ impl Reader<'_> {
         self.app.env().get(key).is_some_and(|raw| !raw.is_empty())
     }
 
-    fn env(&self, key: &str, default: &str) -> String {
+    /// Not named `env`: the gate takes `.env("NAME", ..)` for a name handed to a child process.
+    fn var(&self, key: &str, default: &str) -> String {
         if !self.is_set(key) {
             return default.to_owned();
         }
@@ -469,7 +470,7 @@ impl Reader<'_> {
         if !self.is_set(key) {
             return default;
         }
-        self.cast(key, &self.env(key, "").into(), default)
+        self.cast(key, &self.var(key, "").into(), default)
     }
 
     /// The variable; `default` when it is unset or holds nothing.
@@ -533,7 +534,7 @@ impl Reader<'_> {
     /// As `text`, but a variable set to nothing gives nothing.
     fn text_unset(&self, table: &Value, env: &str, key: &str, default: &str) -> String {
         if self.is_set(env) {
-            return self.env(env, "");
+            return self.var(env, "");
         }
         table.get(key).map_or_else(|| default.to_owned(), py::str)
     }
@@ -541,14 +542,14 @@ impl Reader<'_> {
     /// On unless the variable says false, 0 or no, exactly.
     fn enabled(&self, key: &str) -> bool {
         !matches!(
-            self.env(key, "true").to_lowercase().as_str(),
+            self.var(key, "true").to_lowercase().as_str(),
             "false" | "0" | "no"
         )
     }
 
     fn rag_switch(&self, env: &str, table: &Value, key: &str) -> bool {
         if self.is_set(env) {
-            return !no(&self.env(env, ""));
+            return !no(&self.var(env, ""));
         }
         py::truthy(&table[key])
     }
@@ -673,7 +674,7 @@ fn server_key(text: &str) -> Option<String> {
 }
 
 fn backend_key(r: &Reader) -> String {
-    let named = r.env("MIOS_AGENT_PIPE_BACKEND_KEY", "").trim().to_owned();
+    let named = r.var("MIOS_AGENT_PIPE_BACKEND_KEY", "").trim().to_owned();
     if !named.is_empty() {
         return named;
     }
@@ -730,8 +731,8 @@ impl Part for Settings {
         let hop_budget = r.table_num(d, "default_hop_budget", 2);
 
         let light_v1 = format!("{}/v1", config.light_base);
-        let daemon_model = r.env("MIOS_DAEMON_MODEL", &config.stack_model);
-        let daemon_endpoint = r.env("MIOS_DAEMON_ENDPOINT", &light_v1);
+        let daemon_model = r.var("MIOS_DAEMON_MODEL", &config.stack_model);
+        let daemon_endpoint = r.var("MIOS_DAEMON_ENDPOINT", &light_v1);
         let otel_configured = filled(&telemetry, "otel_endpoint")
             .map(|text| text.trim().to_owned())
             .filter(|text| !text.is_empty() && !text.contains("${"));
@@ -773,7 +774,7 @@ impl Part for Settings {
             web_research_results: r.num("MIOS_WEB_RESEARCH_RESULTS", 8),
             web_research_fanout: r.cast(
                 "MIOS_WEB_RESEARCH_FANOUT",
-                &r.env("MIOS_WEB_RESEARCH_FANOUT", &r.env("MIOS_WEB_FANOUT", "3"))
+                &r.var("MIOS_WEB_RESEARCH_FANOUT", &r.var("MIOS_WEB_FANOUT", "3"))
                     .into(),
                 3,
             ),
@@ -793,7 +794,7 @@ impl Part for Settings {
             ),
             web_research_crawl_max: r.num("MIOS_WEB_RESEARCH_CRAWL_MAX", 6),
             web_research_use_news_category: r.enabled("MIOS_WEB_RESEARCH_USE_NEWS_CATEGORY"),
-            web_research_time_range: r.env("MIOS_WEB_RESEARCH_TIME_RANGE", "").trim().to_owned(),
+            web_research_time_range: r.var("MIOS_WEB_RESEARCH_TIME_RANGE", "").trim().to_owned(),
             web_research_recency_range: r
                 .set("MIOS_WEB_RESEARCH_RECENCY_RANGE")
                 .map(|text| text.trim().to_owned())
@@ -808,8 +809,8 @@ impl Part for Settings {
                 5,
             )
             .max(1),
-            judge_model: r.env("MIOS_WEB_RESEARCH_JUDGE_MODEL", &daemon_model),
-            judge_endpoint: url(&r.env("MIOS_WEB_RESEARCH_JUDGE_ENDPOINT", &daemon_endpoint)),
+            judge_model: r.var("MIOS_WEB_RESEARCH_JUDGE_MODEL", &daemon_model),
+            judge_endpoint: url(&r.var("MIOS_WEB_RESEARCH_JUDGE_ENDPOINT", &daemon_endpoint)),
             web_enrich_verbs: &["web_search", "web_extract", "crawl"],
             max_sources: dispatch_num(app, "MIOS_MAX_SOURCES", "max_sources", 8),
             sources_registry_cap: dispatch_num(
@@ -818,7 +819,7 @@ impl Part for Settings {
                 "sources_registry_cap",
                 64,
             ),
-            trace_enable: !off(&r.env("MIOS_TRACE_ENABLE", "1")),
+            trace_enable: !off(&r.var("MIOS_TRACE_ENABLE", "1")),
             trace_max_traces: r.num_or("MIOS_TRACE_MAX_TRACES", 256),
             trace_max_spans: r.num_or("MIOS_TRACE_MAX_SPANS_PER_TRACE", 128),
             debug_enable: !off(&r.text(&telemetry, "MIOS_DEBUG_ENABLE", "debug", "true")),
@@ -829,7 +830,7 @@ impl Part for Settings {
                 .unwrap_or_else(|| {
                     format!(
                         "http://localhost:{}",
-                        r.env("MIOS_PORTS_OTELCOL_OTLP", "8575")
+                        r.var("MIOS_PORTS_OTELCOL_OTLP", "8575")
                     )
                 })
                 .trim()
@@ -844,12 +845,12 @@ impl Part for Settings {
                 .get("debug_headings")
                 .cloned()
                 .unwrap_or_else(|| "auto".into()),
-            catalog_fail_mode: mode(&r.env("MIOS_CATALOG_FAIL_MODE", "warn")),
+            catalog_fail_mode: mode(&r.var("MIOS_CATALOG_FAIL_MODE", "warn")),
             healthgate_connect_timeout: r.num("MIOS_AGENT_HEALTHGATE_CONNECT_S", 6.0),
             healthgate_read_timeout: r.num("MIOS_AGENT_HEALTHGATE_READ_S", 120.0),
             node_liveness_ttl_s: r.num("MIOS_NODE_LIVENESS_TTL_S", 45.0),
             node_liveness_connect_s: r.num("MIOS_NODE_LIVENESS_CONNECT_S", 6.0),
-            slow_lanes: words(&r.env("MIOS_SLOW_LANES", "igpu,mobile,accelerator,cpu")),
+            slow_lanes: words(&r.var("MIOS_SLOW_LANES", "igpu,mobile,accelerator,cpu")),
             slow_lane_block_chars: r.num("MIOS_SLOW_LANE_BLOCK_CHARS", 1500),
             deepen_lanes: words(&r.text_unset(
                 &dispatch,
@@ -981,7 +982,7 @@ impl Part for Settings {
             )),
             swarm_decompose_default: r.enabled("MIOS_SWARM_DECOMPOSE_DEFAULT"),
             swarm_decompose_min_words: r.num("MIOS_SWARM_DECOMPOSE_MIN_WORDS", 6),
-            swarm_model: r.env("MIOS_SWARM_MODEL", &config.stack_model),
+            swarm_model: r.var("MIOS_SWARM_MODEL", &config.stack_model),
             effort_default: mode(&r.set("MIOS_EFFORT").unwrap_or_else(|| "max".into())),
             max_dispatch_depth: dispatch_num(
                 app,
@@ -1148,7 +1149,7 @@ impl Part for Settings {
             batch_enable: !off(&r.text(d, "MIOS_BATCH_ENABLE", "batch_enable", "false")),
             batch_interval_s: dispatch_num(app, "MIOS_BATCH_INTERVAL_S", "batch_interval_s", 0.05),
             batch_max_size: dispatch_num(app, "MIOS_BATCH_MAX_SIZE", "batch_max_size", 8),
-            smartroute_enable: is_on(&r.env("MIOS_SMARTROUTE_ENABLE", "")),
+            smartroute_enable: is_on(&r.var("MIOS_SMARTROUTE_ENABLE", "")),
             smartroute_budget: r.num_or("MIOS_SMARTROUTE_BUDGET", 0.0),
             cost_accounting_enable: !off(&r.text(
                 &cost,
@@ -1188,7 +1189,7 @@ impl Part for Settings {
             ),
             auto_force_tool: r.enabled("MIOS_AUTO_FORCE_TOOL"),
             worker_tools_enable: r.enabled("MIOS_WORKER_TOOLS"),
-            worker_tools_scope: mode(&r.env("MIOS_WORKER_TOOLS_SCOPE", "all")),
+            worker_tools_scope: mode(&r.var("MIOS_WORKER_TOOLS_SCOPE", "all")),
             worker_tool_ctx: r.num_or("MIOS_WORKER_TOOL_CTX", 16384),
             worker_tool_ctx_slow: r.num_or("MIOS_WORKER_TOOL_CTX_SLOW", 6144),
             worker_tool_ctx_max: r.num_of(
@@ -1238,27 +1239,27 @@ impl Part for Settings {
                 "tool_priority_core_first",
                 "true",
             )),
-            verb_embed_model: r.env("MIOS_AI_EMBED_MODEL", "nomic-embed-text"),
-            verb_embed_url: r.env("MIOS_VERB_EMBED_URL", &format!("{light_v1}/embeddings")),
+            verb_embed_model: r.var("MIOS_AI_EMBED_MODEL", "nomic-embed-text"),
+            verb_embed_url: r.var("MIOS_VERB_EMBED_URL", &format!("{light_v1}/embeddings")),
             embed_fail_log_interval: r.num_or("MIOS_EMBED_FAIL_LOG_INTERVAL", 60.0),
-            daemon_diagnose_enable: !no(&r.env("MIOS_DAEMON_DIAGNOSE", "true")),
+            daemon_diagnose_enable: !no(&r.var("MIOS_DAEMON_DIAGNOSE", "true")),
             daemon_diagnose_endpoint: url(&daemon_endpoint),
             daemon_diagnose_model: daemon_model,
-            cap_skills_dir: r.env("MIOS_SKILLS_SEED_DIR", "/usr/share/mios/skills"),
+            cap_skills_dir: r.var("MIOS_SKILLS_SEED_DIR", "/usr/share/mios/skills"),
             skills_enabled: r.enabled("MIOS_SKILLS_ENABLE"),
             skills_min_length: r.num("MIOS_SKILLS_MIN_LENGTH", 2),
             skills_max_length: r.num("MIOS_SKILLS_MAX_LENGTH", 8),
             skills_min_support: r.num("MIOS_SKILLS_MIN_SUPPORT", 3),
             skills_window_hours: r.num("MIOS_SKILLS_WINDOW_HOURS", 168),
             skills_auto_promote_threshold: r.num("MIOS_SKILLS_AUTO_PROMOTE_THRESHOLD", 0.85),
-            skills_episodic_dir: r.env(
+            skills_episodic_dir: r.var(
                 "MIOS_SKILLS_EPISODIC_DIR",
                 "/var/lib/mios/ai/skills/episodic",
             ),
             skills_episodic_enabled: r.enabled("MIOS_SKILLS_EPISODIC_ENABLED"),
-            os_control_section: r.env("MIOS_OS_CONTROL_SECTION", "Window / app launch"),
-            schedule_section: r.env("MIOS_SCHEDULE_SECTION", "Automation / scheduling"),
-            pc_input_section: r.env("MIOS_PC_INPUT_SECTION", "PC input"),
+            os_control_section: r.var("MIOS_OS_CONTROL_SECTION", "Window / app launch"),
+            schedule_section: r.var("MIOS_SCHEDULE_SECTION", "Automation / scheduling"),
+            pc_input_section: r.var("MIOS_PC_INPUT_SECTION", "PC input"),
             memory_verbs: &[
                 "memory",
                 "memory_append",
@@ -1277,15 +1278,15 @@ impl Part for Settings {
             os_control_enum_timeout_s: r.num_or("MIOS_OS_CONTROL_ENUM_TIMEOUT_S", 6.0),
             os_control_reply_max_tokens: r.num("MIOS_OS_CONTROL_REPLY_MAX_TOKENS", 200),
             local_state_fastpath: r.enabled("MIOS_LOCAL_STATE_FASTPATH"),
-            launcher_sock: r.env("MIOS_LAUNCHER_SOCK", "/run/mios-launcher/launcher.sock"),
+            launcher_sock: r.var("MIOS_LAUNCHER_SOCK", "/run/mios-launcher/launcher.sock"),
             vision_enable: !matches!(
-                r.env("MIOS_AGENT_PIPE_VISION", "true")
+                r.var("MIOS_AGENT_PIPE_VISION", "true")
                     .to_lowercase()
                     .as_str(),
                 "0" | "false" | "no" | ""
             ),
-            vision_model: r.env("MIOS_AGENT_PIPE_VISION_MODEL", "qwen3-vl:4b"),
-            vision_endpoint: url(&r.env("MIOS_AGENT_PIPE_VISION_ENDPOINT", &config.light_base)),
+            vision_model: r.var("MIOS_AGENT_PIPE_VISION_MODEL", "qwen3-vl:4b"),
+            vision_endpoint: url(&r.var("MIOS_AGENT_PIPE_VISION_ENDPOINT", &config.light_base)),
             cua_enable: !off(&r.text(d, "MIOS_CUA_ENABLE", "cua_enable", "false")),
             cua_max_steps: dispatch_num(app, "MIOS_CUA_MAX_STEPS", "cua_max_steps", 12),
             hidpi_scale_factor: r.first_num(
@@ -1294,19 +1295,19 @@ impl Part for Settings {
                 "hidpi_scale_factor",
                 1.0,
             ),
-            native_loop_enable: !no(&r.env("MIOS_NATIVE_LOOP", "true")),
+            native_loop_enable: !no(&r.var("MIOS_NATIVE_LOOP", "true")),
             native_loop_capability_grounding: !no(
-                &r.env("MIOS_NATIVE_LOOP_CAPABILITY_GROUNDING", "true")
+                &r.var("MIOS_NATIVE_LOOP_CAPABILITY_GROUNDING", "true")
             ),
             native_loop_timeout_s: r.num_or("MIOS_NATIVE_LOOP_TIMEOUT_S", 120),
-            native_loop_stream_tokens: !no(&r.env("MIOS_NATIVE_LOOP_STREAM_TOKENS", "true")),
+            native_loop_stream_tokens: !no(&r.var("MIOS_NATIVE_LOOP_STREAM_TOKENS", "true")),
             native_loop_stream_chunk: r.num_or("MIOS_NATIVE_LOOP_STREAM_CHUNK", 20),
             native_loop_stream_delay_ms: r.num_or("MIOS_NATIVE_LOOP_STREAM_DELAY_MS", 10),
             native_loop_tool_cap: r.num_or("MIOS_NATIVE_LOOP_TOOL_CAP", 36),
-            native_loop_breadth_guidance: !no(&r.env("MIOS_NATIVE_LOOP_BREADTH_GUIDANCE", "true")),
-            native_loop_persistence: !no(&r.env("MIOS_NATIVE_LOOP_PERSISTENCE", "true")),
-            native_loop_reflection: !no(&r.env("MIOS_NATIVE_LOOP_REFLECTION", "true")),
-            native_loop_recency_defaults: !no(&r.env("MIOS_NATIVE_LOOP_RECENCY_DEFAULTS", "true")),
+            native_loop_breadth_guidance: !no(&r.var("MIOS_NATIVE_LOOP_BREADTH_GUIDANCE", "true")),
+            native_loop_persistence: !no(&r.var("MIOS_NATIVE_LOOP_PERSISTENCE", "true")),
+            native_loop_reflection: !no(&r.var("MIOS_NATIVE_LOOP_REFLECTION", "true")),
+            native_loop_recency_defaults: !no(&r.var("MIOS_NATIVE_LOOP_RECENCY_DEFAULTS", "true")),
             native_loop_recency_fanout: r.num_or("MIOS_NATIVE_LOOP_RECENCY_FANOUT", 4),
             native_loop_recency_range: r
                 .set("MIOS_NATIVE_LOOP_RECENCY_RANGE")
@@ -1338,36 +1339,36 @@ impl Part for Settings {
                 "true",
             )),
             critic_refine_enabled: !matches!(
-                r.env("MIOS_AGENT_PIPE_CRITIC_REFINE", "1").as_str(),
+                r.var("MIOS_AGENT_PIPE_CRITIC_REFINE", "1").as_str(),
                 "0" | "false" | "False" | ""
             ),
             critic_refine_max: r.num("MIOS_AGENT_PIPE_CRITIC_REFINE_MAX", 1),
             critic_refine_min_chars: r.num("MIOS_AGENT_PIPE_CRITIC_REFINE_MIN_CHARS", 500),
             verity_abbreviations: texts(&table("verity"), "sentence_abbreviations"),
-            emb_model: r.env("MIOS_PGVECTOR_EMB_MODEL", "nomic-embed-text"),
-            emb_version: r.env("MIOS_PGVECTOR_EMB_VERSION", "nomic-768-v1"),
-            scratchpad_persist: !off(&r.env("MIOS_SCRATCHPAD_PERSIST", "1")),
+            emb_model: r.var("MIOS_PGVECTOR_EMB_MODEL", "nomic-embed-text"),
+            emb_version: r.var("MIOS_PGVECTOR_EMB_VERSION", "nomic-768-v1"),
+            scratchpad_persist: !off(&r.var("MIOS_SCRATCHPAD_PERSIST", "1")),
             rag_enabled: r.enabled("MIOS_AGENT_PIPE_RAG_ENABLED"),
-            rag_bin: r.env("MIOS_RAG_BIN", "/usr/libexec/mios/mios-rag"),
+            rag_bin: r.var("MIOS_RAG_BIN", "/usr/libexec/mios/mios-rag"),
             rag_k: r.num("MIOS_AGENT_PIPE_RAG_K", 4),
             knowledge_rag_hybrid: r.rag_switch("MIOS_RAG_HYBRID", &ai, "rag_hybrid"),
             knowledge_rag_rerank: r.rag_switch("MIOS_RAG_RERANK", &ai, "rag_rerank"),
-            knowledge_store_enabled: !no(&r.env("MIOS_KNOWLEDGE_STORE", "true")),
+            knowledge_store_enabled: !no(&r.var("MIOS_KNOWLEDGE_STORE", "true")),
             knowledge_store_gate_unsatisfied: !no(
-                &r.env("MIOS_KNOWLEDGE_STORE_GATE_UNSATISFIED", "true")
+                &r.var("MIOS_KNOWLEDGE_STORE_GATE_UNSATISFIED", "true")
             ),
             knowledge_store_skip_volatile: knowledge
                 .get("store_skip_volatile")
                 .filter(|value| !value.is_null())
                 .map_or_else(
-                    || yes(&r.env("MIOS_KNOWLEDGE_STORE_SKIP_VOLATILE", "1")),
+                    || yes(&r.var("MIOS_KNOWLEDGE_STORE_SKIP_VOLATILE", "1")),
                     py::truthy,
                 ),
-            knowledge_table: Some(r.env("MIOS_KNOWLEDGE_TABLE", "knowledge").trim().to_owned())
+            knowledge_table: Some(r.var("MIOS_KNOWLEDGE_TABLE", "knowledge").trim().to_owned())
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| "knowledge".into()),
             knowledge_answer_max: r.num_or("MIOS_KNOWLEDGE_ANSWER_MAX", 8000),
-            knowledge_recall_enabled: !no(&r.env("MIOS_KNOWLEDGE_RECALL", "true")),
+            knowledge_recall_enabled: !no(&r.var("MIOS_KNOWLEDGE_RECALL", "true")),
             knowledge_recall_k: r.num_or("MIOS_KNOWLEDGE_RECALL_K", 3),
             knowledge_recall_candidates: r.num_or("MIOS_KNOWLEDGE_RECALL_CANDIDATES", 60),
             knowledge_recall_min_score: r.num_or("MIOS_KNOWLEDGE_RECALL_MIN_SCORE", 0.62),
@@ -1476,8 +1477,8 @@ impl Part for Settings {
             ),
             knowledge_url_re: pattern(r#"https?://[^\s"'<>)\]]+"#),
             recall_possessive_re: possessive(app),
-            agent_memory_recall_enabled: yes(&r.env("MIOS_AGENT_MEMORY_RECALL", "0")),
-            agent_memory_table: r.env("MIOS_AGENT_MEMORY_TABLE", "agent_memory"),
+            agent_memory_recall_enabled: yes(&r.var("MIOS_AGENT_MEMORY_RECALL", "0")),
+            agent_memory_table: r.var("MIOS_AGENT_MEMORY_TABLE", "agent_memory"),
             agent_memory_recall_k: r.num("MIOS_AGENT_MEMORY_RECALL_K", 3),
             agent_memory_recall_min_score: r.num("MIOS_AGENT_MEMORY_RECALL_MIN_SCORE", 0.45),
             backend_key: backend_key(&r),
@@ -1504,22 +1505,22 @@ impl Part for Settings {
                 "/v1/agents",
             ],
             db_url,
-            db_ns: r.env("MIOS_DB_NS", "mios"),
-            db_db: r.env("MIOS_DB_DB", "mios"),
+            db_ns: r.var("MIOS_DB_NS", "mios"),
+            db_db: r.var("MIOS_DB_DB", "mios"),
             db_auth: format!(
                 "Basic {}",
                 STANDARD.encode(format!(
                     "{}:{}",
-                    r.env("MIOS_DB_USER", "root"),
-                    r.env("MIOS_DB_PASS", "root")
+                    r.var("MIOS_DB_USER", "root"),
+                    r.var("MIOS_DB_PASS", "root")
                 ))
             ),
             passport_enable: r.enabled("MIOS_PASSPORT_ENABLE"),
-            passport_algo: r.env("MIOS_PASSPORT_ALGO", "ed25519"),
-            passport_key_dir: r.env("MIOS_PASSPORT_KEY_DIR", "/var/lib/mios/agent-passports"),
-            passport_agent_name: r.env("MIOS_PASSPORT_AGENT_NAME", "agent-pipe"),
+            passport_algo: r.var("MIOS_PASSPORT_ALGO", "ed25519"),
+            passport_key_dir: r.var("MIOS_PASSPORT_KEY_DIR", "/var/lib/mios/agent-passports"),
+            passport_agent_name: r.var("MIOS_PASSPORT_AGENT_NAME", "agent-pipe"),
             passport_verify_on_read: matches!(
-                r.env("MIOS_PASSPORT_VERIFY_ON_READ", "false")
+                r.var("MIOS_PASSPORT_VERIFY_ON_READ", "false")
                     .to_lowercase()
                     .as_str(),
                 "true" | "1" | "yes"
