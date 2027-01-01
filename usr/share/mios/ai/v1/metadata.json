@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 6068,
+  "total_files_scanned": 6069,
   "total_metadata_entries": 4530,
   "total_hints": 4524,
   "total_functions_indexed": 3662,
-  "total_related_links": 10118,
+  "total_related_links": 10119,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -51925,6 +51925,7 @@
         "/automation/66-bake-quickshell.sh",
         "/src/quickshell/check-update-groups.py",
         "/src/quickshell/patches/hyprland-event-socket-reconnect.patch",
+        "/src/quickshell/patches/hyprland-refresh-use-after-free.patch",
         "/src/quickshell/install-candidate.sh",
         "/tests/test-quickshell-candidate-install.py",
         "/tests/test-quickshell-candidate-live.py",

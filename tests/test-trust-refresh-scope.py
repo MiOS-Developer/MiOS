@@ -106,6 +106,11 @@ class AppsRun(unittest.TestCase):
                         "/usr/lib/containers/storage/overlay/0/diff/tmp/x", "/var/lib/mios/ai/x"):
             self.assertFalse(self.runs(program), program)
 
+    def test_no_folder_of_programs_may_start_everything(self):
+        """Before the colon stands who starts a program: a folder there lets each program in it start any file."""
+        rules = [r for r in self.RULES.read_text().splitlines() if re.match(r"allow perm=(any|execute) ", r)]
+        self.assertEqual([r for r in rules if re.search(r"\b(dir|path)=", r.split(" : ")[0])], [])
+
     def test_scripts_of_services_are_in_the_trust_list(self):
         roots = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["security"]["fapolicyd_trust"]["roots"]
         for script in ("/etc/tuned/profiles/p/hook.sh", "/etc/greenboot/check/required.d/x.sh", "/etc/grub.d/10_linux",

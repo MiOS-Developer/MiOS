@@ -1,0 +1,37 @@
+diff --git a/src/wayland/hyprland/ipc/connection.cpp b/src/wayland/hyprland/ipc/connection.cpp
+index 3fd86ee..1360e13 100644
+--- a/src/wayland/hyprland/ipc/connection.cpp
++++ b/src/wayland/hyprland/ipc/connection.cpp
+@@ -217,10 +217,12 @@ void HyprlandIpc::makeRequest(
+ 	qCDebug(logHyprlandIpc) << "Making request:" << request;
+ 
+ 	auto connectedCallback = [this, request, requestSocket, callback]() {
+-		auto responseCallback = [requestSocket, callback]() {
++		auto responseCallback = [this, requestSocket, callback]() {
+ 			auto response = requestSocket->readAll();
++			// QAbstractSocket writes to itself after emitting readyRead, so it cannot be deleted here.
++			QObject::disconnect(requestSocket, nullptr, this, nullptr);
++			requestSocket->deleteLater();
+ 			callback(true, std::move(response));
+-			delete requestSocket;
+ 		};
+ 
+ 		QObject::connect(requestSocket, &QLocalSocket::readyRead, this, responseCallback);
+diff --git a/src/wayland/hyprland/ipc/hyprland_toplevel.cpp b/src/wayland/hyprland/ipc/hyprland_toplevel.cpp
+index 1c25dda..32449ff 100644
+--- a/src/wayland/hyprland/ipc/hyprland_toplevel.cpp
++++ b/src/wayland/hyprland/ipc/hyprland_toplevel.cpp
+@@ -87,8 +87,12 @@ void HyprlandToplevel::updateFromObject(const QVariantMap& object) {
+ 	auto* workspace = this->ipc->findWorkspaceByName(workspaceName, true);
+ 	if (workspace) this->setWorkspace(workspace);
+ 
+-	this->bLastIpcObject = object;
+ 	Qt::endPropertyUpdateGroup();
++
++	// Reading a member of lastIpcObject from QML registers an observer owned by a garbage collected
++	// JS object. If the collector runs while the update group flushes, that observer is freed while
++	// the group still holds it, so this property must notify outside of the group.
++	this->bLastIpcObject = object;
+ }
+ 
+ void HyprlandToplevel::setWorkspace(HyprlandWorkspace* workspace) {

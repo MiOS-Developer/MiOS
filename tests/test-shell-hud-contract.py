@@ -500,6 +500,13 @@ class TestQuickshellPatches(unittest.TestCase):
         self.assertIn("hyprland-event-socket-reconnect.patch", b)
         self.assertRegex(b, r"git -C \"\$BUILD_DIR\" apply --verbose \"\$reconnect_patch\"")
 
+    def test_bake_carries_refresh_fix(self):
+        b = open(os.path.join(ROOT, "automation", "66-bake-quickshell.sh")).read()
+        self.assertRegex(b, r"git -C \"\$BUILD_DIR\" apply --verbose \"\$refresh_patch\"")
+        p = open(os.path.join(os.path.dirname(PATCH), "hyprland-refresh-use-after-free.patch")).read()
+        self.assertIn("-\t\t\tdelete requestSocket;", p)
+        self.assertIn("-\tthis->bLastIpcObject = object;", p)
+
     def test_patch_applies_upstream(self):
         src = os.environ.get("MIOS_QUICKSHELL_SRC")
         if not src:
