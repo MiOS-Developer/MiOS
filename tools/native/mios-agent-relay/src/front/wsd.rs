@@ -176,8 +176,9 @@ trait Host {
     fn client(&self, pid: i64, kind: &str) -> Res<Option<PathBuf>> {
         installed_client(pid, kind)
     }
-    fn registry(&self, cwd: &str, _issues: &mut Vec<String>) -> Res<Json> {
-        fleet::fleet_registry_state(&fleet::fleet_registry(&obj! { "head_worktree" => cwd })?)
+    fn registry(&self, cwd: &str, issues: &mut Vec<String>) -> Res<Json> {
+        let root = fleet::fleet_registry(&obj! { "head_worktree" => cwd })?;
+        fleet::registry_state(&root, Path::new(cwd), Some(issues))
     }
     /// What every head's identity here starts with.
     fn base(&self) -> Res<String> {
