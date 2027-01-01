@@ -62,6 +62,32 @@ class Resample(unittest.TestCase):
             self.assertIs(canvas["match"].get("fullscreen"), False, canvas["name"])
 
     @unittest.skipUnless(shutil.which("g++"), "needs g++")
+    def test_every_scale_covers_the_screen(self):
+        self.assertEqual(len(re.findall(r"m_size            = coveringSize\(xfmd / m_scale\);", ADDED)), 2)
+        rule = re.search(r"^static Vector2D coveringSize\(.*?^}", ADDED, re.S | re.M).group(0)
+        code = """#include <cassert>
+#include <initializer_list>
+#include <cmath>
+struct Vector2D { double x, y; };
+""" + rule + """
+int main() {
+    for (double px : {224, 240, 320, 480, 576, 640, 720, 768, 1024, 1080, 1200, 1440, 1920, 2160, 2560, 3440, 3840, 4320, 7680})
+        for (int k = 40; k <= 480; ++k) {
+            const float scale = k / 120.0; // as CMonitor::m_scale
+            const double n = coveringSize({px / scale, 1}).x;
+            assert(n == std::floor(n) && n * scale > px - 0.05 && (n - 1) * scale < px);
+            if (int(px) * 120 % k == 0)
+                assert(n == px * 120 / k); // a whole logical size stays what it was
+        }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "t.cpp"
+            src.write_text(code)
+            subprocess.run(["g++", "-std=c++20", "-o", f"{tmp}/t", str(src)], check=True)
+            subprocess.run([f"{tmp}/t"], check=True)
+
+    @unittest.skipUnless(shutil.which("g++"), "needs g++")
     def test_size_rules(self):
         code = "#include <algorithm>\n#include <cassert>\n#include <cmath>\nstruct Vector2D { double x, y; };\n" + function("differs") + "\n" + function("reach") + """
 int main() {

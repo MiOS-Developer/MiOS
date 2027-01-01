@@ -656,7 +656,7 @@ toolchain = ["gcc", "gcc-c++", "binutils", "glibc-devel", "cmake", "ninja-build"
 [build.bake_cache.units.hyprland]
 script = "automation/65-bake-hyprland.sh"
 inputs = ["tools/native/mios-gen/src/hyprland_build.rs"]
-inputs_from = ["desktop.hyprland.compositor.patches"]
+inputs_from = ["desktop.hyprland.compositor.patches", "desktop.hyprland.compositor.library_patches.aquamarine"]
 ssot = ["desktop.hyprland.compositor", "desktop.hyprland.hyprglass.hyprland_version"]
 rpms = ["hyprland"]
 [build.bake_cache.units.quickshell]
@@ -1979,7 +1979,7 @@ fields = [
 { key = "desktop.framerate.modeset_min_interval_s", min = 0, max = 3600 },
 { key = "desktop.framerate.gaming_exit_hold_ms", min = 0, max = 60000 },
 { key = "desktop.framerate.adaptive.mode", label = "Adaptive quality", text = "Effects give way when the GPU is late", options = ["auto", "shadow", "native"] },
-{ key = "desktop.framerate.adaptive.scene_min_scale", label = "Lowest 3D room resolution under load (1 = full)", min = 0.5, max = 1 },
+{ key = "desktop.framerate.adaptive.scene_min_scale", label = "Lowest 3D room resolution under load (1 = full)", min = 0.333, max = 1 },
 { key = "desktop.hyprland.hypr3d.config.render.resample", label = "3D room below full resolution", text = "How the picture is rebuilt at the screen's resolution", options = ["learned", "spatial", "off"] },
 { key = "desktop.framerate.adaptive.gpu_budget_fraction", label = "GPU share of a frame before quality may rise", min = 0.1, max = 1 },
 { key = "desktop.framerate.adaptive.recover_hold_ms", label = "Room needed before quality rises (ms)", min = 2000, max = 600000 },
@@ -6992,7 +6992,8 @@ hide_hyprbars = true
 remote = "same"
 [desktop.hyprland.compositor]
 patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch", "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch", "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch", "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch", "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch", "usr/share/mios/hyprland/patches/hyprland-deep-color.patch", "usr/share/mios/hyprland/patches/hyprland-auto-hdr-disconnect.patch", "usr/share/mios/hyprland/patches/hyprland-mios-resample.patch"]
-release_tag = "mios17"
+library_patches = { aquamarine = ["usr/share/mios/hyprland/patches/aquamarine-mios-density.patch"] }
+release_tag = "mios18"
 [desktop.hyprland.resample]
 mode = "learned"
 canvases = [
@@ -7354,7 +7355,7 @@ fragment = "50-displays.toml"
 save_tier = "host"
 fallback_user_tier = true
 confirm_seconds = 15
-scales = [0.667, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3]
+scales = [0.333, 0.435, 0.5, 0.588, 0.667, 0.769, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.5, 4]
 transforms = ["Normal", "90", "180", "270", "Flipped", "Flipped 90", "Flipped 180", "Flipped 270"]
 window_width_px = 760
 window_height_px = 700
@@ -7697,8 +7698,8 @@ min_scale = 1.0
 max_scale = 3.0
 snap_step = 0.25
 session_step = 0.01
-session_min = 0.667
-session_max = 3.0
+session_min = 0.333
+session_max = 4.0
 min_logical_short_px = 360
 mobile_short_side_px = 600
 mobile_max_long_side_px = 1400
@@ -8305,7 +8306,7 @@ width = 1280
 height = 800
 scale_mode = "fit"
 scale_min = 0.25
-scale_max = 2.0
+scale_max = 8.0
 shell_entry = "/usr/share/mios/quickshell/Nested.qml"
 compositor = "/usr/bin/Hyprland"
 render_node = "auto"

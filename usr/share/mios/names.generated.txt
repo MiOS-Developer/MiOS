@@ -6110,6 +6110,7 @@ desktop.hyprland.lamp.windowshade_open  MIOS_DESKTOP_HYPRLAND_LAMP_WINDOWSHADE_O
 desktop.hyprland.lamp.hide_hyprbars  MIOS_DESKTOP_HYPRLAND_LAMP_HIDE_HYPRBARS
 desktop.hyprland.lamp.remote  MIOS_DESKTOP_HYPRLAND_LAMP_REMOTE
 desktop.hyprland.compositor.patches  MIOS_DESKTOP_HYPRLAND_COMPOSITOR_PATCHES
+desktop.hyprland.compositor.library_patches.aquamarine  MIOS_DESKTOP_HYPRLAND_COMPOSITOR_LIBRARY_PATCHES_AQUAMARINE
 desktop.hyprland.compositor.release_tag  MIOS_DESKTOP_HYPRLAND_COMPOSITOR_RELEASE_TAG
 desktop.hyprland.resample.mode  MIOS_DESKTOP_HYPRLAND_RESAMPLE_MODE
 desktop.hyprland.resample.canvases  MIOS_DESKTOP_HYPRLAND_RESAMPLE_CANVASES

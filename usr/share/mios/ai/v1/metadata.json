@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 6103,
-  "total_metadata_entries": 4552,
-  "total_hints": 4546,
+  "total_files_scanned": 6105,
+  "total_metadata_entries": 4553,
+  "total_hints": 4547,
   "total_functions_indexed": 3671,
-  "total_related_links": 10178,
+  "total_related_links": 10182,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9450,6 +9450,20 @@
         "live_tier",
         "check"
       ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-aquamarine-mios-density.py",
+      "hint": "Checks the library patch that lets a nested session draw the pixels its host asks for: registration, the two protocols it needs, unchanged behaviour without them, and the size rules compiled on their own.",
+      "related": [
+        "usr/share/mios/hyprland/patches/aquamarine-mios-density.patch",
+        "usr/share/mios/mios.toml [desktop.hyprland.compositor].library_patches",
+        "tools/native/mios-gen/src/hyprland_build.rs",
+        "tools/native/mios-gen/src/nested_session.rs"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true

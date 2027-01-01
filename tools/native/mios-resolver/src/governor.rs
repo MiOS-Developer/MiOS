@@ -204,7 +204,7 @@ pub fn ladder(a: &Adaptive, scene: bool) -> Vec<Actions> {
     };
     let mut steps = vec![Actions::default(), background(0), glass(0), glass(1)];
     if let Some(scale) = a.scene_min_scale.filter(|s| scene && *s < 1.0) {
-        for scale in [(scale.sqrt() * 1000.0).round() / 1000.0, scale] {
+        for scale in crate::scale::render_steps(scale) {
             steps.push(Actions {
                 scene_scale: Some(scale),
                 ..glass(1)
@@ -591,7 +591,7 @@ mod tests {
             allocation_hold_ms = 1000
             miss_fraction = 0.1
             recover_fraction = 0.02
-            scene_min_scale = 0.75
+            scene_min_scale = 0.667
             glass_scale = [0.5, 0.25]
             glass_ceiling_hz = [30, 15]
             wallpaper_ceiling_hz = [15, 5]
@@ -796,7 +796,7 @@ mod tests {
         assert!(steps[..4].iter().all(|s| s.scene_scale.is_none()));
         assert_eq!(
             [steps[4].scene_scale, steps[5].scene_scale],
-            [Some(0.866), Some(0.75)]
+            [Some(0.769), Some(0.667)]
         );
         assert_eq!(steps.len(), 6);
         assert_eq!(ladder(&a, false).len(), 4);

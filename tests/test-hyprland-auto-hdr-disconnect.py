@@ -46,9 +46,9 @@ int main() {{
 
 
 class AutoHdrDisconnect(unittest.TestCase):
-    def test_registered_after_the_other_compositor_patches(self):
+    def test_registered_with_the_compositor_patches(self):
         toml = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
-        self.assertEqual(toml["desktop"]["hyprland"]["compositor"]["patches"][-1], NAME)
+        self.assertIn(NAME, toml["desktop"]["hyprland"]["compositor"]["patches"])
 
     def test_the_description_is_refused_before_anything_reads_the_output(self):
         self.assertTrue(any(l.startswith("+    if (!m_output || !*PAUTOHDR || !supportsHDR()") for l in LINES))

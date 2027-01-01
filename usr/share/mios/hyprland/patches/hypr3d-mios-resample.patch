@@ -1,5 +1,5 @@
 diff --git a/src/Render/GLScene.cpp b/src/Render/GLScene.cpp
-index 5b5d0b5..a85b09e 100644
+index 5b5d0b5..ba06da3 100644
 --- a/src/Render/GLScene.cpp
 +++ b/src/Render/GLScene.cpp
 @@ -10,6 +10,7 @@
@@ -71,7 +71,7 @@ index 5b5d0b5..a85b09e 100644
  
      m_panoramaFwd =
          glGetUniformLocation(
-@@ -2346,6 +2370,7 @@ bool GLScene::ensureSceneFramebuffer(
+@@ -2346,19 +2370,22 @@ bool GLScene::ensureSceneFramebuffer(
      // budget (color + glass copy + depth + MSAA color/depth per pixel).
      m_outputWidth = width;
      m_outputHeight = height;
@@ -79,7 +79,13 @@ index 5b5d0b5..a85b09e 100644
      {
          GLint maxTex = 0, maxRb = 0, maxVp[2] = {0, 0}, maxSamplesQ = 0;
          glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
-@@ -2358,7 +2383,9 @@ bool GLScene::ensureSceneFramebuffer(
+         glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRb);
+         glGetIntegerv(GL_MAX_VIEWPORT_DIMS, maxVp);
+         glGetIntegerv(GL_MAX_SAMPLES, &maxSamplesQ);
+-        const float floorScale = m_rq.allowSubnativeScene && !nativeFallback ? 0.5f : 1.0f;
++        const float floorScale = m_rq.allowSubnativeScene && !nativeFallback ? 0.333f : 1.0f;
+         float s = nativeFallback ? 1.0f : std::clamp(m_rq.scale, floorScale, 4.0f);
+         const float limW = static_cast<float>(std::min({maxTex, maxRb, maxVp[0]}));
          const float limH = static_cast<float>(std::min({maxTex, maxRb, maxVp[1]}));
          if (limW > 0.f) s = std::min(s, limW / static_cast<float>(width));
          if (limH > 0.f) s = std::min(s, limH / static_cast<float>(height));
@@ -168,7 +174,7 @@ index 4e1c37f..cb098a6 100644
      float m_sceneScale = 1.0f;
      static constexpr double kSceneBudgetBytes = 768.0 * 1024.0 * 1024.0;
 diff --git a/src/main.cpp b/src/main.cpp
-index 843644a..e3da2c2 100644
+index 843644a..a91d54c 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -89,6 +89,7 @@ extern "C" {
@@ -197,10 +203,12 @@ index 843644a..e3da2c2 100644
          << " fps=" << g_debugFps << "\n";
      // MiOS retina spawn: the placement policy and the last window placed.
      if (MON) {
-@@ -9526,6 +9527,21 @@ static int luaConfig(lua_State* L) {
+@@ -9525,7 +9526,22 @@ static int luaConfig(lua_State* L) {
+             return luaL_error(L, "hypr3d.config: render.allow_subnative_scene must be a boolean");
          if (!SET_NUM(idx, "scale", q.scale, "render.scale") || !std::isfinite(q.scale))
              return luaL_error(L, "hypr3d.config: render.scale must be a number");
-         q.scale = std::clamp(q.scale, q.allowSubnativeScene ? 0.5f : 1.0f, 4.0f);
+-        q.scale = std::clamp(q.scale, q.allowSubnativeScene ? 0.5f : 1.0f, 4.0f);
++        q.scale = std::clamp(q.scale, q.allowSubnativeScene ? 0.333f : 1.0f, 4.0f);
 +        // MiOS resampler: how a scene below 1x is rebuilt, and its least MSAA.
 +        {
 +            static constexpr std::array<std::string_view, 3> MODES = {"off", "spatial", "learned"};

@@ -179,6 +179,41 @@ index fb9bbdb..1a461e8 100644
      socket.registerCommand(SCommand{.name = "mios-shaderglass", .match = COMMAND_MATCH_PREFIX, .handler = [](const SRequest& request) { return SResponse{miosShaderGlassRequest(request)}; }});
      socket.registerCommand(legacyCommand("workspaces", COMMAND_MATCH_EXACT, workspacesRequest));
      socket.registerCommand(legacyCommand("workspacerules", COMMAND_MATCH_EXACT, workspaceRulesRequest));
+diff --git a/src/output/Monitor.cpp b/src/output/Monitor.cpp
+index e6732b8..1705652 100644
+--- a/src/output/Monitor.cpp
++++ b/src/output/Monitor.cpp
+@@ -79,6 +79,12 @@ using namespace Desktop::View;
+ using namespace Render::GL;
+ using namespace Monitor;
+ 
++// MiOS: at a scale without a whole logical size, rounding down leaves a strip of the screen that nothing covers. The last
++// logical pixel may reach past the edge instead. The margin keeps whole sizes whole in single precision.
++static Vector2D coveringSize(const Vector2D& exact) {
++    return {std::ceil(exact.x - 0.01), std::ceil(exact.y - 0.01)};
++}
++
+ constexpr const char* drmFormatToString(uint32_t drmFormat) {
+     switch (drmFormat) {
+         case DRM_FORMAT_XRGB2101010: return "DRM_FORMAT_XRGB2101010";
+@@ -660,7 +666,7 @@ bool CMonitor::applyMonitorRuleSoft(Config::CMonitorRule&& pMonitorRule) {
+     }
+ 
+     Vector2D xfmd     = m_transform % 2 == 1 ? Vector2D{m_pixelSize.y, m_pixelSize.x} : m_pixelSize;
+-    m_size            = (xfmd / m_scale).round();
++    m_size            = coveringSize(xfmd / m_scale);
+     m_transformedSize = xfmd;
+ 
+     if (m_createdByUser) {
+@@ -1030,7 +1036,7 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
+         LOG(Log::ERR, "Couldn't commit output named {}", m_name);
+ 
+     Vector2D xfmd     = m_transform % 2 == 1 ? Vector2D{m_pixelSize.y, m_pixelSize.x} : m_pixelSize;
+-    m_size            = (xfmd / m_scale).round();
++    m_size            = coveringSize(xfmd / m_scale);
+     m_transformedSize = xfmd;
+ 
+     if (WAS10B != m_enabled10bit || OLDPIXELSIZE != m_pixelSize || OLDTRANSFORMEDSIZE != m_transformedSize) {
 diff --git a/src/render/MiosResample.hpp b/src/render/MiosResample.hpp
 new file mode 100644
 index 0000000..a28bb75

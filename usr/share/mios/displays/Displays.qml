@@ -376,7 +376,8 @@ QS.ShellRoot {
                         const sz = root.sizeOf(mode).split("x").map(Number)
                         const t = root.value(m.name, "transform") || 0
                         const s = root.value(m.name, "scale") || 1
-                        const w = (t % 2 ? sz[1] : sz[0]) / s, h = (t % 2 ? sz[0] : sz[1]) / s
+                        // as the compositor: a part of a pixel at the edge counts as one
+                        const w = Math.ceil((t % 2 ? sz[1] : sz[0]) / s - 0.01), h = Math.ceil((t % 2 ? sz[0] : sz[1]) / s - 0.01)
                         const pos = String(root.value(m.name, "position") || "0x0").split("x").map(Number)
                         return { x: isNaN(pos[0]) ? m.x : pos[0], y: isNaN(pos[1]) ? m.y : pos[1], w: w || 1, h: h || 1 }
                     }

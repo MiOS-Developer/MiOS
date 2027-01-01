@@ -609,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn the_vendor_settings_step_by_one_percent_from_two_thirds_to_three() {
+    fn the_vendor_settings_step_by_one_percent_from_a_third_to_four() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
         let data: Value = std::fs::read_to_string(path).unwrap().parse().unwrap();
         let r = Range::from_ssot(&data).unwrap();
@@ -621,9 +621,9 @@ mod tests {
         assert_eq!(percent(1.01, 1), Some(102));
         assert_eq!(percent(1.02, -1), Some(101));
         assert_eq!(percent(1.0, 12), Some(112));
-        assert_eq!(step_scale(2560, 1440, 1.0, -99, &r), Some(80), "66.7 %");
-        assert_eq!(step_scale(2560, 1440, 1.0, 999, &r), Some(360), "300 %");
-        assert_eq!(percent(3.0, 1), None);
+        assert_eq!(step_scale(2560, 1440, 1.0, -99, &r), Some(40), "33.3 %");
+        assert_eq!(step_scale(2560, 1440, 1.0, 999, &r), Some(480), "400 %");
+        assert_eq!(percent(4.0, 1), None);
     }
 
     #[test]

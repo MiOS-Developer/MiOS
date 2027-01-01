@@ -186,7 +186,7 @@ pub fn scene_scale(doc: &Value, profile: Option<&str>) -> Result<Setting<f64>, S
     });
     let global = || {
         let (low, range) = if allow_subnative(doc) {
-            (0.5, "0.5..4")
+            (crate::scale::RENDER_SCALES[5], "0.333..4")
         } else {
             (1.0, "1..4")
         };

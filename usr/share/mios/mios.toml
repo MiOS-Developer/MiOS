@@ -3939,7 +3939,7 @@ fields = [
   { key = "desktop.framerate.modeset_min_interval_s", min = 0, max = 3600 },
   { key = "desktop.framerate.gaming_exit_hold_ms", min = 0, max = 60000 },
   { key = "desktop.framerate.adaptive.mode", label = "Adaptive quality", text = "Effects give way when the GPU is late", options = ["auto", "shadow", "native"] },
-  { key = "desktop.framerate.adaptive.scene_min_scale", label = "Lowest 3D room resolution under load (1 = full)", min = 0.5, max = 1 },
+  { key = "desktop.framerate.adaptive.scene_min_scale", label = "Lowest 3D room resolution under load (1 = full)", min = 0.333, max = 1 },
   { key = "desktop.hyprland.hypr3d.config.render.resample", label = "3D room below full resolution", text = "How the picture is rebuilt at the screen's resolution", options = ["learned", "spatial", "off"] },
   { key = "desktop.framerate.adaptive.gpu_budget_fraction", label = "GPU share of a frame before quality may rise", min = 0.1, max = 1 },
   { key = "desktop.framerate.adaptive.recover_hold_ms", label = "Room needed before quality rises (ms)", min = 2000, max = 600000 },
@@ -16685,7 +16685,11 @@ patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patc
            "usr/share/mios/hyprland/patches/hyprland-deep-color.patch",
            "usr/share/mios/hyprland/patches/hyprland-auto-hdr-disconnect.patch",
            "usr/share/mios/hyprland/patches/hyprland-mios-resample.patch"]
-release_tag = "mios17"
+# Libraries the compositor's source package carries and builds in, patched the same way.
+#   aquamarine-mios-density.patch: a nested session draws the pixels its host asks for (fractional scale) and is placed at
+#   its logical size, so it is native on a scaled desktop and supersampled on a canvas above 1.
+library_patches = { aquamarine = ["usr/share/mios/hyprland/patches/aquamarine-mios-density.patch"] }
+release_tag = "mios18"
 
 # Windows drawn at another size than their picture (hyprland-mios-resample.patch; usr/share/doc/mios/framerate.md): an app
 # that knows only whole scales, a video, a remote desktop, a nested session, or a canvas below. One pass filters the picture
@@ -16854,7 +16858,7 @@ glass_divisor = 3
 wallpaper_divisor = 2
 # Adaptive quality: when an output's frames take longer on the GPU than its refresh allows, the effects give way in
 # steps and come back once there is room. First the wallpaper rate, then the rate and the resolution of the backdrop
-# seen through glass, in two steps, and last the resolution of the 3D room, in two steps. The desktop's rate, the display
+# seen through glass, in two steps, and last the resolution of the 3D room, down to scene_min_scale. The desktop's rate, the display
 # mode, its windows, text and the cursor never change, and the unlocked tier is left alone.
 # usr/share/doc/mios/framerate.md describes the evidence and the timing.
 [desktop.framerate.adaptive]
@@ -16870,7 +16874,7 @@ gpu_budget_fraction = 0.8          # share of the frame time the GPU work may us
 sample_ms = 500                    # GPU engine time and host stalls are read this often (0 = never)
 wallpaper_ceiling_hz = [8, 5]      # first and last step; the vendor wallpaper moves at 12 Hz, below 5 it steps visibly
 glass_ceiling_hz = [20, 10]        # backdrop_generate fills in between on panes that redraw faster
-scene_min_scale = 0.667            # the 3D room's last step, per axis (44 % of the pixels; the step before draws 67 %); unset = never
+scene_min_scale = 0.667            # the 3D room's last step, per axis, reached over the resolutions of DLSS, FSR and XeSS (0.769, 0.667, 0.588, 0.5, 0.435, 0.333); unset = never
 glass_scale = [0.5, 0.25]          # share of the native density; at 0.25 backdrop_upscale rebuilds half density
 preserve_native_shell = true       # the only supported value: text and controls stay native
 direct_scanout = "preserve"        # the only supported value: a fullscreen app keeps its direct path to the display
@@ -16944,7 +16948,7 @@ save_tier = "host"                 # host = /etc/mios/mios.d (admin override, vi
 fallback_user_tier = true          # host write refused -> save to the user tier instead of failing
 confirm_seconds = 15               # "Keep these settings?" countdown before the automatic revert
 between_refresh_hz = [48, 72, 90, 100]   # rates offered between the display's own, inside its range, at a slower clock that leaves room for depth
-scales = [0.667, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3]   # scale presets the UI offers beside its 1 % slider; the CLI accepts any valid scale
+scales = [0.333, 0.435, 0.5, 0.588, 0.667, 0.769, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.5, 4]   # scale presets the UI offers beside its 1 % slider, below 1 the resolutions of DLSS, FSR and XeSS; the CLI accepts any valid scale
 transforms = ["Normal", "90", "180", "270", "Flipped", "Flipped 90", "Flipped 180", "Flipped 270"]
 window_width_px = 760              # app window size (logical px)
 window_height_px = 700
@@ -17351,7 +17355,7 @@ texture_supersample = true
 anisotropy = 16
 # Supersampling (hypr3d-mios-ssaa.patch): the 3D scene renders at scale x the output and is box-filtered down,
 # so window textures, rims and glass are sampled scale^2 times per pixel (MSAA covers geometry edges only).
-# 1..4, or 0.5..4 with allow_subnative_scene. Capped by the GL size limits and a 768 MiB scene budget.
+# 1..4, or 0.333..4 with allow_subnative_scene. Capped by the GL size limits and a 768 MiB scene budget.
 # Below 1 (hypr3d-mios-resample.patch) the scene gets at least subnative_msaa samples and the trained resampler of
 # [desktop.hyprland.resample] rebuilds it at the output's size: resample = "learned", "spatial" (its plain kernels) or
 # "off" (one bilinear read). Adaptive quality lowers the scale only under load: [desktop.framerate.adaptive] scene_min_scale.
@@ -17625,7 +17629,8 @@ on_focus_under_fullscreen = 2
 [desktop.hyprland.config.debug]
 # true = the compositor takes every 1/120 scale, so the scale keys, the wheel and the Displays app move in 1 % steps. Left
 # on, the checks allow only scales with a whole logical size (13 between 66.7 % and 300 % at 2560x1440) and replace any
-# other. In between, the logical size is rounded: the right or bottom screen edge can be off by half a logical pixel.
+# other. In between, the logical size is rounded up: the desktop reaches past the right or bottom edge by less than one of
+# its pixels and covers the whole screen (hyprland-mios-resample.patch).
 disable_scale_checks = true
 [desktop.hyprland.config.general]
 layout = "dwindle"
@@ -19091,7 +19096,7 @@ toolchain = ["gcc", "gcc-c++", "binutils", "glibc-devel", "cmake", "ninja-build"
 [build.bake_cache.units.hyprland]
 script = "automation/65-bake-hyprland.sh"
 inputs = ["tools/native/mios-gen/src/hyprland_build.rs"]
-inputs_from = ["desktop.hyprland.compositor.patches"]
+inputs_from = ["desktop.hyprland.compositor.patches", "desktop.hyprland.compositor.library_patches.aquamarine"]
 ssot = ["desktop.hyprland.compositor", "desktop.hyprland.hyprglass.hyprland_version"]
 rpms = ["hyprland"]
 
@@ -21540,8 +21545,8 @@ min_scale                    = 1.0
 max_scale                    = 3.0
 snap_step                    = 0.25        # preferred scale steps (multiple of 1/120) before the Hyprland-valid search
 session_step                 = 0.01        # SUPER+CTRL +/- and wheel: one manual step of the focused output's scale (also a nested session's zoom); 1 % needs [desktop.hyprland.config.debug].disable_scale_checks
-session_min                  = 0.667       # manual scale range; the automatic policy keeps min_scale/max_scale
-session_max                  = 3.0
+session_min                  = 0.333       # manual scale range; the automatic policy keeps min_scale/max_scale
+session_max                  = 4.0
 min_logical_short_px         = 360         # never scale the short side below this many logical px
 mobile_short_side_px         = 600         # logical short side below this = mobile (phone class)
 mobile_max_long_side_px      = 1400        # ...unless the logical long side reaches this (strips/ultrawides)
@@ -30566,6 +30571,7 @@ unit = [
     "tests/test-hyprland-deep-color.py",
     "tests/test-hyprland-auto-hdr-disconnect.py",
     "tests/test-hyprland-mios-resample.py",
+    "tests/test-aquamarine-mios-density.py",
     "tests/test-hyprland-focus-dwell.py",
     "tests/test-mios-wsl-sshd-ports.py",
     "tests/test-ps5-verify-image.py",
@@ -33944,9 +33950,9 @@ wait_timeout_s   = 1800
 resize_poll_ms = 100                  # nested Wayland configure does not emit monitor.layout_changed on this compositor
 width = 1280
 height = 800
-scale_mode = "fit"                    # fit: the session keeps width x height logical pixels and scales to its viewport (PiP shows the whole desktop); native: viewport pixels 1:1
+scale_mode = "fit"                    # fit: the session keeps width x height logical pixels and scales to its viewport (PiP shows the whole desktop); native: the host's own pixel size
 scale_min = 0.25
-scale_max = 2.0
+scale_max = 8.0                       # of the picture's pixels: on a 1.5 canvas at 200 % the unzoomed session is already at 3
 shell_entry = "/usr/share/mios/quickshell/Nested.qml"
 compositor = "/usr/bin/Hyprland"             # the session's compositor binary; a patched candidate (mios-gen build-hyprland) is tested here before it is installed
 # Render node of a nested session's compositor and clients: "auto" = the running hardware profile's nested_render

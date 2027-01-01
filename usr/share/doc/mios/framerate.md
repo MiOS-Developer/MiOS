@@ -70,9 +70,10 @@ output decides only when no local one is on. In the state file, `adaptive.band` 
 - **Up:** after `recover_hold_ms` with p95 below `gpu_budget_fraction` (0.8 by default) of the budget. A recovery that does
   not last doubles the next wait, up to eight times.
 - **Order:** wallpaper rate (8 Hz), then glass at 20 Hz and half density, then glass at 10 Hz and a quarter of the density
-  with the wallpaper at 5 Hz, then the 3D room in two steps down to `scene_min_scale`, each leaving the same share of its
-  pixels (at 0.667: 67 %, then 44 %). The room is a step only with `scene_min_scale` and `allow_subnative_scene`. The
-  desktop rate, the shell, windows and the display mode are never reduced.
+  with the wallpaper at 5 Hz, then the 3D room down to `scene_min_scale` over the resolutions that DLSS, FSR and XeSS use:
+  0.769, 0.667, 0.588, 0.5, 0.435 and 0.333 per axis (at 0.667 two steps: 59 %, then 44 % of the pixels). The room is a step
+  only with `scene_min_scale` and `allow_subnative_scene`. The desktop rate, the shell, windows and the display mode are never
+  reduced.
 - **Stalled host:** late frames with cheap GPU work are reported as `host` with the most stalled resource, or `other`.
   They never cost quality.
 - **`gpu_shares`:** live outputs keep their rate. Remote outputs and capture copies share what is left of
@@ -146,6 +147,36 @@ rule `render_scale`. At 1.5 a nested session, a remote desktop or a video draws 
 supersampling for that window only, on a desktop that keeps its own resolution. Below 1 the window draws less and is rebuilt.
 The app must follow Wayland's fractional scale protocol. X11 apps do not. Full-screen windows are excluded, so they keep the
 output's resolution and can still be scanned out directly.
+
+A nested session follows it through `aquamarine-mios-density.patch`. The library it draws with had no such support: on a 150 %
+desktop every session was drawn at 100 % and enlarged, text included. It now draws the pixels its host asks for and is placed at
+its logical size. The session reads the density from its output's physical size (1/96 inch per logical pixel), so a session with
+`scale_mode = "native"` keeps its size and only gets finer. On a host without the two protocols nothing changes.
+
+**Scale range.** The desktop, the HUD and every nested session go from 33.3 % to 400 % in 1 % steps
+(`[desktop.scaling].session_min`, `session_max`, `session_step`). The Displays app offers the resolutions of DLSS, FSR and XeSS as
+presets below 100 %. Names differ between the three, so MiOS uses the numbers:
+
+| Per axis | Share of pixels | DLSS | FSR | XeSS |
+|---|---|---|---|---|
+| 0.769 | 59 % | | | Ultra Quality Plus |
+| 0.667 | 44 % | Quality | Quality | Ultra Quality |
+| 0.588 | 35 % | Balanced (0.58) | Balanced | Quality |
+| 0.5 | 25 % | Performance | Performance | Balanced |
+| 0.435 | 19 % | | | Performance |
+| 0.333 | 11 % | Ultra Performance | Ultra Performance | Ultra Performance |
+
+The desktop scale changes the size of things, never the sharpness: the screen keeps its own mode. This holds on old modes too, such
+as 640x480 on a CRT, where a scale below 100 % makes room for a whole desktop.
+
+**Text and cursors** are drawn at the output's resolution or above it:
+
+- A Wayland app and the HUD draw at the exact scale. An app that only knows whole scales draws at the next one up, and the picture
+  is filtered down. Canvases are above 1.
+- The cursor is drawn for the output's scale and never goes through the network.
+- Text in the 3D room goes below it only in the last quality steps, under load.
+- X11 apps are the exception. They draw at 100 % on every screen (`[desktop.hyprland.config.xwayland].force_zero_scaling`), so above
+  100 % their text is enlarged by the network.
 
 **The network.** `cargo run --release -p xtask -- resampler --root ../..` in `tools/native` trains it like the glass network: from
 generated pictures only, with the same bits for the same seed. `--check` proves that the committed weights and shader came from

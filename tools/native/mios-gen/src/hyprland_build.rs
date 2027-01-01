@@ -5,7 +5,8 @@
 // applied in order after the spec's own %prep patches: each patch is checked against the pristine source first and a
 // patch that no longer applies fails the build naming it (never silently skipped); the Release gets the SSOT
 // release_tag (2.fc44 -> 2.mios2.fc44), so the result upgrades the stock package and `rpm -q hyprland` shows it is
-// patched. Build parallelism is the plugin builds' [desktop.hyprland.hyprglass].build_jobs. Runs only inside
+// patched. library_patches does the same for a library the source RPM carries and builds into the package (aquamarine,
+// through which a nested session draws). Build parallelism is the plugin builds' [desktop.hyprland.hyprglass].build_jobs. Runs only inside
 // podman-MiOS-DEV; the RPMs land in --out (the bake installs them; a live host installs them with rpm-ostree/dnf and the
 // patch takes effect at the next compositor start -- a running Hyprland is never touched).
 // First patch: hyprland-screenshare-no-monitor.patch (Hyprland [packages.hyprland_patch].version SEGV in Screenshare::CScreenshareSession::init
@@ -43,9 +44,32 @@ fn output(program: &str, args: &[&str], cwd: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// A list of repository-relative .patch paths.
+fn patch_list(v: &Value, key: &str) -> Result<Vec<String>, String> {
+    let key = format!("desktop.hyprland.compositor.{key}");
+    let list = v.as_array().ok_or(format!("{key} must be a list"))?;
+    list.iter()
+        .map(|p| {
+            let p = p.as_str().ok_or(format!("{key} entries must be strings"))?;
+            let plain = Path::new(p)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+            if plain && p.ends_with(".patch") {
+                Ok(p.to_owned())
+            } else {
+                Err(format!(
+                    "{key}: {p} must be a repository-relative .patch path"
+                ))
+            }
+        })
+        .collect()
+}
+
 /// The compositor patch series and release tag from SSOT.
 pub struct Series {
     pub patches: Vec<String>,
+    /// Patches of a library the source RPM builds into the package, by the library's name.
+    pub library_patches: Vec<(String, Vec<String>)>,
     pub release_tag: String,
 }
 
@@ -55,27 +79,29 @@ pub fn series(data: &Value) -> Result<Series, String> {
         .and_then(|d| d.get("hyprland"))
         .and_then(|h| h.get("compositor"))
         .ok_or("No [desktop.hyprland.compositor] in SSOT")?;
-    let patches = c
-        .get("patches")
-        .and_then(Value::as_array)
-        .ok_or("desktop.hyprland.compositor.patches must be a list")?
-        .iter()
-        .map(|p| {
-            p.as_str()
-                .map(str::to_owned)
-                .ok_or("desktop.hyprland.compositor.patches entries must be strings")
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    for p in &patches {
-        if Path::new(p).is_absolute()
-            || Path::new(p)
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-            || !p.ends_with(".patch")
-        {
-            return Err(format!("desktop.hyprland.compositor.patches: {p} must be a repository-relative .patch path"));
-        }
-    }
+    let patches = patch_list(
+        c.get("patches")
+            .ok_or("desktop.hyprland.compositor.patches must be a list")?,
+        "patches",
+    )?;
+    let library_patches = match c.get("library_patches") {
+        None => vec![],
+        Some(t) => t
+            .as_table()
+            .ok_or("desktop.hyprland.compositor.library_patches must be a table")?
+            .iter()
+            .map(|(lib, v)| {
+                let name = !lib.is_empty()
+                    && lib
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+                if !name {
+                    return Err(format!("desktop.hyprland.compositor.library_patches: {lib:?} is not a library name"));
+                }
+                Ok((lib.clone(), patch_list(v, &format!("library_patches.{lib}"))?))
+            })
+            .collect::<Result<Vec<_>, String>>()?,
+    };
     let release_tag = c
         .get("release_tag")
         .and_then(Value::as_str)
@@ -86,6 +112,7 @@ pub fn series(data: &Value) -> Result<Series, String> {
     }
     Ok(Series {
         patches,
+        library_patches,
         release_tag,
     })
 }
@@ -229,8 +256,12 @@ pub fn rewrite_spec(spec: &str, names: &[String], tag: &str) -> Result<String, S
     // Fedora 45 GCC 16 + annobin-13.28 hits an intermittent `double free or corruption (!prev)`
     // ICE inside gcc-annobin under fat LTO + -O3 on C++23 <format> (hyprlauncher IPCFinder.cpp).
     // Opt out of LTO and annobin in the main preamble while keeping all standard RPM hardening.
-    let has_lto_opt_out = lines.iter().any(|l| l.trim() == "%global _lto_cflags %{nil}");
-    let has_annobin_opt_out = lines.iter().any(|l| l.trim() == "%undefine _annotated_build");
+    let has_lto_opt_out = lines
+        .iter()
+        .any(|l| l.trim() == "%global _lto_cflags %{nil}");
+    let has_annobin_opt_out = lines
+        .iter()
+        .any(|l| l.trim() == "%undefine _annotated_build");
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         if let Some(kept) = keep_sdk(l) {
@@ -255,7 +286,10 @@ pub fn rewrite_spec(spec: &str, names: &[String], tag: &str) -> Result<String, S
             }
         } else if pins_main(l) {
             let t = l.trim_end();
-            out.push(format!("{}{tagged_release}", &t[..t.len() - main_release.len()]));
+            out.push(format!(
+                "{}{tagged_release}",
+                &t[..t.len() - main_release.len()]
+            ));
         } else if i == setup && autosetup_applies {
             out.push(l.replacen("%autosetup", "%autosetup -N", 1));
         } else {
@@ -280,6 +314,110 @@ pub fn rewrite_spec(spec: &str, names: &[String], tag: &str) -> Result<String, S
         }
     }
     Ok(out.join("\n") + "\n")
+}
+
+/// Adds patches of libraries the SRPM unpacks beside the compositor's source and builds with it: (directory, patch). They
+/// apply at the end of %prep, when every source is unpacked.
+pub fn add_library_patches(
+    spec: &str,
+    first: usize,
+    patches: &[(String, String)],
+) -> Result<String, String> {
+    if patches.is_empty() {
+        return Ok(spec.to_owned());
+    }
+    let lines: Vec<&str> = spec.lines().collect();
+    let build = lines
+        .iter()
+        .position(|l| l.trim_end() == "%build")
+        .ok_or("spec has no %build to end %prep")?;
+    let preamble_end = lines
+        .iter()
+        .position(|l| l.starts_with("%package") || l.starts_with("%description"))
+        .unwrap_or(build);
+    let last = lines[..preamble_end]
+        .iter()
+        .rposition(|l| l.starts_with("Patch") || l.starts_with("Source"))
+        .ok_or("spec has no Patch or Source tag to follow")?;
+    let mut out: Vec<String> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if i == build {
+            out.push(
+                "# MiOS library patches ([desktop.hyprland.compositor].library_patches)".into(),
+            );
+            for (k, (dir, _)) in patches.iter().enumerate() {
+                out.push(format!("%patch -P {} -p1 -d {dir}", first + k));
+            }
+            out.push(String::new());
+        }
+        out.push((*l).to_owned());
+        if i == last {
+            for (k, (_, name)) in patches.iter().enumerate() {
+                out.push(format!("Patch{}:      {name}", first + k));
+            }
+        }
+    }
+    Ok(out.join("\n") + "\n")
+}
+
+/// The one source archive of `lib` in an unpacked SRPM, and the directory it unpacks to (aquamarine-0.16.0.tar.gz).
+fn library_source(names: &[String], lib: &str) -> Result<(String, String), String> {
+    let found: Vec<_> = names
+        .iter()
+        .filter_map(|n| {
+            let dir = n.strip_suffix(".tar.gz")?;
+            let version = dir.strip_prefix(lib)?.strip_prefix('-')?;
+            let plain = version.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+            (plain && !version.is_empty()).then(|| (n.clone(), dir.to_owned()))
+        })
+        .collect();
+    match found.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err(format!(
+            "the compositor's source RPM carries {} archives of {lib}, expected one to patch",
+            found.len()
+        )),
+    }
+}
+
+fn unpack(archive: &Path, into: &Path, cwd: &Path) -> Result<(), String> {
+    command(
+        "tar",
+        &[
+            "-xzf".into(),
+            archive.display().to_string(),
+            "-C".into(),
+            into.display().to_string(),
+        ],
+        cwd,
+    )
+}
+
+/// Applies `patch` to the unpacked source `tree` and puts it beside the RPM's sources. Returns its file name.
+fn apply(root: &Path, patch: &str, tree: &Path, sources: &Path) -> Result<String, String> {
+    let path = root.join(patch);
+    if !path.is_file() {
+        return Err(format!("MiOS compositor patch {patch} not found"));
+    }
+    let ok = Command::new("patch")
+        .args(["-p1", "--forward", "--batch", "-s", "-i"])
+        .arg(&path)
+        .current_dir(tree)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !ok.success() {
+        return Err(format!(
+            "MiOS compositor patch {patch} no longer applies to {}",
+            tree.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    }
+    let name = path
+        .file_name()
+        .ok_or("patch path has no file name")?
+        .to_string_lossy()
+        .into_owned();
+    fs::copy(&path, sources.join(&name)).map_err(|e| e.to_string())?;
+    Ok(name)
 }
 
 pub fn run(
@@ -376,43 +514,36 @@ pub fn run(
     let tarball = top
         .join("SOURCES")
         .join(format!("hyprland-{version}.tar.gz"));
-    command(
-        "tar",
-        &[
-            "-xzf".into(),
-            tarball.display().to_string(),
-            "-C".into(),
-            top.join("src").display().to_string(),
-        ],
-        top,
-    )?;
-    let tree = top.join("src").join(format!("Hyprland-{version}"));
+    let (sources, src) = (top.join("SOURCES"), top.join("src"));
+    unpack(&tarball, &src, top)?;
+    let tree = src.join(format!("Hyprland-{version}"));
     let mut names = Vec::new();
     for p in &s.patches {
-        let path = root.join(p);
-        if !path.is_file() {
-            return Err(format!("MiOS compositor patch {p} not found"));
-        }
-        let ok = Command::new("patch")
-            .args(["-p1", "--forward", "--batch", "-s", "-i"])
-            .arg(&path)
-            .current_dir(&tree)
-            .status()
-            .map_err(|e| e.to_string())?;
-        if !ok.success() {
-            return Err(format!(
-                "MiOS compositor patch {p} no longer applies to Hyprland {version}"
-            ));
-        }
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        fs::copy(&path, top.join("SOURCES").join(&name)).map_err(|e| e.to_string())?;
-        names.push(name);
+        names.push(apply(root, p, &tree, &sources)?);
     }
-    let spec = rewrite_spec(
-        &fs::read_to_string(&spec_src).map_err(|e| e.to_string())?,
-        &names,
-        &s.release_tag,
+    let archives: Vec<String> = fs::read_dir(&sources)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let mut libraries = Vec::new();
+    for (lib, patches) in &s.library_patches {
+        let (archive, dir) = library_source(&archives, lib)?;
+        unpack(&sources.join(archive), &src, top)?;
+        for p in patches {
+            libraries.push((dir.clone(), apply(root, p, &src.join(&dir), &sources)?));
+        }
+    }
+    let spec = add_library_patches(
+        &rewrite_spec(
+            &fs::read_to_string(&spec_src).map_err(|e| e.to_string())?,
+            &names,
+            &s.release_tag,
+        )?,
+        FIRST_PATCH + names.len(),
+        &libraries,
     )?;
+    names.extend(libraries.into_iter().map(|(_, name)| name));
     if check_only {
         return Ok(format!(
             "{} MiOS compositor patch(es) and the RPM spec apply to Hyprland {version}\n",
@@ -567,8 +698,14 @@ mod tests {
             out.contains("Requires:       %{name}%{?_isa} = %{hyprland_version}-%{hyprland_release}.mios3%{?dist}"),
             "{out}"
         );
-        assert!(out.contains("Release:        %{hyprland_release}.mios3%{?dist}"), "{out}");
-        assert!(out.contains("pkgconfig(x) >= 1-%{hyprland_release}%{?dist}x"), "other requires untouched: {out}");
+        assert!(
+            out.contains("Release:        %{hyprland_release}.mios3%{?dist}"),
+            "{out}"
+        );
+        assert!(
+            out.contains("pkgconfig(x) >= 1-%{hyprland_release}%{?dist}x"),
+            "other requires untouched: {out}"
+        );
         assert!(
             out.contains("Requires:       hyprland%{?_isa} = %{hyprland_version}-%{hyprland_release}.mios3%{?dist}"),
             "every subpackage pin on the compositor is tagged: {out}"
@@ -601,6 +738,82 @@ mod tests {
         assert_eq!(l[setup + 2], "%patch -P 1000 -p1");
         assert_eq!(l[setup + 3], "%patch -P 1001 -p1");
         assert_eq!(out.matches("%patch -P 1000").count(), 1);
+    }
+
+    #[test]
+    fn library_patches_follow_the_unpacked_sources() {
+        let spec = "Release: 4%{?dist}\nSource0: h\nSource25: aquamarine-0.16.0.tar.gz\n%package devel\nSource99: no\n%prep\n%autosetup -n X\ntar -xzf %{SOURCE25}\n\n%build\n%cmake_build\n%install\n%files\n";
+        let whole = add_library_patches(
+            &rewrite_spec(spec, &["a.patch".into(), "b.patch".into()], "m").unwrap(),
+            FIRST_PATCH + 2,
+            &[("aquamarine-0.16.0".into(), "density.patch".into())],
+        )
+        .unwrap();
+        let at = |want: &str| {
+            let hits: Vec<_> = whole
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| *l == want)
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(hits.len(), 1, "{want}: {whole}");
+            hits[0]
+        };
+        assert_eq!(
+            at("Patch1002:      density.patch"),
+            at("Patch1001:      b.patch") + 1
+        );
+        assert!(at("Patch1002:      density.patch") < at("%package devel"));
+        let patch = at("%patch -P 1002 -p1 -d aquamarine-0.16.0");
+        assert!(at("tar -xzf %{SOURCE25}") < patch && patch < at("%build"));
+        assert_eq!(add_library_patches(spec, 1000, &[]).unwrap(), spec);
+        assert!(
+            add_library_patches("Source0: s\n%prep\n", 1, &[("a".into(), "b".into())]).is_err()
+        );
+    }
+
+    #[test]
+    fn a_library_has_one_source_archive() {
+        let names: Vec<String> = [
+            "aquamarine-0.16.0.tar.gz",
+            "hyprland-0.57.2.tar.gz",
+            "hyprland-protocols-0.8.0.tar.gz",
+            "hyprland.spec",
+        ]
+        .map(String::from)
+        .into();
+        let one = library_source(&names, "aquamarine").unwrap();
+        assert_eq!(one.1, "aquamarine-0.16.0");
+        assert_eq!(
+            library_source(&names, "hyprland").unwrap().1,
+            "hyprland-0.57.2"
+        );
+        assert!(library_source(&names, "hyprutils").is_err());
+    }
+
+    #[test]
+    fn library_patches_are_named_by_library_and_repository_path() {
+        let parse = |lib: &str| {
+            let doc: Value = format!(
+                "[desktop.hyprland.compositor]\npatches=['a.patch']\nrelease_tag='m'\n{lib}"
+            )
+            .parse()
+            .unwrap();
+            series(&doc).map(|s| s.library_patches)
+        };
+        assert_eq!(parse("").unwrap(), vec![]);
+        assert_eq!(
+            parse("library_patches={aquamarine=['usr/x.patch']}").unwrap(),
+            vec![("aquamarine".to_owned(), vec!["usr/x.patch".to_owned()])]
+        );
+        for bad in [
+            "library_patches=['x.patch']",
+            "library_patches={aquamarine=['/x.patch']}",
+            "library_patches={aquamarine=['../x.patch']}",
+            "library_patches={'../a'=['x.patch']}",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     // The 0.57 spec's %install strips the plugin SDK; the 0.56 spec shipped it in the main %files.
@@ -705,15 +918,31 @@ mod tests {
     #[test]
     fn rewritten_spec_disables_lto_and_annobin_in_preamble_once() {
         let out = rewrite_spec(SPEC_057, &["a.patch".into()], "mios5").unwrap();
-        assert_eq!(out.matches("%global _lto_cflags %{nil}").count(), 1, "{out}");
-        assert_eq!(out.matches("%undefine _annotated_build").count(), 1, "{out}");
+        assert_eq!(
+            out.matches("%global _lto_cflags %{nil}").count(),
+            1,
+            "{out}"
+        );
+        assert_eq!(
+            out.matches("%undefine _annotated_build").count(),
+            1,
+            "{out}"
+        );
         let rel = out.find("Release:").unwrap();
         let lto = out.find("%global _lto_cflags %{nil}").unwrap();
         let anno = out.find("%undefine _annotated_build").unwrap();
         let desc = out.find("%description").unwrap();
         assert!(rel < lto && lto < anno && anno < desc, "{out}");
         let twice = rewrite_spec(&out.replace(".mios5%{?dist}", "%{?dist}"), &[], "mios5").unwrap();
-        assert_eq!(twice.matches("%global _lto_cflags %{nil}").count(), 1, "{twice}");
-        assert_eq!(twice.matches("%undefine _annotated_build").count(), 1, "{twice}");
+        assert_eq!(
+            twice.matches("%global _lto_cflags %{nil}").count(),
+            1,
+            "{twice}"
+        );
+        assert_eq!(
+            twice.matches("%undefine _annotated_build").count(),
+            1,
+            "{twice}"
+        );
     }
 }

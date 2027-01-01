@@ -249,7 +249,8 @@ impl Adaptive {
             .try_into()
             .map_err(|e| format!("desktop.framerate.adaptive: {e}"))?;
         if !matches!(a.mode.as_str(), "auto" | "shadow" | "native")
-            || a.scene_min_scale.is_some_and(|s| !(0.5..=1.0).contains(&s))
+            || a.scene_min_scale
+                .is_some_and(|s| !(crate::scale::RENDER_SCALES[5]..=1.0).contains(&s))
             || !a.preserve_native_shell
             || a.direct_scanout != "preserve"
             || !(a.sample_ms == 0 || (100..=60000).contains(&a.sample_ms))
