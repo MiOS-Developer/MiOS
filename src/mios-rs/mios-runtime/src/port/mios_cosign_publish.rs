@@ -549,7 +549,8 @@ fn publish(
     let root = tree.join(label);
     let payload = root.join(place);
     fs::create_dir_all(payload.parent().ok_or("invalid Field archive policy")?)?;
-    fs::copy(archive, &payload)?;
+    // Without the archive's own mode: everyone may read a release.
+    std::io::copy(&mut File::open(archive)?, &mut File::create_new(&payload)?)?;
     check_archive(&payload, digest, &mios)?;
     let checksum = sum(File::open(&payload)?)?;
     let inside: PathBuf = Path::new(label).join(place).components().collect();
@@ -596,7 +597,7 @@ fn publish(
 mod tests {
     use super::*;
     use crate::port::mios_build_step::media;
-    use std::process::Command;
+    use std::{os::unix::fs::PermissionsExt, process::Command};
 
     const SETTINGS: &str = "[field.data_partition]\nlabel = \"MiOS-Data\"\nimage_archive = \"images/mios-latest.tar\"\n";
     /// A stand-in cosign that notes each call; $DIR/refuse names an action that fails.
@@ -771,6 +772,7 @@ esac
         }
         let (files, digest) = image(&config(&commits[0]), &["layer"]);
         tar(&at("image.tar"), &files);
+        fs::set_permissions(at("image.tar"), fs::Permissions::from_mode(0o600)).unwrap();
         let proof = json!([{"critical": {"image": {"docker-manifest-digest": digest}}}]);
         put("proof", &proof.to_string());
         // Written by a shell: a test that starts a program meanwhile must not hold it open.
@@ -971,6 +973,10 @@ esac
         );
         assert_eq!(record, wanted);
         assert_eq!(read("MiOS-Data/images/mios-latest.tar"), archive);
+        let published = at("out/MiOS-Data/images/mios-latest.tar").metadata();
+        let own = at("out/MiOS-Data/manifest.json").metadata();
+        let mode = |file: std::io::Result<fs::Metadata>| file.unwrap().permissions().mode();
+        assert_eq!(mode(published), mode(own));
         let copied = at("out/MiOS-Repo/repos/MiOS.git");
         assert_eq!(git(&copied, &["rev-parse", "HEAD"]), commits[0]);
 

@@ -1,8 +1,9 @@
 // AI-hint: Runs a graph of agent and tool nodes level by level or saturated, with checkpoints, retries, deepening, deadlines and live events.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/dag_exec.py, src/mios-rs/mios-agent-pipe/src/routing/dag_validate.rs, src/mios-rs/mios-agent-pipe/src/routing/dag_plan.rs, src/mios-rs/mios-agent-pipe/src/routing/swarm.rs
-//! A result is `{success, summary, nodes_total, nodes_executed, node_results}`, plus `timed_out` (and `superseded` when
+//! A result is `{success, summary, nodes_total, nodes_executed, node_results, run_id}`, plus `timed_out` (and `superseded` when
 //! streaming) for a run that was stopped. Running a graph changes its nodes: `prompt` and `args` gain the facts found so
 //! far, and `_grounding` the research added while deepening, which the synthesis reads afterwards.
+//! Each step of a run is stored under its `run_id` before it is shown.
 mod shown;
 
 use self::shown::Shown;
@@ -35,7 +36,7 @@ use crate::{
     dispatch::dispatch_mios_verb,
     federation::a2a_client::{a2a_extract_text, a2a_send_message_to_peer},
     kernel::config::{env_set, toml_section, Config},
-    observability::session_events::sanitize_tool_text,
+    observability::{run_history::RunHistory, session_events::sanitize_tool_text},
     py,
     scheduler::sched::lane_tool_cap,
     server::{
@@ -51,6 +52,7 @@ use futures_util::{
 };
 use regex::{Captures, Regex};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
@@ -127,11 +129,39 @@ fn failed(node: &Value, why: &str) -> Value {
            "output": format!("node {id} {why}")})
 }
 
-/// The result of a run stopped before it finished.
-fn stopped(dag: &Value) -> Value {
+/// The result of a run that gave none of its own.
+fn stopped(dag: &Value, run_id: &str) -> Value {
     json!({"success": false, "summary": summary(dag),
            "nodes_total": dag["nodes"].as_array().map_or(0, Vec::len),
-           "nodes_executed": 0, "node_results": []})
+           "nodes_executed": 0, "node_results": [], "run_id": run_id})
+}
+
+fn sha256_hex(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text))
+}
+
+/// The run a plan says it belongs to.
+fn planned_run_id(dag: &Value) -> Option<String> {
+    Some(py::str_or_empty(&dag["run_id"])).filter(|id| RunHistory::is_run_id(id))
+}
+
+/// What the history keeps of a node's result: how it went, and its output only as a size and a hash.
+fn outcome(node: &Value, res: &Value) -> Value {
+    let output = sanitize_tool_text(&py::str_or_empty(&res["output"]));
+    let or = |own: &Value, other: &dyn Fn() -> String| match py::str_or_empty(own) {
+        own if own.is_empty() => other(),
+        own => own,
+    };
+    let attempts = res.get("attempts").unwrap_or(&res["retries"]);
+    json!({
+        "node_id": or(&res["node_id"], &|| py::str_or_empty(&node["id"])),
+        "tool": or(&res["tool"], &|| node_tool(node)),
+        "success": py::truthy(&res["success"]),
+        "latency_ms": py::int(&res["latency_ms"]).unwrap_or(0),
+        "attempts": py::int(attempts).unwrap_or(0),
+        "output_chars": py::len(&output),
+        "output_sha256": sha256_hex(&output),
+    })
 }
 
 fn summary(dag: &Value) -> Value {
@@ -162,6 +192,7 @@ struct Run<'a> {
     session_id: Option<&'a str>,
     summary: Value,
     events: Option<mpsc::Sender<DagEvent>>,
+    history: RunHistory<'a>,
     found: Mutex<Found>,
     /// First answers given, and how many the round waits for. Fast nodes look for more until all are in.
     answered: AtomicUsize,
@@ -191,6 +222,29 @@ impl Run<'_> {
             // No receiver: the reader has left, and this run is about to be dropped.
             let _ = events.send(event()).await;
         }
+    }
+
+    /// A node is about to start.
+    async fn started(&self, node: &Value) {
+        let id = node_id(node);
+        let step = json!({"node_id": id, "tool": node_tool(node)});
+        let what = format!("DAG node {id} started");
+        self.history.append("node.started", true, &what, step).await;
+    }
+
+    /// Store and show how a node went.
+    async fn done(&self, node: &Value, res: &Value) {
+        let what = format!("DAG node {} completed", node_id(node));
+        self.history
+            .append(
+                "node.completed",
+                py::truthy(&res["success"]),
+                &what,
+                outcome(node, res),
+            )
+            .await;
+        self.emit(|| DagEvent::Done(node.clone(), res.clone()))
+            .await;
     }
 
     /// One row in the background.
@@ -675,8 +729,7 @@ impl Run<'_> {
                 if let Some(node) = slots[at].take() {
                     let res = failed(node, "skipped: dependency failed");
                     self.record(node, &res);
-                    let done = self.emit(|| DagEvent::Done(node.clone(), res.clone()));
-                    meanwhile(&mut running, &mut landed, done).await;
+                    meanwhile(&mut running, &mut landed, self.done(node, &res)).await;
                     results.push(res);
                 }
                 continue;
@@ -690,7 +743,10 @@ impl Run<'_> {
             {
                 state[at] = Running;
                 if let Some(node) = slots[at].take() {
-                    let engage = self.emit(|| DagEvent::Engage(node.clone()));
+                    let engage = async {
+                        self.started(node).await;
+                        self.emit(|| DagEvent::Engage(node.clone())).await;
+                    };
                     meanwhile(&mut running, &mut landed, engage).await;
                     running.push(start(at, node));
                 }
@@ -709,8 +765,7 @@ impl Run<'_> {
             } else {
                 Failed
             };
-            let done = self.emit(|| DagEvent::Done(node.clone(), res.clone()));
-            meanwhile(&mut running, &mut landed, done).await;
+            meanwhile(&mut running, &mut landed, self.done(node, &res)).await;
             results.push(res);
         }
         (!state.contains(&Failed), results)
@@ -732,6 +787,9 @@ impl Run<'_> {
         for (at, level) in order.iter().enumerate() {
             let mut level: Vec<&mut Value> =
                 level.iter().filter_map(|id| slots.remove(id)).collect();
+            for node in &level {
+                self.started(node).await;
+            }
             for node in &level {
                 self.emit(|| DagEvent::Engage((*node).clone())).await;
             }
@@ -755,8 +813,7 @@ impl Run<'_> {
                 } else {
                     all_ok = false;
                 }
-                self.emit(|| DagEvent::Done((*node).clone(), res.clone()))
-                    .await;
+                self.done(node, &res).await;
                 round.push(raised.unwrap_or_else(|| res.clone()));
                 results.push(res);
             }
@@ -768,17 +825,14 @@ impl Run<'_> {
         (all_ok, results)
     }
 
-    /// The results of one round, in place of an earlier run's. They are a record: no run resumes from them.
+    /// The results of one round of this run. They are a record: no run resumes from them.
     fn checkpoint(&self, round: usize, results: Vec<Value>) {
         let Some(session) = self.session() else {
             return;
         };
-        let key = format!("{session}:superstep_{round}");
-        let quoted = Self::quoted(&key);
-        db_fire_post(
-            self.app,
-            format!("DELETE FROM session WHERE id = '{quoted}'"),
-        );
+        let key = format!("{session}:{}:superstep_{round}", self.history.run_id());
+        let quoted = py::dumps(&json!(key));
+        db_fire_post(self.app, format!("DELETE FROM session WHERE id = {quoted}"));
         let row = json!({"id": key, "kind": "checkpoint", "owui_chat_id": session,
                          "meta": {"level_res": results}});
         self.store("session", &row, "ts");
@@ -802,38 +856,70 @@ async fn meanwhile<S: Stream + Unpin, T>(
     }
 }
 
+/// `run_id`: the run this is a part of, which may have stored steps already; None for a new one.
 async fn run_dag(
     app: &Arc<App>,
     dag: &mut Value,
     session_id: Option<&str>,
     events: Option<mpsc::Sender<DagEvent>>,
     deepen: bool,
+    run_id: Option<String>,
 ) -> Value {
     capture_run_template(app, dag, session_id);
-    let run = Run {
+    let verdict = validate_dag(dag);
+    let mut repaired = (!verdict.is_valid).then(|| {
+        crate::warning!(
+            "DAG validation failed (status={}); remediating to linear order",
+            verdict.status
+        );
+        let mut plan = dag.clone();
+        plan["nodes"] = verdict.remediation_order.into();
+        plan
+    });
+    let plan = repaired.as_ref().unwrap_or(dag);
+    let plan_hash = sha256_hex(&py::json(plan).compact(true, false));
+    let mut total = plan["nodes"].as_array().map_or(0, Vec::len);
+
+    let resume = run_id.is_some();
+    let run_id = run_id.unwrap_or_else(py::uuid_hex);
+    let history = RunHistory::new(app, run_id.clone(), session_id, resume);
+    let before = if resume {
+        history.load().await
+    } else {
+        Vec::new()
+    };
+    let begun = before.iter().find(|event| event.kind == "dag.started");
+    if begun.is_some_and(|event| event.payload["plan_hash"] != plan_hash.as_str()) {
+        crate::warning!("DAG run {run_id} was resumed with a different plan");
+        let mut result = stopped(plan, &run_id);
+        result["error"] = json!("run_id_plan_mismatch");
+        return result;
+    }
+    let (kind, what) = if before.is_empty() {
+        ("dag.started", "DAG run started")
+    } else {
+        ("dag.resumed", "DAG run resumed")
+    };
+    let step = json!({"plan_hash": plan_hash, "nodes_total": total});
+    history.append(kind, true, what, step).await;
+
+    let mut run = Run {
         app,
         set: app.part::<Settings>(),
         session_id,
         summary: summary(dag),
         events,
+        history,
         found: Mutex::default(),
         answered: AtomicUsize::new(0),
         expected: AtomicUsize::new(0),
     };
-    let verdict = validate_dag(dag);
-    let mut repaired = verdict.remediation_order;
-    let nodes: &mut [Value] = if verdict.is_valid {
-        dag.get_mut("nodes")
-            .and_then(Value::as_array_mut)
-            .map_or(&mut [], Vec::as_mut_slice)
-    } else {
-        crate::warning!(
-            "DAG validation failed (status={}); remediating to linear order",
-            verdict.status
-        );
-        &mut repaired
-    };
-    let mut total = nodes.len();
+    let nodes: &mut [Value] = repaired
+        .as_mut()
+        .unwrap_or(dag)
+        .get_mut("nodes")
+        .and_then(Value::as_array_mut)
+        .map_or(&mut [], Vec::as_mut_slice);
     let (success, results) = if run.set.swarm_saturate {
         let nodes: Vec<&mut Value> = nodes
             .iter_mut()
@@ -846,8 +932,18 @@ async fn run_dag(
     } else {
         run.levels(nodes, deepen).await
     };
+    // The reader has everything to show; the turn deadline no longer applies to the last step.
+    run.events = None;
+    let what = match success {
+        true => "DAG run completed",
+        false => "DAG run completed with failures",
+    };
+    let step = json!({"success": success, "nodes_total": total, "nodes_executed": results.len()});
+    run.history
+        .append("dag.completed", success, what, step)
+        .await;
     json!({"success": success, "summary": run.summary, "nodes_total": total,
-           "nodes_executed": results.len(), "node_results": results})
+           "nodes_executed": results.len(), "node_results": results, "run_id": run_id})
 }
 
 // ---- entry points ------------------------------------------------------------------------------
@@ -858,27 +954,33 @@ pub fn execute_dag<'a>(
     dag: &'a mut Value,
     session_id: Option<&'a str>,
 ) -> BoxFuture<'a, Value> {
-    Box::pin(run_dag(app, dag, session_id, None, false))
+    let run_id = planned_run_id(dag);
+    Box::pin(run_dag(app, dag, session_id, None, false, run_id))
 }
 
 /// `execute_dag` under the turn deadline. Dropping this future stops every node, as cancelling the caller does in Python.
 /// A client that leaves meanwhile ends the whole request, unless `request_cancel_enable` is off.
+/// Without a `run_id` the plan's own is used, or a new one.
 pub fn execute_dag_bounded<'a>(
     app: &'a Arc<App>,
     dag: &'a mut Value,
     session_id: Option<&'a str>,
     deepen_barrier: bool,
+    run_id: Option<String>,
 ) -> BoxFuture<'a, Value> {
     Box::pin(async move {
+        let run_id = run_id.or_else(|| planned_run_id(dag));
+        let run_id = run_id.unwrap_or_else(py::uuid_hex);
         let settings = app.part::<Settings>();
         let _ends = settings.request_cancel_enable.then(ctx::ends_with_client);
         let limit = settings.turn_deadline_s;
-        let run = run_dag(app, dag, session_id, None, deepen_barrier);
+        let id = Some(run_id.clone());
+        let run = run_dag(app, dag, session_id, None, deepen_barrier, id);
         if let Ok(result) = timeout(seconds(limit), run).await {
             return result;
         }
         crate::warning!("non-streaming turn deadline {limit:.0}s exceeded -> partial result");
-        let mut result = stopped(dag);
+        let mut result = stopped(dag, &run_id);
         result["timed_out"] = json!(true);
         result
     })
@@ -894,6 +996,7 @@ pub enum DagItem {
 pub type DagStream = Pin<Box<dyn Stream<Item = DagItem> + Send>>;
 
 /// Dropping the stream stops the run. A new run for the same chat, except "" and "default", supersedes the one before it.
+/// `run_id` is a new one.
 pub fn execute_dag_emitting(
     app: &Arc<App>,
     dag: Value,
@@ -901,13 +1004,14 @@ pub fn execute_dag_emitting(
     chat_id: String,
     model: String,
     deepen_barrier: bool,
+    run_id: String,
 ) -> DagStream {
     let app = app.clone();
     let (send, receive) = mpsc::channel(1);
     let task = ctx::spawn_owned(async move {
         let session = session_id.as_deref();
         let shown = Shown::new(&app, &chat_id, &model);
-        let last = emitting(shown, dag, session, deepen_barrier, &send).await;
+        let last = emitting(shown, dag, session, deepen_barrier, run_id, &send).await;
         let _ = send.send(last).await;
     });
     Box::pin(stream::unfold(
@@ -984,6 +1088,7 @@ async fn emitting(
     mut dag: Value,
     session_id: Option<&str>,
     deepen: bool,
+    run_id: String,
     out: &mpsc::Sender<DagItem>,
 ) -> DagItem {
     let app = shown.app;
@@ -992,7 +1097,8 @@ async fn emitting(
     let end = after(limit);
     let (tell, mut events) = mpsc::channel(1);
     let result = {
-        let mut run = pin!(run_dag(app, &mut dag, session_id, Some(tell), deepen));
+        let id = Some(run_id.clone());
+        let mut run = pin!(run_dag(app, &mut dag, session_id, Some(tell), deepen, id));
         let mut show = pin!(async {
             let mut superseded = chat.superseded.subscribe();
             loop {
@@ -1032,7 +1138,7 @@ async fn emitting(
     };
     let result = result.unwrap_or_else(|stop| {
         let superseded = matches!(stop, Stop::Superseded);
-        let mut result = stopped(&dag);
+        let mut result = stopped(&dag, &run_id);
         result["timed_out"] = json!(!superseded);
         result["superseded"] = json!(superseded);
         result
@@ -1279,6 +1385,7 @@ mod tests {
             session_id: None,
             summary: json!("s"),
             events: None,
+            history: RunHistory::new(app, "r".into(), None, false),
             found: Mutex::default(),
             answered: AtomicUsize::new(1),
             expected: AtomicUsize::new(2),
@@ -1298,7 +1405,15 @@ mod tests {
     }
 
     fn streamed(app: &Arc<App>, dag: Value, chat_id: &str) -> DagStream {
-        execute_dag_emitting(app, dag, None, chat_id.into(), "mios-ai".into(), false)
+        execute_dag_emitting(
+            app,
+            dag,
+            None,
+            chat_id.into(),
+            "mios-ai".into(),
+            false,
+            "r1".into(),
+        )
     }
 
     async fn eventually(label: &str, done: impl Fn() -> bool) {
@@ -1534,10 +1649,175 @@ mod tests {
                 .collect();
             assert_eq!(got, expected, "{label}");
         }
+        for (given, kept) in [
+            (json!("own"), true),
+            (json!(7), true),
+            (json!("a b"), false),
+            (json!(null), false),
+        ] {
+            let mut dag = json!({"run_id": given, "nodes": []});
+            let id =
+                execute_dag(&app("swarm_saturate = true"), &mut dag, None).await["run_id"].take();
+            let fresh = id.as_str().is_some_and(|id| id.len() == 32);
+            assert_eq!(
+                (id == py::str(&given), fresh),
+                (kept, !kept),
+                "run id {given}: {id}"
+            );
+        }
         // An entry that is no node must not take the place of one whose id is "?".
         let mut odd = json!({"nodes": [{"id": "?", "tool": "t"}, "junk"]});
         let result = execute_dag(&app("swarm_saturate = false"), &mut odd, None).await;
         assert_eq!(result["node_results"][0]["tool"], "t");
+    }
+
+    /// Every step is stored, in the order it happened, with the hashes Python gives the same plan and output.
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_run_leaves_its_history() {
+        ctx::scope(histories()).await;
+    }
+
+    async fn histories() {
+        let database = crate::memory::pg::testing::Database::with_schema("dag_history").await;
+        let columns = "ALTER TABLE event ADD COLUMN IF NOT EXISTS run_id text, \
+                       ADD COLUMN IF NOT EXISTS run_seq bigint";
+        database.client.batch_execute(columns).await.unwrap();
+        ctx::set(nodes());
+        let chain = json!({"summary": "s", "nodes": [{"id": "C", "tool": "t3", "deps": ["B"]},
+            {"id": "A", "tool": "t1"}, {"id": "B", "tool": "t2", "deps": ["A"]}]});
+        let bad = json!({"summary": "é", "nodes": [{"id": "a", "tool": "t"},
+            {"id": "raise", "agent": "x", "deps": ["a"]}, {"id": "after", "agent": "y", "deps": ["raise"]}]});
+        let cyclic = json!({"nodes": [{"id": "1", "tool": "t", "deps": ["2"]}, {"id": "2", "tool": "t", "deps": ["1"]}]});
+        let junk = json!({"nodes": [{"id": 5, "tool": "t"}, "junk", {"tool": "noid"}]});
+        let own = json!({"summary": "one", "run_id": "own", "nodes": [{"id": "a", "tool": "t", "x": 1.0}]});
+        let other = json!({"summary": "one", "run_id": "own", "nodes": [{"id": "b"}]});
+        let chain_steps = "2dc32507 3, A t1, A+, B t2, B+, C t3, C+, true 3/3";
+        let bad_steps = "06b9fd79 3, a t, a+, raise agent:x, raise-,";
+        let own_steps = "e5e5452c 1, a t, a+, true 1/1";
+        let twice = format!("{own_steps}, again {own_steps}");
+        for (label, dag, saturate, steps) in [
+            ("a chain", &chain, true, chain_steps.to_owned()),
+            ("a chain, by level", &chain, false, chain_steps.to_owned()),
+            (
+                "a failure",
+                &bad,
+                true,
+                format!("{bad_steps} after-, false 3/3"),
+            ),
+            (
+                "a failure, by level",
+                &bad,
+                false,
+                format!("{bad_steps} false 2/3"),
+            ),
+            (
+                "a cycle",
+                &cyclic,
+                true,
+                "d83c8204 2, 1 t, 1+, 2 t, 2+, true 2/2".into(),
+            ),
+            (
+                "a cycle, by level",
+                &cyclic,
+                false,
+                "d83c8204 2, 1 t, 1+, 2 t, 2+, true 2/2".into(),
+            ),
+            (
+                "nothing",
+                &json!({"nodes": []}),
+                true,
+                "acf2fa57 0, true 0/0".into(),
+            ),
+            (
+                "no nodes",
+                &junk,
+                true,
+                "254e6614 3, 5 t, 5+, true 1/1".into(),
+            ),
+            (
+                "no nodes, by level",
+                &junk,
+                false,
+                "254e6614 3, 5 t, 5+, true 1/3".into(),
+            ),
+            ("a named run", &own, true, own_steps.into()),
+            ("resumed", &own, true, twice.clone()),
+            ("another plan under its name", &other, true, twice),
+        ] {
+            let more = format!(
+                "[dispatch]\nswarm_saturate = {saturate}\n[run_template]\nenable = false\n"
+            );
+            let app = database.app(&more, &[]);
+            let result = execute_dag(&app, &mut dag.clone(), Some("s1")).await;
+            let id = text(&result, "run_id");
+            let refused = label == "another plan under its name";
+            let error = refused.then_some("run_id_plan_mismatch");
+            assert_eq!(result["error"].as_str(), error, "{label}");
+            if dag["run_id"] == "own" {
+                assert_eq!(id, "own", "{label}");
+            }
+            let sql =
+                "SELECT run_seq, severity, summary, session_id, payload FROM event WHERE run_id = ";
+            let rows = database
+                .rows(&format!("{sql}'{id}' ORDER BY run_seq"))
+                .await;
+            let told = rows.iter().enumerate().map(|(at, row)| {
+                let step = &row["payload"];
+                let node = text(step, "node_id");
+                assert_eq!(
+                    (&row["run_seq"], &step["run_seq"], &row["session_id"]),
+                    (&json!(at + 1), &json!(at + 1), &json!("s1")),
+                    "{label}"
+                );
+                let good = step.get("success") != Some(&json!(false));
+                assert_eq!(
+                    row["severity"],
+                    if good { "info" } else { "warning" },
+                    "{label}"
+                );
+                let (what, shown) = match step["event"].as_str().unwrap() {
+                    "node.started" => (
+                        format!("node {node} started"),
+                        format!("{node} {}", text(step, "tool")),
+                    ),
+                    "node.completed" => {
+                        if good {
+                            let hash =
+                                "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df";
+                            assert_eq!(
+                                (
+                                    &step["output_chars"],
+                                    &step["output_sha256"],
+                                    &step["attempts"],
+                                    &step["latency_ms"]
+                                ),
+                                (&json!(2), &json!(hash), &json!(0), &json!(0)),
+                                "{label}"
+                            );
+                        }
+                        let sign = if good { "+" } else { "-" };
+                        (format!("node {node} completed"), format!("{node}{sign}"))
+                    }
+                    "dag.completed" => (
+                        format!("run completed{}", if good { "" } else { " with failures" }),
+                        format!("{good} {}/{}", step["nodes_executed"], step["nodes_total"]),
+                    ),
+                    begun => {
+                        let again = if begun == "dag.resumed" { "again " } else { "" };
+                        let hash = text(step, "plan_hash");
+                        let what = format!("run {}", begun.trim_start_matches("dag."));
+                        (
+                            what,
+                            format!("{again}{} {}", &hash[..8], step["nodes_total"]),
+                        )
+                    }
+                };
+                assert_eq!(row["summary"], format!("DAG {what}"), "{label}");
+                shown
+            });
+            assert_eq!(told.collect::<Vec<_>>().join(", "), steps, "{label}");
+        }
     }
 
     /// Nodes that never end are gone when the run is.
@@ -1555,9 +1835,9 @@ mod tests {
         })));
         let mut dag = json!({"summary": "s", "nodes": [{"id": "1"}, {"id": "2"}]});
         let timed_out = json!({"success": false, "summary": "s", "nodes_total": 2,
-            "nodes_executed": 0, "node_results": [], "timed_out": true});
+            "nodes_executed": 0, "node_results": [], "timed_out": true, "run_id": "r1"});
         let limited = app("turn_deadline_s = 0.05");
-        let result = execute_dag_bounded(&limited, &mut dag, None, false).await;
+        let result = execute_dag_bounded(&limited, &mut dag, None, false, Some("r1".into())).await;
         assert_eq!((result, running()), (timed_out.clone(), 0), "deadline");
 
         let run = last(streamed(&limited, dag.clone(), "cleanup"));
@@ -1576,12 +1856,13 @@ mod tests {
             ));
             let abandon = ctx::Abandon::new();
             ctx::set(abandon.clone());
-            let mut run = execute_dag_bounded(&app, &mut dag, None, false);
+            let mut run = execute_dag_bounded(&app, &mut dag, None, false, None);
             tokio::select! {
                 _ = &mut run => panic!("{label}: the nodes never end"),
-                () = abandon.wanted() => assert!(cancel, "{label}"),
-                () = sleep(Duration::from_millis(50)) => assert!(!cancel, "{label}"),
+                () = eventually(&label, || running() == 2) => {}
             }
+            let ends = timeout(Duration::from_millis(50), abandon.wanted()).await;
+            assert_eq!(ends.is_ok(), cancel, "{label}");
             assert_eq!(running(), 2, "{label}");
             drop(run);
             assert_eq!(running(), 0, "{label}");
@@ -1643,7 +1924,7 @@ mod tests {
         assert_eq!(
             result,
             json!({"success": false, "summary": "", "nodes_total": 1, "nodes_executed": 0,
-                                  "node_results": [], "timed_out": false, "superseded": true})
+                                  "node_results": [], "timed_out": false, "superseded": true, "run_id": "r1"})
         );
         assert!(!other.is_finished(), "a chat without an id was superseded");
         other.abort();

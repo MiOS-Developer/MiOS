@@ -1,6 +1,6 @@
 // AI-hint: Golden parity test: the Rust gate must reproduce the retired python gate's count and exit code over tests/fixtures/*.xml (tests/golden.txt rows: fixture gate count rc; empty count = unparseable, rc 2).
 // AI-related: golden.txt, fixtures/, ../src/lib.rs
-use mios_oscap_gate::{evaluate, normalize_gate};
+use mios_oscap_gate::{evaluate, failures, normalize_gate};
 
 #[test]
 fn matches_python_golden() {
@@ -27,6 +27,52 @@ fn matches_python_golden() {
         rows += 1;
     }
     assert!(rows >= 28);
+}
+
+/// A report that ends early or was changed must not count as one without failures.
+#[test]
+fn only_well_formed_xml_is_a_report() {
+    for broken in [
+        "not xml",
+        "<r/>x",
+        "<r/><r/>",
+        "<1r/>",
+        "<x:r/>",
+        "<r a=1/>",
+        "<r a='<'/>",
+        "<r a='1' a='2'/>",
+        "<r a='&foo;'/>",
+        "<r>&foo;</r>",
+        "<r>&#0;</r>",
+        "<r>a & b</r>",
+        "<r>\u{1}</r>",
+        "<r>]]></r>",
+        "<r><!-- a -- b --></r>",
+        " <?xml version='1.0'?><r/>",
+    ] {
+        assert!(failures(broken).is_err(), "{broken}");
+    }
+}
+
+#[test]
+fn a_result_is_the_text_before_any_element_and_every_result_counts() {
+    let result = |inner: &str| format!("<rule-result idref='h'>{inner}</rule-result>");
+    let fail = "<result>fail</result>";
+    for (inner, count) in [
+        (fail, 1),
+        ("<result>fa<!-- x -->il<b/>x</result>", 1),
+        ("<result><b>fail</b></result>", 0),
+        ("<result/>", 0),
+        ("<result>pass</result><result>fail</result>", 0),
+        ("<y><result>fail</result></y>", 0),
+        (&*(fail.to_owned() + &result(fail)), 2),
+    ] {
+        let other = "<Rule xmlns:x='u' x:id='other' id='h' x:severity='low' severity='high'/>";
+        let found = failures(&format!("<r>{other}{}</r>", result(inner))).unwrap();
+        assert_eq!(found.len(), count, "{inner}");
+        let named = |fail: &mios_oscap_gate::Failure| fail.rule == "h" && fail.severity == "high";
+        assert!(found.iter().all(named));
+    }
 }
 
 #[test]
