@@ -77,6 +77,19 @@ index 8830a52..102c6df 100644
          case DRM_FORMAT_RGBX1010102: return DRM_FORMAT_RGBA1010102;
          case DRM_FORMAT_BGRX1010102: return DRM_FORMAT_BGRA1010102;
          default: return 0;
+diff --git a/src/ipc/s1/Commands.cpp b/src/ipc/s1/Commands.cpp
+index fb12ee2..6dab84d 100644
+--- a/src/ipc/s1/Commands.cpp
++++ b/src/ipc/s1/Commands.cpp
+@@ -103,6 +103,8 @@ static std::string formatToString(uint32_t drmFormat) {
+         case DRM_FORMAT_XBGR2101010: return "XBGR2101010";
+         case DRM_FORMAT_XRGB8888: return "XRGB8888";
+         case DRM_FORMAT_XBGR8888: return "XBGR8888";
++        case DRM_FORMAT_XBGR16161616: return "XBGR16161616";
++        case DRM_FORMAT_XRGB16161616: return "XRGB16161616";
+         default: break;
+     }
+ 
 diff --git a/src/output/Monitor.cpp b/src/output/Monitor.cpp
 index 7775fca..11e7c8c 100644
 --- a/src/output/Monitor.cpp

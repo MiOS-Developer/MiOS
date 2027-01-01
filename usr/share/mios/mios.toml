@@ -16671,7 +16671,7 @@ patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patc
            "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch",
            "usr/share/mios/hyprland/patches/hyprland-deep-color.patch",
            "usr/share/mios/hyprland/patches/hyprland-auto-hdr-disconnect.patch"]
-release_tag = "mios15"
+release_tag = "mios16"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]

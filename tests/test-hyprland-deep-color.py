@@ -31,6 +31,14 @@ class DeepColor(unittest.TestCase):
         self.assertRegex(hunk, r"m_sdrEotf[^\n]*\n\+\s+uint8_t\s+m_maxBpc")
 
     @unittest.skipUnless(shutil.which("g++"), "needs g++")
+    def test_hyprctl_names_the_formats_mios_displays_reads(self):
+        # an unnamed format prints as "Invalid", which reads back as 8 bits and undoes the choice
+        table = PATCH.split("diff --git a/src/ipc/s1/Commands.cpp", 1)[1].split("diff --git", 1)[0]
+        reader = (ROOT / "tools/native/mios-displays/src/model.rs").read_text(encoding="utf-8")
+        for name in ("XBGR16161616", "XRGB16161616"):
+            self.assertIn(f'+        case DRM_FORMAT_{name}: return "{name}";', table)
+            self.assertIn(f'"{name}"', reader)
+
     def test_only_real_depths_are_accepted(self):
         body = re.search(r"void CMonitorRule::setBitdepth.*?\n\}", ADDED, re.S).group(0).replace("CMonitorRule::", "")
         code = "#include <cassert>\n#include <cstdint>\n#include <initializer_list>\nint m_maxBpc; bool m_enable10bit;\n" + body + """
