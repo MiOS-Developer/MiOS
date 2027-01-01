@@ -228,8 +228,8 @@ print(json.dumps({"checked": len(files), "findings": found}))
             ),
             (
                 "a unit without a place in the preset",
-                &[Swap(SSOT, "  \"mios-sign-in.socket\",\n", "")],
-                &["preset-roster: ", "[units.\"mios-sign-in.socket\"].enable is set but [presets.system].order omits it"],
+                &[Swap(SSOT, "  \"mios-podman-gc.timer\",\n", "")],
+                &["preset-roster: ", "[units.\"mios-podman-gc.timer\"].enable is set but [presets.system].order omits it"],
             ),
         ],
     },

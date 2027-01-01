@@ -31,6 +31,8 @@ const TEST_NAME: &str =
 const GITHUB_CI: &str = ".github/workflows/mios-ci.yml";
 const FORGEJO_CI: &str = ".forgejo/workflows/build-mios.yml";
 const WORKFLOW_DIR: &str = ".github/workflows";
+/// Every part of this crate runs with the Rust tests, so it can own a fixture helper as a tier's suite can.
+const RUST_TESTS: &str = "src/mios-rs/mios-tests/src/";
 const DEV_CONTAINERFILE: &str = ".devcontainer/Containerfile";
 const DEV_INSTALL: &str = concat!(
     r"\b(?:dnf5?|microdnf|yum|apt-get|apt|apk|zypper|rpm-ostree|flatpak)\s+(?:-\S+\s+)*",
@@ -444,7 +446,13 @@ fn violations(root: &Path, ssot: &Table, ci: &Table, reg: &Registry) -> Res<Vec<
         if !root.join(path).is_file() {
             out.push(format!("[ci.fixture_helpers] {path} does not exist"));
         }
-        if !owner.as_str().is_some_and(|o| suites.contains_key(o)) {
+        let runs = |owner: &str| {
+            suites.contains_key(owner)
+                || owner.starts_with(RUST_TESTS)
+                    && owner.ends_with(".rs")
+                    && root.join(owner).is_file()
+        };
+        if !owner.as_str().is_some_and(runs) {
             out.push(format!(
                 "[ci.fixture_helpers] {path} owner {} runs in no tier",
                 show(owner)
@@ -962,8 +970,8 @@ fn fedora_violations(root: &Path, ssot: &Table, ci: &Table) -> Res<Vec<String>> 
 
 // ---- The dev container ----
 
-/// Every way a dev Containerfile stops being [image].ref plus wiring.
-fn devcontainer_violations(body: &str, image_ref: &str) -> Res<Vec<String>> {
+/// Every way a dev Containerfile stops being the caller's image plus wiring.
+fn devcontainer_violations(body: &str) -> Res<Vec<String>> {
     let (mut logical, mut open) = (Vec::new(), String::new());
     for line in body.lines().map(str::trim) {
         // A comment line inside a continued instruction does not end it.
@@ -1004,14 +1012,14 @@ fn devcontainer_violations(body: &str, image_ref: &str) -> Res<Vec<String>> {
     }
     let arg = rx(r"(?i)^ARG\s+MIOS_IMAGE_REF(?:=|\s|$)")?;
     let before = &logical[..froms.first().copied().unwrap_or(logical.len())];
-    let default = before.iter().find(|line| arg.is_match(line));
-    let default = default.and_then(|line| line.split_once('='));
-    let default = default.map(|(_, value)| unquoted(value.trim()));
-    if default != Some(image_ref) {
+    let args: Vec<_> = before.iter().filter(|line| arg.is_match(line)).collect();
+    if args.is_empty() {
+        out.push("devcontainer declares no ARG MIOS_IMAGE_REF before FROM".into());
+    }
+    for (_, value) in args.iter().filter_map(|line| line.split_once('=')) {
         out.push(format!(
-            "devcontainer ARG MIOS_IMAGE_REF default {} differs from [image].ref {}",
-            default.map_or_else(|| "None".to_owned(), repr_str),
-            repr_str(image_ref)
+            "devcontainer ARG MIOS_IMAGE_REF carries the default {}. The caller supplies the core image.",
+            repr_str(unquoted(value.trim()))
         ));
     }
     let install = rx(DEV_INSTALL)?;
@@ -1024,7 +1032,7 @@ fn devcontainer_violations(body: &str, image_ref: &str) -> Res<Vec<String>> {
             "RUN" => {
                 if let Some(hit) = install.find(line) {
                     out.push(format!(
-                        "devcontainer RUN installs {}; install it in the OS image pipeline",
+                        "devcontainer RUN installs {}. Install it in the OS image pipeline.",
                         repr_str(hit.as_str())
                     ));
                 }
@@ -1044,8 +1052,8 @@ fn image_repository(image: &str) -> &str {
     }
 }
 
-/// [image].ref and the dev Containerfile's default must pull a repository that is published.
-fn image_release_violations(image: &Table, dev_default: Option<&str>) -> Vec<String> {
+/// [image].ref and the image under the dev container must pull a repository that is published.
+fn image_release_violations(image: &Table, dev_image: &str) -> Vec<String> {
     let released = image.get("released").and_then(Value::as_array);
     let released: Option<Vec<_>> = released.and_then(|names| {
         let names = names
@@ -1057,10 +1065,9 @@ fn image_release_violations(image: &Table, dev_default: Option<&str>) -> Vec<Str
         return vec!["[image].released must list the published, verified repositories -- an absent release record is a broken gate, not an open one".into()];
     };
     let target = image.get("name").and_then(Value::as_str);
-    let default = format!("{DEV_CONTAINERFILE} ARG MIOS_IMAGE_REF default");
+    let dev = format!("{DEV_CONTAINERFILE} MIOS_IMAGE_REF");
     let shipped = image.get("ref").and_then(Value::as_str).unwrap_or_default();
-    let mut consumers = vec![("[image].ref", shipped)];
-    consumers.extend(dev_default.map(|image| (default.as_str(), image)));
+    let mut consumers = vec![("[image].ref", shipped), (&dev, dev_image)];
     consumers.retain(|(_, image)| !released.contains(&image_repository(image)));
     let say = |(label, image): (&str, &str)| {
         let why = if Some(image_repository(image)) == target {
@@ -1072,7 +1079,7 @@ fn image_release_violations(image: &Table, dev_default: Option<&str>) -> Vec<Str
             "that repository is not in [image].released".into()
         };
         format!(
-            "{label} {} does not pull a released image: {why}; consume a repository in [image].released {} until the new image is published and verified",
+            "{label} {} does not pull a released image: {why}. Choose from [image].released {}.",
             repr_str(image),
             repr_list(&released)
         )
@@ -1080,32 +1087,71 @@ fn image_release_violations(image: &Table, dev_default: Option<&str>) -> Vec<Str
     consumers.into_iter().map(say).collect()
 }
 
-/// The repo's dev Containerfile against the SSOT, and the local build's layering.
+/// The non-empty text at a dotted key.
+fn word_at<'a>(table: &'a Table, dotted: &str) -> Option<&'a str> {
+    let mut parts = dotted.split('.');
+    let first = table.get(parts.next()?)?;
+    let node = parts.try_fold(first, |node, part| node.get(part))?;
+    node.as_str().filter(|text| !text.is_empty())
+}
+
+fn or_none(text: Option<&str>) -> String {
+    text.map_or_else(|| "None".to_owned(), repr_str)
+}
+
+/// The repo's dev Containerfile and every devcontainer.json against the SSOT's core image.
 fn devcontainer_check(root: &Path, ssot: &Table) -> Res<Vec<String>> {
-    let image = sub(ssot, "image")?;
-    let Some(image_ref) = set(&image, "ref") else {
-        return Ok(vec![
-            "[image].ref is empty -- the dev container has no image to be".into(),
-        ]);
+    let (ref_key, local_key) = (
+        word_at(ssot, "ide.base_ref_key"),
+        word_at(ssot, "ide.base_local_key"),
+    );
+    let core = ref_key.and_then(|key| Some((key, word_at(ssot, key)?)));
+    let local = local_key.filter(|key| word_at(ssot, key).is_some());
+    let (Some((ref_key, core_ref)), Some(local_key)) = (core, local) else {
+        return Ok(vec!["[ide].base_ref_key / base_local_key do not resolve -- the dev container has no core image to be".into()]);
     };
     let path = root.join(DEV_CONTAINERFILE);
     if !path.is_file() {
         return Ok(vec![format!("{DEV_CONTAINERFILE} is missing")]);
     }
-    let body = text(&path)?;
-    let mut out = devcontainer_violations(&body, &show(image_ref))?;
-    let default = rx(r"(?im)^\s*ARG\s+MIOS_IMAGE_REF=(\S+)")?.captures(&body);
-    let default = default.and_then(|found| found.get(1));
-    out.extend(image_release_violations(
-        &image,
-        default.map(|found| unquoted(found.as_str())),
-    ));
-    let images = sub(&sub(ssot, "build")?, "images")?;
-    let args = sub(&sub(&images, "devcontainer")?, "build_args")?;
-    let base = args.get("MIOS_IMAGE_REF");
-    let named = base.and_then(Value::as_str) == Some("build.images.os");
-    if !named || set(&sub(&images, "os")?, "tag_key").is_none() {
-        out.push(format!("[build.images.devcontainer].build_args.MIOS_IMAGE_REF {} does not name the os target (build.images.os, which carries its tag): a local dev build would not layer on the image it built", show_repr(base)));
+    let mut out = devcontainer_violations(&text(&path)?)?;
+    out.extend(image_release_violations(&sub(ssot, "image")?, core_ref));
+    let base = word_at(ssot, "build.images.devcontainer.build_args.MIOS_IMAGE_REF");
+    if base != Some(local_key) {
+        out.push(format!("[build.images.devcontainer].build_args.MIOS_IMAGE_REF {} would not layer on the core image selected by [ide].base_local_key = {}", or_none(base), repr_str(local_key)));
+    }
+    let image_key = word_at(ssot, "dotfiles.devcontainer.image_key");
+    if image_key != Some(ref_key) {
+        out.push(format!("[dotfiles.devcontainer].image_key {} is not the core image reference ([ide].base_ref_key = {})", or_none(image_key), repr_str(ref_key)));
+    }
+    let dotfiles = sub(ssot, "dotfiles")?;
+    let surfaces = |table: &str, key: &str| -> Res<Vec<String>> {
+        let table = sub(&dotfiles, table)?;
+        let list = table.get(key).and_then(Value::as_array);
+        Ok(list.into_iter().flatten().map(show).collect())
+    };
+    let built = surfaces("vscode", "client_portable_surfaces")?;
+    let built = built
+        .into_iter()
+        .filter(|path| path.rsplit('/').next() == Some("devcontainer.json"))
+        .map(|path| (path, "/build/args/MIOS_IMAGE_REF"));
+    let run = surfaces("devcontainer", "image_surfaces")?;
+    for (path, pointer) in built.chain(run.into_iter().map(|path| (path, "/image"))) {
+        let body = std::fs::read_to_string(root.join(&path)).ok();
+        let body = body.and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok());
+        let Some(body) = body else {
+            out.push(format!("{path} cannot be read as JSON"));
+            continue;
+        };
+        let have = body.pointer(pointer).and_then(serde_json::Value::as_str);
+        if have != Some(core_ref) {
+            out.push(format!(
+                "{path} {} {} is not the core image {} ({ref_key})",
+                pointer[1..].replace('/', "."),
+                or_none(have),
+                repr_str(core_ref)
+            ));
+        }
     }
     Ok(out)
 }
@@ -1461,16 +1507,24 @@ mod tests {
 [image]
 name = "example/next"
 ref = "example/os:1"
+core_ref = "example/os:core"
+core_local = "localhost/core"
 released = ["example/os"]
+[ide]
+base_ref_key = "image.core_ref"
+base_local_key = "image.core_local"
+[dotfiles.vscode]
+client_portable_surfaces = [".vscode/settings.json", ".devcontainer/devcontainer.json"]
+[dotfiles.devcontainer]
+image_key = "image.core_ref"
+image_surfaces = [".devcontainer/run/devcontainer.json"]
 [image.streams]
 dated_format = "day"
 testing = { tag = "testing" }
 stable = { tag = "stable" }
 dated = { tag = "{date}" }
-[build.images.os]
-tag_key = "tag"
 [build.images.devcontainer.build_args]
-MIOS_IMAGE_REF = "build.images.os"
+MIOS_IMAGE_REF = "image.core_local"
 [packages.base]
 pkgs = ["make", "git"]
 [packages.dev]
@@ -1522,7 +1576,7 @@ alpha = ["x"]
           bash tests/run-suites.sh unit
 ";
     const CONTAINERFILE: &str = "# comment: dnf install in a comment is fine
-ARG MIOS_IMAGE_REF=example/os:1
+ARG MIOS_IMAGE_REF
 FROM ${MIOS_IMAGE_REF}
 RUN set -e; \\
     systemd-tmpfiles --create; \\
@@ -1537,6 +1591,14 @@ ENV MIOS_DEVCONTAINER=1
             (GITHUB_CI, WORKFLOW),
             (FORGEJO_CI, WORKFLOW),
             (DEV_CONTAINERFILE, CONTAINERFILE),
+            (
+                ".devcontainer/devcontainer.json",
+                r#"{"build": {"args": {"MIOS_IMAGE_REF": "example/os:core"}}}"#,
+            ),
+            (
+                ".devcontainer/run/devcontainer.json",
+                r#"{"image": "example/os:core"}"#,
+            ),
             ("tests/run-suites.sh", "python3 tools/ci-suites.py\n"),
             ("tests/test-a.sh", ""),
             ("tools/test_b.py", ""),
@@ -1817,21 +1879,21 @@ ENV MIOS_DEVCONTAINER=1
             &["devcontainer 'FROM $MIOS_IMAGE_REF' is not FROM ${MIOS_IMAGE_REF}"],
         ),
         (
-            "a stale image default",
-            &[Swap(DEV_CONTAINERFILE, "example/os:1", "example/os:0")],
-            &["devcontainer ARG MIOS_IMAGE_REF default 'example/os:0' differs from [image].ref 'example/os:1'"],
+            "an image default",
+            &[Swap(DEV_CONTAINERFILE, "ARG MIOS_IMAGE_REF\n", "ARG MIOS_IMAGE_REF='example/os:1'\n")],
+            &["devcontainer ARG MIOS_IMAGE_REF carries the default 'example/os:1'. The caller supplies the core image."],
         ),
         (
-            "no image default",
-            &[Swap(DEV_CONTAINERFILE, "ARG MIOS_IMAGE_REF=example/os:1\n", "")],
-            &["devcontainer ARG MIOS_IMAGE_REF default None differs from [image].ref 'example/os:1'"],
+            "no image argument",
+            &[Swap(DEV_CONTAINERFILE, "ARG MIOS_IMAGE_REF\n", "")],
+            &["devcontainer declares no ARG MIOS_IMAGE_REF before FROM"],
         ),
         (
             "a second stage",
             &[Swap(DEV_CONTAINERFILE, "ARG", "FROM example/builder AS b\nRUN true\nARG")],
             &[
                 "devcontainer Containerfile has 2 FROM lines; it must be one stage, FROM ${MIOS_IMAGE_REF}",
-                "devcontainer ARG MIOS_IMAGE_REF default None differs from [image].ref 'example/os:1'",
+                "devcontainer declares no ARG MIOS_IMAGE_REF before FROM",
             ],
         ),
         (
@@ -1856,20 +1918,20 @@ RUN python3 /usr/libexec/mios/mios-mcp-server --agent-cli --install
 ENV",
             )],
             &[
-                "devcontainer RUN installs 'dnf -y install'; install it in the OS image pipeline",
-                "devcontainer RUN installs 'dnf install'; install it in the OS image pipeline",
-                "devcontainer RUN installs 'dnf5 -y install'; install it in the OS image pipeline",
-                "devcontainer RUN installs 'rpm -U'; install it in the OS image pipeline",
-                "devcontainer RUN installs '-m pip install'; install it in the OS image pipeline",
-                "devcontainer RUN installs 'pip3 install'; install it in the OS image pipeline",
-                "devcontainer RUN installs 'npm install'; install it in the OS image pipeline",
-                "devcontainer RUN installs 'rustup-init'; install it in the OS image pipeline",
-                "devcontainer RUN installs 'cargo install'; install it in the OS image pipeline",
-                "devcontainer RUN installs 'curl'; install it in the OS image pipeline",
-                "devcontainer RUN installs 'git clone'; install it in the OS image pipeline",
-                "devcontainer RUN installs 'flatpak install'; install it in the OS image pipeline",
-                "devcontainer RUN installs '55-native-build.sh'; install it in the OS image pipeline",
-                "devcontainer RUN installs 'mios-mcp-server'; install it in the OS image pipeline",
+                "devcontainer RUN installs 'dnf -y install'. Install it in the OS image pipeline.",
+                "devcontainer RUN installs 'dnf install'. Install it in the OS image pipeline.",
+                "devcontainer RUN installs 'dnf5 -y install'. Install it in the OS image pipeline.",
+                "devcontainer RUN installs 'rpm -U'. Install it in the OS image pipeline.",
+                "devcontainer RUN installs '-m pip install'. Install it in the OS image pipeline.",
+                "devcontainer RUN installs 'pip3 install'. Install it in the OS image pipeline.",
+                "devcontainer RUN installs 'npm install'. Install it in the OS image pipeline.",
+                "devcontainer RUN installs 'rustup-init'. Install it in the OS image pipeline.",
+                "devcontainer RUN installs 'cargo install'. Install it in the OS image pipeline.",
+                "devcontainer RUN installs 'curl'. Install it in the OS image pipeline.",
+                "devcontainer RUN installs 'git clone'. Install it in the OS image pipeline.",
+                "devcontainer RUN installs 'flatpak install'. Install it in the OS image pipeline.",
+                "devcontainer RUN installs '55-native-build.sh'. Install it in the OS image pipeline.",
+                "devcontainer RUN installs 'mios-mcp-server'. Install it in the OS image pipeline.",
             ],
         ),
         (
@@ -1882,16 +1944,33 @@ ENV",
         ),
         ("a continuation of nothing", &[Swap(DEV_CONTAINERFILE, "ENV", "\\\n\nENV")], &["devcontainer Containerfile has a continuation with no instruction"]),
         ("no dev Containerfile", &[Del(DEV_CONTAINERFILE)], &[".devcontainer/Containerfile is missing"]),
-        ("no image to be", &[Swap(SSOT, "ref = \"example/os:1\"", "ref = \"\"")], &["[image].ref is empty -- the dev container has no image to be"]),
+        ("no image to be", &[Swap(SSOT, "core_ref = \"example/os:core\"", "core_ref = \"\"")], &["[ide].base_ref_key / base_local_key do not resolve -- the dev container has no core image to be"]),
+        ("no local image", &[Swap(SSOT, "core_local = \"localhost/core\"", "")], &["[ide].base_ref_key / base_local_key do not resolve -- the dev container has no core image to be"]),
         (
             "a dev build on a registry image",
-            &[Swap(SSOT, "= \"build.images.os\"", "= \"image.ref\"")],
-            &["[build.images.devcontainer].build_args.MIOS_IMAGE_REF 'image.ref' does not name the os target (build.images.os, which carries its tag): a local dev build would not layer on the image it built"],
+            &[Swap(SSOT, "MIOS_IMAGE_REF = \"image.core_local\"", "MIOS_IMAGE_REF = \"image.ref\"")],
+            &["[build.images.devcontainer].build_args.MIOS_IMAGE_REF 'image.ref' would not layer on the core image selected by [ide].base_local_key = 'image.core_local'"],
         ),
         (
-            "a dev build on an os target without a tag",
-            &[Swap(SSOT, "tag_key = \"tag\"", "")],
-            &["[build.images.devcontainer].build_args.MIOS_IMAGE_REF 'build.images.os' does not name the os target (build.images.os, which carries its tag): a local dev build would not layer on the image it built"],
+            "editor settings of another image",
+            &[Swap(SSOT, "image_key = \"image.core_ref\"", "image_key = \"image.ref\"")],
+            &["[dotfiles.devcontainer].image_key 'image.ref' is not the core image reference ([ide].base_ref_key = 'image.core_ref')"],
+        ),
+        (
+            "devcontainer.json files of other images",
+            &[
+                Swap(".devcontainer/devcontainer.json", "os:core", "os:1"),
+                Swap(".devcontainer/run/devcontainer.json", "\"image\"", "\"name\""),
+            ],
+            &[
+                ".devcontainer/devcontainer.json build.args.MIOS_IMAGE_REF 'example/os:1' is not the core image 'example/os:core' (image.core_ref)",
+                ".devcontainer/run/devcontainer.json image None is not the core image 'example/os:core' (image.core_ref)",
+            ],
+        ),
+        (
+            "devcontainer.json files that are no JSON or gone",
+            &[Swap(".devcontainer/devcontainer.json", "}", ""), Del(".devcontainer/run/devcontainer.json")],
+            &[".devcontainer/devcontainer.json cannot be read as JSON", ".devcontainer/run/devcontainer.json cannot be read as JSON"],
         ),
         // Job timeouts.
         (
@@ -2026,7 +2105,7 @@ ENV",
         let unreleased = |reference: &str| {
             [
                 format!("[image].ref '{reference}'"),
-                format!(".devcontainer/Containerfile ARG MIOS_IMAGE_REF default '{reference}'"),
+                format!(".devcontainer/Containerfile MIOS_IMAGE_REF '{reference}'"),
             ]
         };
         let target =
@@ -2049,11 +2128,21 @@ ENV",
                     "ref = \"example/os:1\"",
                     &format!("ref = \"{reference}\""),
                 ),
-                Swap(DEV_CONTAINERFILE, "=example/os:1", &format!("={reference}")),
+                Swap(SSOT, "example/os:core", reference),
+                Swap(
+                    ".devcontainer/devcontainer.json",
+                    "example/os:core",
+                    reference,
+                ),
+                Swap(
+                    ".devcontainer/run/devcontainer.json",
+                    "example/os:core",
+                    reference,
+                ),
             ]);
             let named = unreleased(reference).map(|label| {
                 let why = why.unwrap_or_default();
-                format!("{label} does not pull a released image: {why}; consume a repository in [image].released ['example/os'] until the new image is published and verified")
+                format!("{label} does not pull a released image: {why}. Choose from [image].released ['example/os'].")
             });
             let want = match why {
                 None => vec![CLEAN],

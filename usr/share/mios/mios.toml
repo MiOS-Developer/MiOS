@@ -2273,6 +2273,9 @@ exempt = [
     "config_layer",
     "debloat_policy",
     "debloat_profile",
+    # One row per handled document event: an event id, a subscriber name and a
+    # decision of labels; the document's own text never enters it.
+    "document_mutation_receipt",
     "domain_verb",
     "drift_snapshot",
     "embeddings",
@@ -3212,12 +3215,12 @@ cards = [
 # Words, allowed values (options; other = more are allowed; from = the names in that table) and ranges. type: a setting that has no
 # value in this file. add, example, entry: a table people add entries to.
 fields = [
-  { key = "agents.orchestration.manifest_retrieval_enable", label = "Manifest retrieval", text = "Enable manifest-guided retrieval for model-classified longitudinal document-tree queries. Vector retrieval remains the default." },
-  { key = "agents.orchestration.retrieval_strategy_default", label = "Default retrieval strategy", text = "Used when the model-classified query class has no strategy mapping." },
-  { key = "agents.orchestration.retrieval_strategy_by_query_class", label = "Retrieval strategy by query class", text = "Map model-classified query classes to vector or manifest retrieval." },
-  { key = "agents.orchestration.retrieval_query_class_descriptions", label = "Query class descriptions", text = "Descriptions given to the model classifier when it chooses a retrieval strategy." },
-  { key = "agents.orchestration.retrieval_classify_max_tokens", label = "Retrieval classifier token limit", min = 1 },
-  { key = "agents.orchestration.manifest_select_max_tokens", label = "Manifest selector token limit", min = 1 },
+  { key = "orchestration.manifest_retrieval_enable", label = "Manifest retrieval", text = "Enable manifest-guided retrieval for model-classified longitudinal document-tree queries. Vector retrieval remains the default." },
+  { key = "orchestration.retrieval_strategy_default", label = "Default retrieval strategy", text = "Used when the model-classified query class has no strategy mapping." },
+  { key = "orchestration.retrieval_strategy_by_query_class", label = "Retrieval strategy by query class", text = "Map model-classified query classes to vector or manifest retrieval." },
+  { key = "orchestration.retrieval_query_class_descriptions", label = "Query class descriptions", text = "Descriptions given to the model classifier when it chooses a retrieval strategy." },
+  { key = "orchestration.retrieval_classify_max_tokens", label = "Retrieval classifier token limit", min = 1 },
+  { key = "orchestration.manifest_select_max_tokens", label = "Manifest selector token limit", min = 1 },
   { key = "identity.default_password", label = "Password", text = "The one password for the sign-in screen and every MiOS service. Leave it alone to keep the one you have." },
   { key = "identity.location", label = "Where you live", text = "City, or latitude and longitude. MiOS AI uses it for “near me”, weather and news." },
   { key = "user.name", label = "Your name", text = "What MiOS AI calls you." },
@@ -6607,14 +6610,6 @@ principal_mode  = ""             # "" = inherit [a2a].principal_mode; else audit
 min_reputation           = 0.0   # drop a peer below this reputation (mios_reputation)
 require_signed_principal = false # require a verified Ed25519 principal on inbound delegation
 mtls                     = false # require mTLS for this peer
-
-[agents.orchestration]
-manifest_retrieval_enable = true
-retrieval_strategy_default = "vector" # vector remains the fallback for unclassified query classes
-retrieval_strategy_by_query_class = { longitudinal_tree = "manifest" }
-retrieval_query_class_descriptions = { longitudinal_tree = "Queries that need evidence across a deep or longitudinal document tree." }
-retrieval_classify_max_tokens = 40
-manifest_select_max_tokens = 160
 
 [agents.hermes]
 privilege_group = "privileged"
@@ -15543,6 +15538,12 @@ pkgs = [
 conductor_enable = false
 conductor_step_timeout = 300
 conductor_allowed_exec_commands = ["/usr/bin/printf"]
+manifest_retrieval_enable = true
+retrieval_strategy_default = "vector" # vector remains the fallback for unclassified query classes
+retrieval_strategy_by_query_class = { longitudinal_tree = "manifest" }
+retrieval_query_class_descriptions = { longitudinal_tree = "Queries that need evidence across a deep or longitudinal document tree." }
+retrieval_classify_max_tokens = 40
+manifest_select_max_tokens = 160
 
 [packages.dev_overlay]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
@@ -19793,19 +19794,19 @@ data    = "per-host"
 #                         really answers; any other value means the name is still served another way;
 #   delivered_record_keys record fields that must be non-empty as well before the mode counts as delivered.
 #
-# `pending` is shrink-only: exactly the names whose mode is declared but not delivered. Today every
-# name is data = "per-host" (each machine serves its own copy), so every k3s and pinned name is
-# pending. The gate refuses an entry that is delivered, and an undelivered name that is not listed.
+# `pending` is shrink-only: exactly the names whose mode is declared but not delivered, because the
+# name is still data = "per-host" (each machine serves its own copy) under a k3s or pinned mode.
+# The gate refuses an entry that is delivered, and an undelivered name that is not listed.
 #
 # Each mode follows where the k3s tables place the name: [k3s.workloads], [k3s.stateful] or [k3s.per_blade].
 [tailscale.availability]
-pending = ["portal", "forge", "open-webui", "guacamole", "agent-share"]
+pending = ["portal", "forge", "open-webui"]
 
 [tailscale.availability.names]
 portal      = "k3s-replicas"
 forge       = "pinned-restore"
 open-webui  = "k3s-replicas"
-code-server = "k3s-replicas"
+code-server = "per-blade"
 guacamole   = "k3s-replicas"
 cockpit     = "per-blade"
 ttyd        = "per-blade"
@@ -28454,6 +28455,9 @@ k3s_env             = "[]"
 k3s_listen_port     = "8080"
 k3s_memory          = "64Mi"
 k3s_args            = "[]"
+k3s_containers      = "[]"
+k3s_volumes         = "[]"
+k3s_security_context = "{}"
 k3s_port            = "8080"
 k3s_min_available   = "1"
 name        = "mockname"
@@ -30361,6 +30365,7 @@ unit = [
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
     "tests/test-osk-qa-matrix.py",
+    "tests/test-deliberate.py",
     "tests/test-mios-mon-shared-probe.py",
     # Verified fixture suites: no real service, device, provider or image mutation.
   "tests/test-android-signer-hook.py",
@@ -30558,8 +30563,8 @@ tier = "unit"
 # virtualenv gate", the bake's post-agent-tests; ruling Q8 moved that gate out of
 # the bake, and its heavy dependency (smolagents) is in [ci.python].requirements.
 
-[ci.globs.libexec]
-dir  = "usr/libexec/mios"
+[ci.globs.agent-pipe-modules]
+dir  = "usr/lib/mios/agent-pipe/tests"
 glob = "test_mios_*.py"
 tier = "unit"
 
@@ -30602,6 +30607,9 @@ tier = "unit"
 "tests/fixtures/mios-rdp/camlab.sh" = "src/mios-rs/mios-tests/src/remote_desktop_streaming/rdp_server.rs"
 "tests/fixtures/owui/preload-context-contract.py" = "src/mios-rs/mios-tests/src/mcp_and_agents/chat_tools.rs"
 "tests/fixtures/with-postgres.sh" = "tests/test-shared-login.py"
+"tests/fixtures/desktop-session/ibus-session.sh" = "src/mios-rs/mios-tests/src/theme_and_apps/session.rs"
+"tests/fixtures/hypr3d-retina/card.sh" = "src/mios-rs/mios-tests/src/hyprland_and_3d/live/spawn.rs"
+"tests/fixtures/hypr3d-retina/window.sh" = "src/mios-rs/mios-tests/src/hyprland_and_3d/live/spawn.rs"
 
 [ci.tool_skips]
 
