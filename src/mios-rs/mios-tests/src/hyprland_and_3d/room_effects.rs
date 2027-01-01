@@ -201,7 +201,8 @@ pub const CASES: &[Case] = &[
             &["g_crtWindows.clear()", "g_crtGlobalOn =", "screen_shader"],
         )?;
         let shader = text(CRT_SHADER).split_whitespace().collect::<Vec<_>>();
-        has(&shader.join(" "), CRT_IN_ROOM)
+        has(&shader.join(" "), CRT_IN_ROOM)?;
+        has(text(FLAT_PATCH), CRT_ON_DESKTOP)
     }),
     (
         "the glass of a CRT window follows the shader's curve",
@@ -392,6 +393,15 @@ const CRT_IN_ROOM: &[&str] = &[
     "miosViewport = max(vec2(1.0), round(miosViewport))",
     "vec2 source = miosViewport;",
     "miosCRTGeometry(miosInputUV)",
+];
+const FLAT_PATCH: &str = "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch";
+/// The same lines on the flat desktop: they lie on the window's own pixels, as large as the screen shows them.
+const CRT_ON_DESKTOP: &[&str] = &[
+    "round(abs(miosFlatCrop.zw) * vec2(textureSize(tex, 0)))",
+    "miosCRTGeom(uv, raster)",
+    "uv = curved;",
+    "vec2 pixel = uv * raster;",
+    "abs(dFdx(pixel)) + abs(dFdy(pixel))",
 ];
 const CRT_FILES: &[&str] = &[
     "src/HyprlandCompat/WindowCapture.cpp",
