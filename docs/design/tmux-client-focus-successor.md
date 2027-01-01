@@ -103,7 +103,7 @@ python3 tests/fixtures/tmux/client-focus.py \
   --binary /absolute/path/to/new/mios-tmux --sha256 NEW_BACKEND_SHA256
 ```
 
-The registered native owner `tests/test-tmux-os.py` invokes these same seven
+The registered native owner `src/mios-rs/mios-tests/src/terminal_tmux/tmux_os.rs` invokes these same seven
 tests as T18 when `MIOS_TMUX_OS_TMUX` explicitly selects the backend and
 `MIOS_TMUX_OS_TMUX_SHA256` pins its digest. Selecting a backend without a
 matching digest fails T18; the private desktop acceptance runs T18 after

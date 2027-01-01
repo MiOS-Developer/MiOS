@@ -1,5 +1,5 @@
 // AI-hint: Who is calling: the witnessed workspace head or worker behind this process, and native pane evidence.
-// AI-related: usr/lib/mios/mios_worker_launch.py
+// AI-related: tools/native/mios-agent-relay/src/front/mod.rs
 use super::{
     ancestry, argv,
     common::*,

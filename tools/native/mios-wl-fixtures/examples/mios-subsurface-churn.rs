@@ -4,7 +4,7 @@
 //          watches only for the surfaces that still exist (`hyprctl mios-pacing window` -> "watched"). Bounded: it
 //          exits after <seconds> (at most 600) and prints `frames= created= destroyed=`. Test-only (never installed).
 // AI-related: usr/share/mios/hyprland/plugins/mios-pacing/main.cpp, usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp,
-// AI-related: tests/test-window-fps-live.py, tools/native/mios-wl-fixtures/Cargo.toml, tools/native/mios-wl-fixtures/src/lib.rs
+// AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live/games/rates.rs, tools/native/mios-wl-fixtures/Cargo.toml, tools/native/mios-wl-fixtures/src/lib.rs
 // An example, not a [[bin]]: a test client is never an SSOT-categorized (installed) native executable.
 // AI-functions: main, run, buffer
 

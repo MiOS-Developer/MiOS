@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Build-time "latest" resolution for upstream inputs: picks the newest upstream release (mios-bake-plan latest-git / git ls-remote), downloads only what an upstream-published checksum or an SSOT [build.pins] digest proves (GitHub release asset digest, a release checksums file, the advertised git object id), reads the GitHub API through scurl (the mios_github_token build secret when one is mounted), falls back to the [build.pins] release by name (MIOS-PIN-FALLBACK) when upstream answers empty, aborts the build on any mismatch, and records the resolved version + sha256 as build output (version manifest + SBOM binaries.tsv).
-# AI-related: usr/share/mios/mios.toml, automation/25-gpu-cdi-toolkits.sh, automation/49-cosign-policy.sh, automation/56-fonts.sh, automation/57-gnome.sh, automation/59-tools.sh, automation/64-bake-fan-control.sh, tools/native/mios-bake-plan/src/latest.rs, tests/test-upstream-latest.sh
+# AI-related: usr/share/mios/mios.toml, automation/25-gpu-cdi-toolkits.sh, automation/49-cosign-policy.sh, automation/56-fonts.sh, automation/57-gnome.sh, automation/59-tools.sh, automation/64-bake-fan-control.sh, tools/native/mios-bake-plan/src/latest.rs, src/mios-rs/mios-tests/src/image_build/versions.rs
 # AI-doc: usr/share/doc/mios/manual/lib.md
 #
 # Contract: no function hands back an unverified artefact. An integrity

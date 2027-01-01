@@ -1,5 +1,5 @@
 // AI-hint: The waiting half of an agent launch. The Python launcher prepares a launch, then execs this process in its place (same PID, so pane and receipt witnesses stay valid), which starts the child, waits, records the exit and releases the worker's relay identity. Replaces a 100 MB interpreter that only blocked in wait().
-// AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_worker_launch.py, tools/native/mios-agent-relay/src/main.rs
+// AI-related: usr/libexec/mios/mios-mcp-server, tools/native/mios-agent-relay/src/front/mod.rs, tools/native/mios-agent-relay/src/main.rs
 // AI-functions: main, hold, settle_worker, wait_code
 //! Plan (JSON, read once from an inherited descriptor, never argv or environment, because it can carry a relay token):
 //! `argv` child command; `input` optional text for its stdin; `on_success` optional argv to exec when it exits 0;

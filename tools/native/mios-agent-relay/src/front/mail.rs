@@ -1,5 +1,5 @@
 // AI-hint: Head and worker relay mail: bound leases, inbox paging, peer notes, review requests and tool projection.
-// AI-related: usr/lib/mios/mios_worker_launch.py
+// AI-related: tools/native/mios-agent-relay/src/front/mod.rs
 use super::{
     common::*,
     headctx::{find_worker, head_context},

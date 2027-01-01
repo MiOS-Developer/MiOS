@@ -1,5 +1,5 @@
 // AI-hint: Ingest normalization for SSOT text: strips a leading UTF-8 BOM and folds CRLF to LF so a Windows (core.autocrlf / BOM-prepending editor) checkout resolves byte-identically to an LF checkout.
-// AI-related: .gitattributes, tools/native/mios-resolver/src/layers.rs, tools/native/mios-ssot-lint/src/normalize.rs, tests/test-task-2077-enforce-lf-bom-trailing.py
+// AI-related: .gitattributes, tools/native/mios-resolver/src/layers.rs, tools/native/mios-ssot-lint/src/normalize.rs, src/mios-rs/mios-tests/src/ssot_and_config/sync.rs
 
 use std::borrow::Cow;
 

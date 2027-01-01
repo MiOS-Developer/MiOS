@@ -1,5 +1,5 @@
 // AI-hint: `miosd healthcheck`: the typed boot-health SLA greenboot runs as a warn-only wanted.d check -- core Quadlet units active and the Hermes gateway answering on /v1 -- driven by [greenboot.healthcheck] in mios.toml; absent units degrade open, a loaded-but-dead one makes the check fail (greenboot warns).
-// AI-related: usr/lib/greenboot/check/wanted.d/45-mios-healthcheck.sh, automation/78-greenboot.sh, usr/share/mios/mios.toml, tests/test-task-1630-give-greenboot-real-required.py
+// AI-related: usr/lib/greenboot/check/wanted.d/45-mios-healthcheck.sh, automation/78-greenboot.sh, usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/units_and_boot/greenboot.rs
 //
 // Follow-on: greenboot-rs (Fedora 43) replaces the shell runner; this binary stays
 // the check body, so only the wanted.d entry point changes.

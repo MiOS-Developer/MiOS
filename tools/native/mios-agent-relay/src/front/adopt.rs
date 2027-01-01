@@ -1,5 +1,5 @@
 // AI-hint: Stop one owned worker, and adopt external lanes as read-only viewer tiles.
-// AI-related: usr/lib/mios/mios_worker_launch.py
+// AI-related: tools/native/mios-agent-relay/src/front/mod.rs
 //! An adopted lane is one something else started. Its record is an ordinary launch receipt in the
 //! "viewing" state, which every `cli_started` consumer passes over. The lane is never signalled.
 use super::{

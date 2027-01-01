@@ -6,7 +6,7 @@
 # stripped, every replaced file is backed up and verified first, a failure undoes the partial install, and rollback
 # restores the replaced files exactly and removes the files and directories only the candidate created. It starts,
 # stops and signals nothing: the running shell keeps the binary it has mapped.
-# AI-related: /usr/share/doc/mios/quickshell-candidate.md, /tests/test-quickshell-candidate-install.py,
+# AI-related: /usr/share/doc/mios/quickshell-candidate.md, /src/mios-rs/mios-tests/src/dock_and_shell_qml/greeter_and_install.rs,
 # /src/quickshell/patches/hyprland-event-socket-reconnect.patch, /automation/66-bake-quickshell.sh
 # AI-functions: main, parse_args, validate_stage, ancestors_of, dir_snapshot, open_stage_file, check_state_readable, do_plan, do_install, do_rollback, do_status, undo_entries
 

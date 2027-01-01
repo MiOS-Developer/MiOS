@@ -1,5 +1,5 @@
 // AI-hint: Gives the unfinished files of a dead headless worker to a new one, as an operator's private manifest and fence say.
-// AI-related: usr/lib/mios/mios_worker_launch.py, tools/native/mios-agent-relay/src/front/worker.rs, tools/native/mios-agent-relay/src/front/ledger.rs
+// AI-related: tools/native/mios-agent-relay/src/front/mod.rs, tools/native/mios-agent-relay/src/front/worker.rs, tools/native/mios-agent-relay/src/front/ledger.rs
 use super::{common::*, fleet, headctx, ledger, mail};
 use crate::obj;
 use ledger::{worktree_identity, Ledger};

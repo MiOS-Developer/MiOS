@@ -1,5 +1,5 @@
 // AI-hint: Image gate: every boot-reachable systemd unit (enable links, timer/socket/path triggers, Wants=/Requires= edges) must name Exec*= programs the image root carries; resolves symlinks inside the root only.
-// AI-related: automation/99-postcheck.sh, src/mios-rs/miosd/src/main.rs, tests/test-postcheck-unit-execs.sh
+// AI-related: automation/99-postcheck.sh, src/mios-rs/miosd/src/main.rs, src/mios-rs/mios-tests/src/image_build/supply_chain.rs
 //! Boot-reachable systemd units must be able to exec what they name.
 //!
 //! A unit that ships enabled (a `.wants`/`.requires`/`.upholds` link, a timer,

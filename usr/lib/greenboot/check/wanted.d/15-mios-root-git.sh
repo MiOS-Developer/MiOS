@@ -1,6 +1,6 @@
 #!/usr/bin/bash
 # AI-hint: Advisory greenboot check of the deployed-root axiom: / is the MiOS Git top level and tracks the vendor SSOT, so `git -C / pull` updates the overlay. wanted.d: a miss warns and never rolls back.
-# AI-related: installation/mios-common.sh, tests/test-m4-root-git-substrate.py
+# AI-related: installation/mios-common.sh, src/mios-rs/mios-tests/src/units_and_boot/changes_and_git.rs
 set -euo pipefail
 root="${1:-/}"  # greenboot passes none; the unit suite passes fixture roots
 command -v git >/dev/null 2>&1 || { echo "[greenboot] WARN: git is not installed -- cannot verify that ${root} is the MiOS Git top level"; exit 1; }

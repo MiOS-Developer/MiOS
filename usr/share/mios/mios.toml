@@ -413,7 +413,7 @@ unconsumed = [
   "scripts",                           # read only by tests/test-task-3529-script-product-path-registered.py; was credited by a read of [greenboot.required].scripts
   "security_enroll",                   # akmods_certs and audit_log reach no reader
   "supply_chain",                      # read only by tests/test-task-2145-initialize-cargo-vet-trusted.py; the Justfile reads [rust.supply_chain]
-  "typing",                            # read only by tests/test-task-1718-mypy-strict-drift-gate.py
+  "typing",                            # read only by src/mios-rs/mios-tests/src/repo_checks/lints.rs
   "unit_templates",                    # read only by tests/test-task-1998-model-templated-instance-units.py
 ]
 
@@ -560,7 +560,7 @@ comment = "# AI-hint: Keeps the phone's Terminal tab alive while the app is off 
 ExecStart = ["", "/usr/local/bin/ttyd -i /run/ttyd/ttyd.sock -P 43200 -t disableLeaveAlert=true -W /usr/bin/setpriv --reuid=droid --regid=users --init-groups /bin/bash -l"]
 
 [units."valkey.service.d/10-mios-damaged-data.conf".Unit]
-comment = "# AI-hint: valkey keeps the history of Cockpit's metrics, a copy of pmlogger's archives. A data file that it cannot read, as after a crash, is renamed to dump.rdb.damaged and valkey starts empty instead of failing at each boot.\n# AI-related: valkey.service, pmproxy.service, tests/test-valkey-damaged-data.py"
+comment = "# AI-hint: valkey keeps the history of Cockpit's metrics, a copy of pmlogger's archives. A data file that it cannot read, as after a crash, is renamed to dump.rdb.damaged and valkey starts empty instead of failing at each boot.\n# AI-related: valkey.service, pmproxy.service, src/mios-rs/mios-tests/src/database_and_storage/upkeep.rs"
 StartLimitIntervalSec = "300"
 StartLimitBurst = "5"
 
@@ -1057,7 +1057,7 @@ ReadWritePaths = ["/etc/mios", "/etc/ssh", "-/home", "-/var/home"]
 WantedBy = "multi-user.target"
 
 [units."mios-agent-share.service".Unit]
-comment = "# AI-hint: Serves the read-only inter-agent share ([paths].srv_agent_share_dir) on loopback as a throwaway non-root uid that refuses every symlink; the tailnet reaches it only through the [tailscale.serve.routes.agent_share] proxy.\n# AI-related: /usr/libexec/mios/mios-tailscale-sync, /usr/libexec/mios/test_mios_tailscale_sync.py, /usr/share/mios/mios.toml, mios-tailscale-sync.service"
+comment = "# AI-hint: Serves the read-only inter-agent share ([paths].srv_agent_share_dir) on loopback as a throwaway non-root uid that refuses every symlink; the tailnet reaches it only through the [tailscale.serve.routes.agent_share] proxy.\n# AI-related: /usr/libexec/mios/mios-tailscale-sync, /src/mios-rs/mios-tests/src/network_and_tailnet/tailnet.rs, /usr/share/mios/mios.toml, mios-tailscale-sync.service"
 Description = "'MiOS' read-only inter-agent share (loopback static server behind the tailnet /share/ route)"
 Documentation = "file:///usr/libexec/mios/mios-tailscale-sync"
 After = "local-fs.target systemd-tmpfiles-setup.service mios-agent-share-config.service"
@@ -1589,7 +1589,7 @@ comment = "# AI-hint: Memory floor for every user slice, so the kernel reclaims 
 MemoryLow = "10G"
 
 [units."init.scope.d/10-oom-protect.conf".Scope]
-comment = "# AI-hint: Protect init.scope services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, tests/test-systemd-oomd-psi.sh\n\n"
+comment = "# AI-hint: Protect init.scope services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, src/mios-rs/mios-tests/src/units_and_boot/performance.rs\n\n"
 ManagedOOMPreference = "omit"
 
 [units."session-.scope.d/10-mios-memory.conf".Scope]
@@ -12305,7 +12305,7 @@ url = "${MIOS_MCP_GATEWAY_BACKENDS_MCP}"   # the machine's one loopback MCP endp
 # MiOS tracks the latest upstream release. The patch follows the Open WebUI image the
 # SSOT runs (`image_key`: [image.sidecars].open_webui, the floating :main), never one
 # frozen digest, and is re-cut when upstream moves (usr/share/doc/mios/owui-preload-context.md).
-# tests/test-owui-preload-context.py reads both modules out of the newest local copy of
+# src/mios-rs/mios-tests/src/mcp_and_agents/chat_tools.rs reads both modules out of the newest local copy of
 # that image (it pulls first only with MIOS_TEST_PULL_LATEST=1, so an offline CI skips),
 # records the image and module hashes it read, applies the patch exactly and runs the
 # preload contract against the patched module and, as the negative control, the original.
@@ -17766,7 +17766,7 @@ manifests = ["usr/lib/mios/agent-pipe/requirements.txt"]
 
 [sbom.publish_gate]
 # AI-hint: Fail-closed PUBLISH gate (task_2155). `MIOS_SBOM_ASSERT=1 automation/90-generate-sbom.sh` exits 1 unless the image carries non-empty CycloneDX + SPDX SBOMs and every listed TSV; bake stays degrade-open. Run it only when PUBLISH == 'true'.
-# AI-related: automation/90-generate-sbom.sh, tests/test-task-2155-non-empty-sbom-fail.py
+# AI-related: automation/90-generate-sbom.sh, src/mios-rs/mios-tests/src/image_build/supply_chain.rs
 cyclonedx_glob = "mios-sbom-*.cyclonedx.json"
 spdx_glob = "mios-sbom-*.spdx.txt"
 tsvs = ["binaries.tsv", "bound-images.tsv", "models.tsv"]
@@ -19404,7 +19404,7 @@ path  = "/"
 
 # A route publishes its WHOLE upstream: each auth_probe_paths entry (ws: = a websocket
 # handshake, post: = an empty POST) must answer 401 or a login redirect anonymously, and a `credential` still on
-# the vendor default refuses it. test_mios_tailscale_sync checks the portal list against
+# the vendor default refuses it. mios-tests network_and_tailnet/tailnet.rs checks the portal list against
 # agent-pipe's route table. The Portal is published from [ports].portal_tailnet, where agent-pipe
 # asks every request for the Portal login; never from agent_pipe, which is for this machine's own programs.
 # It needs no `credential`: that login refuses a published default itself, and the owner gets in without a password.
@@ -27752,7 +27752,7 @@ min_smoke_components = 24
 # from [build.toolchain].components; cargo-llvm-cov itself is `cargo install`ed.
 # A floor of 0.0 means "not yet measured": the first run on a toolchain host
 # should ratchet it.
-# AI-related: Justfile, tests/test-task-2198-cargo-llvm-cov-coverage.py
+# AI-related: Justfile, src/mios-rs/mios-tests/src/ci_and_release/workflows.rs
 [testing.rust_coverage.crates.miosd]
 workspace = "src/mios-rs"
 package   = "miosd"
@@ -32964,7 +32964,7 @@ CapabilityBoundingSet = "CAP_DAC_READ_SEARCH"
 
 # The IDE's port. A socket of its own: if something else holds the port, only the IDE is missing and not the Portal.
 [units."mios-ide-web.socket".Unit]
-comment = "# AI-hint: The IDE's port ([ports].code_server), served by the Portal's process: it asks for the MiOS sign-in of an administrator and passes the request on to code-server's private socket ([ide].web_dir).\n# AI-related: /usr/lib/systemd/system/mios-agent-pipe.service, /usr/lib/mios/agent-pipe/mios_pipe/auth.py (TailnetSignIn doors), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py (doors), /usr/share/containers/systemd/users/mios-ide.container, /usr/share/mios/mios.toml [ide]"
+comment = "# AI-hint: The IDE's port ([ports].code_server), served by the Portal's process: it asks for the MiOS sign-in of an administrator and passes the request on to code-server's private socket ([ide].web_dir).\n# AI-related: /usr/lib/systemd/system/mios-agent-pipe.service, /usr/lib/mios/agent-pipe/mios_pipe/auth.py (TailnetSignIn doors), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py (doors), /usr/share/mios/mios.toml [ide]"
 Description = "'MiOS' IDE address behind the MiOS sign-in"
 Documentation = 'file:///usr/share/doc/mios/guides/ide.md'
 ConditionPathExists = '/etc/mios/blade.d/service-plane'
@@ -37407,7 +37407,7 @@ EnvironmentFile = "-/run/mios/sshd-wsl.env"
 ExecStart = ["", "/usr/sbin/sshd -D $OPTIONS $MIOS_SSHD_PORTS"]
 
 [units."subagent.slice".Unit]
-comment = "# AI-hint: MiOS Subagent Worker Slice with active ManagedOOMMemoryPressure=kill policy (task_764).\n# AI-related: etc/systemd/oomd.conf, tests/test-systemd-oomd-psi.sh\n\n"
+comment = "# AI-hint: MiOS Subagent Worker Slice with active ManagedOOMMemoryPressure=kill policy (task_764).\n# AI-related: etc/systemd/oomd.conf, src/mios-rs/mios-tests/src/units_and_boot/performance.rs\n\n"
 Description = 'MiOS Subagent Worker Slice'
 Before = 'slices.target'
 
@@ -37417,7 +37417,7 @@ ManagedOOMMemoryPressureLimit = '50%'
 ManagedOOMPreference = 'none'
 
 [units."system.slice.d/10-oom-protect.conf".Slice]
-comment = "# AI-hint: Protect core system.slice services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, tests/test-systemd-oomd-psi.sh\n\n"
+comment = "# AI-hint: Protect core system.slice services from OOM killing via systemd-oomd (task_764).\n# AI-related: etc/systemd/oomd.conf, src/mios-rs/mios-tests/src/units_and_boot/performance.rs\n\n"
 ManagedOOMPreference = 'omit'
 
 [units."system.slice.d/20-cpu-affinity.conf".Slice]
@@ -37520,7 +37520,7 @@ comment = '# AI-hint: Configures the XDG_RUNTIME_DIR environment variable for us
 Environment = 'XDG_RUNTIME_DIR=/run/user/%i'
 
 [units."user@.service.d/10-oom-kill.conf".Service]
-comment = "# AI-hint: Configure user@.service with ManagedOOMMemoryPressure=kill and ManagedOOMPreference=avoid (task_764).\n# AI-related: etc/systemd/oomd.conf, tests/test-systemd-oomd-psi.sh\n\n"
+comment = "# AI-hint: Configure user@.service with ManagedOOMMemoryPressure=kill and ManagedOOMPreference=avoid (task_764).\n# AI-related: etc/systemd/oomd.conf, src/mios-rs/mios-tests/src/units_and_boot/performance.rs\n\n"
 ManagedOOMMemoryPressure = 'kill'
 ManagedOOMPreference = 'avoid'
 
@@ -37987,7 +37987,7 @@ Wants = 'xdg-desktop-portal-hyprland.service'
 After = 'xdg-desktop-portal-hyprland.service'
 
 [user_units."xdg-document-portal.service.d/10-mios-restart.conf".Service]
-comment = "# AI-hint: MiOS recovery for the flatpak document portal. A second xdg-document-portal started anywhere with this\n# user's XDG_RUNTIME_DIR (a private test/nested bus) lazily unmounts $XDG_RUNTIME_DIR/doc at its startup, and the\n# primary instance exits 21 (\"Fuse filesystem unmounted\"). Restart it so the operator's /run/user/<uid>/doc comes\n# back without waiting for the next D-Bus activation. A clean exit (bus closed, SIGTERM) is not restarted.\n# AI-related: tests/test-document-portal-isolation.py, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs"
+comment = "# AI-hint: MiOS recovery for the flatpak document portal. A second xdg-document-portal started anywhere with this\n# user's XDG_RUNTIME_DIR (a private test/nested bus) lazily unmounts $XDG_RUNTIME_DIR/doc at its startup, and the\n# primary instance exits 21 (\"Fuse filesystem unmounted\"). Restart it so the operator's /run/user/<uid>/doc comes\n# back without waiting for the next D-Bus activation. A clean exit (bus closed, SIGTERM) is not restarted.\n# AI-related: src/mios-rs/mios-tests/src/theme_and_apps/portal.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs"
 Restart = 'on-failure'
 RestartSec = '1'
 
@@ -38098,22 +38098,22 @@ ReadWritePaths = "/var/home /home /tmp /var/tmp"
 WantedBy = "multi-user.target"
 
 [units."akmods.service.d/20-mios-runtime-writable.conf"]
-comment = "# AI-hint: Build kernel modules only when their package state and installation tree are writable.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
+comment = "# AI-hint: Build kernel modules only when their package state and installation tree are writable.\n# AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/units_and_boot/unit_rules.rs\n"
 [units."akmods.service.d/20-mios-runtime-writable.conf".Unit]
 ConditionPathIsReadWrite = ["/var", "/usr"]
 
 [units."nvidia-persistenced.service.d/20-mios-device-present.conf"]
-comment = "# AI-hint: The NVIDIA persistence daemon serves host-owned devices; VFIO guests have no host control device.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
+comment = "# AI-hint: The NVIDIA persistence daemon serves host-owned devices; VFIO guests have no host control device.\n# AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/units_and_boot/unit_rules.rs\n"
 [units."nvidia-persistenced.service.d/20-mios-device-present.conf".Unit]
 ConditionPathExists = "/dev/nvidiactl"
 
 [units."systemd-repart.service.d/20-mios-image-boot.conf"]
-comment = "# AI-hint: Automatic image partition growth belongs to an image boot, not the existing mutable development root.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
+comment = "# AI-hint: Automatic image partition growth belongs to an image boot, not the existing mutable development root.\n# AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/units_and_boot/unit_rules.rs\n"
 [units."systemd-repart.service.d/20-mios-image-boot.conf".Unit]
 ConditionPathExists = "/run/ostree-booted"
 
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf"]
-comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, tests/test-recovery-unit-guards.py\n"
+comment = "# AI-hint: Permanent RDP firewall projection requires writable firewalld configuration; admitted runtime failures remain failures.\n# AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/units_and_boot/unit_rules.rs\n"
 [units."mios-rdp-firewall.service.d/20-mios-config-writable.conf".Unit]
 ConditionPathIsReadWrite = "/etc/firewalld"
 
@@ -38157,7 +38157,7 @@ comment = "# AI-hint: Env names intentionally derived from more than one SSOT pa
 allowed = ["MIOS_MCP_REGISTRY", "MIOS_PGVECTOR_USER", "MIOS_REPO_URL", "MIOS_USER_FULLNAME"]
 [verify_snapshot]
 # AI-hint: Isolated verification trees: tools/mios-verify-snapshot adds a detached scratch worktree at a named commit so measurements never read a tree another agent is editing.
-# AI-related: tools/mios-verify-snapshot, tests/test-task-2439-concurrent-agent-shares-this.py
+# AI-related: tools/mios-verify-snapshot, src/mios-rs/mios-tests/src/repo_checks/hygiene.rs
 root = "/var/tmp/mios-verify"
 default_ref = "HEAD"
 # Android USB tether: the CDC-NCM link every Android-node task depends on.
@@ -38187,13 +38187,13 @@ install_timeout_s = 600        # longest wait for one app install
 log_max_lines     = 200        # most log lines one call returns
 output_max_chars  = 5500       # longest element list or log; a tool result is cut at 6000 characters
 [security_enroll]
-comment = "# AI-hint: Fail-closed security-enrollment tools (mios-security-enroll: enroll-secure-boot, clevis-luks-gen, keyring-autounlock, selinux-init); each run appends one audit line, a failed security assertion exits non-zero.\n# AI-related: src/mios-rs/miosd/src/bin/mios-security-enroll.rs, tests/test-task-1698-port-security-enrollment-tools.py"
+comment = "# AI-hint: Fail-closed security-enrollment tools (mios-security-enroll: enroll-secure-boot, clevis-luks-gen, keyring-autounlock, selinux-init); each run appends one audit line, a failed security assertion exits non-zero.\n# AI-related: src/mios-rs/miosd/src/bin/mios-security-enroll.rs, src/mios-rs/mios-tests/src/security_accounts/attestation.rs"
 audit_log = "/var/log/mios/security-audit.jsonl"
 akmods_certs = ["/etc/pki/akmods/certs/akmods-ublue.der", "/etc/pki/akmods/certs/public_key.der", "/etc/pki/akmods/certs/akmods.der"]
 # AI-hint: Strict static typing frontier (mypy --strict drift-gate). `strict_files` is the include-set the
 #   gate must keep at zero errors; `next_files` is the shrink-plan queue of untyped modules, promoted one
 #   per change (move the path into strict_files AND pyproject.toml [tool.mypy].files, then annotate it).
-# AI-related: pyproject.toml, automation/98-drift-checks.sh:check_agentpipe_mypy, tests/test-task-1718-mypy-strict-drift-gate.py
+# AI-related: pyproject.toml, automation/98-drift-checks.sh, src/mios-rs/mios-tests/src/repo_checks/lints.rs
 [typing.mypy]
 strict_files = [
   "usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py",
@@ -38296,7 +38296,7 @@ blocked_aliases = [
   "MIOS_TOML",
 ]
 # AI-hint: cargo-mutants mutation testing (task_2181); survivors = behaviour no test observes.
-# AI-related: tests/test-task-2181-cargo-mutants-mutation-testing.py
+# AI-related: src/mios-rs/mios-tests/src/ci_and_release/workflows.rs
 # Scheduled only (never per-PR: mutants is slow). max_survivors is a shrink-only ratchet:
 # it may be lowered, never raised, relative to the base tree. Recipe/job read this table.
 [ci.mutants]

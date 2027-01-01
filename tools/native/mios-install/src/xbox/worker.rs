@@ -1,5 +1,5 @@
 // AI-hint: The GPU-less VM that builds the MiOS-Xbox image: a throwaway overlay of the base VM plus an exchange disk, started, driven and removed through virsh, libguestfs and WinRM.
-// AI-related: usr/libexec/mios/win/xbox/worker.py, usr/libexec/mios/win/xbox/build.py, usr/libexec/mios/win/xbox/capture.py, usr/share/mios/windows/build/MiOS-Xbox-Worker.ps1
+// AI-related: usr/libexec/mios/win/xbox/worker.py, usr/libexec/mios/win/xbox/build.py, tools/native/mios-install/src/xbox/capture.rs, usr/share/mios/windows/build/MiOS-Xbox-Worker.ps1
 use super::{
     value::{repr, Value},
     winrm::{PowerShell, Session},

@@ -1,5 +1,5 @@
 // AI-hint: The native worker tools: their rows and the call that admits, reports, stops or adopts a worker.
-// AI-related: usr/lib/mios/mios_worker_launch.py
+// AI-related: tools/native/mios-agent-relay/src/front/mod.rs
 use super::{adopt, common::*, fleet, headctx, ledger, mail, names::*, recover, review, trust};
 use crate::obj;
 use mios_runtime::support::Json;

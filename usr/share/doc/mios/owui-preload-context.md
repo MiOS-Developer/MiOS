@@ -1,5 +1,5 @@
 <!-- AI-hint: Source-only fix for automatic knowledge/memory preloads appearing after the current user request. -->
-<!-- AI-related: usr/share/mios/open-webui/patches/preload-context.patch, tests/test-owui-preload-context.py, tests/fixtures/owui/preload-context-contract.py, .devloop/handoff/mios-owui-preload-context.json -->
+<!-- AI-related: usr/share/mios/open-webui/patches/preload-context.patch, src/mios-rs/mios-tests/src/mcp_and_agents/chat_tools.rs, tests/fixtures/owui/preload-context-contract.py, .devloop/handoff/mios-owui-preload-context.json -->
 
 # Automatic context placement
 
@@ -64,7 +64,7 @@ calls; and failed results. All 12 pass on the candidate. The original middleware
 fails four assertions and three missing-context checks. Peak child RSS was
 40,828 KiB under a 256 MiB address-space limit, with a 15-second deadline per run.
 
-`tests/test-owui-preload-context.py` (unit tier) runs this proof. MiOS tracks
+`src/mios-rs/mios-tests/src/mcp_and_agents/chat_tools.rs` (unit tier) runs this proof. MiOS tracks
 the latest upstream release, so no release is frozen: `[owui.preload_context]`
 names the image the SSOT runs (`image_key` = `[image.sidecars].open_webui`, the
 floating `:main`). The suite reads the original middleware and misc modules out

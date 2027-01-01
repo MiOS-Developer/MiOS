@@ -1,5 +1,5 @@
 // AI-hint: Integration tests for the mios-resolver emit bindings: characterization snapshots over vendor and host fixtures, a proptest differential over arbitrary [ports] tables, the CLI goldens of the four layer scenarios, and a typed round trip through the MIOS_* exports.
-// AI-related: tools/native/mios-resolver/src/emit.rs, tools/native/mios-resolver/src/names.rs, tools/native/mios-resolver/tests/golden/, tools/drift-checks.py, tests/test-task-2054-golden-trycmd-insta-snapshots.py, tests/test-task-2174-proptest-round-trip-typed.py
+// AI-related: tools/native/mios-resolver/src/emit.rs, tools/native/mios-resolver/src/names.rs, tools/native/mios-resolver/tests/golden/, tools/drift-checks.py, src/mios-rs/mios-tests/src/ssot_and_config/rules.rs
 
 mod cli {
     use mios_resolver::emit_json::emit_json;

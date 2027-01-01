@@ -1,7 +1,7 @@
 # AI-hint: Cargo manifest for mios-wl-fixtures -- Wayland test clients for MiOS live tests: mios-subsurface-churn, a
 #          frame-paced toplevel that keeps destroying and recreating a subsurface (the mios-pacing window meter must
 #          read its rate and must not keep watches of the destroyed subsurfaces). Test-only; never installed.
-# AI-related: tools/native/Cargo.toml, tools/native/mios-wl-fixtures/src/lib.rs, tools/native/mios-wl-fixtures/examples/mios-subsurface-churn.rs, usr/share/mios/hyprland/plugins/mios-pacing/main.cpp, tests/test-window-fps-live.py
+# AI-related: tools/native/Cargo.toml, tools/native/mios-wl-fixtures/src/lib.rs, tools/native/mios-wl-fixtures/examples/mios-subsurface-churn.rs, usr/share/mios/hyprland/plugins/mios-pacing/main.cpp, src/mios-rs/mios-tests/src/hyprland_and_3d/live/games/rates.rs
 
 [package]
 name = "mios-wl-fixtures"

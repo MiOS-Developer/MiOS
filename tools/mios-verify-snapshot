@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Create/remove an isolated detached worktree at a named commit for verification runs (no lock on the live tree).
-# AI-related: usr/share/mios/mios.toml, tests/test-task-2439-concurrent-agent-shares-this.py
+# AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/repo_checks/hygiene.rs
 # Usage: mios-verify-snapshot create [REF] | path REF | remove DIR | list
 #   create prints the snapshot directory on stdout. Run any reported measurement there.
 #   Env: MIOS_VERIFY_ROOT overrides [verify_snapshot].root; MIOS_VERIFY_REPO selects the repo.
