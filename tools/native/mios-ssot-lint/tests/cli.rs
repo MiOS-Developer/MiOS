@@ -266,6 +266,7 @@ fn a_name_only_tests_use_or_a_script_sets_itself_is_no_orphan() {
     let names = [
         "MIOS_COMMENT",
         "MIOS_COPIED",
+        "MIOS_EARLY",
         "MIOS_FAMILY",
         "MIOS_GONE",
         "MIOS_NOTED",
@@ -296,7 +297,7 @@ fn a_name_only_tests_use_or_a_script_sets_itself_is_no_orphan() {
     put(
         root,
         "src/a.rs",
-        "fn a() {\n    c.env(\"MIOS_PASSED\", \"1\");\n    format!(\"MIOS_WRITTEN={v}\");\n}\n\
+        "#[cfg(test)]\nuse x;\nfn a() {\n    var(\"MIOS_EARLY\");\n    c.env(\"MIOS_PASSED\", \"1\");\n    format!(\"MIOS_WRITTEN={v}\");\n}\n\
          #[cfg(test)]\nmod t {\n    c.env(\"MIOS_READ\", \"1\");\n}\n",
     );
     git(&["init", "-q"]);
@@ -305,7 +306,16 @@ fn a_name_only_tests_use_or_a_script_sets_itself_is_no_orphan() {
     let refused: Vec<_> = names.iter().filter(|n| said.contains(*n)).collect();
     assert_eq!(
         (code, refused),
-        (1, vec![&"MIOS_COPIED", &"MIOS_GONE", &"MIOS_NOTED", &"MIOS_READ"])
+        (
+            1,
+            vec![
+                &"MIOS_COPIED",
+                &"MIOS_EARLY",
+                &"MIOS_GONE",
+                &"MIOS_NOTED",
+                &"MIOS_READ"
+            ]
+        )
     );
 }
 

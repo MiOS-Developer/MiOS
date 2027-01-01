@@ -167,6 +167,18 @@ fn use_of(path: &str, line: &str, at: usize, name: &str) -> Option<bool> {
     Some(assigned || yaml || quoted)
 }
 
+/// The line before a Rust file's test module. A lone test item above it leaves the rest of the file program text.
+fn test_module(text: &str) -> Option<usize> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    (0..lines.len()).find(|&at| {
+        (lines[at] == "#[cfg(test)]" || lines[at].starts_with("#[cfg(all(test,"))
+            && lines[at + 1..]
+                .iter()
+                .find(|line| line.ends_with(['{', ';']))
+                .is_some_and(|item| item.contains("mod ") && item.ends_with('{'))
+    })
+}
+
 /// `orphans` without the names some file sets itself and the names only tests or
 /// comments mention. Without a git listing every name stays.
 fn read_and_never_set(root: &Path, ssot: &str, orphans: &[&str]) -> BTreeSet<String> {
@@ -193,7 +205,7 @@ fn read_and_never_set(root: &Path, ssot: &str, orphans: &[&str]) -> BTreeSet<Str
     let dirs = read_list(ssot, "drift.var_closure.test_dirs");
     let globs = read_list(ssot, "drift.var_closure.test_file_globs");
     let (mut named, mut read, mut set) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    // Rust keeps its unit tests at the end of the file, behind this line.
+    // Rust keeps its unit tests at the end of the file.
     let (mut file, mut in_tests) = (String::new(), None);
     for row in String::from_utf8_lossy(&out.stdout).lines() {
         let mut parts = row.splitn(3, '\0');
@@ -208,7 +220,7 @@ fn read_and_never_set(root: &Path, ssot: &str, orphans: &[&str]) -> BTreeSet<Str
             file = path.to_string();
             in_tests = if path.ends_with(".rs") {
                 let text = fs::read_to_string(root.join(path)).unwrap_or_default();
-                text.lines().position(|l| l.trim() == "#[cfg(test)]")
+                test_module(&text)
             } else {
                 None
             };
