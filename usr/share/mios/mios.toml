@@ -28090,13 +28090,12 @@ min_checks = 20
 [pipeline.console]
 width = 100
 bar_width = 24
-# Ruling Q8: 97-ssot-lint, 98-drift-checks and the agent-pipe suites are
+# Ruling Q8: 97-ssot-lint, 98-drift-checks and the unit tests are
 # source-tree gates, so they run in the CI gate job, not here.
 post_steps = [
     { name = "post-bloat", action = "bloat" },
     { name = "post-package-health", action = "package_health" },
     { name = "99-postcheck.sh", action = "invariants" },
-    { name = "post-libexec-tests", action = "libexec_tests" },
     { name = "post-image-digests", action = "image_digests" },
     { name = "post-log-chain", action = "log_chain" },
     { name = "post-finalize", action = "finalize" },

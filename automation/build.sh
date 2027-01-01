@@ -276,63 +276,6 @@ fi
     return 0
 }
 
-_run_libexec_fixture() (
-    # A restrictive checkout umask can leave /tmp/build/usr traversable only
-    # by root. Project only these fixtures into a private, read-only test tree.
-    set -eu
-    local root
-    root=$(mktemp -d /tmp/mios-fixture.XXXXXXXX) || exit 1
-    trap 'rm -rf -- "$root"' EXIT
-    cd "$_libexec_dir/../../.." || exit 1
-    cp -a --parents usr/lib/mios usr/libexec/mios/{mios-tailscale-sync,mios_cli.py,"$1"} \
-        usr/lib/systemd/system/mios-agent-share.service usr/lib/tmpfiles.d/50-mios.conf \
-        usr/share/mios/{mios.toml,reference} tests/settings_page.py "$root/" || exit 1
-    chgrp -hR 65534 "$root" && chmod -R g=rX,o= "$root" || exit 1
-    cd "$root/usr/libexec/mios" || exit 1
-    setpriv --reuid=65534 --regid=65534 --clear-groups env HOME=/tmp PYTHONDONTWRITEBYTECODE=1 python3 "$1"
-)
-
-_post_libexec_tests() {
-_libexec_dir="$(cd "${SCRIPT_DIR}/.." && pwd)/usr/libexec/mios"
-if [[ -d "$_libexec_dir" ]] && command -v python3 >/dev/null 2>&1; then
-    _lx_fails=0
-    _lx_count=0
-    shopt -s nullglob
-    for _t in "$_libexec_dir"/test_mios_*.py; do
-        _lx_count=$((_lx_count + 1))
-        # MIOS_* resolver exports so hermetic libexec tests match the drift-gate.
-        # shellcheck disable=SC2046  # compgen emits one name per line; unset needs them split
-        # A test that refuses UID 0 (it drives fixtures that must never touch a real host as root) runs as
-        # nobody when the build is root, which an image RUN always is: the image bake is not a host.
-        _lx_as=(python3)
-        if [[ "$(id -u)" -eq 0 ]] && grep -q 'refuse UID 0' "$_t" && command -v setpriv >/dev/null 2>&1; then
-            _lx_as=(setpriv --reuid=65534 --regid=65534 --clear-groups env HOME=/tmp PYTHONDONTWRITEBYTECODE=1)
-            if [[ ${_t##*/} == test_mios_tailscale_sync.py ]] && ! "${_lx_as[@]}" test -r "$_t"; then
-                _lx_as=(_run_libexec_fixture)
-            else
-                _lx_as+=(python3)
-            fi
-        fi
-        if _lxout="$( cd "$_libexec_dir" && { unset $(compgen -v MIOS_ 2>/dev/null); PYTHONIOENCODING=utf-8 "${_lx_as[@]}" "$(basename "$_t")"; } 2>&1 )"; then
-            _row "  [ OK ] $(basename "$_t")"
-        else
-            _row "  [FAIL] $(basename "$_t")"
-            printf '%s\n' "$_lxout" | sed 's/^/      /' >&2
-            _lx_fails=$((_lx_fails + 1))
-        fi
-    done
-    shopt -u nullglob
-    [[ "$_lx_count" -gt 0 ]] || { _finding missing "No libexec test subjects discovered"; return 125; }
-    if [[ "$_lx_fails" -gt 0 ]]; then
-        die "Libexec unit tests: ${_lx_fails} test script failed"
-    fi
-else
-    _finding missing "Required libexec test environment missing"
-    return 125
-fi
-    return 0
-}
-
 _post_image_digests() {
     local q img resolved digest via registry mirror err_file key value
     local inspected=0 failed=0
@@ -589,7 +532,7 @@ _post_plan="$(MIOS_ROOT="$_mios_root" "$_miosd" build --post-list)"
 while IFS=: read -r _name _action _extra; do
     [[ -n "$_name" && -z "$_extra" && -z "${POST_SEEN[$_name]+present}" ]] || { printf '[FAIL] Invalid or duplicate post-build identity: %s\n' "$_name" >&2; exit 1; }
     case "$_action" in
-        bloat|package_health|invariants|libexec_tests|image_digests|log_chain|finalize) ;;
+        bloat|package_health|invariants|image_digests|log_chain|finalize) ;;
         *) printf '[FAIL] Unknown post-build action: %s\n' "$_action" >&2; exit 1 ;;
     esac
     if [[ -n "$_delta_from" ]]; then
