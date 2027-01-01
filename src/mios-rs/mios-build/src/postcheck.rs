@@ -710,7 +710,7 @@ fn check_sysusers_fixed_uids(root: &Path) -> CheckResult {
                 continue;
             }
             let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.len() < 3 || parts[0] != "u" || !defined.insert(parts[1].to_string()) {
+            if parts.len() < 3 || !matches!(parts[0], "u" | "u!") || !defined.insert(parts[1].to_string()) {
                 continue;
             }
             if parts[2] == "-" {
@@ -1645,6 +1645,10 @@ mod tests {
         // The same auto-UID line still fails when it is the first definition.
         write_file(tmp2.path(), "usr/lib/sysusers.d/00-early.conf", "u cephadm - \"Ceph\" /var/lib/cephadm /bin/bash\n");
         assert_eq!(check_sysusers_fixed_uids(tmp2.path()).status, CheckStatus::Fail);
+        // "u!" (locked account) lines are users too.
+        let tmp3 = TempDir::new().unwrap();
+        write_file(tmp3.path(), "usr/lib/sysusers.d/bad.conf", "u! locked - \"L\" /home/l /bin/bash\n");
+        assert_eq!(check_sysusers_fixed_uids(tmp3.path()).status, CheckStatus::Fail);
 
         // Unresolved numeric GID fails
         write_file(tmp.path(), "usr/lib/sysusers.d/badgid.conf", "u nogrp 1001:9999 \"NoGrp\" /home/n /sbin/nologin\n");
