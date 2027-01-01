@@ -1,5 +1,5 @@
 // AI-hint: Verify the executable of each crate-backed shim against Cargo's workspace binary targets.
-// AI-related: automation/98-drift-checks.sh, usr/share/mios/mios.toml [langx.ported], tests/drift-gate-negatives.sh
+// AI-related: automation/98-drift-checks.sh, usr/share/mios/mios.toml [langx.ported]
 use crate::Report;
 use serde_json::Value;
 use std::{collections::BTreeSet, path::Path, process::Command};

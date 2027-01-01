@@ -1,5 +1,5 @@
 <!-- AI-hint: Research spike deciding what the MiOS core image profile contains, measuring its size budget against a cloud VM's container store, and recording the pipeline, preflight and gate work that ships it. -->
-<!-- AI-related: usr/share/mios/mios.toml ([profiles.core] [image].core_ref [deployment.cloud].core_min_free_gb), Containerfile, automation/build.sh, automation/88-finalize.sh, .devcontainer/cloud-shell/bootstrap.sh, src/mios-rs/mios-gate/src/profiles.rs, .github/workflows/mios-ci.yml, tests/test-cloud-overlay.py, tests/drift-gate-negatives.sh, usr/share/doc/mios/adr/0025-core-image-profile.md -->
+<!-- AI-related: usr/share/mios/mios.toml ([profiles.core] [image].core_ref [deployment.cloud].core_min_free_gb), Containerfile, automation/build.sh, automation/88-finalize.sh, .devcontainer/cloud-shell/bootstrap.sh, src/mios-rs/mios-gate/src/profiles.rs, .github/workflows/mios-ci.yml, tests/test-cloud-overlay.py, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs, usr/share/doc/mios/adr/0025-core-image-profile.md -->
 # Technical Investigation & Research Spike: The core image profile for a cloud store that cannot hold the full image
 
 **Spike ID:** `SPIKE-20261121-core-image-profile-cloud`
@@ -158,7 +158,7 @@ the system-files overlay, and **no bound images, GGUF weights, flatpaks or deskt
   closure the way `packages.sh` does (`pkgs` + `requires_sections`, `enable = false` excluded
   from what an image installs, a required disabled section an error) and fails when the floor
   declares a package another profile's image never installs. Negatives: Rust integration tests
-  (a disabled planted section, a disabled required section) and `tests/drift-gate-negatives.sh`
+  (a disabled planted section, a disabled required section) and `src/mios-rs/mios-tests/src/repo_checks/faults/`
   (a planted `devloop-planted-pkg` in a disabled section the core names).
 - **Cloud preflight:** `bootstrap.sh preflight` chooses `[image].ref` when the store meets
   `min_free_gb`, else `[image].core_ref` when it meets `core_min_free_gb`, else fails naming both
@@ -198,7 +198,7 @@ overlay and firstboot provisioners. Measured, the whole closure is 912 MiB of RP
       `[image].core_ref` (`.github/workflows/mios-ci.yml`).
 - [x] Profile record in the image (`automation/build.sh`, `automation/88-finalize.sh`).
 - [x] Package-subset gate with two-sided controls (`src/mios-rs/mios-gate/src/profiles.rs`,
-      `src/mios-rs/mios-gate/tests/profiles.rs`, `tests/drift-gate-negatives.sh`).
+      `src/mios-rs/mios-gate/tests/profiles.rs`, `src/mios-rs/mios-tests/src/repo_checks/faults/`).
 - [x] Preflight selection, record and `status` (`.devcontainer/cloud-shell/bootstrap.sh`,
       `tests/test-cloud-overlay.py`).
 - [x] Docs: `.devcontainer/cloud-shell/README.md`, -dev-loop `AGENTS.md`.

@@ -2594,15 +2594,6 @@ check_test_hermeticity() {
     fi
 }
 
-check_negative_test_coverage() {
-    if _native_check miosd check_negative_test_coverage
-    then
-        echo "[98-drift-checks]   negative test coverage ratchet verified"
-    else
-        _violation "negative test coverage drift detected (/)"
-    fi
-}
-
 check_soft_mode_not_committed() {
     local hits="" f
     for f in "$ROOT"/.github/workflows/*.yml "$ROOT"/.forgejo/workflows/*.yml "$ROOT"/automation/build.sh "$ROOT"/Justfile; do
@@ -3032,9 +3023,9 @@ check_negative_coverage() {
         return
     fi
     if "$bin" negative-coverage --root "$ROOT"; then
-        echo "[98-drift-checks]   negative test coverage gate: all dispatched checks are covered or exempt"
+        echo "[98-drift-checks]   every check is turned red by a planted fault or exempt"
     else
-        _violation "drift checks lacking negative test coverage"
+        _violation "a check has no planted fault that turns it red, or the table of faults or the register of exemptions is out of step"
     fi
 }
 
@@ -3817,41 +3808,6 @@ check_no_silent_tool_skips() {
     fi
 }
 
-check_negatives_are_effective() {
-    echo "[98-drift-checks]   negative-test effectiveness check"
-    local neg_file="${ROOT}/tests/drift-gate-negatives.sh"
-    # The header above already printed, so a bare `return 0` here read as a
-    # check that ran and found nothing.
-    if [[ ! -f "$neg_file" ]]; then
-        _violation "tests/drift-gate-negatives.sh absent -- a tracked deliverable is missing, so this check cannot run"
-        return
-    fi
-
-    if _native_check mios-gate negatives-are-effective
-    then
-        echo "[98-drift-checks]   all negative tests pass structural effectiveness contract"
-    else
-        _violation "ineffective negative tests found in tests/drift-gate-negatives.sh"
-    fi
-}
-
-check_pipefail_grep_lint() {
-    echo "[98-drift-checks]   pipefail grep lint check"
-    local neg_file="${ROOT}/tests/drift-gate-negatives.sh"
-    # Same silent-skip shape as check_negatives_are_effective above.
-    if [[ ! -f "$neg_file" ]]; then
-        _violation "tests/drift-gate-negatives.sh absent -- a tracked deliverable is missing, so this check cannot run"
-        return
-    fi
-
-    if _native_check mios-gate pipefail-grep-lint
-    then
-        echo "[98-drift-checks]   no piped greps reading from non-echo/printf commands in negatives harness"
-    else
-        _violation "piped grep from non-echo/printf found in tests/drift-gate-negatives.sh"
-    fi
-}
-
 check_skip_list_covered() {
     echo "[98-drift-checks]   checking the agent-pipe skip list lives in the SSOT"
     # Declared separately: `local out=$(cmd)` returns the status of `local`, not of
@@ -4157,7 +4113,6 @@ main() {
     _run_check check_agentpipe_coverage
     _run_check check_agentpipe_ruff
     _run_check check_test_hermeticity
-    _run_check check_negative_test_coverage
     _run_check check_soft_mode_not_committed
     _run_check check_ssot_lint_equivalence
     _run_check check_gate_index
@@ -4315,8 +4270,6 @@ main() {
     _run_check check_phase_apply_class
     _run_check check_drift_stubs
     _run_check check_unwired_tools
-    _run_check check_negatives_are_effective
-    _run_check check_pipefail_grep_lint
     _run_check check_skip_list_covered
     _run_check check_ai_manifests_fresh
     _run_check check_ai_metadata_fresh
@@ -4333,7 +4286,6 @@ main() {
     _run_check check_deploy_formats
     _run_check check_verify_images
     _run_check check_temp_fixture_cleanup
-    _run_check check_negatives_registered
     _run_check check_rust_quality
     _run_check check_registrations
     _run_check check_tracked_readable
@@ -4467,11 +4419,8 @@ check_resolver_shell_equivalence() {
 # --- comment lexing preserves semantic intent across documentation generators ---
 check_comment_lex_equivalence() {
     echo "[98-drift-checks] comment lexing preserves semantic intent across documentation generators"
-    local out bin; bin="$(native_bin mios-comment-lex "${MIOS_COMMENT_LEX_BIN:-}")" || bin=""
-    if ! out=$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" MIOS_COMMENT_LEX_BIN="$bin" python3 tools/check-docs.py comment-lex 2>&1); then
-        printf '%s\n' "$out" | tail -n 12 >&2
-        _violation "comment lexer equivalence check failed"
-    fi
+    local out; out="$(_native_check mios-gate comment-lex-equivalence)" || { _violations_from "check_comment_lex_equivalence: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
 }
 
 # --- the PowerShell half of the resolver twin exists; its CONTENT is check_globals_generated's job ---
@@ -4944,13 +4893,6 @@ check_task_schema() {
     echo "[98-drift-checks] AGY-TASKS task descriptions conform strictly to task schema contract"
     local out; out="$(_native_check mios-gate schema)" || { _violations_from "check_task_schema: " "$out"; return; }
     echo "[98-drift-checks]   every AGY task carries Verify/Do-NOT and resolvable deps"
-}
-
-# --- every drift check has a corresponding negative test registered ---
-check_negatives_registered() {
-    echo "[98-drift-checks] every drift check has a corresponding negative test registered"
-    local out; out="$(_native_check mios-gate negatives-registered)" || { _violations_from "check_negatives_registered: " "$out"; return; }
-    echo "[98-drift-checks]   no orphaned negative tests, and the untested-check count is within its ratchet"
 }
 
 # --- a concurrent rewrite must not silently drop a gate registration ---

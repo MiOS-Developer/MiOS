@@ -1,5 +1,5 @@
 // AI-hint: Fails when a committed artifact recipe carries a placeholder or a credential; a disk's credential is rendered from the operator at build time by miosd artifact-build, never stored in a recipe.
-// AI-related: config/artifacts/, usr/share/mios/mios.toml, src/mios-rs/mios-build/src/artifacts.rs, tests/drift-gate-negatives.sh
+// AI-related: config/artifacts/, usr/share/mios/mios.toml, src/mios-rs/mios-build/src/artifacts.rs, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs
 
 use crate::Report;
 use mios_build::artifacts::{KICKSTART_CREDENTIALS, PLACEHOLDER};

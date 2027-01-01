@@ -37,14 +37,6 @@ AI-related: src/mios-rs/miosd/src/main.rs, automation/75-kargs-render.sh, usr/li
 
 <!-- mios-src:2ef1b3ed4d9b from src/mios-rs/miosd/tests/render_kargs.rs:1-2 -->
 
-### !/usr/bin/env bash AI-hint: bash Negative-test harness for...
-
-!/usr/bin/env bash
-AI-hint: bash Negative-test harness for the new drift gates. Inject violations, assert they fail, restore, and assert pass.
-AI-doc: usr/share/doc/mios/manual/tests.md
-AI-convention: Probe values in negative tests must be assembled dynamically (e.g. string concatenation or printf) so literals never match static grep scans in 98-drift-checks.sh.
-
-<!-- mios-src:dc1734205da1 from tests/drift-gate-negatives.sh:1-4 -->
 
 ### !/usr/bin/env bash AI-hint: Runs one registered suite tier...
 
