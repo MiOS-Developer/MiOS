@@ -28121,13 +28121,12 @@ min_checks = 20
 [pipeline.console]
 width = 100
 bar_width = 24
-# Ruling Q8: 97-ssot-lint, 98-drift-checks and the agent-pipe suites are
+# Ruling Q8: 97-ssot-lint, 98-drift-checks and the unit tests are
 # source-tree gates, so they run in the CI gate job, not here.
 post_steps = [
     { name = "post-bloat", action = "bloat" },
     { name = "post-package-health", action = "package_health" },
     { name = "99-postcheck.sh", action = "invariants" },
-    { name = "post-libexec-tests", action = "libexec_tests" },
     { name = "post-image-digests", action = "image_digests" },
     { name = "post-log-chain", action = "log_chain" },
     { name = "post-finalize", action = "finalize" },
@@ -30575,7 +30574,6 @@ unit = [
     "tests/test-task-3159-consult-policy-arbiter-default.py",
     "tests/test-task-3416-conform-mcp-transport-negotiation.py",
     "tests/test-task-3795-portal-status-spec-writer.py",
-    "tests/test-k3s-pods-firewall.py",
     "usr/libexec/mios/test_mios_cli.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.

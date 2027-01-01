@@ -18,7 +18,8 @@ bad = [
     ["position", "'top-right'"], ["position", "'top-center'"], ["max_visible", "0"], ["timeout_ms", "-1"], ["width_px", "-5"],
     ["morph_ms", "'fast'"], ["do_not_disturb", "'no'"], ["body_max_lines", "0"], ["no_anim", "false"], ["history_max_height_px", "0"],
     ["history_max_height_px", "'tall'"], ["history_max_height_px", "true"], ["history_max_height_px", ""], ["anchor", "'right'"],
-    ["event_sounds", "'on'"], ["event_volume_db", "1"], ["event_volume_db", "-91"], ["event_volume_db", ""], ["notification_volume_db", "1"], ["event_theme", "'../loud'"],
+    ["event_sounds", "'on'"], ["event_volume_db", "1"], ["event_volume_db", "-91"], ["event_volume_db", ""],
+    ["notification_volume_db", "1"], ["notification_volume_db", "-91"], ["notification_volume_db", ""], ["event_theme", "'../loud'"],
     ["event_cues", "[]"], ["event_muted_apps", "['']"],
 ]
 [settings."desktop.notifications.event_cues"]
@@ -75,6 +76,7 @@ lacks = ['console\.error\(errorString\)']
 has = [
     "hl.layer_rule(", "no_anim = true", 'layerNamespace: "mios-notifications"', "configreloaded", "property var historyList: []",
     "function recordHistory(entry)", "function clearHistory()", "function removeHistory(id)", '(theme.notificationPosition || "island")',
+    'const db = kind === "notification" ? num("notification_volume_db", base) : base',
 ]
 lacks = ["top-center"]
 edits = [["no_anim = true", "no_anim = false"]]

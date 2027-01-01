@@ -639,15 +639,10 @@ mod round_trip {
         let secret = mios_resolver::names::secret_paths(&doc);
         let held = from_database(&mut |sql| store.query(sql), None, None)
             .map_err(|e| failed("reading the seeded tables", &e))?;
+        let held = Json::Object(held);
         let mut errors: Vec<_> = registered(&doc, TO_TOML, &store).into_iter().collect();
         for path in &secret {
-            let mut keys = path.split('.');
-            let first = keys.next().and_then(|key| held.get(key));
-            if keys
-                .try_fold(first, |at, key| Some(at?.get(key)))
-                .flatten()
-                .is_some()
-            {
+            if holds(&held, &path.split('.').collect::<Vec<_>>()) {
                 errors.push(format!(
                     "{SEED}: the credential {path} reaches the database"
                 ));
@@ -662,8 +657,8 @@ mod round_trip {
             .map_err(|e| failed("printing", &e))?;
         let mut printed = parse(&printed).ok_or_else(|| failed("printing", &"no valid TOML"))?;
         let mut want = doc.clone();
-        withhold(&mut want, "", &secret);
-        withhold(&mut printed, "", &secret);
+        mios_resolver::names::withhold(&mut want, "", &secret);
+        mios_resolver::names::withhold(&mut printed, "", &secret);
         errors.extend(drift(&text, &want, &printed, "the printed document"));
 
         let scratch = Scratch::new()?;
@@ -682,14 +677,12 @@ mod round_trip {
         text.parse().ok()
     }
 
-    /// Takes the leaves whose dotted path is in `secret` out; their tables stay.
-    fn withhold(value: &mut Value, prefix: &str, secret: &BTreeSet<String>) {
-        if let Value::Table(table) = value {
-            table.retain(|key, value| {
-                let path = format!("{prefix}{key}");
-                withhold(value, &format!("{path}."), secret);
-                !secret.contains(&path)
-            });
+    /// Whether `value` has something at `keys`, in any table of a list on the way.
+    fn holds(value: &Json, keys: &[&str]) -> bool {
+        match (value, keys) {
+            (_, []) => true,
+            (Json::Array(rows), _) => rows.iter().any(|row| holds(row, keys)),
+            (_, [key, rest @ ..]) => value.get(key).is_some_and(|value| holds(value, rest)),
         }
     }
 
@@ -1304,6 +1297,16 @@ db_tables = ["package_set", "build_phase", "debloat_policy", "debloat_profile", 
         put(root, SSOT, &SOURCE.replace(from, to));
     }
 
+    /// The fixture with two people, each with a password.
+    fn people() -> String {
+        let rows = "title = \"Portal\"\npeople = [{ name = \"a\", password = \"hunter2\" }, { name = \"b\", password = \"x\" }]\n";
+        let text = SOURCE.replace("title = \"Portal\"\n", rows);
+        text.replace(
+            "[security.secret_keys]\n",
+            "[security.secret_keys]\npaths = [\"portal.people.password\"]\n",
+        )
+    }
+
     fn add(root: &Path, more: &str) {
         put(root, SSOT, &format!("{SOURCE}{more}"));
     }
@@ -1513,6 +1516,14 @@ db_tables = ["package_set", "build_phase", "debloat_policy", "debloat_profile", 
                 fill(db, data, phases, root, log)?;
                 db("INSERT INTO config_kv (scope, key, value, layer) VALUES ($1, $2, $3, 0) ON CONFLICT (scope, key, layer) DO UPDATE SET value = EXCLUDED.value", &["portal".into(), "password".into(), json!("hunter2").into()])
             }, Err("seed-db-config.py: the credential portal.password reaches the database");
+            "a credential in the rows of a list", TOML, |r, _| put(r, SSOT, &people()), Ok("mios.toml through the database and back (31 settings, 2 verbs): 31 subject(s) examined");
+            "a seeder that stores the credential of a row", TOML, |r, p| {
+                put(r, SSOT, &people());
+                p.seed = |db, data, phases, root, log| {
+                    fill(db, data, phases, root, log)?;
+                    db("INSERT INTO config_kv (scope, key, value, layer) VALUES ($1, $2, $3, 0) ON CONFLICT (scope, key, layer) DO UPDATE SET value = EXCLUDED.value", &["portal".into(), "people".into(), json!([{"name": "a"}, {"name": "b", "password": "hunter2"}]).into()])
+                };
+            }, Err("seed-db-config.py: the credential portal.people.password reaches the database");
             "a seeder that stores nothing", TOML, |_, p| p.seed = |_, _, _, _, _| Ok(()), Err("mios.toml through the database and back (0 settings, 0 verbs): no subjects examined");
             "a materializer that reads a column that is not there", TOML, |_, p| p.project = |query, _, _| Ok(query("SELECT nme FROM verb ORDER BY name")?.concat()), Err("materialize-config-toml.py: printing failed: verb has no column nme that was seeded");
             "a materializer that prints a verb without its command", TOML, |_, p| p.project = |query, layer, file| Ok(project(query, layer, file)?.replace("cmd = \"run it\"\n", "")), Err("usr/share/mios/mios.toml:37: drift in the printed document at verbs.fetch.cmd: SSOT string -> absent");
