@@ -279,7 +279,7 @@ fn resolve(path: &Path) -> PathBuf {
     }
     out
 }
-fn canonical_path(path: &Path) -> bool {
+pub(super) fn canonical_path(path: &Path) -> bool {
     path.is_absolute()
         && !path.as_os_str().as_encoded_bytes().starts_with(b"//")
         && resolve(path) == path
@@ -434,7 +434,7 @@ impl Ledger {
         }
         Ok(rows)
     }
-    fn archived(&self, launch_id: &str) -> PathBuf {
+    pub(super) fn archived(&self, launch_id: &str) -> PathBuf {
         self.root.join(format!("archive/{launch_id}.json"))
     }
     /// Move a receipt to archive/. The lease of a chat that can be resumed stays.

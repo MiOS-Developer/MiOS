@@ -228,10 +228,10 @@ fn head_rows(mut rows: Vec<Json>) -> Res<Vec<Json>> {
             "type" => "object", "required" => required, "additionalProperties" => false, "properties" => properties,
         } }
     };
-    let action = obj! { "type" => "string", "enum" => ["continue", "answer", "launch"] };
+    let action = obj! { "type" => "string", "enum" => ["continue", "answer", "launch", "refill"] };
     rows.push(obj! {
         "name" => "mios_agent_plan",
-        "description" => "Head only. Submit one batch of owned idle continuations. Each id is a fresh receipt ID. Read back goals separately. Or prepare a list of continue, answer or launch jobs, then confirm its returned ID once for serial dispatch.",
+        "description" => "Head only. Submit one batch of owned idle continuations. Each id is a fresh receipt ID. Read back goals separately. Or prepare continue, answer, launch or refill jobs and confirm once. For refill use id of the reviewed worker report and task of the owned successor. Verify native receipt with mios_agent_next.",
         "inputSchema" => obj! {
             "type" => "object",
             "additionalProperties" => false,

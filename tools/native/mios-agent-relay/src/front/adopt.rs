@@ -196,7 +196,7 @@ fn stop_held(
     recheck: impl FnOnce(&Json) -> Res<()>,
 ) -> Res<Json> {
     let mut row = match ledger.get(launch_id)? {
-        Some(row) if matches_head(&row, ctx) => row,
+        Some(row) if matches_head(&row, ctx) || same_lineage(&row, ctx) => row,
         _ => return blocked("receipt_not_in_workspace"),
     };
     if row.is_true("adopted") {
@@ -204,6 +204,15 @@ fn stop_held(
     }
     if let Some(done) = prior_stop(&row, request_id)? {
         return Ok(done);
+    }
+    // A worker of an earlier generation is never signalled. It is only seen to be gone.
+    if !matches_head(&row, ctx) {
+        if !reclaimable(&row, ctx) {
+            return blocked("worker_stop_identity_unverified");
+        }
+        return Ok(obj! {
+            "launch_id" => launch_id, "request_id" => request_id, "state" => "target_exited_before_signal",
+        });
     }
     let ids = ["cli_pid", "bootstrap_pid", "cli_start"].map(|key| row.int(key));
     let [Some(pid), Some(boot), Some(start)] = ids else {

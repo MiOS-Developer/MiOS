@@ -1,6 +1,6 @@
 // AI-hint: Relay calls of a workspace session, task dispatch runs, plans, repair and worker refill.
 // AI-related: usr/lib/mios/mios_worker_launch.py
-use super::{common::*, delivery, fleet, headctx, ledger, mail, names::*, relay, worker};
+use super::{common::*, delivery, evidence, fleet, headctx, ledger, mail, names::*, relay, worker};
 use crate::{arr, obj};
 use ledger::Ledger;
 use mail::HeadKey;
@@ -617,25 +617,26 @@ pub fn relay_call(name: &str, args: &Json, own_stdio: bool) -> Res<Json> {
             return mail::head_mail(&head, name, args);
         }
     }
-    let (ledger, row) = match binding {
+    let held = match binding {
         Some(binding) if !WORKER_READ.contains(&name) => binding,
         binding => return relay_read(name, args, binding.is_some(), own_stdio),
     };
     if !WORKER_MAIL.contains(&name) {
         return blocked("worker_relay_action_not_allowed");
     }
-    let launch = text_at(&row, "launch_id")?;
+    let (ledger, row) = &held;
+    let launch = text_at(row, "launch_id")?;
     let token = ledger.read_lease(launch)?;
     let request = if name == "mios_agent_send" && args.get("to") != row.get("head_id") {
         let relay_dir = ledger.root.parent().ok_or("no relay directory")?;
-        let note = mail::peer_note(relay_dir, &row, args, now())?;
-        mail::relay_args(&row, name, &note, &token)?
+        let note = mail::peer_note(relay_dir, row, args, now())?;
+        mail::relay_args(row, name, &note, &token)?
     } else {
-        mail::relay_args(&row, name, args, &token)?
+        mail::relay_args(row, name, args, &token)?
     };
-    answered(
+    let answer = answered(
         name,
-        (&row, &token),
+        (row, &token),
         || relay::agent_relay_call(name, &request),
         || {
             let Some((ledger, now)) = headctx::find_worker()? else {
@@ -643,7 +644,9 @@ pub fn relay_call(name: &str, args: &Json, own_stdio: bool) -> Res<Json> {
             };
             Ok(Some((now, ledger.read_lease(launch)?)))
         },
-    )
+    )?;
+    evidence::observe(&held, name, &answer);
+    Ok(answer)
 }
 /// CALL's answer. A mail read that got none is tried once more, if SEEN still finds the same worker and lease.
 fn answered(
