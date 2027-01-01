@@ -937,6 +937,24 @@ fn top_k(asked: Option<&Value>, usual: i64) -> Option<i64> {
     Some(wanted.clamp(1, 50))
 }
 
+/// The body of a search. A number that a `Value` cannot hold (NaN, 300 digits) is there as its text, so that it is read,
+/// refused or stored as what was sent; where only text counts it stays no text.
+fn search_body(body: &[u8]) -> Result<Map<String, Value>, Response> {
+    let read = || {
+        let text = py::json_text(body)?;
+        py::loads_with(&text, char::REPLACEMENT_CHARACTER, |number| number.into())
+    };
+    let (Ok(mut plain), Ok(Value::Object(mut exact))) = (object(body), read()) else {
+        return Err(refuse(400, "a JSON object is required"));
+    };
+    for key in ["query", "query_class"] {
+        if let (Some(plain), Some(exact)) = (plain.get_mut(key), exact.get_mut(key)) {
+            *exact = plain.take();
+        }
+    }
+    Ok(exact)
+}
+
 fn asked_query(body: &Map<String, Value>) -> Result<&str, Response> {
     match body.get("query") {
         Some(Value::String(query)) if !py::strip(query).is_empty() => Ok(query),
@@ -993,7 +1011,7 @@ async fn retrieval_manifest(
     if !manifest_retrieval_enabled(&app, &orchestration(&app), &table) {
         return Err(refuse(404, "manifest retrieval is disabled"));
     }
-    let body = object(&body).map_err(|_| refuse(400, "a JSON object is required"))?;
+    let body = search_body(&body)?;
     let tuning = manifest_tuning(&app, &table);
     let settings = app.part::<Settings>();
     let version = settings.emb_version.as_str();
@@ -1035,7 +1053,7 @@ async fn retrieval_manifest(
 /// Search every document, or walk the manifest tree when the class of the question calls for it. A question without a
 /// class gets one from the model.
 async fn retrieval(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Response> {
-    let body = object(&body).map_err(|_| refuse(400, "a JSON object is required"))?;
+    let body = search_body(&body)?;
     let query = asked_query(&body)?;
     let (table, rules) = (toml_section(&app, "knowledge"), orchestration(&app));
     let enabled = manifest_retrieval_enabled(&app, &rules, &table);
@@ -1336,7 +1354,8 @@ mod tests {
         let none = json!({"GET /v1/inference/lora/list": [200, {"adapters": [], "enabled": true}]});
 
         // Retrieval over a tree of two branches: the model finds every question to be of the class "tree" and
-        // answered by the branch b, or fails when it is asked "down". No database, no embedding lane.
+        // answered by the branch b, of a class there is not when asked "odd", or fails when asked "down". No database,
+        // no embedding lane.
         let disabled = json!([404, {"error": "manifest retrieval is disabled"}]);
         let papers = at("papers");
         for (path, manifest) in [
@@ -1359,7 +1378,12 @@ mod tests {
         let model = post(move |Json(body): Json<Value>| async move {
             let question = body["messages"][1]["content"].to_string();
             seen.lock().unwrap().push(body);
-            let content = r#"{"query_class": "tree", "selected_ids": ["b", "zz"]}"#;
+            let class = if question.contains("odd") {
+                "zz"
+            } else {
+                "tree"
+            };
+            let content = json!({"query_class": class, "selected_ids": ["b", "zz"]}).to_string();
             let answer = json!({"choices": [{"message": {"content": content}}]});
             let status = if question.contains("down") { 500 } else { 200 };
             reply(status, answer)
@@ -1510,7 +1534,14 @@ mod tests {
                         found("retrieval.results", "down", "both", json!({"strategy": "manifest", "query_class": "tree"})),
                     "POST /v1/retrieval {\"query\": \"down\"}":
                         found("retrieval.results", "down", "ab", json!({"strategy": "vector", "query_class": null})),
+                    "POST /v1/retrieval {\"query\": \"odd\"}":
+                        found("retrieval.results", "odd", "ab", json!({"strategy": "vector", "query_class": null})),
                     "POST /v1/retrieval {\"query\": 5}": [400, {"error": "query must be a non-empty string"}],
+                    "POST /v1/retrieval {\"query\": NaN}": [400, {"error": "query must be a non-empty string"}],
+                    "POST /v1/retrieval {\"query\": \"q\", \"query_class\": \"x\", \"top_k\": NaN}":
+                        [400, {"error": "top_k must be an integer"}],
+                    "POST /v1/retrieval/manifest {\"action\": 123456789012345678901234567890}":
+                        [400, {"error": "Unknown action: 123456789012345678901234567890"}],
                     "POST /v1/retrieval []": [400, {"error": "a JSON object is required"}],
                     "POST /v1/retrieval {\"query\": \"q\", \"query_class\": \"x\", \"top_k\": \"x\"}":
                         [400, {"error": "top_k must be an integer"}],
@@ -1586,7 +1617,7 @@ mod tests {
             let have = asked.iter().filter(|body| **body == want).count();
             same(&format!("{label} in {asked:?}"), have, times);
         }
-        same("questions to the model", asked.len(), 6);
+        same("questions to the model", asked.len(), 7);
 
         let rules = json!({"retrieval_strategy_default": " MANIFEST", "retrieval_strategy_by_query_class":
             {"a": "vector", "b": "tree", "c": false}});
