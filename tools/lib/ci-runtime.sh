@@ -160,11 +160,13 @@ mios_ci_with_portal() (
     # shellcheck disable=SC2329 # called by the trap
     stop() {
         local pid
-        for pid in $work $server; do kill "$pid" 2>/dev/null || true; done
+        for pid in $work $server; do kill -- "-$pid" 2>/dev/null || true; done
         for pid in $work $server; do wait "$pid" 2>/dev/null || true; done
         rm -rf "$state"
     }
     trap stop EXIT
+    # Each of the two gets its own process group, so that its children end with it.
+    set -m
     # No database is there, and a busy build machine must not answer the smoke with "throttled".
     MIOS_PORTS_AGENT_PIPE="$port" MIOS_BIND_HOST=127.0.0.1 MIOS_AGENT_PIPE_SOCKET="$state/socket" \
         MIOS_PGVECTOR_ENABLE=0 MIOS_PSI_ENABLE=false "$relay" run mios-agent-pipe >"$state/log" 2>&1 &
