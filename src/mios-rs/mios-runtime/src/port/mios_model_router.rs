@@ -912,6 +912,11 @@ mod tests {
             assert_eq!((&*lane.name, &lane.base), (name, &base));
         }
         let vendor_context = router.context;
+        let exported = mios_resolver::emit::build_exports_map(&vendor, 0);
+        for name in ["MIOS_ROUTING_ROUTER_CTX", "MIOS_ROUTER_CTX"] {
+            let shipped = vendor_context.to_string();
+            assert_eq!(exported.get(name), Some(&shipped), "{name}");
+        }
         for (canonical, old, want) in [
             (Some("65536"), "8192", 65536),
             (Some(""), "32768", 32768),

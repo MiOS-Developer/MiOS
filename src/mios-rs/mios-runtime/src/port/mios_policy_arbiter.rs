@@ -689,6 +689,8 @@ b|read||a,b|read => {"allow": true, "reason": "", "rule": "allow_list"}
 |||,| => {"allow": false, "reason": "'' is not on the arbiter allow-list", "rule": "allow_list"}
 é|Bogus||| Interactive  => {"allow": false, "reason": "'\u00e9' (Bogus-tier) is at/above the arbiter block tier 'interactive'", "rule": "block_tier"}
 x|write|||interactive => {"allow": true, "reason": "", "rule": "ok"}
+pc_type|interactive|||interactive => {"allow": false, "reason": "'pc_type' (interactive-tier) is at/above the arbiter block tier 'interactive'", "rule": "block_tier"}
+anything|write|||write => {"allow": false, "reason": "'anything' (write-tier) is at/above the arbiter block tier 'write'", "rule": "block_tier"}
 x|write|||bogus => {"allow": true, "reason": "", "rule": "ok"}
 "#;
         for line in verdicts.trim().lines() {

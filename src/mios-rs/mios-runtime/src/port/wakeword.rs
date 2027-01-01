@@ -834,6 +834,55 @@ mod tests {
         assert!(losses.sum::<f64>() / 10.0 > 1.0);
         assert!(last(word).denoise_db < 10.0);
 
+        // Frames no microphone gives; the numbers are those of the Python.
+        let steady = [1.0; FRAME];
+        let clipped = from_fn(|i| if i % 2 == 0 { 10.0 } else { -10.0 });
+        let tone = |at: usize| {
+            from_fn(|i| 0.5 * (2.0 * PI * 1000.0 * (at * FRAME + i) as f64 / RATE as f64).sin())
+        };
+        let tones: Vec<_> = (0..RATE / FRAME).map(tone).collect();
+        for (label, frames, denoise, speech) in [
+            (
+                "a steady +1",
+                &[steady][..],
+                2.69397147794912,
+                0.8418908833759882,
+            ),
+            (
+                "clipped at 10",
+                &[steady, clipped],
+                1.5564946784360691,
+                0.08338270424997561,
+            ),
+            ("1 kHz", &tones, 9.542424264856157, 0.9945654698250832),
+        ] {
+            let mut pipeline = Pipeline::new(THRESHOLD, VAD_THRESHOLD);
+            for frame in frames {
+                assert_eq!(pipeline.process(*frame), None, "{label}");
+            }
+            let status = pipeline.finish();
+            assert!(!status.detected && status.vad_active, "{label}");
+            assert_eq!(status.frames, frames.len(), "{label}");
+            assert!((status.denoise_db - denoise).abs() < 1e-9, "{label}");
+            assert!((status.vad_probability - speech).abs() < 1e-9, "{label}");
+        }
+        let short = report(&[0, 12].repeat(10), THRESHOLD).unwrap();
+        assert_eq!(short.get("total_frames"), Some(&Json::Int(0)), "10 samples");
+        let ambient = report(&signal(Sound::Hum, 1.5, 0.02), THRESHOLD).unwrap();
+        assert_eq!(heard(&ambient), [], "ambient noise");
+        let phrase = signal(Sound::Phrase, 1.5, 0.035);
+        let noisy = report(&phrase, 0.50).unwrap();
+        assert!(!heard(&noisy).is_empty(), "the phrase in loud noise");
+
+        // 30 ms of audio take less than 1.5 ms; the best of five, as other tests run beside this one.
+        let cost = (0..5).map(|_| {
+            let start = std::time::Instant::now();
+            let frames = last(&phrase).frames;
+            start.elapsed().as_secs_f64() * 1000.0 / frames as f64
+        });
+        let cost = cost.fold(f64::MAX, f64::min);
+        assert!(cost < 1.5, "{cost} ms for a frame");
+
         // Nothing carries over to the next run.
         let fresh = last(&[]);
         assert_eq!((fresh.frames, fresh.denoise_db), (0, 0.0));

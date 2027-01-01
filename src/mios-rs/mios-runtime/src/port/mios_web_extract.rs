@@ -1213,6 +1213,43 @@ mod tests {
             let row = (key, Json::Str(value.into()));
             assert!(rows.contains(&row), "{key}: {rows:?}");
         }
+        // Publication, modification and event dates stay apart, and a page that is loading has no text.
+        let dated = |published: &str, modified: &str| {
+            format!(
+                r#"<script type="application/ld+json">{{"@type":"NewsArticle","mainEntityOfPage":{{"@id":"http://h/"}},
+                "datePublished":"{published}","dateModified":"{modified}","about":{{"@type":"Event","startDate":"2026-11-03"}}}}
+                </script><article><p>x</p></article>"#
+            )
+        };
+        let loading = format!(
+            r#"<meta property="og:type" content="article"><meta property="article:published_time" content="2026-11-03">
+            <main><div role="progressbar" aria-busy="true">{}</div></main>"#,
+            "Loading ".repeat(120)
+        );
+        for (label, html, dates, article) in [
+            (
+                "old",
+                dated("2024-01-02", "2026-11-03"),
+                ["2024-01-02", "2026-11-03"],
+                "x",
+            ),
+            ("loading", loading, ["2026-11-03", ""], ""),
+            ("event-only", dated("", ""), ["", ""], "x"),
+        ] {
+            let rows = article_metadata(&html, "http://h/", 200);
+            for (key, value) in [
+                ("document_type", "article"),
+                ("published_date", dates[0]),
+                ("modified_date", dates[1]),
+                ("article_text", article),
+            ] {
+                let row = (key, Json::Str(value.into()));
+                assert!(rows.contains(&row), "{label}, {key}: {rows:?}");
+            }
+            let event = (label != "loading").then(|| Json::Str("2026-11-03".into()));
+            let events = ("event_dates", Json::List(event.into_iter().collect()));
+            assert!(rows.contains(&events), "{label}: {rows:?}");
+        }
     }
 
     #[test]

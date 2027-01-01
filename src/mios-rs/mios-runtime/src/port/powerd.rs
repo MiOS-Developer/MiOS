@@ -725,6 +725,102 @@ mod tests {
     }
 
     #[test]
+    fn damaged_files_and_other_programs_leave_a_usable_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // The numbers of the Python, but for the last: a charge beyond 32 bits is ignored here.
+        put(root, &LAPTOP);
+        put(root, &[(ONLINE, "0"), (STATUS, "Discharging")]);
+        for (charge, want) in [
+            ("invalid_string", 100),
+            ("", 100),
+            ("105%", 100),
+            ("-20", -20),
+            ("99.999", 100),
+            ("N/A", 100),
+            ("\0\u{1}\u{2}\u{ff}", 100),
+            ("   \n\t  ", 100),
+            ("1000000000000000000000", 100),
+        ] {
+            put(root, &[(CHARGE, charge)]);
+            let wanted = (false, want, "Discharging".into());
+            assert_eq!(daemon(root).telemetry(), wanted, "charge {charge:?}");
+        }
+        fs::write(root.join(CHARGE), b"\0\x01\x02\xff").unwrap();
+        let wanted = (false, 100, "Discharging".into());
+        assert_eq!(daemon(root).telemetry(), wanted, "a charge not in UTF-8");
+
+        for (saved, want) in [
+            ("", ["AC", "balance_performance"]),
+            ("{\"power_source\":", ["AC", "balance_performance"]),
+            ("{broken json}", ["AC", "balance_performance"]),
+            (
+                "{\"power_source\": \"BATTERY\", \"cpu_epp\": \"power\"}",
+                ["BATTERY", "power"],
+            ),
+        ] {
+            put(root, &[("run/state.json", saved)]);
+            let state = daemon(root).state;
+            assert_eq!([&*state.power_source, &*state.cpu_epp], want, "{saved:?}");
+            let rest = (
+                &*state.active_model_tier,
+                state.battery_pct,
+                state.ac_online,
+            );
+            assert_eq!(rest, ("heavy", 100, true), "{saved:?}");
+        }
+    }
+
+    #[test]
+    fn programs_that_poll_together_keep_the_state_file_whole() {
+        // Every program is this test, started again.
+        if let Ok(root) = std::env::var("MIOS_TEST_POWER_ROOT") {
+            let state = format!("{root}/run/state.json");
+            let args = ["--sysfs-root", &root, "--state-file", &state, "--json"];
+            let args = args.map(str::to_owned);
+            std::process::exit((0..20).map(|_| main(&args)).max().unwrap());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        put(root, &LAPTOP);
+        let mut shared = daemon(root);
+        shared.poll();
+        let programs: Vec<_> = (0..5)
+            .map(|_| {
+                let test =
+                    "port::powerd::tests::programs_that_poll_together_keep_the_state_file_whole";
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "--nocapture", test])
+                    .env("MIOS_TEST_POWER_ROOT", root)
+                    // No real podman.
+                    .env("PATH", "/nonexistent")
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let saved = || {
+            let text = fs::read(root.join("run/state.json")).unwrap();
+            serde_json::from_slice::<State>(&text).unwrap()
+        };
+        for source in ["BATTERY", "AC"].repeat(10) {
+            put(root, &[(ONLINE, if source == "AC" { "1" } else { "0" })]);
+            shared.apply(source);
+            assert!(["AC", "BATTERY"].contains(&&*saved().power_source));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for program in programs {
+            let done = program.wait_with_output().unwrap();
+            let said = String::from_utf8_lossy(&done.stderr);
+            assert!(done.status.success() && !said.contains("Failed"), "{said}");
+            assert!(String::from_utf8_lossy(&done.stdout).contains("\"power_source\""));
+        }
+        daemon(root).poll();
+        assert_eq!(saved().power_source, "AC");
+    }
+
+    #[test]
     fn checks_arguments_and_limits_commands() {
         for (args, want) in [
             (

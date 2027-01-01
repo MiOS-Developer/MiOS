@@ -829,6 +829,27 @@ allow_ssh = true
             assert_eq!(flags, expected, "{line}");
         }
 
+        let peers = [
+            "invalid_peer_no_port",
+            "10.0.0.1:abc",
+            "192.168.1.100:51820",
+        ]
+        .map(str::to_owned);
+        let rules = render("wg0", "127.0.0.1", 53, "0x100", &peers);
+        assert!(
+            rules.contains("192.168.1.100 udp dport 51820 accept"),
+            "a good peer among bad ones: {rules}"
+        );
+        assert!(
+            !rules.contains("invalid_peer_no_port"),
+            "a peer without a port: {rules}"
+        );
+        let set = rules.split_once("set local_ipv4 {").unwrap().1;
+        let set = set.split_once("elements = { ").unwrap().1;
+        let set = set.split_once(" }").unwrap().0;
+        let local = "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, 169.254.0.0/16";
+        assert_eq!(set, local, "the elements of local_ipv4");
+
         let peers = ["198.51.100.1:51820".to_owned(), "no-port".to_owned()];
         let rules = render("wgtest0", "127.0.0.9", 5353, "0x7", &peers);
         let output = rules.split_once("chain output_filter {").unwrap().1;

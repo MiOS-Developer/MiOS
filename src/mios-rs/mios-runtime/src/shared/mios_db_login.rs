@@ -466,6 +466,29 @@ mod tests {
             // Not assert_eq: a Login cannot be printed.
             assert!(resolve(env, role).ok() == expected, "{label}");
         }
+        let named = |name: &str| {
+            let rows = [
+                ("MIOS_PGVECTOR_HOST", "h"),
+                (PORT, "5544"),
+                ("MIOS_PGVECTOR_USER", "u"),
+                ("MIOS_PGVECTOR_PASS", "p"),
+                ("MIOS_PGVECTOR_DB", "d"),
+            ];
+            let row = rows.into_iter().find(|row| row.0 == name);
+            row.map(|row| row.1.to_owned())
+        };
+        let all = resolve(named, || Ok(Some("unused".into()))).unwrap();
+        let wanted = Login {
+            port: 5544,
+            dbname: "d".into(),
+            ..made("h", "u", "p")
+        };
+        assert!(all == wanted, "every setting named");
+        assert_eq!(
+            url(&all),
+            "postgresql://u:p@h:5544/d",
+            "every setting named"
+        );
         assert!(account().unwrap().is_some());
         assert_eq!(role_in(list, "", || Ok(None)).unwrap(), None);
 

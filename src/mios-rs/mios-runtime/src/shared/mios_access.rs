@@ -383,6 +383,61 @@ mod tests {
             ..Person::default()
         };
         assert_eq!(found[4], eve);
+
+        // The owner, the row in question, and a correct row after it: that one keeps its service.
+        let hash = r#""password_hash":"$6$a$b""#;
+        for (label, name, rest, password) in [
+            ("a locked login", "bad", r#""password_hash":"!""#, ""),
+            (
+                "a password that is no hash",
+                "bad",
+                r#""password_hash":"plain""#,
+                "",
+            ),
+            ("a name that is an option", "-o", hash, ""),
+            (
+                "meta is a list",
+                "bad",
+                r#""password_hash":"$6$a$b","meta":["open-webui"]"#,
+                "$6$a$b",
+            ),
+            (
+                "meta is text",
+                "bad",
+                r#""password_hash":"$6$a$b","meta":"open-webui""#,
+                "$6$a$b",
+            ),
+            (
+                "meta is a number",
+                "bad",
+                r#""password_hash":"$6$a$b","meta":1"#,
+                "$6$a$b",
+            ),
+            (
+                "services is a number",
+                "bad",
+                r#""password_hash":"$6$a$b","meta":{"services":1}"#,
+                "$6$a$b",
+            ),
+        ] {
+            let rows = format!(
+                r#"[{{"name":"user","uid":1000}},{{"uid":2100,"name":"{name}",{rest}}},
+                  {{"uid":2001,"name":"anna","meta":{{"services":["open-webui"]}}}}]"#
+            );
+            let found = people(&rows_of(rows.as_bytes()).unwrap());
+            let seen: Vec<_> = found[1..]
+                .iter()
+                .map(|p| (p.name.as_str(), p.password.as_str(), p.services.clone()))
+                .collect();
+            let mut wanted = vec![
+                (name, password, set(&[])),
+                ("anna", "", set(&["open-webui"])),
+            ];
+            if name == "-o" {
+                wanted.remove(0);
+            }
+            assert_eq!(seen, wanted, "{label}");
+        }
     }
 
     #[test]
