@@ -141,7 +141,7 @@ for attempt in 1 2 3; do
 
     # A window-list refresh frees memory Qt still uses: a QML garbage collection during the update group frees the
     # observers of HyprlandToplevel.lastIpcObject, and the request socket is deleted inside its own readyRead. The Dock
-    # then dies in Qt::endPropertyUpdateGroup(). Upstream v0.3.2 and master still do both; carry the fix until it does not.
+    # then dies in Qt::endPropertyUpdateGroup(). The pinned upstream release and master still do both; carry the fix until it does not.
     refresh_patch="${SCRIPT_DIR}/../src/quickshell/patches/hyprland-refresh-use-after-free.patch"
     [[ -f "$refresh_patch" ]] || refresh_patch="/src/quickshell/patches/hyprland-refresh-use-after-free.patch"
     if grep -q 'delete requestSocket;' "$BUILD_DIR/src/wayland/hyprland/ipc/connection.cpp" 2>/dev/null; then
