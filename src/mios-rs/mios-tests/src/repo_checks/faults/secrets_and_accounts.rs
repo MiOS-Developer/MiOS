@@ -26,7 +26,7 @@ const HA: &str = "usr/lib/systemd/system/mios-ha-bootstrap.service";
 const SECRETS_FILE: &str = "EnvironmentFile=/etc/mios/secrets.env";
 
 const AGENTS: &str = "usr/lib/systemd/system/mios-agents.service";
-const WRITES_MODEL: &str = r#"ExecStartPre=/bin/sh -c 'printf "MIOS_FRONTIER_LANE_B_MODEL=\"%%s\"\n" "$(mios-toml-get frontier lane_b_model)" > /run/mios-agents-frontier.env'
+const WRITES_MODEL: &str = r#"ExecStartPre=/bin/sh -c 'printf "MIOS_FRONTIER_LANE_B_MODEL=\"%%s\"\n" "$(/usr/libexec/mios/mios-toml-get frontier lane_b_model)" > /run/mios-agents-frontier.env'
 "#;
 
 const AUTORUN: &str = "usr/share/mios/ventoy/autorun/01-sysrescue-firstboot.sh";

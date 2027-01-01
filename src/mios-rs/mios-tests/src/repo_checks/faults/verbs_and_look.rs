@@ -239,8 +239,8 @@ pub const FAULTS: &[Fault] = &[
         setup: &[],
         rows: &[(
             "a suite taken out of its tier",
-            &[Swap(SSOT, "\n    \"tests/test-a2o-fallback.sh\",", "")],
-            &["tests/test-a2o-fallback.sh is tracked but runs in no tier and is not exempt"],
+            &[Swap(SSOT, "\n    \"tests/test-directory-dispatch.sh\",", "")],
+            &["tests/test-directory-dispatch.sh is tracked but runs in no tier and is not exempt"],
         )],
     },
     Fault {

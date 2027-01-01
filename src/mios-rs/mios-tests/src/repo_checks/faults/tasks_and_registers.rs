@@ -175,7 +175,7 @@ pub const FAULTS: &[Fault] = &[
         rows: &[
             (
                 "one more test named after a task",
-                &[Loose("tests/test-task-99999-x.py", "")],
+                &[Swap(SSOT, "\nmax_task_test_files = ", "\nmax_task_test_files = 0 # "), Loose("tests/test-task-99999-x.py", "")],
                 &["tests/test-task-99999-x.py"],
             ),
             (
