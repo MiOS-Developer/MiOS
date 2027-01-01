@@ -2014,10 +2014,10 @@ automation/99-postcheck.sh			1	0	75a3dedb3323	DROP	banner		0				0
 automation/99-postcheck.sh			2	25	7662f85f70e1	STAY	local-scoped		0				0
 automation/99-postcheck.sh			1	1	7e8de760c1a6	DROP	commented-out-code		0				0
 automation/99-postcheck.sh	1	5	5	43	845010814b0e	STAY	ai-header		0	usr/share/doc/mios/manual/automation.md	mios-src:845010814b0e	43	1
-automation/99-postcheck.sh			2	19	865de700554c	STAY	local-scoped		0				0
 automation/99-postcheck.sh			1	4	a745dfc28176	STAY	inline-scoped		0				0
 automation/99-postcheck.sh			1	9	ae3d3c1e8a8e	STAY	local-scoped		0				0
 automation/99-postcheck.sh			3	48	af89f1acbbe7	STAY	midsize-why		0				0
+automation/99-postcheck.sh			3	34	ba9a5d79bdc8	MIGRATE	midsize-narrative		0				0
 automation/99-postcheck.sh			1	2	bd3a3e388485	STAY	inline-scoped		0				0
 automation/99-postcheck.sh			1	0	d0d93a858adc	DROP	banner		0				0
 automation/99-postcheck.sh			4	41	d1d6d7c2170c	STAY	midsize-why		0				0

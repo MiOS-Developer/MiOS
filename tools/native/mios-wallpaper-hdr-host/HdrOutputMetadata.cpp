@@ -60,7 +60,7 @@ struct Output { wl_output *proxy=nullptr; std::string name; uint32_t global=0; b
 struct Globals {
     wp_color_manager_v1 *manager=nullptr;
     uint32_t managerGlobal=0;
-    bool pq=false,bt2020=false,parametric=false,intent=false,done=false,removed=false;
+    bool linear=false,srgb=false,pq=false,bt2020=false,parametric=false,intent=false,done=false,removed=false;
     std::vector<std::unique_ptr<Output>> outputs;
 };
 void outGeometry(void*,wl_output*,int32_t,int32_t,int32_t,int32_t,int32_t,const char*,const char*,int32_t){}
@@ -77,9 +77,11 @@ void managerFeature(void*d,wp_color_manager_v1*,uint32_t n){
  if(n==WP_COLOR_MANAGER_V1_FEATURE_PARAMETRIC)static_cast<Globals*>(d)->parametric=true;
 }
 void managerTf(void*d,wp_color_manager_v1*,uint32_t n){
+ if(n==WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_EXT_LINEAR)static_cast<Globals*>(d)->linear=true;
  if(n==WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ)static_cast<Globals*>(d)->pq=true;
 }
 void managerPrim(void*d,wp_color_manager_v1*,uint32_t n){
+ if(n==WP_COLOR_MANAGER_V1_PRIMARIES_SRGB)static_cast<Globals*>(d)->srgb=true;
  if(n==WP_COLOR_MANAGER_V1_PRIMARIES_BT2020)static_cast<Globals*>(d)->bt2020=true;
 }
 void managerDone(void*d,wp_color_manager_v1*){static_cast<Globals*>(d)->done=true;}
@@ -149,5 +151,5 @@ HdrOutputMetadata queryHdrOutput(const QString &screenName) {
     x.primaries!=WP_COLOR_MANAGER_V1_PRIMARIES_BT2020||
     x.reference==0||x.targetPeak<=x.reference||x.targetPeak>10000||
     x.targetMinimum/10000.0>=x.reference)return {};
- return {true,double(x.reference),double(x.targetPeak),x.targetMinimum/10000.0};
+ return {true,double(x.reference),double(x.targetPeak),x.targetMinimum/10000.0,globals.linear && globals.srgb};
 }

@@ -212,6 +212,7 @@ QtObject {
             readonly property bool bridgeAvailable: typeof hdrBridge !== "undefined"
             property bool hdrPending: false
             property bool hdrReady: false
+            property bool hdrLinear: false
             property real hdrReference: 0
             property real hdrPeak: 0
             readonly property bool outputActive: win.visible
@@ -234,7 +235,7 @@ QtObject {
             onOutputActiveChanged: if (win.outputActive && win.ready && win.hold) win.settle()
             Component.onCompleted: {
                 win.screen = win.displayRef
-                win.hdrPending = win.bridgeAvailable && hdrBridge.prepare(win)
+                win.hdrPending = win.bridgeAvailable && (typeof hdrBridge.prepareExtended === "function" ? hdrBridge.prepareExtended(win) : hdrBridge.prepare(win))
                 win.visible = true
                 win.syncOutputActive()
                 win.ready = true
@@ -251,6 +252,10 @@ QtObject {
             // qml runner never supplies hdrBridge and is unaltered SDR.
             Connections {
                 target: win.bridgeAvailable ? hdrBridge : null
+                ignoreUnknownSignals: true
+                function onLinearReady(candidate) {
+                    if (candidate === win && win.hdrPending) win.hdrLinear = true
+                }
                 function onSwapchainChecked(candidate, ok, reference, peak) {
                     if (candidate !== win || !win.hdrPending) return
                     if (ok) {
@@ -303,6 +308,7 @@ QtObject {
                 anchors.fill: parent
                 visible: !win.hdrPending
                 hdrEnabled: win.hdrReady
+                hdrLinear: win.hdrLinear
                 hdrReferenceNits: win.hdrReference
                 hdrPeakNits: win.hdrPeak
                 hdrExposure: host.hdrExposure

@@ -557,6 +557,8 @@ QS.ShellRoot {
         function toast(title, body) { post({ title: title, body: body || "", kind: "info" }) }
         // The output that shows it: the focused one, else (no focus known, or no shell surface there) the first.
         function post(t) {
+            if (!t.n && !t.silent)
+                MiOS.NotifModel.cue(["error", "warning", "failure", "success", "question"].indexOf(t.kind) >= 0 ? t.kind : "notification")
             MiOS.NotifModel.recordHistory(t)
             const screens = QS.Quickshell.screens
             const on = screens.some(s => s.name === screenName) ? screenName : (screens.length ? screens[0].name : "")
@@ -584,7 +586,7 @@ QS.ShellRoot {
         target: QS.Quickshell
         function onReloadCompleted() {
             notifBus.post({
-                title: "Quickshell Reloaded",
+                title: "Quickshell Reloaded", silent: true,
                 body: "Shell configuration reloaded successfully.",
                 kind: "success",
                 timeout: 3000
@@ -607,7 +609,13 @@ QS.ShellRoot {
         imageSupported: true
         bodySupported: true
         persistenceSupported: false
-        onNotification: n => { n.tracked = true; notifBus.fromServer(n) }
+        onNotification: n => {
+            const fresh = !n.tracked && !n.lastGeneration
+            n.tracked = true
+            if (fresh && n.urgency !== NotificationUrgency.Low)
+                MiOS.NotifModel.cue(n.urgency === NotificationUrgency.Critical ? "error" : "notification", n)
+            notifBus.fromServer(n)
+        }
         // A shell reload keeps the tracked notifications (keepOnReload): show the ones still open again.
         Component.onCompleted: Qt.callLater(() => {
             for (const n of (notifServer.trackedNotifications ? notifServer.trackedNotifications.values : []))
@@ -625,6 +633,7 @@ QS.ShellRoot {
                                     views: MiOS.NotifModel.views.map(v => v.snapshot()) })
         }
         function post(title: string, body: string, kind: string): void { notifBus.post({ title: title, body: body, kind: kind || "info" }) }
+        function previewSound(kind: string): bool { return MiOS.NotifModel.cue(kind) }
         function dismissAll(): void { for (const v of MiOS.NotifModel.views) v.dismissAll() }
         function dnd(on: bool): void { MiOS.NotifModel.setDnd(on) }
         function reload(): void { MiOS.NotifModel.reload() }

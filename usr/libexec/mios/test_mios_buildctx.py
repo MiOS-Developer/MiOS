@@ -37,17 +37,13 @@ def find_bash():
 class TestWorkflow4BuildContext(unittest.TestCase):
 
     def test_task1_build_driver_syntax_typo(self):
-        """Task 1: Verify line 25 in mios-build-driver prints current timestamp."""
+        """Task 1: Verify the build start message prints the current timestamp."""
         driver_path = os.path.join(REPO_ROOT, "usr/libexec/mios/mios-build-driver")
         self.assertTrue(os.path.isfile(driver_path), f"File not found: {driver_path}")
         with open(driver_path, "r", encoding="utf-8") as f:
-            lines = f.readlines()
-        
-        # Verify line 25 syntax
-        self.assertGreaterEqual(len(lines), 25)
-        line25 = lines[24] # 0-indexed
-        self.assertIn("$(date -Iseconds)", line25)
-        self.assertNotIn("starting at $\"", line25)
+            starts = [line.strip() for line in f if "[mios-build-driver] starting at" in line]
+        self.assertEqual(len(starts), 1)
+        self.assertTrue(starts[0].startswith('echo "[mios-build-driver] starting at $(date -Iseconds)"'), starts[0])
 
         # Run bash -n
         rel_driver = os.path.relpath(driver_path, REPO_ROOT).replace("\\", "/")

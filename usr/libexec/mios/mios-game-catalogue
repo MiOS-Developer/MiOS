@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import re
 import sys
@@ -258,7 +259,42 @@ def resolve_launch_argv(
     return [str(policy["launcher_bin"]), "-L", trusted_core, str(rom_path)]
 
 
+def _exec_steam_retroarch(argv):
+    """Exec only the installed RetroArch; preserve the validated game argv.
+
+    This is invoked by the managed Steam shortcut (as a %command% prefix)
+    or directly by the trusted chooser. No shell and no persistent config
+    overwrite. All rendering, audio and Steam overlay injection stay intact.
+    """
+    # Validate the inner command but preserve Steam's tracking helpers. All
+    # cores inherit the same account config as direct launches: no injected
+    # driver, pad renumbering, reservation reset or controller filter edits.
+    runtime = pathlib.Path.home() / ".local/share/Steam/steamrt64"
+    wrapped = (len(argv) in (10, 11)
+               and list(argv[:4]) == [str(runtime / "steam-launch-wrapper"),
+                                      "--", str(runtime / "reaper"), "SteamLaunch"]
+               and re.fullmatch(r"AppId=[0-9]{1,10}", argv[4])
+               and argv[5] == "--")
+    game = argv[6:] if wrapped else argv
+    if (not game or game[0] != "/usr/bin/retroarch"
+            or len(game) not in (4, 5)
+            or game[-3] != "-L" or any(not arg or arg.startswith("-") for arg in game[-2:])
+            or (len(game) == 5 and game[1] != "-f")):
+        raise ValueError("expected the managed RetroArch command")
+    return os.execv(argv[0], argv)
+
+
 def main(argv: list[str] | None = None) -> int:
+    selected = sys.argv[1:] if argv is None else argv
+    if selected and selected[0] == "--steam-input-launch":
+        try:
+            if len(selected) < 3 or selected[1] != "--":
+                raise ValueError("expected --steam-input-launch -- %command%")
+            _exec_steam_retroarch(selected[2:])
+            return 0
+        except (KeyError, OSError, RuntimeError, ValueError) as error:
+            print(f"MiOS Steam launch unavailable: {error}", file=sys.stderr)
+            return 1
     ap = argparse.ArgumentParser(description="Build MiOS game-centric catalogue or emit native launch argv")
     ap.add_argument("--ssot", type=pathlib.Path, default=DEFAULT_SSOT)
     ap.add_argument("--records-json", type=pathlib.Path, required=True)

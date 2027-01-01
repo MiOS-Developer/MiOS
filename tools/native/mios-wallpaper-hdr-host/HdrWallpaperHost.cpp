@@ -25,7 +25,9 @@ class HdrBridge final : public QObject {
     Q_OBJECT
 public:
     using QObject::QObject;
-    Q_INVOKABLE bool prepare(QQuickWindow *window) {
+    Q_INVOKABLE bool prepare(QQuickWindow *window) { return prepareOutput(window,false); }
+    Q_INVOKABLE bool prepareExtended(QQuickWindow *window) { return prepareOutput(window,true); }
+    bool prepareOutput(QQuickWindow *window,bool allowLinear) {
         // Must run before show/create and after selecting the screen.
         if (!window || window->isVisible() || window->handle() ||
             QGuiApplication::platformName() != QStringLiteral("wayland") ||
@@ -47,27 +49,40 @@ public:
             // Qt owns image-description creation for its own surface. No duplicate
             // wp_color_management_surface object is created by this candidate.
             QSurfaceFormat fmt=window->format();
-            fmt.setColorSpace(QColorSpace(QColorSpace::Bt2100Pq));
-            fmt.setRedBufferSize(10); fmt.setGreenBufferSize(10); fmt.setBlueBufferSize(10);
+            const bool linear=allowLinear && metadata.extendedLinear;
+            const int bits=linear?16:10;
+            fmt.setColorSpace(QColorSpace(linear?QColorSpace::SRgbLinear:QColorSpace::Bt2100Pq));
+            fmt.setRedBufferSize(bits); fmt.setGreenBufferSize(bits); fmt.setBlueBufferSize(bits);
             window->setFormat(fmt);
-            window->setProperty("_qt_sg_hdr_format", QStringLiteral("hdr10"));
+            window->setProperty("_qt_sg_hdr_format", linear?QStringLiteral("scrgb"):QStringLiteral("hdr10"));
             // Keep the candidate output black until actual RHI negotiation. The
             // full app must still gate HDR content on Wayland description-ready
             // + set_image_description evidence for this exact surface.
             QPointer<QQuickWindow> safe(window);
             auto once=std::make_shared<bool>(false);
-            QObject::connect(window,&QQuickWindow::afterRendering,window,[this,safe,once,metadata] {
+            QObject::connect(window,&QQuickWindow::afterRendering,window,[this,safe,once,metadata,linear] {
                 if (!safe || *once) return;
                 if (auto *sc=safe->swapChain()) {
                     *once=true;
-                    const bool actual=sc->format()==QRhiSwapChain::HDR10 &&
-                        sc->isFormatSupported(QRhiSwapChain::HDR10);
-                    QMetaObject::invokeMethod(this,[this,safe,actual,metadata]{
-                        if (!safe) return;
-                        const bool formatMatches=safe->format().colorSpace()==QColorSpace(QColorSpace::Bt2100Pq);
+                    const auto wanted=linear?QRhiSwapChain::HDRExtendedSrgbLinear:QRhiSwapChain::HDR10;
+                    const bool actual=sc->format()==wanted && sc->isFormatSupported(wanted);
+                    QMetaObject::invokeMethod(this,[this,safe,actual,metadata,linear]{
+                        if (!safe || !safe->screen() || !safe->handle()) return;
+                        const bool formatMatches=safe->format().colorSpace()==QColorSpace(linear?QColorSpace::SRgbLinear:QColorSpace::Bt2100Pq);
                         const bool ready=actual&&formatMatches;
-                        std::fprintf(stderr,"mios-hdr-output: %s actualHdr10=%d formatPq=%d reference=%.2f peak=%.2f\n",
-                            qPrintable(safe->screen()->name()),int(actual),int(formatMatches),metadata.referenceNits,metadata.peakNits);
+                        if (!ready && linear && safe->isVisible()) {
+                            // Recreate while still black. Never put PQ values on a linear surface.
+                            safe->setVisible(false);
+                            safe->releaseResources();
+                            safe->destroy();
+                            if (prepare(safe.data())) {
+                                safe->setVisible(true);
+                                return;
+                            }
+                        }
+                        if(ready && linear) emit linearReady(safe);
+                        std::fprintf(stderr,"mios-hdr-output: %s actualHdr10=%d formatPq=%d actualScRGB=%d reference=%.2f peak=%.2f\n",
+                            qPrintable(safe->screen()?safe->screen()->name():QString()),int(actual&&!linear),int(formatMatches&&!linear),int(ready&&linear),metadata.referenceNits,metadata.peakNits);
                         std::fflush(stderr);
                         emit swapchainChecked(safe,ready,metadata.referenceNits,metadata.peakNits);
                     },Qt::QueuedConnection);
@@ -110,7 +125,8 @@ public:
         window->setVisible(true);
     }
 signals:
-    void swapchainChecked(QQuickWindow *window,bool actualHdr10,double referenceNits,double peakNits);
+    void linearReady(QQuickWindow *window);
+    void swapchainChecked(QQuickWindow *window,bool ready,double referenceNits,double peakNits);
     void metadataRechecked(QQuickWindow *window,bool valid);
 private:
     QSet<QQuickWindow*> pendingChecks;

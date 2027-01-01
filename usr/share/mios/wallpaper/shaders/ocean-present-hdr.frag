@@ -17,7 +17,7 @@ layout(std140, binding = 0) uniform buf {
     float u_dark;      // 1 = dark grade, 0 = light grade ([theme].mode)
     float u_intro;     // 0..1 login spill progress
     vec2 u_ref;        // HTML reference sim grid (texels)
-    float u_hdr;       // 1 only when actual HDR10 swapchain + surface description are proven
+    float u_hdr;       // 1: BT.2020 PQ, 2: extended linear sRGB
     float u_reference_nits; // from verified output description
     float u_peak_nits;      // from verified output description
     float u_exposure;       // SSOT diffuse exposure, not monitor SDR brightness
@@ -80,7 +80,8 @@ void main(){
     // not synthesize a specular highlight or alter the scene spatially.
     // Decode the authored grade without an 8-bit intermediate; preserve
     // any authored over-reference values until the real output peak.
-    vec3 nits=toBt2020*srgbToLinear(col*s)*u_reference_nits*clamp(u_exposure,0.5,4.0);
+    vec3 nits=srgbToLinear(col*s)*u_reference_nits*clamp(u_exposure,0.5,4.0);
+    if (u_hdr < 1.5) nits=toBt2020*nits;
     float maximum=max(max(nits.r,nits.g),nits.b);
     // One hue-preserving, monotone shoulder across the whole authored field.
     // Identity below 75% of real output peak; continuous unit slope at knee.
@@ -89,6 +90,12 @@ void main(){
     if (maximum>knee) {
         float rolled=knee+room*(1.0-exp(-(maximum-knee)/room));
         nits*=rolled/maximum;
+    }
+    if (u_hdr > 1.5) {
+        // scRGB encoding unit, not a monitor setting. Retain extended highlights.
+        const float scRGBUnitNits=80.0;
+        fragColor=vec4(nits/scRGBUnitNits,1.0);
+        return;
     }
     vec3 encoded=pq(nits);
     // Triangular dither in final 10-bit PQ code values, not the nonlinear

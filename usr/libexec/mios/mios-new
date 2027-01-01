@@ -94,7 +94,7 @@ def render_template(content, name, type_name, description=None, ordinal=None, re
     return content
 
 def next_ordinal(dest_dir, width):
-    """Return max(existing ordinal)+1; the directory is the allocation record."""
+    """Return the lowest unused positive ordinal, like miosd; the directory is the allocation record."""
     pat = re.compile(r"^(\d{%d})-" % width)
     used = set()
     try:
@@ -105,7 +105,10 @@ def next_ordinal(dest_dir, width):
         m = pat.match(entry)
         if m:
             used.add(int(m.group(1)))
-    return max(used, default=0) + 1
+    n = 1
+    while n in used:
+        n += 1
+    return n
 
 def get_dest_path(name, type_name, repo_root):
     cfg = mios_toml.load_merged()

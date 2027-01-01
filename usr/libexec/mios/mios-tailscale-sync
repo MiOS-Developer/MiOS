@@ -1028,6 +1028,11 @@ def _write_private(path: str, text: str, mode: int = 0o600) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     with os.fdopen(fd, "w") as f:
         f.write(text)
+        # Public Portal/Forge fragments must remain readable under a 077 service umask.
+        # Private state retains its restrictive create mode.
+        if mode == 0o644:
+            f.flush()
+            os.fchmod(f.fileno(), mode)
     os.replace(tmp, path)
 
 

@@ -254,6 +254,7 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
             # Only the pre-fix script reads these; the fix resolves the env layers.
             f"m.VENDOR_TOML = {vendor!r}\n"
             f"m.HOST_TOML = {os.path.join(tmp, 'absent.toml')!r}\n"
+            f"m.PORTAL_HOME = {os.path.join(tmp, '66-portal-home.toml')!r}\n"
             + patches + module_code + "\n"
             "sys.exit(m.main())\n")
         env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
@@ -1837,7 +1838,8 @@ mcp = "http://127.0.0.1:1/mcp"
         # Terminals, an IDE and consoles: the tailnet's owner alone reaches them by default.
         sources = {src for g in policy["grants"] for src in g["src"] if not src.startswith("tag:")}
         self.assertEqual(sources, {"autogroup:owner"})
-        self.assertNotIn("replicated", {s["data"] for s in services}, "nothing here replicates its data yet")
+        self.assertEqual({s["key"] for s in services if s["data"] == "replicated"},
+                         {"guacamole", "agent-share"}, "only shared-state services may be replicated")
         self.assertNotIn("ConditionVirtualization", data["units"]["mios-tailscale-sync.service"]["Unit"],
                          "a WSL guest never hosts a service")
         loopback_only = set()
@@ -2154,16 +2156,21 @@ class TestPortalProbeCoverage(unittest.TestCase):
                      ("get", "/"), ("post", "/v1/chat/completions"), ("websocket", "/portal/term/{port}")):
             self.assertIn(want, self.routes)
         self.assertGreater(len(self.routes), 60)
-        self.assertEqual(self.gated, {"/v1/", "/a2a"})
+        self.assertEqual(self.gated, {"/v1", "/a2a", "/iostest", "/skills", "/dci", "/kg"})
 
     def test_vendor_portal_probes_cover_every_agent_pipe_route(self):
         self.assertEqual(uncovered_routes(self.routes, self.probes, self.gated, self.open), [])
 
     def test_the_round_four_probe_list_misses_the_ungated_routes(self):
         # Negative control: v2's three probes let /skills/run, /dci/*, /kg/lookup through.
-        missing = uncovered_routes(self.routes, ["/", "/v1/chat/completions", "/a2a"], self.gated, self.open)
+        probes = ["/", "/v1/chat/completions", "/a2a"]
+        # Reproduce the historical ungated scope as well as its probe list.
+        missing = uncovered_routes(self.routes, probes, set(), self.open)
         for path in ("/skills/run", "/dci/deliberate", "/kg/lookup", "/iostest", "/v1"):
             self.assertIn(path, missing)
+        actual = uncovered_routes(self.routes, probes, self.gated, self.open)
+        for path in ("/skills/run", "/dci/deliberate", "/kg/lookup", "/iostest"):
+            self.assertIn(f"{path} (no probe under /{path.split('/')[1]})", actual)
 
     def test_a_new_route_is_never_missed(self):
         extra = self.routes | {("get", "/newcap/run"), ("websocket", "/newws")}
