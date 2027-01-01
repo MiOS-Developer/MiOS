@@ -405,7 +405,9 @@ const CASES: &[Case] = &[
     (
         "the gate names the pod and member that moved without a new projection",
         || {
-            let copied = files(&format!("^{}/", word(&["k3s", "manifests", "output_dir"])));
+            let projected = word(&["k3s", "manifests", "output_dir"]);
+            let template = "usr/share/mios/templates/k3s-manifest";
+            let copied = files(&format!("^({projected}/|{template}$)"));
             // The gate finds this checkout's mios-gen while it looks at the copy.
             let bin = tempfile::tempdir()?;
             let kept = std::env::var("MIOS_NATIVE_BIN_DIR").unwrap_or_default();

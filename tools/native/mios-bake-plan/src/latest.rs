@@ -219,12 +219,18 @@ fn run_stdin(cmd: &str, args: &[&str], input: &str) -> Result<String, String> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("could not run {cmd}: {e}"))?;
-    child
+    let sent = child
         .stdin
         .take()
         .ok_or("no stdin")?
-        .write_all(input.as_bytes())
-        .map_err(|e| format!("{cmd}: {e}"))?;
+        .write_all(input.as_bytes());
+    // A program that ended without reading says itself whether that was a failure.
+    if let Err(e) = sent.or_else(|e| match e.kind() {
+        std::io::ErrorKind::BrokenPipe => Ok(()),
+        _ => Err(e),
+    }) {
+        return Err(format!("{cmd}: {e}"));
+    }
     let out = child
         .wait_with_output()
         .map_err(|e| format!("{cmd}: {e}"))?;

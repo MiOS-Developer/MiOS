@@ -3176,7 +3176,7 @@ essentials = ["identity.username", "identity.hostname", "identity.fullname", "us
 groups = [
   { id = "setup", label = "MiOS setup", text = "Who you are, how MiOS looks and what your assistant is called.", applies = "after the next restart", tables = [] },
   { id = "people", label = "People and sign-in", text = "Accounts, passwords, keys, language and time.", applies = "after the next restart", tables = ["identity", "user", "accounts", "shared_login", "auth", "passport", "agent_passport", "ssh", "gitconfig", "portal", "locale"] },
-  { id = "look", label = "Desktop and look", text = "Colors, fonts, glass, windows, bars and the dock.", applies = "after you sign in again", tables = ["theme", "colors", "appearance", "branding", "desktop", "graphics", "legibility", "btop", "dashboard", "rde", "mons", "shell", "dotfiles", "templates", "template_gate", "variants"] },
+  { id = "look", label = "Desktop and look", text = "Colors, fonts, glass, windows, bars and the dock.", applies = "after you sign in again", tables = ["theme", "colors", "appearance", "branding", "desktop", "graphics", "legibility", "rde", "mons", "shell", "dotfiles", "templates", "template_gate", "variants"] },
   { id = "input-devices", label = "Keyboard, mouse and controller", text = "Shortcuts and what each button does.", applies = "after you sign in again", tables = ["keybindings"] },
   { id = "assistant", label = "MiOS AI", text = "Your assistant, its models, memory and web research.", applies = "after the next restart", tables = ["mios", "ai", "browser_ai", "nodes", "lanes", "llamacpp", "gpu", "hwcaps", "owui", "web_research", "search", "knowledge", "memory", "lsfs", "pgvector", "database", "finetune", "artifacts"] },
   { id = "agents-and-tools", label = "Agents and tools", text = "What agents may do, how they work together and what they may spend.", applies = "after the next restart", tables = ["agents", "agent_pipe", "agent_cli", "gateway", "mcp", "a2a", "gossip", "hermes", "dispatch", "routing", "verbs", "recipes", "skills", "hitl", "computer_use", "android", "os_control", "code_mode", "aci", "dci", "sandbox", "worker_tools", "refine", "planner", "polish", "council", "consensus", "reflect", "daemon", "selfimprove", "cost", "slo", "sched", "scheduler", "admission", "budget", "reliability", "frontier", "drift_monitor", "orchestration", "open_terminal", "run_template", "tasks", "pipeline", "converge"] },
@@ -3190,7 +3190,7 @@ groups = [
 ]
 # The UI level of a table or key (a dotted path; the nearest listed path above a key decides, anything unlisted is "common"):
 # common settings open first on a group's page, then the group's "Admin settings" and "Extras" sections, closed.
-levels = { admin = ["sandbox", "hitl", "admission", "budget", "reliability", "slo", "drift_monitor", "verity", "uki", "audit", "compliance", "greenboot", "kargs", "psi", "firewall", "ports", "quadlets", "services", "k3s"], extras = ["mons", "btop", "rde", "dashboard", "templates", "variants", "finetune", "artifacts", "nanokvm", "powershell"] }
+levels = { admin = ["sandbox", "hitl", "admission", "budget", "reliability", "slo", "drift_monitor", "verity", "uki", "audit", "compliance", "greenboot", "kargs", "psi", "firewall", "ports", "quadlets", "services", "k3s"], extras = ["mons", "terminal.desktop.views.system.btop", "rde", "terminal.desktop.views.system.dashboard", "templates", "variants", "finetune", "artifacts", "nanokvm", "powershell"] }
 # The tier a save of a table or key goes to, by the same nearest-path rule: "host" is /etc/mios/mios.d/ (machine settings, written by
 # root), anything unlisted is "user" (~/.config/mios/). Never the vendor file /usr/share/mios/mios.toml: no level writes there.
 tiers = { host = ["ports", "firewall", "quadlets", "services", "k3s", "kargs", "uki", "verity", "network", "tailscale", "boot", "storage", "greenboot"] }
@@ -4248,7 +4248,7 @@ fields = [
   { key = "mons", label = "MiOS-Mon" },
   { key = "rde", label = "Remote development" },
   { key = "os_control", label = "Windows and apps control" },
-  { key = "btop", label = "System monitor (btop)" },
+  { key = "terminal.desktop.views.system.btop", label = "System monitor (btop)" },
   { key = "a2a", label = "Agent to agent" },
   { key = "owui", label = "Open WebUI" },
   { key = "ttyd", label = "Web terminals" },
@@ -30371,13 +30371,10 @@ unit = [
     "tests/test-mios-agy-handoff.py",
     "tools/mios-owui-migration/test_plan.py",
     "tools/mios-owui-migration/test_sqlite_inventory.py",
-    "tests/test-hyprland-sdr-white-level.py",
-    "tests/test-hyprland-focus-dwell.py",
     "tests/test-wait-live-program-trust.sh",
     "tests/test-theme-merge.py",
     "tests/test-cdi-gen.py",
     "tests/test-cdi-device-isolate.sh",
-    "tests/test-audio-stream-whisper.py",
     "tests/test-audio-tts-piper.py",
     "tests/test-mesh-distributor.py",
     "tests/test-task-failover.py",
@@ -30403,7 +30400,6 @@ unit = [
     "tests/test-refine-guards.py",
     "tests/test-context-processing.py",
     "tests/test-db.py",
-    "tests/wallpaper/test-hdr-gradient.py",
     "tests/test-agent-pipe-scheduling.py",
     "tests/test-sample-tune.py",
     "tests/test-tool-batch.py",
@@ -30459,7 +30455,6 @@ unit = [
     "tests/test-portal-probe.py",
     "tests/test-portal-terminal-init.py",
     "tests/test-android-app-only-browser.py",
-    "tests/test-notify-island.py",
     "tests/test-crawl4ai-arch-fallback.py",
     "tests/test-boot02-oscap-im-gate.py",
     "tests/test-account-identity.py",
@@ -30474,7 +30469,6 @@ unit = [
     "tests/test-blender-mcp-live.py",
     "tests/test-blender-mcp-real.py",
     "tests/test-mcp-federation.py",
-    "tests/test-mios-controls-visual-live.py",
     "tests/test-tmuxos-launcher-live.py",
     "tests/test-ui-margin-unify-live.py",
     "tests/test-drift-gate.py",
@@ -30991,6 +30985,7 @@ branding               = { images = "all" }
 "windows.xbox"         = { images = ["mios-xbox", "mios-xbox-arm"] }
 
 [spec.coverage.not_applicable.mios-xbox]
+"theme.surface_gate"              = "a check of this repository's own files; no image renders it"
 "colors.canvas"                   = "semantic light/dark canvas role consumed by Linux portal, GTK, and Qt theme renderers"
 "colors.ink"                      = "semantic dark-ink role consumed by Linux portal, GTK, and Qt pastel controls"
 "colors.primary_surface"          = "semantic seafoam surface role consumed by Linux portal, GTK, and Qt theme renderers"

@@ -215,7 +215,7 @@ fn root_takes(tree: &Path, secret: &str) -> Got<Option<bool>> {
         .args(["bake-hash"])
         .path_first(&tools)
         .env("MIOS_VENDOR_TOML", tools.join("mios.toml"))
-        .env("MIOS_HOST_TOML", "/nonexistent")
+        .env("MIOS_HOST_TOML", tools.join("none"))
         .done()?;
     if done.code == 3 {
         return Ok(None);
@@ -1067,7 +1067,7 @@ id() { echo 0; }
         ("fedora", false, "podman", "cargo() { :; }", "fails", 1, "Failed to install prerequisites for target 'fedora': podman"),
     ];
     for (target, image, missing, compiler, dnf, code, says) in hosts {
-        let marker = if image { "/" } else { "/nonexistent" };
+        let marker = if image { "/" } else { "/dev/null/none" };
         let set = format!("MISSING={missing} DNF={dnf} MIOS_OSTREE_BOOTED_MARKER={marker}");
         let call = format!("resolve_target_prereqs {target}; echo RAN");
         let script = format!("{LOG}{set}{stubs}{compiler}\n{body}{call}");

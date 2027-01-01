@@ -302,6 +302,7 @@ impl Probe<'_> {
             .env("QT_QPA_PLATFORM", "wayland")
             .env("QT_QUICK_BACKEND", "software")
             .env("MIOS_TOML_GET", "/bin/false")
+            .env("MIOS_THEME_BRIDGE", "/nonexistent")
             .env("PROBE_STATES", self.then.to_string());
         if let Some(desk) = self.desk {
             cage = desk
@@ -1018,13 +1019,50 @@ pub const CASES: &[Case] = &[
         let run = |id: &str, icons: &Json| eval(&[(&format!("{lamp}{} }})()", script(id)), names(icons.clone()))]);
         assert_eq!(run("known", &icon)?[0], json!([7, 8, 9, 10]));
         assert_eq!(run("other", &icon)?[0], json!([804, 1066, 512, 56]), "the bottom middle of the screen");
-        let pick = re(r"(?s)const r = (\(Array\.isArray\(iconRect\).*?)\n\s+if \(targetOutput").captures(qs("AppLaunch")).ok_or("no icon choice")?;
-        let safe = json!([936, 1016, 48, 48]);
-        for (rect, want) in [(json!([]), &safe), (json!([0, 0, 0, 0]), &safe), (json!([5, 6, 7, 8]), &json!([5, 6, 7, 8]))] {
-            assert_eq!(&eval(&[(&pick[1], json!({"iconRect": rect}))])?[0], want);
+        // A measured place wins; else the published icon, else that screen's dock, else another screen's.
+        let published = qml_code(qs("DockLamp"));
+        let record = block(&published, "function recordLaunch(");
+        let origin = |record: &str, place: &Json, outputs: &Json| -> Any<Json> {
+            let code = format!("(() => {{ let pendingLaunches = [], launchSeq = 0; const launchWriter = {{setText() {{}}}}
+                const stripDesktop = id => id.replace(/\\.desktop$/, ''), classesForEntry = () => []
+                return ({record})({{id: 'known.desktop'}}, 'B', place).rect }})()");
+            let names = json!({"place": place, "lamp": {"outputs": outputs}});
+            Ok(eval(&[(&code, names)])?.remove(0))
+        };
+        let (own, dock, far) = (json!([7, 8, 9, 10]), json!([1, 2, 3, 4]), json!([5, 5, 5, 5]));
+        let with_icon = json!({"B": {"icons": [{"app_id": "other", "rect": far}, {"app_id": "known", "rect": own}], "dock_rect": dock}});
+        let without = json!({"A": {"icons": [{"app_id": "known", "rect": far}]}, "B": {"icons": [], "dock_rect": dock}});
+        let elsewhere = json!({"A": {"icons": [{"desktop_id": "known.desktop", "rect": far}], "dock_rect": dock}});
+        let measured = json!([50, 60, 70, 80]);
+        let unmeasured = [json!([]), json!(null), json!([0, 0, 0, 0]), json!([0, 0, 48, 48]), json!([5, 6, 0, 8]), json!([5, 6, 7, "8"])];
+        let check = |record: &str| -> Check {
+            assert_eq!(origin(record, &measured, &with_icon)?, measured, "the measured place was lost");
+            for place in &unmeasured {
+                for (outputs, want) in [(&with_icon, &own), (&without, &dock), (&elsewhere, &far)] {
+                    let got = origin(record, place, outputs)?;
+                    if got != *want {
+                        return Err(format!("from {place} an app grows out of {got}, not {want}").into());
+                    }
+                }
+            }
+            Ok(())
+        };
+        check(record)?;
+        for (from, to) in [
+            ("box[2] > 0 && box[3] > 0", "true"),
+            ("ic.app_id === appId", "true"),
+            ("if (!r && out && Array.isArray(out.dock_rect)", "if (false && Array.isArray(out.dock_rect)"),
+            ("for (const k in lamp.outputs)", "for (const k in {})"),
+        ] {
+            assert!(check(&swap(record, from, to)).is_err(), "unnoticed: {from} -> {to}");
         }
         rules(&[
-            ("AppLaunch", &[r"DockLamp\.recordLaunch\(entry, targetOutput, r\)"], &[], ("DockLamp.recordLaunch(entry, targetOutput, r)", "")),
+            (
+                "AppLaunch",
+                &[r"DockLamp\.recordLaunch\(entry, targetOutput, check\.iconRect\)"],
+                &[],
+                ("DockLamp.recordLaunch(entry, targetOutput, check.iconRect)", ""),
+            ),
             (
                 "Sidebar",
                 &[r"AppLaunch\.launch\(entry, outName, rect\)\s+shellState\.drawerOpen = false"],
@@ -1258,13 +1296,17 @@ pub const CASES: &[Case] = &[
         let check = |paths: Vec<String>| -> Any<String> {
             let done = run(lint).args(["--bare"]).args(paths).limit(110).done()?;
             let all = done.out + &done.err;
-            Ok(all.lines().filter(|l| l.contains("[syntax]") || l.contains("Error:")).collect::<Vec<_>>().join("\n"))
+            // Qt 6.8 names the place and the token it expected, but no category.
+            let bad = re(r"\[syntax\]|Error:|\.qml:\d+:\d+: Expected token");
+            Ok(all.lines().filter(|l| bad.is_match(l)).collect::<Vec<_>>().join("\n"))
         };
         let shell = files(r"^usr/share/mios/(?:quickshell|greeter|displays)/[^/]+\.qml$");
         assert_eq!(check(shell.iter().map(|p| p.to_string()).collect())?, "");
         let dir = tempfile::tempdir()?;
         write(&dir.path().join("Bad.qml"), "import QtQuick\nItem { property bool x: ( }\n");
-        has(&check(vec![dir.path().join("Bad.qml").display().to_string()])?, &["[syntax]"])
+        let said = check(vec![dir.path().join("Bad.qml").display().to_string()])?;
+        assert!(re(r"\[syntax\]|Bad\.qml:\d+:\d+: Expected token").is_match(&said), "{said}");
+        Ok(())
     }),
     ("mobile tabs get their size, colour and corners from the settings", || {
         let desk = |data: &toml::Value| -> Any<Desk> {

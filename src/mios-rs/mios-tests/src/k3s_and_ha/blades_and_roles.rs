@@ -276,7 +276,12 @@ fn no_second_copies() -> Check {
     // An older unit in /etc still mounts this folder there.
     let folder = repo().join("usr/share/mios/k3s-manifests").canonicalize()?;
     let folder = folder.strip_prefix(repo().canonicalize()?)?.display();
-    let shipped = ["README.md", "generated/tailscale/README.md"];
+    // K3s reads only .yaml, .yml and .json files there.
+    let shipped = [
+        "README.md",
+        "generated/tailscale/README.md",
+        "venv-services/Containerfile",
+    ];
     let shipped = shipped.map(|name| format!("{folder}/{name}"));
     assert_eq!(files(&format!("^{folder}/")), shipped);
     let role = setting(&["units", "mios-k3s-master.target", "Unit"]);

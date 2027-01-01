@@ -158,17 +158,39 @@ fn portal_rebuild() -> Check {
         say() { printf '%s\n' "$*"; }
         git() {
             [[ $1 == clone ]] || { command git "$@"; return; }
-            say "clone $3 $7"; cp -r "$SOURCES" "${@: -1}"
+            say "clone $3 $7"; [[ ! -v NO_CLONE ]] || return 1; cp -r "$SOURCES" "${@: -1}"
         }
         cmake() {
+            say "cmake $1"
             [[ $1 == --build ]] || { built_from=$2; return; }
             mkdir -p "$2"; cat "$built_from"/src/{*,*/*}.cpp > "$2/xdg-desktop-portal-hyprland"
+            [[ ! -v NO_PICKER ]] || return 0
+            mkdir "$2/hyprland-share-picker"; echo new > "$2/hyprland-share-picker/hyprland-share-picker"
         }
-        rpm() { [[ $1 == -q ]] || cat "$MADE/packages"; }
+        pkg-config() {
+            case "$*" in
+            "--print-errors --exists hyprtoolkit >= 0.6.0") [[ ! -v NO_SDK ]] ;;
+            "--exists hyprwayland-scanner") ;;
+            *) return 2 ;;
+            esac
+        }
+        ldd() { say "libhyprtoolkit.so.0 => ${LIBRARY:-/usr/lib64/libhyprtoolkit.so.0}"; }
+        rpm() {
+            case "$*" in
+            -qa*) cat "$MADE/packages" ;;
+            *hyprwayland-scanner*) return 1 ;;
+            esac
+        }
         dnf() { say "dnf $*"; }
     "#;
     let common = r#"mios_err() { say "$*"; }; mios_log() { say "$*"; }; mios_ok() { say "$*"; }; mios_warn() { say "$*"; }
-        install_packages() { say "packages $1"; echo builder >> "$MADE/packages"; }"#;
+        install_packages() { say "packages $1"; printf '%s\n' toolkit{,-devel,-headers,-static} >> "$MADE/packages"; }"#;
+    let needed = setting(&["packages", "xdph-build", "pkgs"])
+        .as_array()
+        .unwrap();
+    assert!(needed
+        .iter()
+        .any(|p| p.as_str() == Some("hyprtoolkit-devel")));
     let bake = |changes: &[(&str, &str)]| {
         let made = tempfile::tempdir().unwrap();
         write(&made.path().join("lib/common.sh"), common);
@@ -188,6 +210,10 @@ fn portal_rebuild() -> Check {
             .env(
                 "MIOS_DESKTOP_HYPRLAND_XDPH_BINARY",
                 made.path().join("portal"),
+            )
+            .env(
+                "MIOS_DESKTOP_HYPRLAND_XDPH_STOCK_PICKER",
+                made.path().join("picker"),
             );
         for key in ["source_repository", "version", "patch"] {
             let name = format!("MIOS_DESKTOP_HYPRLAND_XDPH_{}", key.to_uppercase());
@@ -197,21 +223,22 @@ fn portal_rebuild() -> Check {
             command = command.env(name, value);
         }
         let done = command.done().unwrap();
-        (
-            done,
-            fs::read_to_string(made.path().join("portal")).unwrap(),
-        )
+        let read = |name| fs::read_to_string(made.path().join(name)).unwrap_or_default();
+        (done, read("portal"), read("picker"))
     };
 
-    let (done, portal) = bake(&[]);
+    let (done, portal, picker) = bake(&[]);
     assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    assert_eq!(picker, "new\n");
     let clone = format!("clone v{} {}", value("version"), value("source_repository"));
     has(
         &done.out,
         &[
             &clone,
             "packages xdph-build",
-            "dnf -y remove --noautoremove builder",
+            "cmake --build",
+            // The library itself stays: the portal and the picker use it.
+            "dnf -y remove --noautoremove toolkit-devel toolkit-headers toolkit-static\n",
             "installed PipeWire",
         ],
     )?;
@@ -242,22 +269,64 @@ fn portal_rebuild() -> Check {
         &patch.replace("failed after a stale", "failed, stale"),
     );
     const PATCH: &str = "MIOS_DESKTOP_HYPRLAND_XDPH_PATCH";
-    for (change, why, code) in [
+    // Whether the installed portal is still the old one when the step stops.
+    for (change, why, code, old) in [
         (
             (PATCH, ""),
             "is missing source_repository, version, patch",
             1,
+            true,
         ),
-        ((PATCH, "/no/such.patch"), "reconnect patch is missing", 1),
-        ((PATCH, &other[..]), "no longer applies to v1.5.0", 1),
-        ((PATCH, &silent[..]), "is missing the reconnect fix", 1),
-        (("MIOS_LIVE_APPLY", "1"), "not rebuilt on a live host", 0),
+        (
+            (PATCH, "/no/such.patch"),
+            "reconnect patch is missing",
+            1,
+            true,
+        ),
+        ((PATCH, &other[..]), "no longer applies to v1.5.0", 1, true),
+        (
+            (PATCH, &silent[..]),
+            "is missing the reconnect fix",
+            1,
+            false,
+        ),
+        (
+            ("NO_SDK", ""),
+            "hyprtoolkit SDK unavailable or too old",
+            1,
+            true,
+        ),
+        (("NO_CLONE", ""), "xdph bake: clone of https://", 1, true),
+        (
+            ("NO_PICKER", ""),
+            "hyprland-share-picker artifact missing",
+            1,
+            false,
+        ),
+        (
+            ("LIBRARY", "not found"),
+            "runtime closure broken for",
+            1,
+            false,
+        ),
+        (
+            ("MIOS_LIVE_APPLY", "1"),
+            "not rebuilt on a live host",
+            0,
+            true,
+        ),
     ] {
-        let (done, portal) = bake(&[change]);
+        let (done, portal, _) = bake(&[change]);
         assert_eq!(done.code, code, "{why}: {}{}", done.out, done.err);
         has(&done.out, &[why])?;
-        // Only the last check looks at the finished program.
-        assert_eq!(portal == "old", change.1 != silent, "{why}");
+        assert_eq!(portal == "old", old, "{why}");
+        if change.0 == "NO_SDK" {
+            has(&done.out, &["packages xdph-build"])?;
+            lacks(&done.out, &["clone"])?;
+        }
+        if ["NO_SDK", "NO_CLONE"].contains(&change.0) {
+            lacks(&done.out, &["cmake"])?;
+        }
     }
     Ok(())
 }

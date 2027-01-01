@@ -509,7 +509,7 @@ fn entrypoints() -> Check {
     assert_eq!(starts(agents), start(r#"["/usr/bin/tmux", "-D"]"#));
     assert_eq!(
         starts("usr/share/mios/ide/Containerfile"),
-        start(r#"["/usr/bin/code-server"]"#)
+        start(r#"["/usr/bin/tini-static", "-s", "--", "/usr/bin/code-server"]"#)
     );
     let steps = text(agents)
         .lines()
@@ -567,11 +567,7 @@ fn codespace_profile() -> Check {
     let config = json(".devcontainer/codespaces/devcontainer.json");
     assert!(config.get("build").is_none() && config.get("features").is_none());
     assert_eq!(config["updateRemoteUserUID"], false);
-    let image = str(&config["image"]);
-    assert!(
-        regex::Regex::new(r"^ghcr[.]io/mios-developer/mios-base@sha256:[a-f0-9]{64}$")?
-            .is_match(image)
-    );
+    assert_eq!(config["image"], want(&["image", "core_ref"]));
     assert_eq!(config["workspaceFolder"], "/workspaces/MiOS");
     has(
         str(&config["workspaceMount"]),
@@ -1823,7 +1819,7 @@ const CASES: &[Case] = &[
         local_dev_container,
     ),
     (
-        "the Codespace starts a pinned Fedora image, its hook and one fresh terminal",
+        "the Codespace starts the core image, its hook and one fresh terminal",
         codespace_profile,
     ),
     (

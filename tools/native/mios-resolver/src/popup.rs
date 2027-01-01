@@ -439,7 +439,7 @@ mod tests {
             )
             .is_err());
         assert!(policy.partition(bounds, 0, (30, 8), 1).unwrap().is_empty());
-        let mut custom = vendor()["mcp"]["tmux"]["workspace"].clone();
+        let mut custom = vendor()["terminal"]["desktop"]["layout"]["workspace"].clone();
         custom["layout"]["spiral_share"] = Value::Float(0.7);
         let changed = SpiralPolicy::from_workspace(&custom)
             .unwrap()

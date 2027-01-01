@@ -470,8 +470,8 @@ control their initial value, step and transition length.
 
 The compact HUD puts identity, stage, expression and needs into the viewport
 frame. Its landscape sidebar and portrait stack derive proportions from the
-existing [mcp.tmux.workspace] golden_ratio, resource_min_columns and
-portrait_ratio_percent SSOT fields. Tiny frames page needs; *=100 exactly.
+existing [terminal.desktop.layout.workspace] golden_ratio,
+resource_min_columns and portrait_ratio_percent SSOT fields. Tiny frames page needs; *=100 exactly.
 At smartwatch-sized 12x6 clients, Pet and Room framing adapt to a frontal
 Face view, with short selected-action and Menu prompts. Unhatched eggs retain
 whole-pet framing because they have no face surface. The selected larger view

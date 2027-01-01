@@ -243,8 +243,7 @@ fn pins(name: &str, text: &str) -> Vec<String> {
         .collect();
     let mut found = Vec::new();
     for (n, line) in text.lines().enumerate() {
-        // A comparison refuses the address it names.
-        if line.contains("pin-gate:allow") || line.contains("\" != */") {
+        if line.contains("pin-gate:allow") {
             continue;
         }
         let hits = rules.iter().filter(|(_, form)| form.is_match(line));
@@ -321,17 +320,18 @@ const ORDER: &str = r#"
     Install-HomeGuard ~ Test-Elevated ~ -User 'SYSTEM'
     system ~ Copy-Item -LiteralPath $self ~ -User 'SYSTEM'
     system ~ -File "{0}" -ConfigPath "{1}" -HomeOnly' -f $sysScript, $sysConfig
-    # The shell is the desktop user's, never the administrator's own. A policy that would win over it, or
-    # a shell that is neither Windows' nor MiOS's, is kept and named.
+    # The shell is the desktop user's, whose policy value would win over it; never the administrator's own.
     Set-PortalShell ~ Set-ItemProperty -LiteralPath $wk -Name Shell -Value $cmd
     Get-PortalShellCommand ~ --headless
-    Set-PortalShell ~ machine policy Shell ~ per-user policy Shell ~ if (-not (Test-MiOSOwnedOrStockShell $was $home_)) ~ refusing to overwrite it ~ Set-ItemProperty -LiteralPath $wk -Name Shell
+    Set-PortalShell ~ policy conflict: machine policy ~ policy conflict: per-user policy ~ refusing to overwrite it ~ Set-ItemProperty -LiteralPath $wk -Name Shell
     script ~ Software\Microsoft\Windows\CurrentVersion\Policies\System
     Set-PortalShell ~ StartupToGamingHome -Value 0
     Get-DesktopHive ~ HKEY_USERS ~ return 'HKCU:'
     Get-DesktopHive ~ IsSystem ~ return 'HKCU:'
     shell-body ~ CurrentVersion\Run ~ while ($healthy)
     shell-body ~ $fails -ge 3 ~ explorer.exe
+    # Only a shell command MiOS wrote is taken out again, never one that merely names its script.
+    Test-MiOSOwnedShell ~ $exactConhost = ~ $v -ieq $exactConhost
     script ~ (Test-MiOSOwnedShell ([string]$item.Shell) ([string]$cfg.home_dir)) ~ Remove-ItemProperty -LiteralPath $wk -Name Shell
     run ~ if ($GuardOnly) ~ if ($HomeOnly) ~ Assert-DeveloperMode ~ Install-Layout $cfg ~ Register-Package $cfg ~ if ($SetHome -and -not $LayoutOnly) { Set-GamingHome
     home-only ~ while ($Watch) ~ exit 0
@@ -542,7 +542,8 @@ const CASES: &[Case] = &[
             );
         }
         lacks(system, &["$self, $ConfigPath"])?;
-        lacks(function("Set-PortalShell"), &["Remove-Item"])?;
+        // A policy or a shell that is not MiOS's own stays as it is.
+        lacks(function("Set-PortalShell"), &["-LiteralPath $pk -Name"])?;
         let read = Regex::new(r"Get-ItemProperty[^\n]*-Name GamingHomeApp").unwrap();
         assert!(
             !read.is_match(function("Set-GamingHome")),
@@ -800,7 +801,6 @@ const CASES: &[Case] = &[
             version address ~ let url = "https://x.org/2026-10-16/r.zip";
             version ~ $qemuGaVersion = "105.0.2"
             version ~ const PWSH_VERSION: &str = "7.4.6";
-            none ~ [[ "$URL" != */stable-virtio/* ]]
             none ~ $build = $Spec.source.build   # resolved at build time
             none ~ Resolve -Feed 'https://x.org/direct-downloads/latest-virtio/' https://looking-glass.io/artifact/stable/host
             none ~ Write-Host "host 10.0.2.15 build $($Manifest.windows.build)"

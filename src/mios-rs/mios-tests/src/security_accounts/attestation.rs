@@ -43,7 +43,6 @@ const CASES: &[Case] = &[
         mok_keys,
     ),
     ("mok: the scripts report and queue a key", mok_enrolment),
-    ("mok: enrolling the ublue key", mok_ublue),
     ("mok: settings are complete and required", mok_settings),
     (
         "security-enroll: fails closed and leaves one audit line",
@@ -432,7 +431,6 @@ ublue_certs = ["/etc/pki/akmods/certs/akmods-ublue.der"]
 "#;
 const GEN: &str = "automation/generate-mok-key.sh";
 const ENROLL: &str = "automation/enroll-mok.sh";
-const UBLUE: &str = "usr/libexec/mios/sec/mios-enroll-secure-boot";
 
 /// A scratch root with its own settings, a stand-in mokutil and mios-mok.
 struct Mok(tempfile::TempDir);
@@ -528,18 +526,6 @@ fn mok_enrolment() -> Check {
     assert_eq!(missing.ok()?.trim(), "Error");
     let none = mok.run(ENROLL, QUIET).done()?;
     assert_eq!(none.code, 2, "no key at any configured place: {}", none.out);
-    Ok(())
-}
-
-fn mok_ublue() -> Check {
-    let mok = Mok::new(MOK);
-    mok.run(UBLUE, QUIET).refused("no akmods MOK cert found")?;
-    write(&mok.path("etc/pki/akmods/certs/akmods-ublue.der"), "x");
-    let done = mok
-        .run(UBLUE, ("ENROLLED", "Subject: CN=ublue akmods"))
-        .ok()?;
-    has(&done, &["already appears enrolled"])?;
-    assert_eq!(mok.calls(), "");
     Ok(())
 }
 
