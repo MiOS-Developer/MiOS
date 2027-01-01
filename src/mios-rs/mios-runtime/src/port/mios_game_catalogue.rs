@@ -465,8 +465,9 @@ fn asked(args: &[String]) -> Result<Asked, String> {
 /// Whether `args` is the RetroArch command of a shortcut of ours, bare or behind Steam's own helpers.
 /// Anything between them (a driver, a controller setting) would differ from a start without Steam.
 fn is_retroarch(args: &[&str], home: &Path) -> bool {
-    let steam = home.join(".local/share/Steam/steamrt64");
-    let helper = |name: &str, arg: &str| Path::new(arg) == steam.join(name);
+    let steam = home.components().collect::<PathBuf>();
+    let steam = steam.join(".local/share/Steam/steamrt64");
+    let helper = |name: &str, arg: &str| steam.join(name).as_os_str() == arg;
     let game = match args {
         [wrapper, "--", reaper, "SteamLaunch", app, "--", game @ ..]
             if helper("steam-launch-wrapper", wrapper) && helper("reaper", reaper) =>

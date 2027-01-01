@@ -1,7 +1,7 @@
 // AI-hint: Tests of the firewall, DNS and served ports: the bake steps 30, 44 and 45, the boot-time tailnet-only openings, the VPN guard, and the routes tailscale serve gets on Linux and Windows.
 // AI-related: src/mios-rs/mios-tests/src/network_and_tailnet.rs, usr/libexec/mios/mios-rdp, automation/30-dns-config.sh, automation/44-firewall-ports.sh, automation/45-firewall.sh
 use crate::{remote_desktop_streaming::stage::miosd_in, support::*};
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -317,14 +317,29 @@ fn guard_settings(vpn: &str) -> String {
     format!("[identity]\nusername = \"op\"\n[security.operator_tier]\nvalues = {values}\ntoggles = {toggles}\n{vpn}")
 }
 
-/// The elements of an XML file with their attributes, without the words.
+/// The elements of an XML file with their attributes, without the words. Panics on a file that is no
+/// XML (a `--` in a comment is enough): firewalld leaves such a file out.
 fn elements(xml: &str) -> BTreeSet<String> {
-    let comment = Regex::new("(?s)<!--.*?-->").unwrap();
-    let element = Regex::new(r"<(\w[^<>]*?)\s*/?>").unwrap();
+    let comment = Regex::new("<!--(-?[^-])*-->").unwrap();
+    let tag = Regex::new(r#"<(/?)([a-z-]+)(( [a-z]+="[^"<&]*")*)(/?)>"#).unwrap();
+    let xml = xml.trim_start_matches("<?xml version=\"1.0\" encoding=\"utf-8\"?>");
     let xml = comment.replace_all(xml, "");
-    let all = element.captures_iter(&xml).map(|one| one[1].to_owned());
-    all.filter(|one| !["short", "description"].contains(&one.as_str()))
-        .collect()
+    let (mut open, mut all) = (Vec::new(), BTreeSet::new());
+    let words = tag.replace_all(&xml, |one: &Captures| {
+        let name = one[2].to_owned();
+        if &one[1] == "/" {
+            assert_eq!(open.pop(), Some(name));
+            return "";
+        }
+        if !["short", "description"].contains(&&*name) {
+            all.insert(name.clone() + &one[3]);
+        }
+        open.extend(one[5].is_empty().then_some(name));
+        ""
+    });
+    assert!(open.is_empty(), "{open:?}");
+    assert!(!words.contains(['<', '>', '&']), "{words}");
+    all
 }
 
 pub(super) const CASES: &[Case] = &[
@@ -359,7 +374,7 @@ pub(super) const CASES: &[Case] = &[
             assert_eq!(elements(out), policy.into());
             for more in [
                 "<service name=\"ssh\"/>",
-                "<rule>",
+                "<rule/>",
                 "<source-port port=\"1\" protocol=\"tcp\"/>",
             ] {
                 let more = elements(&out.replace("</policy>", &format!("{more}</policy>")));
