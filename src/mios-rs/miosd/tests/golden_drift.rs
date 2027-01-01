@@ -67,6 +67,7 @@ fn capture() -> String {
     let out = Command::new("bash")
         .arg(&script)
         .env("MIOS_DRIFT_CHECK_ROOT", &root)
+        .env("MIOS_MIOSD_BIN", env!("CARGO_BIN_EXE_miosd"))
         .env_remove("MIOS_TOML_ROOT")
         .env_remove("MIOS_DRIFT_CHECK_SOFT")
         .env("LC_ALL", "C")

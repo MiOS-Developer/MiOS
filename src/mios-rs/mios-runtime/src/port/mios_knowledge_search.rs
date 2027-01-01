@@ -776,6 +776,8 @@ mod tests {
         assert_eq!(listing(&linked, false), known());
         assert!(rows(db, "SELECT key FROM api_key").is_empty());
         drop(writer);
+        // The log stays when a program that another test starts holds the last read's lock meanwhile.
+        fs::remove_file(dir.path().join("web.db-wal")).ok();
         fs::write(&path, "no database at all, only text").unwrap();
         assert_eq!(known(), "(no collections)");
     }

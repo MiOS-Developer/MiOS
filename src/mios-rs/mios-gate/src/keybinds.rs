@@ -1842,7 +1842,9 @@ const NAV_SETTINGS: &[&str] = &[
 ];
 /// The base contexts a foreground app may refine (mios-inputd nav.rs APP_CONTEXTS).
 const APP_CONTEXTS: &[&str] = &["terminal", "console"];
-const APP_KEYS: &[&str] = &["exe", "user_exe", "camera", "contexts", "repeat"];
+const APP_KEYS: &[&str] = &["exe", "user_exe", "camera", "contexts", "repeat", "start_action"];
+/// What an app's own pause may be: mios-inputd sends it over the app's private socket (nav.rs parse_app).
+const START_ACTIONS: [&str; 3] = ["key:o", "key:F1", "key:p"];
 /// An app's exe: absolute, no empty, `.` or `..` component (mios-inputd nav.rs exe_path_ok).
 fn app_path_ok(p: &str) -> bool {
     p.len() <= 4096
@@ -2708,6 +2710,14 @@ fn app_audit(nav: &toml::Table, check_value: &BindingValidator<'_>, out: &mut Ve
         let camera = app.get("camera").and_then(Value::as_bool);
         if camera.is_none() {
             out.push(format!("{tag}.camera: must be a boolean"));
+        }
+        if let Some(action) = app.get("start_action") {
+            if !action.as_str().is_some_and(|a| START_ACTIONS.contains(&a)) {
+                out.push(format!("{tag}.start_action: must be {}", START_ACTIONS.join(", ")));
+            }
+            if nav.get("start_options").and_then(Value::as_bool) != Some(true) {
+                out.push(format!("{tag}.start_action requires controller.nav.start_options"));
+            }
         }
         match app.get("repeat") {
             None => {}
@@ -4077,6 +4087,8 @@ RS_RIGHT = "none"
             ("the query outlasts the poll", "app_query_timeout_ms = 150", "app_query_timeout_ms = 300", &["app_query_timeout_ms must not exceed app_poll_ms"]),
             ("no query timeout", "app_query_timeout_ms = 150\n", "", &["controller.nav.apps needs controller.nav.app_poll_ms and app_query_timeout_ms"]),
             ("an upper-case app name", app, "[keybindings.global.controller.nav.apps.Mon]\n", &["apps.Mon: an app name is [a-z0-9_]{1,32}", "apps.mon.exe", "apps.mon.camera", "apps.mon.repeat", "apps.mon.contexts"]),
+            ("a pause without start_options", app, "[keybindings.global.controller.nav.apps.mon]\nstart_action = \"key:p\"\n", &["apps.mon.start_action requires controller.nav.start_options"]),
+            ("a pause that is no pause", app, "[keybindings.global.controller.nav.apps.mon]\nstart_action = \"exec:x\"\n", &["apps.mon.start_action: must be key:o, key:F1, key:p", "apps.mon.start_action requires"]),
             ("an unknown key", app, "[keybindings.global.controller.nav.apps.mon]\nlauncher = \"x\"\n", &["apps.mon.launcher: unknown key"]),
             ("Start remapped", "inherits = \"terminal_tmux\"\n", "inherits = \"terminal_tmux\"\nBTN_START = \"key:ENTER\"\n", &["app mon (mon_tmux): BTN_START is owned by the capture contract"]),
             ("a camera stick runs tmux", &plain, &plain_focus, &["app mon (mon_plain).RS_UP: a camera app's stick rows are key: or none"]),

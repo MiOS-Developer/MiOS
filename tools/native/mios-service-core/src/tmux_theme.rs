@@ -1766,7 +1766,7 @@ mod remote_status_tests {
             }
         }
         assert_eq!(
-            doc["mcp"]["tmux"]["workspace"]["compact_border_format"].as_str(),
+            doc["terminal"]["desktop"]["layout"]["workspace"]["compact_border_format"].as_str(),
             Some("#{E:@mios-compact-pane-header}")
         );
         assert!(value(&config, "@mios-header-controls-vt").is_ascii());
@@ -1774,7 +1774,7 @@ mod remote_status_tests {
         assert!(value(&config, "@mios-popup-header")
             .contains("@mios-popup-controls"));
         assert_eq!(
-            doc["mcp"]["tmux"]["workspace"]["desktop_border_lines"].as_str(),
+            doc["terminal"]["desktop"]["layout"]["workspace"]["desktop_border_lines"].as_str(),
             Some("single")
         );
     }

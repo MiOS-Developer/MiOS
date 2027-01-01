@@ -1458,7 +1458,12 @@ mod tests {
             write(&format!("UPDATE model SET name={value};"));
             assert_eq!(read().unwrap_err(), unread, "{value}");
         }
-        write("PRAGMA journal_mode=DELETE;");
+        // SQLite does not wait here, and a program that another test starts holds the last read's lock until it runs.
+        let to_delete = || fake.wanted.database().write("PRAGMA journal_mode=DELETE;");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while to_delete().is_err() {
+            assert!(std::time::Instant::now() < end, "the log stays");
+        }
         let other = rusqlite::Connection::open(&fake.wanted.db).unwrap();
         other.execute_batch("BEGIN EXCLUSIVE;").unwrap();
         assert_eq!(read().unwrap_err(), unread);
