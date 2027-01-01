@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 pub mod design;
 pub mod menus;
+pub(super) mod reserve;
 
 // What tests of the shell share.
 
@@ -324,6 +325,18 @@ fn complaints(log: &str, words: &[&str]) -> BTreeSet<String> {
 const STATE: [&str; 2] = ["topbar", "state"];
 const BARS: [&str; 2] = ["mios-topbar", "mios-dock"];
 
+/// A copy of the person's or else the machine's rendered theme for a shell under test, empty if there is none.
+fn theme_copy(s: &Session) -> PathBuf {
+    let home = s.host.env.get("HOME").cloned().unwrap_or_default();
+    let theirs = std::env::var("MIOS_THEME_BRIDGE").ok();
+    let theirs = theirs.filter(|path| !path.is_empty()).map(PathBuf::from);
+    let theirs = theirs.unwrap_or(Path::new(&home).join(".local/state/mios/theme/theme.json"));
+    let found = fs::read_to_string(theirs);
+    let found = found.or_else(|_| fs::read_to_string("/etc/mios/theme/theme.json"));
+    let theme = s.out.join("theme.json");
+    write(&theme, &found.unwrap_or("{}".into()));
+    theme
+}
 /// A session with this shell in place of its own; also the terminal's address. The shell's theme is a copy that a case
 /// may change.
 fn with_bars(qml: &str) -> Fallible<(Session, Shell, String)> {
@@ -331,12 +344,7 @@ fn with_bars(qml: &str) -> Fallible<(Session, Shell, String)> {
     needs(&["alacritty"])?;
     let mut s = Plan::default().open()?;
     let terminal = desktop_is_up(&s)?;
-    let home = s.host.env.get("HOME").cloned().unwrap_or_default();
-    let theirs = std::env::var("MIOS_THEME_BRIDGE").ok();
-    let theirs = theirs.filter(|path| !path.is_empty()).map(PathBuf::from);
-    let theirs = theirs.unwrap_or(Path::new(&home).join(".local/state/mios/theme/theme.json"));
-    let theme = s.out.join("theme.json");
-    write(&theme, &fs::read_to_string(theirs).unwrap_or("{}".into()));
+    let theme = theme_copy(&s);
     let shell = Shell::new("shell", &program, qml)
         .env("MIOS_THEME_BRIDGE", theme.display())
         .env("MIOS_NESTED_TOPBAR_ITEMS", "clock,fps,workspaces,batteries");

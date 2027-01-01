@@ -49,6 +49,7 @@ pub const CASES: &[&[Case]] = &[
     shell::CASES,
     shell::design::CASES,
     shell::menus::CASES,
+    shell::reserve::CASES,
     spawn::CASES,
 ];
 
