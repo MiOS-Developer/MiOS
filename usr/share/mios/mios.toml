@@ -6270,8 +6270,6 @@ exempt_files = [
   '^usr/share/mios/theme/gecko-userChrome\.css$',
   '^usr/share/mios/theme/mios-colors\.sh$',
   '^usr/share/mios/theme/mios-web\.css$',
-  '^usr/share/mios/theme/oh-my-posh\.omp\.json$',
-  '^usr/share/mios/theme/vscode-colorCustomizations\.json$',
   '^usr/share/mios/themes/code-server-terminal\.css$',
   '^usr/share/mios/tmux/mios-theme\.tmux\.conf$',
   '^usr/share/mios/ventoy/autorun/glass/palette\.json$',
@@ -31745,12 +31743,13 @@ calls = [
   { tool = "mios-gen", args = ["render-btop-theme", "--root", "{root}"] },
   { tool = "mios-gen", args = ["render-fastfetch", "--root", "{root}", "--mock", "--out", "{root}/tests/golden/fastfetch/mock.jsonc"] },
 ]
-# The desktop files that check_edge_generators compares.
+# The desktop files that check_edge_generators compares, and the GTK colours of a new home.
 [[generation.sync.steps]]
 id = "edge.projection"
 calls = [
   { tool = "miosd", args = ["run", "wm_config_gen.py", "--write-fixture", "{root}"] },
   { tool = "miosd", args = ["run", "gpu_terminal.py", "--write-fixture", "{root}"] },
+  { tool = "miosd", args = ["run", "mios-theme-render", "--gtk", "--config-root", "{root}/etc/skel/.config"] },
   { tool = "mios-install", args = ["run", "wt_profile_inject.py", "--write-fixture", "{root}"] },
   { tool = "mios-install", args = ["run", "render_spec.py", "--write-oem-logo"] },
   { script = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py", args = ["--write-fixture", "{root}"] },
