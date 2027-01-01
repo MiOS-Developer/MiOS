@@ -10362,9 +10362,12 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
                 assert!(hdmi.contains(field), "{hdmi}");
             }
             let timing = "modeline 372 2560 2608 2640 2720 1440 1447 1452 1520 +hsync -vsync";
+            let layer: Value =
+                toml::from_str(&format!("[monitors.HDMI-A-1]\nmode = \"{timing}\"\n")).unwrap();
             let mut timed = data.clone();
-            timed["desktop"]["hyprland"]["monitors"]["HDMI-A-1"]["mode"] = Value::String(timing.into());
-            assert!(project(&timed).is_ok());
+            timed["desktop"]["hyprland"]["monitors"] = layer["monitors"].clone();
+            let output = project(&timed).unwrap();
+            assert!(output.contains(timing), "{output}");
             for bad in [
                 "[monitors.HDMI-A-1]\nvrr = 4\n",
                 "[monitors.HDMI-A-1]\nvrr = true\n",
