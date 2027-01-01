@@ -3053,13 +3053,8 @@ room.action.finish({cancelled=false}); assert(#dispatched==1,'desktop-3d gesture
             for d in OVERLAY_DEVICES {
                 assert!(r[*d].as_str().is_some_and(|v| !v.is_empty()), "{d}: {r}");
             }
-            assert_eq!(
-                r[r["device"].as_str().unwrap()]
-                    .as_str()
-                    .unwrap()
-                    .is_empty(),
-                false
-            );
+            let own = &r[r["device"].as_str().unwrap()];
+            assert!(!own.as_str().unwrap().is_empty());
         }
         let line = |keys: &str| rows.iter().find(|r| r["keys"] == keys).unwrap();
         let dock = line("SUPER + Space");

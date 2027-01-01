@@ -118,7 +118,7 @@ pub const CASES: &[Case] = &[
                 .split(' ')
                 .map(|name| format!("{PATCHES}/hyprland-{name}.patch"));
             assert!(paths.eq(wanted), "{of}");
-            assert_eq!(of["release_tag"].as_str(), Some("mios9"));
+            assert_eq!(of["release_tag"].as_str(), Some("mios12"));
             Ok(())
         },
     ),

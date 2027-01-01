@@ -432,21 +432,34 @@ pub const CASES: &[Case] = &[
         assert!(glue.contains(asks));
         let never_asks = glue.replace(asks, "false");
         assert_eq!(s.glue(&never_asks, "cycle", "1", true)?.1, overlay);
-        // Some keys act on both; a plugin without Lua is told by its dispatcher.
-        for (verb, room_verb, flat) in [
-            ("toggle", "toggle", "shaderglass toggle\n"),
-            ("setup", "select", ""),
+        // A plugin without Lua is told by its dispatcher.
+        let select = "hyprctl eval hl.plugin.hypr3d.crt(\"select\")\n";
+        let dispatch = "hyprctl dispatch hypr3d:crt select\n";
+        for (room, wanted) in [
+            ("1", select.into()),
+            ("1 old", format!("{select}{dispatch}")),
         ] {
-            let eval = format!("hyprctl eval hl.plugin.hypr3d.crt(\"{room_verb}\")\n");
-            let dispatch = format!("hyprctl dispatch hypr3d:crt {room_verb}\n");
-            for (room, wanted) in [
-                ("1", format!("{eval}{flat}")),
-                ("1 old", format!("{eval}{dispatch}{flat}")),
-            ] {
-                let (done, calls) = s.glue(glue, verb, room, true)?;
-                assert_eq!(calls, wanted, "{}", done.err);
-                assert_eq!(done.code, 0, "{}", done.err);
-            }
+            let (done, calls) = s.glue(glue, "setup", room, true)?;
+            assert_eq!(calls, wanted, "{}", done.err);
+            assert_eq!(done.code, 0, "{}", done.err);
+        }
+        // A switch is never sent twice: once to the room, or once to the overlay that shares its look.
+        let room = "hyprctl eval hl.plugin.hypr3d.crt(\"toggle\")\n";
+        let asks = "\"$TOML_GET\" desktop.shaderglass native_enabled";
+        assert!(glue.contains(asks));
+        for (native, answer, wanted, code) in [
+            ("false", "1", room, 0),
+            ("false", "1 old", room, 1),
+            ("true", "1", "shaderglass toggle\n", 0),
+        ] {
+            let glue = glue.replace(asks, &format!("echo {native}"));
+            let (done, calls) = s.glue(&glue, "toggle", answer, true)?;
+            assert_eq!(
+                (&*calls, done.code),
+                (wanted, code),
+                "{native}: {}",
+                done.err
+            );
         }
         Ok(())
     }),
