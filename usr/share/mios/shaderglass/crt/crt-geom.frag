@@ -781,36 +781,33 @@ vec4 miosCRTGeomFragment()
 
     vec3 mul_res  = (col * weights + col2 * weights2).rgb * vec3(cval);
 
-    // Shadow mask
-    // original code; just makes a giant phosphor here
-    xy = fract(crtGeom_vTexCoord.xy * u_quad_dims.xy / u_tex_size1.xy);
-
-    // use subpixel mask code instead of LUTs
-    vec4 mask = vec4(1.0);
-    float alpha;
-    if(crtGeom_registers.vertical_scanlines < 0.5)
-      mask = vec4(crtGeom_mask_weights_alpha(crtGeom_vTexCoord.xy * crtGeom_global.OutputSize.xy, 1., int(crtGeom_registers.mask_type), alpha), 1.0);
-    else
-      mask = vec4(crtGeom_mask_weights_alpha(crtGeom_vTexCoord.yx * crtGeom_global.OutputSize.yx, 1., int(crtGeom_registers.mask_type), alpha), 1.0);
-    mask.a = alpha;
-
-    // count of total bright pixels is encoded in the mask's alpha channel
-    float nbright = 255.0 - 255.0*mask.a;
-    // fraction of bright pixels in the mask
-    float fbright = nbright / ( u_tex_size1.x * u_tex_size1.y );
-    // average darkening factor of the mask
-    float aperture_average = mix(1.0-DOTMASK*(1.0-DOTMASK_brightboost), 1.0, fbright);
-    // colour of dark mask pixels
-    vec3 clow = vec3(1.0-DOTMASK) * mul_res + vec3(DOTMASK*(DOTMASK_brightboost)) * mul_res * mul_res;
-    float ifbright = 1.0 / fbright;
-    // colour of bright mask pixels
-    vec3 chi = vec3(ifbright*aperture_average) * mul_res - vec3(ifbright - 1.0) * clow;
-    vec3 cout = mix(clow,chi,mask.rgb); // mask texture selects dark vs bright
-
-    // Convert the image gamma for display on our output device.
-    mul_res = pow(cout, vec3(1.0 / crtGeom_registers.monitorgamma));
-
-    mul_res *= 1.0 - stripe * clamp(crtGeom_registers.scanline_weight, 0.0, 1.0);
+    // Generated aperture layouts report the bright fraction directly, not
+    // a byte-encoded count. Keep the response in linear light until output.
+    vec2 cell = crtGeom_registers.vertical_scanlines < 0.5 ? grid : grid.yx;
+    float bright;
+    int layoutId = int(crtGeom_registers.mask_type);
+    vec3 mask = crtGeom_mask_weights_alpha(cell, 1.0, layoutId, bright);
+    bright = clamp(bright, 1e-5, 1.0);
+    vec2 area = max(fwidth(cell), vec2(0.001));
+    if (layoutId == 22) {
+        // One dark and two bright columns. Integrate the exact projected
+        // footprint instead of picking one column when a pane recedes.
+        float x = mod(cell.x, 3.0);
+        vec2 bounds = x + vec2(-0.5, 0.5) * area.x;
+        vec2 dark = floor(bounds / 3.0) + min(mod(bounds, 3.0), vec2(1.0));
+        mask = vec3(clamp(1.0 - (dark.y - dark.x) / area.x, 0.0, 1.0));
+    } else {
+        mask = mix(mask, vec3(bright), smoothstep(1.0, 2.0, max(area.x, area.y)));
+    }
+    float depth = clamp(DOTMASK, 0.0, 1.0);
+    float boost = clamp(DOTMASK_brightboost, 0.0, 1.0);
+    vec3 low = mul_res * (1.0 - depth + depth * boost * min(mul_res, vec3(1.0)));
+    float meanGain = 1.0 - depth * (1.0 - boost) * (1.0 - bright);
+    vec3 high = low + (meanGain * mul_res - low) / bright;
+    vec3 light = mix(low, high, mask);
+    // SVG coverage is a linear transmittance, never a second gamma-space mask.
+    light *= 1.0 - stripe * clamp(crtGeom_registers.scanline_weight, 0.0, 1.0);
+    mul_res = pow(max(light, vec3(0.0)), vec3(1.0 / crtGeom_registers.monitorgamma));
     return vec4(mul_res, 1.0);
 }
 
