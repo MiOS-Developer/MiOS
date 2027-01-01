@@ -1271,21 +1271,20 @@ source "$1"
         import re
         import subprocess
         from pathlib import Path
-        source = Path(ar__ROOT, "automation/38-selinux.sh").read_text()
-        match = re.search(r"MIOS_POLICIES\[cockpit_proxy\]='(.*?)'", source, re.S)
-        self.assertIsNotNone(match)
-        text = match.group(1)
+        import tomllib
+        with open(os.path.join(ar__ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            config = tomllib.load(fh)
+        text = config["selinux"]["modules"]["cockpit_proxy"]["te"]
         self.assertEqual(text.count("allow "), 2)
         self.assertIn("allow init_t systemd_socket_proxyd_t:process2 nnp_transition;", text)
         self.assertIn("allow systemd_socket_proxyd_t websm_port_t:tcp_socket name_connect;", text)
         self.assertNotIn("allow init_t websm_port_t", text)
         self.assertNotIn("connect_any", text)
-        import tomllib
-        with open(os.path.join(ar__ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
-            config = tomllib.load(fh)
         self.assertTrue(config["units"]["mios-cockpit-link.service"]["Service"]["NoNewPrivileges"])
         self.assertNotIn("unreserved_port_t", text)
         self.assertNotIn("name_bind", text)
+        if not shutil.which("checkmodule"):
+            self.skipTest("checkmodule is not installed")
         te = self.root / "mios_cockpit_proxy.te"
         mod = self.root / "mios_cockpit_proxy.mod"
         pp = self.root / "mios_cockpit_proxy.pp"
