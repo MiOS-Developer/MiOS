@@ -53,12 +53,14 @@ SKIP_DIR = re.compile(
     r"dist|assets|\.cache|\.mypy_cache|\.pytest_cache|\.ruff_cache|target|"
     r"base-qwen[^/]*|\.idea|\.vscode-test|finetune/venv|\.gemini|\.rustup|"
     r"\.tmp\.driveupload|tr_clone|tr_remote|shellcheck-v[0-9.]+|"
-    # agent-harness prompts, including the Open WebUI system prompt shipped verbatim
-    r"\.agents|\.claude/commands|\.github/agents|commands/(claude|codex|copilot|spark)|"
+    # agent files rendered from .agents, and prompts, including the Open WebUI system prompt shipped verbatim
+    r"\.agents|\.artifacts|\.(claude|opencode)/(agents|commands)|\.(codex|vibe|github)/agents|commands/(claude|codex|copilot|spark)|"
     r"usr/share/mios/open-webui/system-prompts|"
     # vendored upstream, applied migrations, template-compiler snapshots,
     # verbatim reference snippets
     r"usr/share/mios/(vendored|extensions|postgres/migrations)|tests/templates/golden|"
+    # expected output that a test compares byte by byte, and its input trees
+    r"tests/(golden(\.txt)?|snapshots|cmd|cli|fixtures/cdi)|"
     r"docs/agy/w10-live-boot)(/|$)")
 SKIP_SUFFIX = re.compile(
     r"\.(gguf|safetensors|bin|pt|pth|onnx|png|jpg|jpeg|gif|ico|webp|svg|woff2?|"

@@ -11,8 +11,7 @@ from mios_pipe.kernel.config import env_str   # noqa: E402
 from typing import Optional
 
 import mios_pg as _mios_pg
-# Row-timestamp age helpers live with the datastore client; re-exported for
-# server.py (hitlflow receives _row_age_seconds through its configure()).
+# Re-exported for server.py (hitlflow receives _row_age_seconds through its configure()).
 from mios_pipe.memory.pg import _row_age_seconds, _humanize_age  # noqa: F401
 from mios_pipe.dbwrite import session_literal
 import mios_memguard

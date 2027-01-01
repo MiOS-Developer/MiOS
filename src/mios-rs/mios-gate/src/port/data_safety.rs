@@ -235,7 +235,8 @@ fn secrets(ctx: &Ctx) -> Result<Check, String> {
     std::fs::read_dir(&ctx.root).map_err(|e| format!("{}: {e}", ctx.root.display()))?;
     let key_header = regex(r"-----BEGIN ((?:RSA|OPENSSH|EC|PGP|PRIVATE)[A-Z ]*KEY[A-Z ]*)-----\n")?;
     let key_body = regex(r"\A(?:[^\n]*\n){0,6}?[A-Za-z0-9+/=]{40,}")?;
-    let connection = regex(r#"(?:postgres|mysql|mongodb|redis)://[a-zA-Z0-9_-]+:[^@\s"'`]{4,}@"#)?;
+    let connection =
+        regex(r#"(?:postgres|mysql|mongodb|redis)://[a-zA-Z0-9_-]+:([^@\s"'`]{4,})@"#)?;
     let token = regex(r"\b(?:AKIA[0-9A-Z]{16}|ghp_[a-zA-Z0-9]{36}|glpat-[a-zA-Z0-9_-]{20})\b")?;
     let manifest = regex(r#"(?m)^\s*apiVersion\s*:|["']apiVersion["']\s*:"#)?;
     let rules = EnvRules::new()?;
@@ -280,7 +281,9 @@ fn secrets(ctx: &Ctx) -> Result<Check, String> {
         if private_key {
             findings.push(format!("{rel}: contains un-allowlisted Private Key block"));
         }
-        if connection.is_match(&content) {
+        // What a log filter writes in a password's place is not one.
+        let mut passwords = connection.captures_iter(&content);
+        if passwords.any(|c| &c[1] != "[REDACTED]") {
             findings.push(format!(
                 "{rel}: contains hardcoded database password connection string"
             ));
@@ -1084,6 +1087,7 @@ mod tests {
         let both = format!("{public}{private}");
         let header = "-----BEGIN RSA PRIVATE KEY-----\nshort\n".to_owned();
         let url = format!("postgres://user:{}@db/x", "pass-word");
+        let taken_out = "postgres://user:[REDACTED]@db/x\n";
         let github = format!("ghp_{}", "a1".repeat(18));
         let gitlab = format!("glpat-{}", "a1".repeat(10));
         let aws = format!("AKIA{}", "A1".repeat(8));
@@ -1286,6 +1290,13 @@ mod tests {
                 &[Write("c.conf", &url)],
                 &["c.conf: contains hardcoded database password connection string"],
             ),
+            (
+                "a password beside one that a log filter took out",
+                SECRETS,
+                &[Write("c.conf", &format!("{taken_out}{url}"))],
+                &["c.conf: contains hardcoded database password connection string"],
+            ),
+            ("a password that a log filter took out", SECRETS, &[Write("c.conf", taken_out)], SECRETS_OK),
             ("one vendor's token", SECRETS, &[Write("a.txt", &github)], token_found),
             ("another vendor's token", SECRETS, &[Write("a.txt", &gitlab)], token_found),
             ("an access key id", SECRETS, &[Untracked("a.txt", &aws)], token_found),

@@ -1,3 +1,4 @@
+// AI-hint: Fixture: shell that loads the polkit prompt and prints what it shows.
 import QtQuick
 import Quickshell as QS
 QS.ShellRoot {

@@ -1,3 +1,4 @@
+# AI-hint: MiOS input methods (IBus for Hyprland).
 [Unit]
 Description=MiOS input methods (IBus for Hyprland)
 Documentation=man:ibus-daemon(1)

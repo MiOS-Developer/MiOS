@@ -16,7 +16,11 @@ pub fn run(programs: &[Program]) -> Option<ExitCode> {
     #[cfg(not(windows))]
     let started = std::env::args_os().next()?;
     let started = Path::new(&started);
-    let name = if cfg!(windows) { started.file_stem() } else { started.file_name() }?;
+    let name = if cfg!(windows) {
+        started.file_stem()
+    } else {
+        started.file_name()
+    }?;
     let (_, main) = programs.iter().find(|(program, _)| name == *program)?;
     Some(main())
 }
@@ -35,18 +39,26 @@ pub fn own_path() -> std::io::Result<PathBuf> {
 /// [build.native.folded] builds it into one, else the path itself.
 pub fn host_path(ssot: &toml::Value, installed: &str) -> String {
     let native = ssot.get("build").and_then(|build| build.get("native"));
-    let table = |key: &str| native.and_then(|n| n.get(key)).and_then(toml::Value::as_table);
+    let table = |key: &str| {
+        native
+            .and_then(|n| n.get(key))
+            .and_then(toml::Value::as_table)
+    };
     let lists = |value: &toml::Value, name: &str| {
-        value.as_array().is_some_and(|names| names.iter().any(|n| n.as_str() == Some(name)))
+        value
+            .as_array()
+            .is_some_and(|names| names.iter().any(|n| n.as_str() == Some(name)))
     };
     let name = installed.rsplit('/').next().unwrap_or(installed);
     let host = table("folded")
         .and_then(|folded| folded.iter().find(|(_, names)| lists(names, name)))
         .map(|(host, _)| host.as_str());
     host.and_then(|host| {
-        let group = table("categories")?
-            .values()
-            .find(|group| group.get("binaries").is_some_and(|names| lists(names, host)))?;
+        let group = table("categories")?.values().find(|group| {
+            group
+                .get("binaries")
+                .is_some_and(|names| lists(names, host))
+        })?;
         Some(format!("{}/{host}", group.get("install_dir")?.as_str()?))
     })
     .unwrap_or_else(|| installed.to_owned())
@@ -77,7 +89,10 @@ mod tests {
             .unwrap();
         assert_eq!(host_path(&ssot, "/usr/libexec/mios/tool"), "/usr/bin/host");
         assert_eq!(host_path(&ssot, "/usr/bin/alone"), "/usr/bin/alone");
-        assert_eq!(host_path(&toml::Value::Boolean(false), "/usr/bin/tool"), "/usr/bin/tool");
+        assert_eq!(
+            host_path(&toml::Value::Boolean(false), "/usr/bin/tool"),
+            "/usr/bin/tool"
+        );
     }
 
     #[test]
@@ -90,7 +105,10 @@ mod tests {
         std::fs::write(&other, b"other").unwrap();
         std::os::unix::fs::symlink(&exe, &link).unwrap();
         let path = Some(dir.path().as_os_str());
-        assert_eq!(linked_path(link.as_os_str(), &exe, None), Some(link.clone()));
+        assert_eq!(
+            linked_path(link.as_os_str(), &exe, None),
+            Some(link.clone())
+        );
         assert_eq!(linked_path(OsStr::new("tool"), &exe, path), Some(link));
         assert_eq!(linked_path(other.as_os_str(), &exe, None), None);
         assert_eq!(linked_path(OsStr::new("missing"), &exe, path), None);

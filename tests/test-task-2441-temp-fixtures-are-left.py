@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: The repo's own tests leave no more temporary directories behind on failure than [tests].max_failure_path_leaks.
 """The repo's own tests leave no more temporary directories behind on failure than [tests].max_failure_path_leaks."""
 import os, subprocess, sys, unittest
 

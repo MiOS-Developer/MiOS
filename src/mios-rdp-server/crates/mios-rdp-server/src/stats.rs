@@ -1,3 +1,4 @@
+// AI-hint: Writes stats.json of the RDP server every 2 s, with the same keys as the RFB bridge plus codec, bitrate, latencies and the negotiation record.
 //! stats.json (same contract as the RFB bridge: attached, output, target_hz, output_hz, pacing, fps,
 //! plus server = "native", codec, bitrate, frames in flight, latencies and the negotiation record),
 //! written atomically every 2 s. The delivered rate is EGFX frame acks per second.

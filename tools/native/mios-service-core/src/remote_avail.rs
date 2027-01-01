@@ -848,7 +848,10 @@ fn transport(
     }
     let flag = |k: &str| {
         t.get(k)
-            .map(|v| v.as_bool().ok_or_else(|| format!("[{ctx}].{k} must be a boolean")))
+            .map(|v| {
+                v.as_bool()
+                    .ok_or_else(|| format!("[{ctx}].{k} must be a boolean"))
+            })
             .transpose()
             .map(|v| v.unwrap_or(false))
     };
@@ -2425,8 +2428,13 @@ launch_help = "Pair {host}:{port} in Moonlight"
             "expose = [\"rdp\", \"rdp_gnome\", \"ssh_wsl\", \"code_server\"]",
         ))
         .unwrap()
-        .replacen("unit = \"mios-agents.service\"", "unit = \"${MIOS_IDE_UNIT}\"", 1);
-        let d: Value = toml::from_str(&format!("{text}\n[ide]\nunit = \"mios-agents.service\"\n")).unwrap();
+        .replacen(
+            "unit = \"mios-agents.service\"",
+            "unit = \"${MIOS_IDE_UNIT}\"",
+            1,
+        );
+        let d: Value =
+            toml::from_str(&format!("{text}\n[ide]\nunit = \"mios-agents.service\"\n")).unwrap();
         let mut units = ALL_UNITS.to_vec();
         units.push("usr/lib/systemd/system/mios-agents.service");
         let r = root(&units, &[]);

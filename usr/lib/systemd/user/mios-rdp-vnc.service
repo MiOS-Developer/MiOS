@@ -1,3 +1,4 @@
+# AI-hint: MiOS RDP remote display (per-attach wayvnc + RFB bridge on UNIX sockets, fronted by xrdp).
 [Unit]
 Description=MiOS RDP remote display (per-attach wayvnc + RFB bridge on UNIX sockets, fronted by xrdp)
 Documentation=man:wayvnc(1) man:xrdp.ini(5)

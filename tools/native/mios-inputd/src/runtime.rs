@@ -91,20 +91,39 @@ fn touch_link(pad: &Path, global: &GlobalConfig, opt: &Options) -> Option<TouchL
         return None;
     }
     let event = pad.file_name()?.to_str()?;
-    let node_path = Path::new("/dev/input").join(crate::touchpad::sibling_touchpad(Path::new("/sys"), event)?);
+    let node_path =
+        Path::new("/dev/input").join(crate::touchpad::sibling_touchpad(Path::new("/sys"), event)?);
     let made = (|| -> std::io::Result<TouchLink> {
         let node = linux::TouchpadNode::open_for_controller(&node_path, pad)?;
-        let motion = crate::touchpad::sibling_motion_sensor(Path::new("/sys"), event)
-            .and_then(|name| {
-                linux::ExclusiveInputNode::open_for_controller(&Path::new("/dev/input").join(name), pad).ok()
+        let motion =
+            crate::touchpad::sibling_motion_sensor(Path::new("/sys"), event).and_then(|name| {
+                linux::ExclusiveInputNode::open_for_controller(
+                    &Path::new("/dev/input").join(name),
+                    pad,
+                )
+                .ok()
             });
         let output = VirtualDevice::touchpad(pad, &node, cfg.width_mm)?;
-        let spacing = node.units_per_mm(cfg.width_mm) * i32::try_from(cfg.finger_spacing_mm).unwrap_or(10);
-        let extra = if cfg.guide_mirror { cfg.extra_fingers } else { 0 };
+        let spacing =
+            node.units_per_mm(cfg.width_mm) * i32::try_from(cfg.finger_spacing_mm).unwrap_or(10);
+        let extra = if cfg.guide_mirror {
+            cfg.extra_fingers
+        } else {
+            0
+        };
         let mut mirror = crate::touchpad::Mirror::new(extra, spacing, node.x_range(), node.slots);
         let _ = mirror.set_guide(false);
         let now = Instant::now();
-        Ok(TouchLink { node, motion, output, mirror, extra, spacing, grab_retry_at: now, motion_retry_at: now })
+        Ok(TouchLink {
+            node,
+            motion,
+            output,
+            mirror,
+            extra,
+            spacing,
+            grab_retry_at: now,
+            motion_retry_at: now,
+        })
     })();
     match made {
         Ok(link) => {
@@ -156,17 +175,28 @@ fn step_touchpad(path: &Path, dev: &mut RunningDevice) {
             link.node.read_events()?;
             if let Err(error) = link.node.grab() {
                 link.grab_retry_at = Instant::now() + Duration::from_secs(2);
-                eprintln!("{}", serde_json::json!({"touchpad":"grab-refused","device":path,"node":link.node.path,"reason":error.to_string()}));
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"touchpad":"grab-refused","device":path,"node":link.node.path,"reason":error.to_string()})
+                );
                 return Ok(false);
             }
-            link.mirror = crate::touchpad::Mirror::new(link.extra, link.spacing, link.node.x_range(), link.node.slots);
+            link.mirror = crate::touchpad::Mirror::new(
+                link.extra,
+                link.spacing,
+                link.node.x_range(),
+                link.node.slots,
+            );
             let _ = link.mirror.set_guide(false);
         }
         if let Some(motion) = &mut link.motion {
             if !motion.grabbed() && Instant::now() >= link.motion_retry_at {
                 if let Err(error) = motion.grab() {
                     link.motion_retry_at = Instant::now() + Duration::from_secs(2);
-                    eprintln!("{}", serde_json::json!({"motion_sensor":"grab-refused","device":path,"node":motion.path,"reason":error.to_string()}));
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({"motion_sensor":"grab-refused","device":path,"node":motion.path,"reason":error.to_string()})
+                    );
                 }
             }
         }
@@ -4973,7 +5003,9 @@ impl PhysicalAdmission {
             // probes, so a cached local snapshot cannot admit a greeter pad.
             // SAFETY: getuid only reads the process kernel identity.
             let uid = unsafe { libc::getuid() };
-            if let Seat::Foreign(reason) = seat_view_for_class(&self.logind_state, uid, self.greeter).seat {
+            if let Seat::Foreign(reason) =
+                seat_view_for_class(&self.logind_state, uid, self.greeter).seat
+            {
                 Some(reason)
             } else {
                 seat_unavailable_for_class(self.greeter)
@@ -5206,7 +5238,11 @@ pub fn seat_unavailable_for_class(greeter: bool) -> Option<String> {
 pub(crate) fn seat_from_logind_state(state: &Path, uid: u32) -> Option<String> {
     seat_from_logind_state_for_class(state, uid, false)
 }
-pub(crate) fn seat_from_logind_state_for_class(state: &Path, uid: u32, greeter: bool) -> Option<String> {
+pub(crate) fn seat_from_logind_state_for_class(
+    state: &Path,
+    uid: u32,
+    greeter: bool,
+) -> Option<String> {
     let user = state.join("users").join(uid.to_string());
     if let Err(e) = std::fs::metadata(&user) {
         return Some(format!(
@@ -5455,10 +5491,18 @@ pub fn run(
                             snap.suspended = Some(reason.clone());
                             snap.graphical_vt = graphical_vt;
                             if reported.as_deref() != Some(reason.as_str()) {
-                                eprintln!("{}", serde_json::json!({"seat":"foreign","reason":reason}));
+                                eprintln!(
+                                    "{}",
+                                    serde_json::json!({"seat":"foreign","reason":reason})
+                                );
                                 reported = Some(reason.clone());
                             }
-                            publish_focus(&cache, snap, authority.as_ref(), cfg.controller.context_stale_ms);
+                            publish_focus(
+                                &cache,
+                                snap,
+                                authority.as_ref(),
+                                cfg.controller.context_stale_ms,
+                            );
                         }
                         Some(Seat::Graphical) => {
                             let mut snap = ContextSnapshot::new("desktop-2d");
@@ -5467,24 +5511,44 @@ pub fn run(
                                 eprintln!("{}", serde_json::json!({"seat":"greeter-graphical"}));
                                 reported = Some("greeter-graphical".into());
                             }
-                            publish_focus(&cache, snap, authority.as_ref(), cfg.controller.context_stale_ms);
+                            publish_focus(
+                                &cache,
+                                snap,
+                                authority.as_ref(),
+                                cfg.controller.context_stale_ms,
+                            );
                         }
                         Some(Seat::Console { tty, .. }) => {
                             let mut snap = ContextSnapshot::new("console");
                             snap.graphical_vt = graphical_vt;
                             if reported.as_deref() != Some("greeter-console") {
-                                eprintln!("{}", serde_json::json!({"seat":"greeter-console","tty":tty}));
+                                eprintln!(
+                                    "{}",
+                                    serde_json::json!({"seat":"greeter-console","tty":tty})
+                                );
                                 reported = Some("greeter-console".into());
                             }
-                            publish_focus(&cache, snap, authority.as_ref(), cfg.controller.context_stale_ms);
+                            publish_focus(
+                                &cache,
+                                snap,
+                                authority.as_ref(),
+                                cfg.controller.context_stale_ms,
+                            );
                         }
                         None => {
                             let mut snap = ContextSnapshot::new("console");
                             snap.suspended = Some("greeter seat unavailable".into());
-                            publish_focus(&cache, snap, authority.as_ref(), cfg.controller.context_stale_ms);
+                            publish_focus(
+                                &cache,
+                                snap,
+                                authority.as_ref(),
+                                cfg.controller.context_stale_ms,
+                            );
                         }
                     }
-                    std::thread::sleep(Duration::from_millis(cfg.controller.context_poll_ms.max(20)));
+                    std::thread::sleep(Duration::from_millis(
+                        cfg.controller.context_poll_ms.max(20),
+                    ));
                     continue;
                 }
                 let selected = {
@@ -6703,7 +6767,9 @@ pub fn run(
                                         && dev.router.bridge_owns_input()
                                         && !dev.router.system_layer_held()
                                         && !dev.router.console();
-                                    let mut ask = |c, p| crate::osk::request(&route.socket, c, p, route.timeout);
+                                    let mut ask = |c, p| {
+                                        crate::osk::request(&route.socket, c, p, route.timeout)
+                                    };
                                     match dev.osk.filter(
                                         event.kind,
                                         event.code,
@@ -7987,7 +8053,8 @@ mod tests {
     }
     #[test]
     fn seat_view_for_greeter_admits_only_greeter_class_sessions() {
-        let t = std::env::temp_dir().join(format!("mios-inputd-greeter-seat-{}", std::process::id()));
+        let t =
+            std::env::temp_dir().join(format!("mios-inputd-greeter-seat-{}", std::process::id()));
         let g_user = ("users/954", "DISPLAY=c1\nSESSIONS=c1\n");
         let g_gfx = (
             "sessions/c1",
@@ -8058,17 +8125,41 @@ mod tests {
             "tmux:menu",
         ] {
             assert_eq!(
-                dispatch_action(blocked, &router, &mut capture, None, &mut sinks, &focus, &mut ownership),
+                dispatch_action(
+                    blocked,
+                    &router,
+                    &mut capture,
+                    None,
+                    &mut sinks,
+                    &focus,
+                    &mut ownership
+                ),
                 Ok(false),
                 "greeter must refuse {blocked}"
             );
         }
         assert_eq!(
-            dispatch_action("input:cursor on", &router, &mut capture, None, &mut sinks, &focus, &mut ownership),
+            dispatch_action(
+                "input:cursor on",
+                &router,
+                &mut capture,
+                None,
+                &mut sinks,
+                &focus,
+                &mut ownership
+            ),
             Ok(false)
         );
         assert_eq!(
-            dispatch_action("key:ENTER", &router, &mut capture, None, &mut sinks, &focus, &mut ownership),
+            dispatch_action(
+                "key:ENTER",
+                &router,
+                &mut capture,
+                None,
+                &mut sinks,
+                &focus,
+                &mut ownership
+            ),
             Ok(false)
         );
     }
@@ -8681,18 +8772,38 @@ mod tests {
         ) else {
             return;
         };
-        assert_eq!(std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap(), "mios-private");
+        assert_eq!(
+            std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap(),
+            "mios-private"
+        );
         let new = runtime.join("hypr/mios-relogged");
         std::fs::create_dir_all(&new).unwrap();
         let _events = std::os::unix::net::UnixListener::bind(new.join(".socket2.sock")).unwrap();
-        assert!(event_socket().is_none(), "the old instance has no event socket");
+        assert!(
+            event_socket().is_none(),
+            "the old instance has no event socket"
+        );
         *SIGNATURE.lock().unwrap() = Some("mios-relogged".into());
-        assert!(event_socket().is_some(), "the event socket follows the rediscovered instance");
-        let probe = ["/bin/sh".to_owned(), "-c".into(), "printf %s \"$HYPRLAND_INSTANCE_SIGNATURE\"".into()];
-        assert_eq!(run_bounded(&probe, Duration::from_secs(5)).unwrap().trim(), "mios-relogged");
+        assert!(
+            event_socket().is_some(),
+            "the event socket follows the rediscovered instance"
+        );
+        let probe = [
+            "/bin/sh".to_owned(),
+            "-c".into(),
+            "printf %s \"$HYPRLAND_INSTANCE_SIGNATURE\"".into(),
+        ];
+        assert_eq!(
+            run_bounded(&probe, Duration::from_secs(5)).unwrap().trim(),
+            "mios-relogged"
+        );
         let out = runtime.join("action-signature");
-        let script = format!("printf %s \"$HYPRLAND_INSTANCE_SIGNATURE\" > {}", out.display());
-        let router = router_with_actions(&[("mios:hyprland-3d-toggle", &["/bin/sh", "-c", &script])]);
+        let script = format!(
+            "printf %s \"$HYPRLAND_INSTANCE_SIGNATURE\" > {}",
+            out.display()
+        );
+        let router =
+            router_with_actions(&[("mios:hyprland-3d-toggle", &["/bin/sh", "-c", &script])]);
         let mut sinks = host_sinks();
         let mut capture = None;
         let focus = ContextSnapshot::new("desktop-2d");

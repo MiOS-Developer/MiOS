@@ -50,9 +50,13 @@ pub fn newest_release(listing: &str, pattern: &str, floor: &str) -> Result<Strin
         .ok_or("iso_pattern must hold {release}")?;
     let mut best: Option<(Vec<u64>, String)> = None;
     for piece in listing.split(head).skip(1) {
-        let Some(end) = piece.find(tail) else { continue };
+        let Some(end) = piece.find(tail) else {
+            continue;
+        };
         let release = &piece[..end];
-        let Some(key) = release_key(release) else { continue };
+        let Some(key) = release_key(release) else {
+            continue;
+        };
         if key >= floor_key && best.as_ref().is_none_or(|(b, _)| key > *b) {
             best = Some((key, release.to_string()));
         }
@@ -134,7 +138,11 @@ pub fn write_recipe(config: &toml::Value, dir: &Path) -> Result<Vec<PathBuf>, St
         script.push_str(p);
     }
     script.push('\n');
-    for s in services.iter().map(String::as_str).chain(["mios-hypervisor-probe"]) {
+    for s in services
+        .iter()
+        .map(String::as_str)
+        .chain(["mios-hypervisor-probe"])
+    {
         script.push_str(&format!("systemctl enable {s}.service\n"));
     }
     put("build_into_srm/mios-customize.sh", script)?;
@@ -174,18 +182,32 @@ pub fn read_probes(serial: &str, wanted: &[String]) -> Result<Vec<String>, Strin
     }
 }
 
-pub fn boot_args(config: &toml::Value, iso: &Path, boot: &Path, serial: &Path) -> Result<Vec<String>, String> {
+pub fn boot_args(
+    config: &toml::Value,
+    iso: &Path,
+    boot: &Path,
+    serial: &Path,
+) -> Result<Vec<String>, String> {
     let append = format!(
         "archisobasedir=sysresccd archisodevice=/dev/sr0 {} console=ttyS0",
         list(config, "boot_options")?.join(" ")
     );
     Ok([
-        "-enable-kvm", "-display", "none", "-m", text(config, "memory")?,
-        "-cdrom", &iso.to_string_lossy(),
-        "-kernel", &boot.join("vmlinuz").to_string_lossy(),
-        "-initrd", &boot.join("sysresccd.img").to_string_lossy(),
-        "-append", &append,
-        "-serial", &format!("file:{}", serial.display()),
+        "-enable-kvm",
+        "-display",
+        "none",
+        "-m",
+        text(config, "memory")?,
+        "-cdrom",
+        &iso.to_string_lossy(),
+        "-kernel",
+        &boot.join("vmlinuz").to_string_lossy(),
+        "-initrd",
+        &boot.join("sysresccd.img").to_string_lossy(),
+        "-append",
+        &append,
+        "-serial",
+        &format!("file:{}", serial.display()),
     ]
     .iter()
     .map(|s| s.to_string())
@@ -198,7 +220,10 @@ fn curl(url: &str, dest: Option<&Path>) -> Result<String, String> {
     if let Some(d) = dest {
         cmd.arg("-o").arg(d);
     }
-    let out = cmd.stderr(Stdio::inherit()).output().map_err(|e| format!("curl: {e}"))?;
+    let out = cmd
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
         return Err(format!("curl {url}: {}", out.status));
     }
@@ -211,8 +236,12 @@ fn curl(url: &str, dest: Option<&Path>) -> Result<String, String> {
 pub fn fetch_iso(url: &str, cached: &Path, expected: &str) -> Result<String, String> {
     let source = format!("source {url}, expected SHA-256 {expected}");
     if cached.is_file() {
-        eprintln!("{NAME}: not downloading, using the cached {} ({source})", cached.display());
-        return verify_iso(cached, expected).map_err(|e| format!("{e} ({source}; delete the file and try again)"));
+        eprintln!(
+            "{NAME}: not downloading, using the cached {} ({source})",
+            cached.display()
+        );
+        return verify_iso(cached, expected)
+            .map_err(|e| format!("{e} ({source}; delete the file and try again)"));
     }
     let part = cached.with_extension("part");
     let fetched = curl(url, Some(&part))
@@ -230,19 +259,29 @@ pub fn fetch_iso(url: &str, cached: &Path, expected: &str) -> Result<String, Str
 pub fn build(config: &toml::Value, output: &Path) -> Result<PathBuf, String> {
     let base = text(config, "releases_url")?.trim_end_matches('/');
     let pattern = text(config, "iso_pattern")?;
-    let release = newest_release(&curl(&format!("{base}/"), None)?, pattern, text(config, "min_release")?)?;
+    let release = newest_release(
+        &curl(&format!("{base}/"), None)?,
+        pattern,
+        text(config, "min_release")?,
+    )?;
     let name = pattern.replace("{release}", &release);
     std::fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
     let cached = output.join(&name);
-    let expected = expected_digest(&curl(&format!("{base}/{release}/{name}.sha256"), None)?, &name)?;
+    let expected = expected_digest(
+        &curl(&format!("{base}/{release}/{name}.sha256"), None)?,
+        &name,
+    )?;
     let digest = fetch_iso(&format!("{base}/{release}/{name}"), &cached, &expected)?;
     let recipe = output.join("recipe");
     write_recipe(config, &recipe)?;
     let dest = output.join(format!("mios-hypervisor-{release}.iso"));
     let status = Command::new("sysrescue-customize")
-        .args(["--auto", "--source"]).arg(&cached)
-        .arg("--dest").arg(&dest)
-        .arg("--recipe-dir").arg(&recipe)
+        .args(["--auto", "--source"])
+        .arg(&cached)
+        .arg("--dest")
+        .arg(&dest)
+        .arg("--recipe-dir")
+        .arg(&recipe)
         .status()
         .map_err(|e| format!("sysrescue-customize: {e}"))?;
     if !status.success() {
@@ -253,21 +292,38 @@ pub fn build(config: &toml::Value, output: &Path) -> Result<PathBuf, String> {
         "upstream_sha256_file": format!("{base}/{release}/{name}.sha256"),
         "packages": list(config, "packages")?, "image": dest.file_name().unwrap().to_string_lossy(),
     });
-    std::fs::write(output.join("sbom.json"), serde_json::to_string_pretty(&sbom).unwrap())
-        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        output.join("sbom.json"),
+        serde_json::to_string_pretty(&sbom).unwrap(),
+    )
+    .map_err(|e| e.to_string())?;
     Ok(dest)
 }
 
 /// Boots `iso` under QEMU with copytoram and checksum, and requires every probe on the serial console.
-pub fn boot_test(config: &toml::Value, iso: &Path, serial: &Path) -> Result<Vec<crate::artifacts::Probe>, String> {
+pub fn boot_test(
+    config: &toml::Value,
+    iso: &Path,
+    serial: &Path,
+) -> Result<Vec<crate::artifacts::Probe>, String> {
     let timeout = crate::artifacts::duration(text(config, "timeout")?)?;
     let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
     let status = Command::new("bsdtar")
-        .args(["-xf"]).arg(iso).arg("-C").arg(scratch.path())
-        .args(["sysresccd/boot/x86_64/vmlinuz", "sysresccd/boot/x86_64/sysresccd.img"])
-        .status().map_err(|e| format!("bsdtar: {e}"))?;
+        .args(["-xf"])
+        .arg(iso)
+        .arg("-C")
+        .arg(scratch.path())
+        .args([
+            "sysresccd/boot/x86_64/vmlinuz",
+            "sysresccd/boot/x86_64/sysresccd.img",
+        ])
+        .status()
+        .map_err(|e| format!("bsdtar: {e}"))?;
     if !status.success() {
-        return Err(format!("could not extract the kernel from {}: {status}", iso.display()));
+        return Err(format!(
+            "could not extract the kernel from {}: {status}",
+            iso.display()
+        ));
     }
     let boot = scratch.path().join("sysresccd/boot/x86_64");
     let _ = std::fs::remove_file(serial);
@@ -280,7 +336,10 @@ pub fn boot_test(config: &toml::Value, iso: &Path, serial: &Path) -> Result<Vec<
     let start = std::time::Instant::now();
     let result = loop {
         let log = std::fs::read_to_string(serial).unwrap_or_default();
-        if wanted.iter().all(|p| log.contains(&format!("MIOS-PROBE {p} "))) {
+        if wanted
+            .iter()
+            .all(|p| log.contains(&format!("MIOS-PROBE {p} ")))
+        {
             break read_probes(&log, &wanted);
         }
         if start.elapsed() > timeout {
@@ -292,7 +351,10 @@ pub fn boot_test(config: &toml::Value, iso: &Path, serial: &Path) -> Result<Vec<
     let _ = child.wait();
     result.map(|ok| {
         ok.into_iter()
-            .map(|p| crate::artifacts::Probe { command: p, output: "ok".into() })
+            .map(|p| crate::artifacts::Probe {
+                command: p,
+                output: "ok".into(),
+            })
             .collect()
     })
 }
@@ -312,7 +374,10 @@ mod tests {
     #[test]
     fn digest_must_name_the_iso() {
         let d = "a".repeat(64);
-        assert_eq!(expected_digest(&format!("{d}  x.iso\n"), "x.iso").unwrap(), d);
+        assert_eq!(
+            expected_digest(&format!("{d}  x.iso\n"), "x.iso").unwrap(),
+            d
+        );
         assert!(expected_digest(&format!("{d}  y.iso\n"), "x.iso").is_err());
     }
 
@@ -320,7 +385,10 @@ mod tests {
     fn source(dir: &Path, body: &[u8]) -> (String, String) {
         let file = dir.join("upstream.iso");
         std::fs::write(&file, body).unwrap();
-        (format!("file://{}", file.display()), file_digest(&file).unwrap())
+        (
+            format!("file://{}", file.display()),
+            file_digest(&file).unwrap(),
+        )
     }
 
     #[test]
@@ -330,16 +398,25 @@ mod tests {
         let cached = dir.path().join("cached.iso");
         assert_eq!(fetch_iso(&url, &cached, &digest).unwrap(), digest);
         assert_eq!(std::fs::read(&cached).unwrap(), b"good");
-        assert_eq!(fetch_iso("file:///nonexistent/gone.iso", &cached, &digest).unwrap(), digest);
+        assert_eq!(
+            fetch_iso("file:///nonexistent/gone.iso", &cached, &digest).unwrap(),
+            digest
+        );
     }
 
     #[test]
     fn unreachable_source_names_url_and_digest() {
         let dir = tempfile::tempdir().unwrap();
-        let (url, digest) = (format!("file://{}/missing.iso", dir.path().display()), "b".repeat(64));
+        let (url, digest) = (
+            format!("file://{}/missing.iso", dir.path().display()),
+            "b".repeat(64),
+        );
         let cached = dir.path().join("cached.iso");
         let err = fetch_iso(&url, &cached, &digest).unwrap_err();
-        assert!(err.contains("download failed") && err.contains(&url) && err.contains(&digest), "{err}");
+        assert!(
+            err.contains("download failed") && err.contains(&url) && err.contains(&digest),
+            "{err}"
+        );
         assert!(!cached.exists() && !cached.with_extension("part").exists());
     }
 
@@ -350,11 +427,17 @@ mod tests {
         let digest = "c".repeat(64);
         let cached = dir.path().join("cached.iso");
         let err = fetch_iso(&url, &cached, &digest).unwrap_err();
-        assert!(err.contains("sha256 mismatch") && err.contains(&url) && err.contains(&digest), "{err}");
+        assert!(
+            err.contains("sha256 mismatch") && err.contains(&url) && err.contains(&digest),
+            "{err}"
+        );
         assert!(!cached.exists() && !cached.with_extension("part").exists());
         // A stale cached copy is refused the same way, and is not silently replaced.
         std::fs::write(&cached, b"stale").unwrap();
         let err = fetch_iso(&url, &cached, &digest).unwrap_err();
-        assert!(err.contains("sha256 mismatch") && err.contains(&url) && err.contains(&digest), "{err}");
+        assert!(
+            err.contains("sha256 mismatch") && err.contains(&url) && err.contains(&digest),
+            "{err}"
+        );
     }
 }

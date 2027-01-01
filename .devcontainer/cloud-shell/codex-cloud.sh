@@ -30,7 +30,7 @@ mios_checkout() {
             && { (cd "$c" && pwd -P); return 0; }
     done
     install -d -m 0755 "$(dirname "$cache")"
-    git clone --depth 1 --branch "${MIOS_DEPLOYMENT_CLOUD_SOURCE_REF:-main}" "${MIOS_REPO:-https://github.com/MiOS-Developer/MiOS.git}" "$cache"
+    git clone --depth 1 --branch "${MIOS_DEPLOYMENT_CLOUD_SOURCE_REF:-main}" "${MIOS_REPO:-https://github.com/mios-developer/MiOS.git}" "$cache"
     if [[ $EUID -eq 0 ]]; then chown -R "${MIOS_UID:-1000}:${MIOS_GID:-1000}" "$cache"; fi
     printf '%s\n' "$cache"
 }

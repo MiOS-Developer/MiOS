@@ -1105,7 +1105,9 @@ fn handle_lease(
     }
     let caller = authenticate(state, request)?;
     if state["agents"][caller]["external_client"] == true {
-        return Err("external clients may register, but cannot hold a workspace coordinator lease".into());
+        return Err(
+            "external clients may register, but cannot hold a workspace coordinator lease".into(),
+        );
     }
     let note = bounded(request, "note")?;
     let t = format_iso(now);
@@ -1639,17 +1641,27 @@ fn dispatch_relay(
     if action == "register" {
         let kind = string(request, "kind")?;
         identifier(kind)?;
-        let external = cfg["external_registration_kinds"].as_array().is_some_and(|kinds| {
-            kinds.iter().any(|value| value.as_str() == Some(kind))
-        });
+        let external = cfg["external_registration_kinds"]
+            .as_array()
+            .is_some_and(|kinds| kinds.iter().any(|value| value.as_str() == Some(kind)));
         if external != (request["external_client"] == true)
-            || (external && (request["role"] != "worker"
-                || !id.starts_with(&format!("{kind}-")) || id.len() <= kind.len() + 1
-                || request.get("runtime_pid").is_some() || request.get("runtime_start").is_some()
-                || request["workspace_id"].as_str().is_some_and(|s| !s.is_empty())
-                || request["parent_agent_id"].as_str().is_some_and(|s| !s.is_empty())))
+            || (external
+                && (request["role"] != "worker"
+                    || !id.starts_with(&format!("{kind}-"))
+                    || id.len() <= kind.len() + 1
+                    || request.get("runtime_pid").is_some()
+                    || request.get("runtime_start").is_some()
+                    || request["workspace_id"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty())
+                    || request["parent_agent_id"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty())))
         {
-            return Err("external registration requires a namespaced worker identity and local admission".into());
+            return Err(
+                "external registration requires a namespaced worker identity and local admission"
+                    .into(),
+            );
         }
         // Keep live registrations, fresh unread mail, and every identity the
         // coordinator lease names. Expired registrations with only mail older
@@ -1691,10 +1703,11 @@ fn dispatch_relay(
         }
         let agents = state["agents"].as_object_mut().unwrap();
         if let Some(prior) = agents.get(id) {
-            if (prior["external_client"] == true) != external
-                || (external && prior["kind"] != kind)
+            if (prior["external_client"] == true) != external || (external && prior["kind"] != kind)
             {
-                return Err("external registration cannot change an existing identity's class".into());
+                return Err(
+                    "external registration cannot change an existing identity's class".into(),
+                );
             }
             if prior["token_hash"] != digest(token)
                 && !same_head_runtime(prior, request)
@@ -3331,7 +3344,8 @@ fn workspace_desktop_place_in(
         setting("keybindings.tmux.desktop.min_columns")?,
         setting("keybindings.tmux.desktop.min_rows")?,
     );
-    let config = at("terminal.desktop.layout.workspace").ok_or("desktop workspace layout is missing")?;
+    let config =
+        at("terminal.desktop.layout.workspace").ok_or("desktop workspace layout is missing")?;
     let spiral = mios_resolver::popup::SpiralPolicy::from_workspace(config)?;
     // A live receipt, not a global slot or an idle-looking pane, occupies a cell.
     let rows = tmux(&[
@@ -5480,7 +5494,9 @@ fn main() {
     let lossy = |word: std::ffi::OsString| word.to_string_lossy().into_owned();
     let args: Vec<String> = std::env::args_os().map(lossy).collect();
     #[cfg(target_os = "linux")]
-    if let Some(status) = mios_agent_pipe::cli::dispatch(&args) { std::process::exit(status); }
+    if let Some(status) = mios_agent_pipe::cli::dispatch(&args) {
+        std::process::exit(status);
+    }
     if let Some(code) = mios_agent_relay::front::dispatch(&args) {
         std::process::exit(code);
     }

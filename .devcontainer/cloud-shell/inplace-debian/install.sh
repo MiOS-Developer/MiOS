@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scoped Debian development setup. Does not convert the production OS.
+# AI-hint: Scoped Debian development setup. Does not convert the production OS.
 set -euo pipefail
 bundle="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 python3 "$bundle/baseline.py"

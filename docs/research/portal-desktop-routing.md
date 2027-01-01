@@ -1,3 +1,4 @@
+<!-- AI-hint: Research note: how the native Portal client finds the agent-pipe port and signs in. -->
 # Native Portal endpoint resolution
 
 The Quickshell client reads the session projection `MIOS_PORTS_AGENT_PIPE`. If it is absent, the client asks `mios-toml-get ports agent_pipe` for the layered value. The address stays on loopback. Until a valid port is available, the client declines requests before constructing a login URL or attaching a token.

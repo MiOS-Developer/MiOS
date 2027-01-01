@@ -13,8 +13,7 @@ mkdir -p ${MIOS_USR_DIR}/env.d
 
 ENV_FILE="${MIOS_USR_DIR}/env.d/flatpaks.env"
 
-echo "# 'MiOS' System Environment Definition" > "$ENV_FILE"
-echo "# Generated at build time: $" >> "$ENV_FILE"
+echo "# AI-hint: Flatpak list of the image ([desktop].flatpaks) as MIOS_DESKTOP_FLATPAKS, written at build time by automation/60-flatpak-env.sh." > "$ENV_FILE"
 
 if [[ -n "${MIOS_DESKTOP_FLATPAKS:-}" ]]; then
     echo "MIOS_DESKTOP_FLATPAKS=\"${MIOS_DESKTOP_FLATPAKS}\"" >> "$ENV_FILE"

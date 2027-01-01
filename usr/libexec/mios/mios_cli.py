@@ -1,3 +1,4 @@
+# AI-hint: mios_cli -- shared --help/--version scaffold for the libexec tools.
 """mios_cli -- shared --help/--version scaffold for the libexec tools.
 
 A tool opts in with two lines near its imports:

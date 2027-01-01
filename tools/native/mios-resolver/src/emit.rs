@@ -250,9 +250,18 @@ mod tests {
             "[a]\nprog = \"/usr/bin/x\"\nref = \"${MIOS_A_PROG}\"\nloop = \"${MIOS_A_LOOP}\"\n",
         )
         .unwrap();
-        assert_eq!(resolve_sole_reference(&doc, "${MIOS_A_PROG}").unwrap(), "/usr/bin/x");
-        assert_eq!(resolve_sole_reference(&doc, "${MIOS_A_REF}").unwrap(), "/usr/bin/x");
-        assert_eq!(resolve_sole_reference(&doc, "/usr/bin/y").unwrap(), "/usr/bin/y");
+        assert_eq!(
+            resolve_sole_reference(&doc, "${MIOS_A_PROG}").unwrap(),
+            "/usr/bin/x"
+        );
+        assert_eq!(
+            resolve_sole_reference(&doc, "${MIOS_A_REF}").unwrap(),
+            "/usr/bin/x"
+        );
+        assert_eq!(
+            resolve_sole_reference(&doc, "/usr/bin/y").unwrap(),
+            "/usr/bin/y"
+        );
         // A composition is not a reference: returned as written, for the reader's own checks to refuse.
         assert_eq!(
             resolve_sole_reference(&doc, "${MIOS_A_PROG} -x").unwrap(),
@@ -711,7 +720,9 @@ role = "mini"
         #[test]
         fn test_bare_env_value() {
             assert!(is_bare_env_value("/a,~/b"));
-            for bad in ["a b", "a$b", "#abc", "C:\\x", "{p}/x", "~/x", "a:~/b", "a\"b"] {
+            for bad in [
+                "a b", "a$b", "#abc", "C:\\x", "{p}/x", "~/x", "a:~/b", "a\"b",
+            ] {
                 assert!(!is_bare_env_value(bad), "{bad}");
             }
         }
@@ -1021,7 +1032,12 @@ pub mod emit_shell {
             None | Some("") => default,
             Some(value) => value,
         };
-        let off = |name| matches!(get(name, "true"), "false" | "False" | "FALSE" | "0" | "no" | "off");
+        let off = |name| {
+            matches!(
+                get(name, "true"),
+                "false" | "False" | "FALSE" | "0" | "no" | "off"
+            )
+        };
         let loopback = get("MIOS_NETWORK_LOOPBACK", "127.0.0.1");
         let password = get("MIOS_PGVECTOR_PASS", "");
         let refused = !off("MIOS_PGVECTOR_OFFBOX_REQUIRE_PASSWORD")

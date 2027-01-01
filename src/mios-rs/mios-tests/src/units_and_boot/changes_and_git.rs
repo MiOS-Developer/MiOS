@@ -9,7 +9,6 @@ use std::{
 };
 
 const SSOT: &str = "usr/share/mios/mios.toml";
-const HOOK: &str = "usr/libexec/mios/mios-diff-snapshot";
 const ROOT_GATE: &str = "usr/lib/greenboot/check/wanted.d/15-mios-root-git.sh";
 const REVIEW_QML: &str = "usr/share/mios/shell/components/DiffReview.qml";
 
@@ -48,7 +47,7 @@ fn hook(base: &Path, stamp: &str) -> Run {
         exec setpriv --bounding-set=-all --inh-caps=-all -- "$@""#;
     let mut run = run("sh")
         .args(["-c", bound, "sh"])
-        .args([repo().join(HOOK)])
+        .args(["bash", "tools/lib/miosd.sh", "mios-diff-snapshot"])
         .env("MIOS_DIFF_SNAPSHOT_SKIP_SYSTEM", "1")
         .env("MIOS_DIFF_SNAPSHOT_STAMP", stamp);
     for (name, dir) in [
@@ -273,15 +272,12 @@ const CASES: &[Case] = &[
             Ok(())
         },
     ),
-    (
-        "the snapshot hook and the root check pass shellcheck",
-        || {
-            if !installed("shellcheck") {
-                return skip("shellcheck is not installed");
-            }
-            run("shellcheck").args([HOOK, ROOT_GATE]).ok().map(drop)
-        },
-    ),
+    ("the root check passes shellcheck", || {
+        if !installed("shellcheck") {
+            return skip("shellcheck is not installed");
+        }
+        run("shellcheck").args([ROOT_GATE]).ok().map(drop)
+    }),
     ("a snapshot shows changes and never a secret", || {
         let base = tempfile::tempdir()?;
         let base = base.path();

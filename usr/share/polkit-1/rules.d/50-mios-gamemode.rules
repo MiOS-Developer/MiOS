@@ -1,3 +1,4 @@
+// AI-hint: MiOS GameMode policy: gamemode members and active local wheel users run its helpers and the two MiOS units without a password.
 /*
  * MiOS GameMode policy:
  * - Allow gamemode group members, or active local-seat wheel users, to run

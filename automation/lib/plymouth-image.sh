@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Only graphic bootc targets opt in. Preserve serial, rescue and WSL defaults.
+# AI-hint: Adds Plymouth to graphical bootc targets only; serial, rescue and WSL images keep their defaults.
 set -euo pipefail
 case ${1:-console} in
   console) exit 0 ;;

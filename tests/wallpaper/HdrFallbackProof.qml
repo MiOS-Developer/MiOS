@@ -1,3 +1,4 @@
+// AI-hint: HDR wallpaper proof: an 8 by 8 surface that goes back to SDR shortly after its HDR swapchain was admitted.
 import QtQuick
 import org.kde.layershell as LayerShell
 Window {

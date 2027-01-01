@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Disposable GTK4 fields for OSK QA. Never prints field contents.
 """Disposable GTK4 fields for OSK QA. Never prints field contents."""
 import gi
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Start/stop only recorded development smoke services, bound to loopback.
 """Start/stop only recorded development smoke services, bound to loopback."""
 import json
 import os

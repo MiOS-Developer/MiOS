@@ -1,3 +1,4 @@
+<!-- AI-hint: What the transparent native HDR probe shows on Qt 6.12.1; not production enablement. -->
 # Transparent native HDR capability probe (not production enablement)
 
 On Fedora Qt 6.12.1, OpenGL QRhi accepts SDR only; the Vulkan backend

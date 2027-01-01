@@ -1,3 +1,4 @@
+<!-- AI-hint: Scoped MiOS development setup on a managed Debian 13 shell: prerequisites, steps and limits. -->
 # Scoped MiOS development on the managed Debian shell
 
 This source profile packages the setup verified in the existing Codex Cloud

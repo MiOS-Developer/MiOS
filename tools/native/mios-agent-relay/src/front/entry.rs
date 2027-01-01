@@ -1,8 +1,8 @@
 // AI-hint: The mios-mcp-server command line: workspace commands, worker registry commands, agent launch and serving.
 // AI-related: usr/libexec/mios/mios-mcp-server
 use super::{
-    agents, agy, argv, boot, catalog, clients, common::*, desk, dispatch, http, install, ledger, names,
-    proto, release, server, trust,
+    agents, agy, argv, boot, catalog, clients, common::*, desk, dispatch, http, install, ledger,
+    names, proto, release, server, trust,
 };
 use crate::obj;
 use mios_runtime::support::Json;
@@ -70,7 +70,9 @@ fn run(args: &[String]) -> Res<i32> {
             }
         }
         ["--workspace", ref rest @ ..] => open_workspace(rest),
-        _ if given("--project-agent-clients") => clients::project_agent_clients(None, false).map(|()| 0),
+        _ if given("--project-agent-clients") => {
+            clients::project_agent_clients(None, false).map(|()| 0)
+        }
         ["--agent-cli", ..] => agents::agent_cli_main(&args[1..]),
         ["--worker-repair", old] => registry("", dispatch::repair_dispatch(old)),
         ["--worker-recovery"] => registry("worker_next", dispatch::worker_next(false, true)),

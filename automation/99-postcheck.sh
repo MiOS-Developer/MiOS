@@ -23,7 +23,7 @@ _miosd_run() { "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run "$@"; }
 # sources this.
 mios_postcheck_kargs() (
     # In a subshell without the 12,000 names common.sh exports: handing those on costs bash half a second a command.
-    export -n $(compgen -e)
+    local -a names; mapfile -t names < <(compgen -e); export -n "${names[@]}"
     local dir="${1:-}/usr/lib/bootc/kargs.d" err="" root_fs="" file name list karg
     local ssot="${1:-}/usr/share/mios/mios.toml"
     [[ -d "$dir" ]] || die "Kargs.d missing: $dir"

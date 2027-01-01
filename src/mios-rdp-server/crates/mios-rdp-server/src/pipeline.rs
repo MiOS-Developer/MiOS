@@ -1,3 +1,4 @@
+// AI-hint: EGFX factory/handler and newest-frame encoding: I420 -> OpenH264 AVC420, or BGRA -> independent damaged RemoteFX Progressive tiles for AVC-disabled clients. Both use the negotiated DVC and bounded frame-ack window.
 //! EGFX factory/handler and newest-frame encoding: I420 -> OpenH264 AVC420,
 //! or BGRA -> independent damaged RemoteFX Progressive tiles for AVC-disabled
 //! clients. Both use the negotiated DVC and bounded frame-ack window. Damage

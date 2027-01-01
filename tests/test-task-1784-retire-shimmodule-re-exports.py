@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Task 1784: server.py wires mios_chat / mios_clusterhealth by explicit mios_pipe imports, never by __import__("mios_...") strings.
 """Task 1784: server.py wires mios_chat / mios_clusterhealth by explicit
 mios_pipe imports, never by __import__("mios_...") strings."""
 import ast

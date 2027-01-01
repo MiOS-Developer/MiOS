@@ -15,7 +15,11 @@ const USAGE: &str = "usage: mios-unit-sandbox-lint [--root DIR] [--emit-baseline
 fn strs(t: &toml::Value, key: &str) -> Vec<String> {
     t.get(key)
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -34,7 +38,9 @@ fn service_directives(text: &str) -> Option<BTreeMap<String, Vec<String>>> {
             continue;
         }
         if let (true, Some((k, v))) = (in_service, l.split_once('=')) {
-            out.entry(k.trim().to_string()).or_default().push(v.trim().to_string());
+            out.entry(k.trim().to_string())
+                .or_default()
+                .push(v.trim().to_string());
         }
     }
     seen.then_some(out)
@@ -42,7 +48,9 @@ fn service_directives(text: &str) -> Option<BTreeMap<String, Vec<String>>> {
 
 /// The last assignment wins, as in systemd; an empty one resets the list.
 fn effective<'a>(d: &'a BTreeMap<String, Vec<String>>, k: &str) -> Option<&'a str> {
-    d.get(k).and_then(|v| v.iter().rev().find(|s| !s.is_empty())).map(String::as_str)
+    d.get(k)
+        .and_then(|v| v.iter().rev().find(|s| !s.is_empty()))
+        .map(String::as_str)
 }
 
 fn truthy(v: &str) -> bool {
@@ -54,8 +62,12 @@ fn truthy(v: &str) -> bool {
 fn missing(d: &BTreeMap<String, Vec<String>>, rules: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for rule in rules {
-        let Some((k, want)) = rule.split_once('=') else { continue };
-        let none = want == "bounded" && d.get(k).is_some_and(|v| v.last().is_some_and(String::is_empty));
+        let Some((k, want)) = rule.split_once('=') else {
+            continue;
+        };
+        let none = want == "bounded"
+            && d.get(k)
+                .is_some_and(|v| v.last().is_some_and(String::is_empty));
         let got = effective(d, k).filter(|_| !none);
         let ok = match (want, got) {
             (_, None) => none,
@@ -79,7 +91,10 @@ fn run(root: &Path, emit: bool) -> Result<bool, String> {
         .ok_or("[security.unit_sandbox] is missing from the SSOT")?;
     let floor = strs(cfg, "floor");
     if floor.is_empty() {
-        return Err("[security.unit_sandbox].floor is empty -- a lint with no floor passes everything".into());
+        return Err(
+            "[security.unit_sandbox].floor is empty -- a lint with no floor passes everything"
+                .into(),
+        );
     }
     let skip_types = strs(cfg, "skip_types");
     let baseline: BTreeSet<String> = strs(cfg, "baseline").into_iter().collect();
@@ -108,7 +123,9 @@ fn run(root: &Path, emit: bool) -> Result<bool, String> {
                 continue;
             }
             let body = fs::read_to_string(ent.path()).map_err(|e| format!("{name}: {e}"))?;
-            let Some(d) = service_directives(&body) else { continue };
+            let Some(d) = service_directives(&body) else {
+                continue;
+            };
             if effective(&d, "Type").is_some_and(|t| skip_types.iter().any(|s| s == t)) {
                 continue;
             }
@@ -128,16 +145,25 @@ fn run(root: &Path, emit: bool) -> Result<bool, String> {
     let mut ok = true;
     for n in below.difference(&baseline) {
         ok = false;
-        eprintln!("{n}: below the sandbox floor, missing {}", detail[n].join(", "));
+        eprintln!(
+            "{n}: below the sandbox floor, missing {}",
+            detail[n].join(", ")
+        );
     }
     for n in baseline.difference(&below) {
         ok = false;
         eprintln!("{n}: now meets the floor or is gone -- remove it from [security.unit_sandbox].baseline (shrink-only)");
     }
-    let max = cfg.get("max_baseline").and_then(|v| v.as_integer()).unwrap_or(i64::MAX);
+    let max = cfg
+        .get("max_baseline")
+        .and_then(|v| v.as_integer())
+        .unwrap_or(i64::MAX);
     if i64::try_from(baseline.len()).unwrap_or(i64::MAX) > max {
         ok = false;
-        eprintln!("[security.unit_sandbox].baseline has {} entries, above max_baseline = {max}", baseline.len());
+        eprintln!(
+            "[security.unit_sandbox].baseline has {} entries, above max_baseline = {max}",
+            baseline.len()
+        );
     }
     Ok(ok)
 }
@@ -171,22 +197,63 @@ mod tests {
 
     #[test]
     fn a_service_misses_exactly_these_rules_of_the_floor() {
-        let floor = ["NoNewPrivileges=true", "ProtectSystem=strict", "CapabilityBoundingSet=bounded"].map(String::from);
+        let floor = [
+            "NoNewPrivileges=true",
+            "ProtectSystem=strict",
+            "CapabilityBoundingSet=bounded",
+        ]
+        .map(String::from);
         let good = "[Service]\nNoNewPrivileges=yes\nProtectSystem=strict\nCapabilityBoundingSet=CAP_KILL\n";
         let rows: [(&str, String, &[&str]); 9] = [
             ("a unit on the floor", good.into(), &[]),
-            ("a bare unit", "[Service]\nExecStart=/bin/true\n".into(), &["NoNewPrivileges=true", "ProtectSystem=strict", "CapabilityBoundingSet=bounded"]),
-            ("a rule switched off again", format!("{good}NoNewPrivileges=no\n"), &["NoNewPrivileges=true"]),
+            (
+                "a bare unit",
+                "[Service]\nExecStart=/bin/true\n".into(),
+                &[
+                    "NoNewPrivileges=true",
+                    "ProtectSystem=strict",
+                    "CapabilityBoundingSet=bounded",
+                ],
+            ),
+            (
+                "a rule switched off again",
+                format!("{good}NoNewPrivileges=no\n"),
+                &["NoNewPrivileges=true"],
+            ),
             ("no capability", good.replace("CAP_KILL", ""), &[]),
-            ("capabilities taken away last", format!("{good}CapabilityBoundingSet=\n"), &[]),
-            ("every capability after none", format!("{good}CapabilityBoundingSet=\nCapabilityBoundingSet=~\n"), &["CapabilityBoundingSet=bounded"]),
-            ("every capability", good.replace("CAP_KILL", "~"), &["CapabilityBoundingSet=bounded"]),
-            ("a comment and another section do not count", good.replace("NoNew", "#NoNew") + "[Unit]\nNoNewPrivileges=true\n", &["NoNewPrivileges=true"]),
-            ("an empty value resets nothing", format!("{good}ProtectSystem=\n"), &[]),
+            (
+                "capabilities taken away last",
+                format!("{good}CapabilityBoundingSet=\n"),
+                &[],
+            ),
+            (
+                "every capability after none",
+                format!("{good}CapabilityBoundingSet=\nCapabilityBoundingSet=~\n"),
+                &["CapabilityBoundingSet=bounded"],
+            ),
+            (
+                "every capability",
+                good.replace("CAP_KILL", "~"),
+                &["CapabilityBoundingSet=bounded"],
+            ),
+            (
+                "a comment and another section do not count",
+                good.replace("NoNew", "#NoNew") + "[Unit]\nNoNewPrivileges=true\n",
+                &["NoNewPrivileges=true"],
+            ),
+            (
+                "an empty value resets nothing",
+                format!("{good}ProtectSystem=\n"),
+                &[],
+            ),
         ];
         for (name, unit, want) in rows {
             let read = service_directives(&unit);
-            assert_eq!(read.map(|d| missing(&d, &floor)), Some(want.iter().map(|w| w.to_string()).collect()), "{name}");
+            assert_eq!(
+                read.map(|d| missing(&d, &floor)),
+                Some(want.iter().map(|w| w.to_string()).collect()),
+                "{name}"
+            );
         }
         assert!(service_directives("[Timer]\nOnCalendar=daily\n").is_none());
     }

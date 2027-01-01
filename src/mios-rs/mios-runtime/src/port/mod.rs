@@ -58,6 +58,7 @@ pub mod mios_daemon;
 pub mod mios_db_doctor;
 pub mod mios_db_export;
 pub mod mios_db_ssot_export;
+pub mod mios_diff_snapshot;
 pub mod mios_discord_send;
 pub mod mios_disk_encrypt;
 pub mod mios_docgen;
@@ -253,6 +254,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_db_doctor::TOOLS,
     mios_db_export::TOOLS,
     mios_db_ssot_export::TOOLS,
+    mios_diff_snapshot::TOOLS,
     mios_discord_send::TOOLS,
     mios_disk_encrypt::TOOLS,
     mios_docgen::TOOLS,

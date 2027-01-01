@@ -614,10 +614,7 @@ fn run_conformance(
                 }
             }
         }
-        let precedence = tcfg
-            .get("precedence")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
+        let precedence = tcfg.get("precedence").and_then(|v| v.as_i64()).unwrap_or(0);
         let install_exemptions = parse_install_exemptions(tname, &tcfg, &re)?;
         compiled_templates.push(CompiledTemplate {
             shebang_lf: script_rules.0.contains(tname),

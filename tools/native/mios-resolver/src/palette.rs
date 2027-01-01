@@ -196,8 +196,14 @@ canvas = "#23384A"
         assert_eq!(p.get("bg").unwrap(), "#3E2A22");
         assert!(val["colors"].get("label").is_none());
         assert_eq!(p.get("fg").unwrap(), "#E7DFD3");
-        assert_eq!(val["theme"]["palette"]["light"]["bg"].as_str(), Some("#F5EFE2"));
-        assert_eq!(val["theme"]["palette"]["dark"]["canvas"].as_str(), Some("#23384A"));
+        assert_eq!(
+            val["theme"]["palette"]["light"]["bg"].as_str(),
+            Some("#F5EFE2")
+        );
+        assert_eq!(
+            val["theme"]["palette"]["dark"]["canvas"].as_str(),
+            Some("#23384A")
+        );
     }
 
     #[test]

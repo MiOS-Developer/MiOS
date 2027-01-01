@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Only the running development workspace gets these tools and privileges.
+# AI-hint: Only the running development workspace gets these tools and privileges.
 set -euo pipefail
 [[ -f /.dockerenv && $EUID == 0 && ( -n ${CODESPACES:-} || ${MIOS_CLOUD_SHELL_DEV:-} == 1 ) ]]
 grep -qx 'ID=fedora' /etc/os-release

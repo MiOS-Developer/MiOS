@@ -9,8 +9,18 @@ fn parse(s: &str) -> PyResult<Value> {
 }
 
 #[pyfunction]
-fn validate_enum_args(catalog: &str, synonyms: &str, tool: &str, args: &str) -> PyResult<Option<String>> {
-    Ok(crate::validate_enum_args(&parse(catalog)?, &parse(synonyms)?, tool, &parse(args)?))
+fn validate_enum_args(
+    catalog: &str,
+    synonyms: &str,
+    tool: &str,
+    args: &str,
+) -> PyResult<Option<String>> {
+    Ok(crate::validate_enum_args(
+        &parse(catalog)?,
+        &parse(synonyms)?,
+        tool,
+        &parse(args)?,
+    ))
 }
 
 #[pyfunction]

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Validate this development profile and record only non-secret host invariants.
 """Validate this development profile and record only non-secret host invariants."""
 import hashlib
 import json

@@ -1,3 +1,4 @@
+// AI-hint: Sign-in of the RDP server: the root helper mios-rdp-priv checks the credentials and hands over the TLS certificate and key as descriptors; failures back off per source.
 //! Authentication (rdp-native-design.md 11.3): Client Info credentials are checked by the root
 //! helper mios-rdp-priv over a SOCK_SEQPACKET socket (PAM service "mios-rdp" + membership of the
 //! managed group "mios-rdp", uid 0 never admitted). Per-source exponential backoff sits on top of

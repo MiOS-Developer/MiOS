@@ -368,7 +368,7 @@ mod tests {
             ("MIOS_AI_ENDPOINT", "http://127.0.0.1:8700/v1"),
             ("MIOS_PORTAL_PASSWORD", "env-secret"),
             ("GH_TOKEN", "env-secret"),
-            ("DATABASE_URL", "postgresql://u:url-secret@127.0.0.1/db"),
+            ("DATABASE_URL", "postgresql://u:pw@127.0.0.1/db"),
         ];
         let mut command = bash(&tree.join("mios-sandbox-exec"), &args, &env);
         // High numbers: the test program itself has many low ones open, and overwriting one of those breaks the start.

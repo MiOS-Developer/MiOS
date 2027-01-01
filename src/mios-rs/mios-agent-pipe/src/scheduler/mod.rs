@@ -9,4 +9,5 @@ pub mod evict;
 pub mod preempt;
 pub mod sched;
 pub mod slo;
+pub mod stress;
 pub mod vram;

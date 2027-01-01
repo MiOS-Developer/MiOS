@@ -137,7 +137,8 @@ pub const INVARIANTS: &[InvariantSpec] = &[
     },
     InvariantSpec {
         id: "law5_no_agent_recursion",
-        summary: "UNIFIED-AI-REDIRECTS: no [agents.*] dispatch target loops to orchestrator/gateway",
+        summary:
+            "UNIFIED-AI-REDIRECTS: no [agents.*] dispatch target loops to orchestrator/gateway",
         run: check_law5_no_agent_recursion,
     },
     InvariantSpec {
@@ -339,11 +340,17 @@ fn check_expired_password(root: &Path) -> CheckResult {
             }
             return ok(
                 id,
-                format!("User '{username}' in {} is locked ('{field}')", shadow.display()),
+                format!(
+                    "User '{username}' in {} is locked ('{field}')",
+                    shadow.display()
+                ),
             );
         }
     }
-    ok(id, format!("User '{username}' not present in {}", shadow.display()))
+    ok(
+        id,
+        format!("User '{username}' not present in {}", shadow.display()),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -398,7 +405,10 @@ fn check_cockpit_config(root: &Path) -> CheckResult {
             format!("Cockpit LoginTo mitigation missing in {}", conf.display()),
         );
     }
-    ok(id, format!("Cockpit LoginTo = false enforced in {}", conf.display()))
+    ok(
+        id,
+        format!("Cockpit LoginTo = false enforced in {}", conf.display()),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -535,7 +545,10 @@ fn check_critical_tools(root: &Path) -> CheckResult {
     if !missing.is_empty() {
         return fail(
             id,
-            format!("Critical tool(s) missing from image: {}", missing.join(", ")),
+            format!(
+                "Critical tool(s) missing from image: {}",
+                missing.join(", ")
+            ),
         );
     }
     ok(id, format!("All {} critical tools present", TOOLS.len()))
@@ -624,7 +637,10 @@ fn check_wsl_conf(root: &Path) -> CheckResult {
             current_section = Some(sec);
         } else if let Some((k, _v)) = line.split_once('=') {
             let Some(ref sec) = current_section else {
-                return fail(id, format!("wsl.conf line {}: key outside section", idx + 1));
+                return fail(
+                    id,
+                    format!("wsl.conf line {}: key outside section", idx + 1),
+                );
             };
             let key = k.trim().to_ascii_lowercase();
             if key.is_empty() {
@@ -710,7 +726,10 @@ fn check_sysusers_fixed_uids(root: &Path) -> CheckResult {
                 continue;
             }
             let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.len() < 3 || !matches!(parts[0], "u" | "u!") || !defined.insert(parts[1].to_string()) {
+            if parts.len() < 3
+                || !matches!(parts[0], "u" | "u!")
+                || !defined.insert(parts[1].to_string())
+            {
                 continue;
             }
             if parts[2] == "-" {
@@ -791,7 +810,10 @@ fn check_sysusers_gid_resolution(root: &Path) -> CheckResult {
             ),
         );
     }
-    ok(id, "All u-line GIDs resolve via cross-file g-lines or /etc/group")
+    ok(
+        id,
+        "All u-line GIDs resolve via cross-file g-lines or /etc/group",
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -817,7 +839,12 @@ fn check_tmpfiles_canonical_run(root: &Path) -> CheckResult {
             };
             for (idx, line) in content.lines().enumerate() {
                 let trimmed = line.trim();
-                if trimmed.is_empty() || !trimmed.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+                if trimmed.is_empty()
+                    || !trimmed
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphabetic())
+                {
                     continue;
                 }
                 let parts: Vec<&str> = trimmed.split_whitespace().collect();
@@ -858,9 +885,9 @@ fn check_systemd_unit_syntax(root: &Path) -> CheckResult {
         .map(|e| e.path())
         .filter(|p| {
             p.is_file()
-                && p.file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|n| n.starts_with("mios-") && (n.ends_with(".service") || n.ends_with(".target")))
+                && p.file_name().and_then(|s| s.to_str()).is_some_and(|n| {
+                    n.starts_with("mios-") && (n.ends_with(".service") || n.ends_with(".target"))
+                })
         })
         .collect();
     units.sort();
@@ -1007,7 +1034,15 @@ fn law5_scan_files(root: &Path) -> Vec<PathBuf> {
         "usr/share/mios/ai",
         "etc/mios/ai",
     ];
-    const EXTS: &[&str] = &["container", "service", "json", "toml", "conf", "yaml", "yml"];
+    const EXTS: &[&str] = &[
+        "container",
+        "service",
+        "json",
+        "toml",
+        "conf",
+        "yaml",
+        "yml",
+    ];
     let mut all = Vec::new();
     for rel in DIRS {
         let dir = under(root, rel);
@@ -1138,7 +1173,9 @@ fn check_law5_no_agent_recursion(root: &Path) -> CheckResult {
             };
             if let Some(port) = extract_port(ep.trim()) {
                 if let Some(role) = labels.get(&port) {
-                    bad.push(format!("[agents.{name}] endpoint {ep} loops to {role} (:{port})"));
+                    bad.push(format!(
+                        "[agents.{name}] endpoint {ep} loops to {role} (:{port})"
+                    ));
                 }
             }
         }
@@ -1220,7 +1257,10 @@ fn check_law6_unprivileged_quadlets(root: &Path) -> CheckResult {
     if !bad.is_empty() {
         return fail(id, format!("UNPRIVILEGED-QUADLETS: {}", bad.join("; ")));
     }
-    ok(id, "Every Quadlet declares non-root User= (or is allowlisted)")
+    ok(
+        id,
+        "Every Quadlet declares non-root User= (or is allowlisted)",
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1384,7 +1424,10 @@ fn check_bare_safe_env(root: &Path) -> CheckResult {
     }
 
     let Some(sk) = doc.get("security").and_then(|t| t.get("secret_keys")) else {
-        return fail(id, "SECRETS-NEVER-IN-ENV: [security.secret_keys] is missing");
+        return fail(
+            id,
+            "SECRETS-NEVER-IN-ENV: [security.secret_keys] is missing",
+        );
     };
     let Some(min_keys) = sk.get("min_keys").and_then(toml::Value::as_integer) else {
         return fail(
@@ -1537,7 +1580,10 @@ fn check_bound_images_resolve(root: &Path) -> CheckResult {
     if let Ok(rd) = fs::read_dir(&lbi_dir) {
         for entry in rd.filter_map(Result::ok) {
             let p = entry.path();
-            if fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            if fs::symlink_metadata(&p)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
                 let target = match fs::canonicalize(&p) {
                     Ok(t) if t.is_file() => t,
                     _ => {
@@ -1549,11 +1595,10 @@ fn check_bound_images_resolve(root: &Path) -> CheckResult {
                     }
                 };
                 if let Ok(content) = fs::read_to_string(&target) {
-                    if let Some(raw_line) = content.lines().find(|l| {
-                        l.trim_start()
-                            .to_ascii_lowercase()
-                            .starts_with("image=")
-                    }) {
+                    if let Some(raw_line) = content
+                        .lines()
+                        .find(|l| l.trim_start().to_ascii_lowercase().starts_with("image="))
+                    {
                         let raw_ref = raw_line
                             .split_once('=')
                             .map(|(_, v)| v.split('#').next().unwrap_or("").trim())
@@ -1602,7 +1647,11 @@ mod tests {
         write_file(tmp.path(), "etc/shadow", "mios:!*:20799:0:99999:7:::\n");
         assert_eq!(check_expired_password(tmp.path()).status, CheckStatus::Pass);
 
-        write_file(tmp.path(), "etc/shadow", "mios:$6$fakehash:0:0:99999:7:::\n");
+        write_file(
+            tmp.path(),
+            "etc/shadow",
+            "mios:$6$fakehash:0:0:99999:7:::\n",
+        );
         assert_eq!(check_expired_password(tmp.path()).status, CheckStatus::Fail);
 
         write_file(tmp.path(), "etc/shadow", "mios::0:0:99999:7:::\n");
@@ -1646,10 +1695,18 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         assert_eq!(check_cockpit_config(tmp.path()).status, CheckStatus::Skip);
 
-        write_file(tmp.path(), "etc/cockpit/cockpit.conf", "[WebService]\nLoginTo = false\n");
+        write_file(
+            tmp.path(),
+            "etc/cockpit/cockpit.conf",
+            "[WebService]\nLoginTo = false\n",
+        );
         assert_eq!(check_cockpit_config(tmp.path()).status, CheckStatus::Pass);
 
-        write_file(tmp.path(), "etc/cockpit/cockpit.conf", "[WebService]\nLoginTo = true\n");
+        write_file(
+            tmp.path(),
+            "etc/cockpit/cockpit.conf",
+            "[WebService]\nLoginTo = true\n",
+        );
         assert_eq!(check_cockpit_config(tmp.path()).status, CheckStatus::Fail);
     }
 
@@ -1662,80 +1719,181 @@ mod tests {
         assert_eq!(check_wsl_conf(tmp.path()).status, CheckStatus::Pass);
 
         // CRLF fails
-        write_file(tmp.path(), "etc/wsl.conf", "[boot]\r\nsystemd=true\r\n[user]\r\ndefault=mios\r\n");
+        write_file(
+            tmp.path(),
+            "etc/wsl.conf",
+            "[boot]\r\nsystemd=true\r\n[user]\r\ndefault=mios\r\n",
+        );
         assert_eq!(check_wsl_conf(tmp.path()).status, CheckStatus::Fail);
 
         // Drift from /usr/lib/wsl.conf fails
-        write_file(tmp.path(), "etc/wsl.conf", "[boot]\nsystemd=false\n[user]\ndefault=mios\n");
+        write_file(
+            tmp.path(),
+            "etc/wsl.conf",
+            "[boot]\nsystemd=false\n[user]\ndefault=mios\n",
+        );
         assert_eq!(check_wsl_conf(tmp.path()).status, CheckStatus::Fail);
     }
 
     #[test]
     fn sysusers_fixed_uids_and_gid_resolution() {
         let tmp = TempDir::new().unwrap();
-        write_file(tmp.path(), "usr/lib/sysusers.d/mios.conf", "g mios 1000\nu mios 1000:1000 \"MiOS\" /home/mios /bin/bash\n");
-        assert_eq!(check_sysusers_fixed_uids(tmp.path()).status, CheckStatus::Pass);
-        assert_eq!(check_sysusers_gid_resolution(tmp.path()).status, CheckStatus::Pass);
+        write_file(
+            tmp.path(),
+            "usr/lib/sysusers.d/mios.conf",
+            "g mios 1000\nu mios 1000:1000 \"MiOS\" /home/mios /bin/bash\n",
+        );
+        assert_eq!(
+            check_sysusers_fixed_uids(tmp.path()).status,
+            CheckStatus::Pass
+        );
+        assert_eq!(
+            check_sysusers_gid_resolution(tmp.path()).status,
+            CheckStatus::Pass
+        );
 
         // Auto UID with login shell fails
-        write_file(tmp.path(), "usr/lib/sysusers.d/bad.conf", "u baduser - \"Bad\" /home/bad /bin/bash\n");
-        assert_eq!(check_sysusers_fixed_uids(tmp.path()).status, CheckStatus::Fail);
+        write_file(
+            tmp.path(),
+            "usr/lib/sysusers.d/bad.conf",
+            "u baduser - \"Bad\" /home/bad /bin/bash\n",
+        );
+        assert_eq!(
+            check_sysusers_fixed_uids(tmp.path()).status,
+            CheckStatus::Fail
+        );
 
         // A later auto-UID line for a user an earlier file already fixed is ignored,
         // as systemd-sysusers ignores it (first definition by file name wins).
         let tmp2 = TempDir::new().unwrap();
-        write_file(tmp2.path(), "usr/lib/sysusers.d/10-mios.conf", "u cephadm 1005 \"Ceph\" /var/lib/cephadm /sbin/nologin\n");
-        write_file(tmp2.path(), "usr/lib/sysusers.d/cephadm.conf", "u cephadm - \"Ceph\" /var/lib/cephadm /bin/bash\n");
-        assert_eq!(check_sysusers_fixed_uids(tmp2.path()).status, CheckStatus::Pass);
+        write_file(
+            tmp2.path(),
+            "usr/lib/sysusers.d/10-mios.conf",
+            "u cephadm 1005 \"Ceph\" /var/lib/cephadm /sbin/nologin\n",
+        );
+        write_file(
+            tmp2.path(),
+            "usr/lib/sysusers.d/cephadm.conf",
+            "u cephadm - \"Ceph\" /var/lib/cephadm /bin/bash\n",
+        );
+        assert_eq!(
+            check_sysusers_fixed_uids(tmp2.path()).status,
+            CheckStatus::Pass
+        );
         // The same auto-UID line still fails when it is the first definition.
-        write_file(tmp2.path(), "usr/lib/sysusers.d/00-early.conf", "u cephadm - \"Ceph\" /var/lib/cephadm /bin/bash\n");
-        assert_eq!(check_sysusers_fixed_uids(tmp2.path()).status, CheckStatus::Fail);
+        write_file(
+            tmp2.path(),
+            "usr/lib/sysusers.d/00-early.conf",
+            "u cephadm - \"Ceph\" /var/lib/cephadm /bin/bash\n",
+        );
+        assert_eq!(
+            check_sysusers_fixed_uids(tmp2.path()).status,
+            CheckStatus::Fail
+        );
         // "u!" (locked account) lines are users too.
         let tmp3 = TempDir::new().unwrap();
-        write_file(tmp3.path(), "usr/lib/sysusers.d/bad.conf", "u! locked - \"L\" /home/l /bin/bash\n");
-        assert_eq!(check_sysusers_fixed_uids(tmp3.path()).status, CheckStatus::Fail);
+        write_file(
+            tmp3.path(),
+            "usr/lib/sysusers.d/bad.conf",
+            "u! locked - \"L\" /home/l /bin/bash\n",
+        );
+        assert_eq!(
+            check_sysusers_fixed_uids(tmp3.path()).status,
+            CheckStatus::Fail
+        );
 
         // Unresolved numeric GID fails
-        write_file(tmp.path(), "usr/lib/sysusers.d/badgid.conf", "u nogrp 1001:9999 \"NoGrp\" /home/n /sbin/nologin\n");
-        assert_eq!(check_sysusers_gid_resolution(tmp.path()).status, CheckStatus::Fail);
+        write_file(
+            tmp.path(),
+            "usr/lib/sysusers.d/badgid.conf",
+            "u nogrp 1001:9999 \"NoGrp\" /home/n /sbin/nologin\n",
+        );
+        assert_eq!(
+            check_sysusers_gid_resolution(tmp.path()).status,
+            CheckStatus::Fail
+        );
     }
 
     #[test]
     fn tmpfiles_canonical_run_positive_and_negative() {
         let tmp = TempDir::new().unwrap();
-        write_file(tmp.path(), "usr/lib/tmpfiles.d/mios.conf", "d /run/mios 0755 root root -\n");
-        assert_eq!(check_tmpfiles_canonical_run(tmp.path()).status, CheckStatus::Pass);
+        write_file(
+            tmp.path(),
+            "usr/lib/tmpfiles.d/mios.conf",
+            "d /run/mios 0755 root root -\n",
+        );
+        assert_eq!(
+            check_tmpfiles_canonical_run(tmp.path()).status,
+            CheckStatus::Pass
+        );
 
-        write_file(tmp.path(), "usr/lib/tmpfiles.d/bad.conf", "d /var/run/mios 0755 root root -\n");
-        assert_eq!(check_tmpfiles_canonical_run(tmp.path()).status, CheckStatus::Fail);
+        write_file(
+            tmp.path(),
+            "usr/lib/tmpfiles.d/bad.conf",
+            "d /var/run/mios 0755 root root -\n",
+        );
+        assert_eq!(
+            check_tmpfiles_canonical_run(tmp.path()).status,
+            CheckStatus::Fail
+        );
     }
 
     #[test]
     fn law5_vendor_url_dead_lane_and_recursion() {
         let tmp = TempDir::new().unwrap();
-        write_file(tmp.path(), "usr/share/mios/ai/cfg.toml", "# https://api.openai.com\nendpoint = \"http://127.0.0.1:8080/v1\"\n");
-        assert_eq!(check_law5_no_vendor_urls(tmp.path()).status, CheckStatus::Pass);
-        assert_eq!(check_law5_no_dead_lane(tmp.path()).status, CheckStatus::Pass);
+        write_file(
+            tmp.path(),
+            "usr/share/mios/ai/cfg.toml",
+            "# https://api.openai.com\nendpoint = \"http://127.0.0.1:8080/v1\"\n",
+        );
+        assert_eq!(
+            check_law5_no_vendor_urls(tmp.path()).status,
+            CheckStatus::Pass
+        );
+        assert_eq!(
+            check_law5_no_dead_lane(tmp.path()).status,
+            CheckStatus::Pass
+        );
 
-        write_file(tmp.path(), "usr/share/mios/ai/bad.toml", "url = \"https://api.openai.com/v1\"\n");
-        assert_eq!(check_law5_no_vendor_urls(tmp.path()).status, CheckStatus::Fail);
+        write_file(
+            tmp.path(),
+            "usr/share/mios/ai/bad.toml",
+            "url = \"https://api.openai.com/v1\"\n",
+        );
+        assert_eq!(
+            check_law5_no_vendor_urls(tmp.path()).status,
+            CheckStatus::Fail
+        );
 
-        write_file(tmp.path(), "usr/share/mios/ai/dead.toml", "url = \"http://127.0.0.1:11434/v1\"\n");
-        assert_eq!(check_law5_no_dead_lane(tmp.path()).status, CheckStatus::Fail);
+        write_file(
+            tmp.path(),
+            "usr/share/mios/ai/dead.toml",
+            "url = \"http://127.0.0.1:11434/v1\"\n",
+        );
+        assert_eq!(
+            check_law5_no_dead_lane(tmp.path()).status,
+            CheckStatus::Fail
+        );
 
         write_file(
             tmp.path(),
             "usr/share/mios/mios.toml",
             "[ai]\nendpoint = \"http://127.0.0.1:8081/v1\"\n[ports]\nhermes = 8082\n[agents.coder]\nendpoint = \"http://127.0.0.1:8090/v1\"\n",
         );
-        assert_eq!(check_law5_no_agent_recursion(tmp.path()).status, CheckStatus::Pass);
+        assert_eq!(
+            check_law5_no_agent_recursion(tmp.path()).status,
+            CheckStatus::Pass
+        );
 
         write_file(
             tmp.path(),
             "usr/share/mios/mios.toml",
             "[ai]\nendpoint = \"http://127.0.0.1:8081/v1\"\n[ports]\nhermes = 8082\n[agents.loop]\nendpoint = \"http://127.0.0.1:8081/v1\"\n",
         );
-        assert_eq!(check_law5_no_agent_recursion(tmp.path()).status, CheckStatus::Fail);
+        assert_eq!(
+            check_law5_no_agent_recursion(tmp.path()).status,
+            CheckStatus::Fail
+        );
     }
 
     #[test]
@@ -1746,12 +1904,30 @@ mod tests {
             "usr/share/mios/mios.toml",
             "[security.privileged_quadlets]\nroot = [\"allowed.container\"]\n",
         );
-        write_file(tmp.path(), "usr/share/containers/systemd/ok.container", "[Container]\nUser=1000\n");
-        write_file(tmp.path(), "usr/share/containers/systemd/allowed.container", "[Container]\nUser=root\n");
-        assert_eq!(check_law6_unprivileged_quadlets(tmp.path()).status, CheckStatus::Pass);
+        write_file(
+            tmp.path(),
+            "usr/share/containers/systemd/ok.container",
+            "[Container]\nUser=1000\n",
+        );
+        write_file(
+            tmp.path(),
+            "usr/share/containers/systemd/allowed.container",
+            "[Container]\nUser=root\n",
+        );
+        assert_eq!(
+            check_law6_unprivileged_quadlets(tmp.path()).status,
+            CheckStatus::Pass
+        );
 
-        write_file(tmp.path(), "usr/share/containers/systemd/bad.container", "[Container]\nImage=foo\n");
-        assert_eq!(check_law6_unprivileged_quadlets(tmp.path()).status, CheckStatus::Fail);
+        write_file(
+            tmp.path(),
+            "usr/share/containers/systemd/bad.container",
+            "[Container]\nImage=foo\n",
+        );
+        assert_eq!(
+            check_law6_unprivileged_quadlets(tmp.path()).status,
+            CheckStatus::Fail
+        );
     }
 
     #[test]
@@ -1770,10 +1946,16 @@ mod tests {
             fs::create_dir_all(env_path.parent().unwrap()).unwrap();
             fs::write(&env_path, "MIOS_TOKEN=secret\n").unwrap();
             fs::set_permissions(&env_path, fs::Permissions::from_mode(0o644)).unwrap();
-            assert_eq!(check_secrets_never_in_env(tmp.path()).status, CheckStatus::Fail);
+            assert_eq!(
+                check_secrets_never_in_env(tmp.path()).status,
+                CheckStatus::Fail
+            );
 
             fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).unwrap();
-            assert_eq!(check_secrets_never_in_env(tmp.path()).status, CheckStatus::Pass);
+            assert_eq!(
+                check_secrets_never_in_env(tmp.path()).status,
+                CheckStatus::Pass
+            );
         }
     }
 

@@ -39,7 +39,7 @@ case "$store" in root|user) ;; *) echo "ps5-verify-image: --store must be root o
 ps5get() { "$here/lib/native.sh" mios-toml-get --from "$config" "$@"; }
 
 ps5cfg() { # key default  (env MIOS_PS5_<KEY> wins, then the TOML [ps5] table)
-    local env="MIOS_PS5_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
+    local env; env="MIOS_PS5_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
     if [ -n "${!env:-}" ]; then printf '%s' "${!env}"; return; fi
     local value; value="$(ps5get --value "ps5.$1" "")"
     printf '%s' "${value:-$2}"

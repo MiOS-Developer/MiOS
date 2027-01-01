@@ -333,7 +333,13 @@ pub fn windows_build_catalog(root: &Path, output: &Path) -> Result<usize, String
     }
     let config = config(root)?;
     let staged = root.join("tools/native/target");
-    let staged = staged.join(&config.windows.as_ref().ok_or("missing [build.native.windows]")?.target);
+    let staged = staged.join(
+        &config
+            .windows
+            .as_ref()
+            .ok_or("missing [build.native.windows]")?
+            .target,
+    );
     for selected in &plan {
         windows_build(root, &selected.binary, output)?;
         println!("[native-build] verified Windows {}", selected.binary);
@@ -377,7 +383,9 @@ fn check_linux_alias(
 }
 
 fn check_folded_link(root: &Path, install_dir: &str, host: &str, link: &str) -> Result<(), String> {
-    let (directory, name) = link.rsplit_once('/').ok_or("folded link has no directory")?;
+    let (directory, name) = link
+        .rsplit_once('/')
+        .ok_or("folded link has no directory")?;
     check_linux_named_alias(root, install_dir, host, directory, name)
 }
 
@@ -743,7 +751,10 @@ mod tests {
         let root = overlay_fixture();
         assert!(runtime_check(root.path(), "linux", "x86_64", None).is_ok());
         let link = root.path().join("usr/libexec/mios/mios-ssot-lint");
-        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("/usr/bin/mios-gate"));
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            Path::new("/usr/bin/mios-gate")
+        );
         std::fs::remove_file(&link).unwrap();
         assert!(runtime_check(root.path(), "linux", "x86_64", None).is_err());
         assert!(overlay_paths(root.path(), root.path(), "x86_64").is_err());

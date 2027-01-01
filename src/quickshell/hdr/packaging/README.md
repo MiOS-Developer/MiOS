@@ -1,3 +1,4 @@
+<!-- AI-hint: Gate for assembling the unsigned private Qt canary package on Fedora 45; not a production release. -->
 # Exact private Fedora45 Qt canary package gate
 
 This gate allows assembly of an unsigned private **SDR/ABI canary only** from

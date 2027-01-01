@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: No-clobber registration of a scoped, user-owned MiOS development overlay.
 """No-clobber registration of a scoped, user-owned MiOS development overlay."""
 import hashlib
 import json

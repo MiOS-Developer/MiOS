@@ -1,3 +1,4 @@
+<!-- AI-hint: Compatibility patch that keeps the dock inside the visible viewport of one exact installed viewer. -->
 # B550 installed viewer: visible viewport follow-up
 
 This compatibility patch targets only the installed viewer with SHA-256

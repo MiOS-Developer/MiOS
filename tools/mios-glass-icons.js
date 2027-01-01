@@ -1,4 +1,5 @@
 #!/usr/bin/env -S gjs -m
+// AI-hint: Generates desktop and removable-media art from the MiOS palette; run at the repo root.
 // Generate desktop and removable-media art from the MiOS palette. Run at repo root.
 import GLib from 'gi://GLib';
 import Rsvg from 'gi://Rsvg?version=2.0';
@@ -83,4 +84,4 @@ const ini={
  SearchBox:{FontColor:c.fg,BackgroundColor:c.bg,BorderColor:c.accent},
  Menu:{Layout:'modern',Chrome:'custom',Matte:'none',Background:'none',DefaultBackgroundColor:'Blue',BlueBackgroundColor:c.accent}
 };
-GLib.file_set_contents(pa+'/PATheme.ini',Object.entries(ini).map(([s,k])=>'['+s+']\r\n'+Object.entries(k).map(([n,v])=>n+'='+v.replace(/^#/,'')).join('\r\n')).join('\r\n\r\n')+'\r\n');
+GLib.file_set_contents(pa+'/PATheme.ini','; AI-hint: PortableApps menu theme of the MiOS USB stick: colours and pictures of the glass look.\r\n'+Object.entries(ini).map(([s,k])=>'['+s+']\r\n'+Object.entries(k).map(([n,v])=>n+'='+v.replace(/^#/,'')).join('\r\n')).join('\r\n\r\n')+'\r\n');

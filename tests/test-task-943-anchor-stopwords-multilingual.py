@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Task 943: the anchor stopword screen resolves per [locale] language.
 """Task 943: the anchor stopword screen resolves per [locale] language."""
 import pathlib, sys, tomllib, unittest
 

@@ -1,3 +1,4 @@
+<!-- AI-hint: Specification of the MiOS-Mons terminal graphics: rooms, menus, meters, animation clock and sprite stages. -->
 # MiOS-Mons TUI - Graphics & Rendering Specification
 
 ## Implemented graphics scope (task_3711)

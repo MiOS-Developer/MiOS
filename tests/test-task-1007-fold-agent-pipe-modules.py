@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: task_1007: every agent-pipe module belongs to exactly one plane in mios.toml.
 """task_1007: every agent-pipe module belongs to exactly one plane in mios.toml."""
 import sys, unittest, tomllib
 from pathlib import Path

@@ -7,13 +7,12 @@ PIDFILE="${MIOS_ARM_PIPE_PIDFILE:-/var/run/mios-agent-pipe.pid}"
 SSHD_PIDFILE="${MIOS_ARM_SSHD_PIDFILE:-/tmp/sshd.pid}"
 LOGFILE="${MIOS_ARM_PIPE_LOGFILE:-/var/log/mios/agent-pipe.log}"
 WORKDIR="${MIOS_ARM_PIPE_WORKDIR:-/var/lib/mios/agent-pipe}"
-VENV_PY="${MIOS_ARM_VENV_PY:-/usr/lib/mios/agents/.venv/bin/python3}"
-SERVER_PY="${MIOS_ARM_SERVER_PY:-/usr/lib/mios/agent-pipe/server.py}"
 RELAY="${MIOS_ARM_AGENT_RELAY:-/usr/libexec/mios/mios-agent-relay}"
 ENV_FILE="${MIOS_ARM_ENV_FILE:-/etc/mios/arm-blade.env}"
 DROPIN_SRC="${MIOS_ARM_SSHD_DROPIN_SRC:-/usr/share/mios/arm-blade/01-mios-arm-blade.conf}"
 DROPIN_DST="${MIOS_ARM_SSHD_DROPIN_DST:-/etc/ssh/sshd_config.d/01-mios-arm-blade.conf}"
 
+# shellcheck source=/dev/null
 [ -r "$ENV_FILE" ] && . "$ENV_FILE"
 
 if [ -z "${MIOS_PORTS_AGENT_PIPE:-}" ] && command -v mios-toml-get >/dev/null 2>&1; then
@@ -71,7 +70,7 @@ do_start() {
         echo "mios-agent-pipe already running (pid $(cat "$PIDFILE"))"
         return 0
     fi
-    export PYTHONPATH="/usr/lib/mios:/usr/lib/mios/agent-pipe"
+    [ -x "$RELAY" ] || { echo "mios-agent-pipe needs $RELAY, built for this processor ($(uname -m)): tools/native/mios-agent-relay" >&2; return 1; }
     export MIOS_PORTS_AGENT_PIPE="$PORT"
     export MIOS_PGVECTOR_ENABLE="${MIOS_PGVECTOR_ENABLE:-0}"
     export MIOS_AGENT_MEMORY_RECALL="${MIOS_AGENT_MEMORY_RECALL:-0}"
@@ -81,10 +80,7 @@ do_start() {
     export MIOS_REFINE_MAX_TOKENS="${MIOS_REFINE_MAX_TOKENS:-1200}"
 
     cd "$WORKDIR"
-    # A Blade that has not got the program for its processor yet keeps the Python server.
-    local -a server=("$VENV_PY" -u "$SERVER_PY")
-    [ -x "$RELAY" ] && server=("$RELAY" run mios-agent-pipe)
-    nohup "${server[@]}" >>"$LOGFILE" 2>&1 </dev/null &
+    nohup "$RELAY" run mios-agent-pipe >>"$LOGFILE" 2>&1 </dev/null &
     local pid=$!
     echo "$pid" >"$PIDFILE"
     for _ in $(seq 1 30); do

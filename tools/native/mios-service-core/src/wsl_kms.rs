@@ -251,7 +251,9 @@ impl Config {
             device_alias: at(data, DEVICE_ALIAS_KEY)
                 .and_then(Value::as_str)
                 .map(str::to_owned)
-                .ok_or_else(|| format!("[{DEVICE_ALIAS_KEY}] (the vkms card's name) must be a string"))?,
+                .ok_or_else(|| {
+                    format!("[{DEVICE_ALIAS_KEY}] (the vkms card's name) must be a string")
+                })?,
             udev_rule: s(t, "udev_rule")?,
             load_unit: s(t, "load_unit")?,
             desktop_unit: s(t, "desktop_unit")?,
@@ -344,7 +346,11 @@ impl Config {
             ("device_alias", &self.device_alias),
         ] {
             if !abs_plain(v) {
-                let k = if k == "device_alias" { format!("[{DEVICE_ALIAS_KEY}]") } else { format!("[{ctx}].{k}") };
+                let k = if k == "device_alias" {
+                    format!("[{DEVICE_ALIAS_KEY}]")
+                } else {
+                    format!("[{ctx}].{k}")
+                };
                 return Err(format!("{k} {v:?} must be a plain absolute path"));
             }
         }

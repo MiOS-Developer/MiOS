@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Benign stdio MCP readiness: private terminal catalogue, no agent dispatch.
 """Benign stdio MCP readiness: private terminal catalogue, no agent dispatch."""
 import asyncio
 import json

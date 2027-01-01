@@ -10,11 +10,17 @@ use std::process::Command;
 const UNIT_EXTS: [&str; 4] = ["container", "pod", "network", "volume"];
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap()
 }
 
 fn copy_tree(from: &Path, to: &Path) {
-    for e in walkdir::WalkDir::new(from).into_iter().filter_map(Result::ok) {
+    for e in walkdir::WalkDir::new(from)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
         let rel = e.path().strip_prefix(from).unwrap();
         let dst = to.join(rel);
         if e.file_type().is_dir() {
@@ -32,7 +38,11 @@ fn scratch_root(td: &Path, fixture: &str) -> PathBuf {
     let root = td.join("root");
     let qdir = root.join("usr/share/containers/systemd");
     std::fs::create_dir_all(root.join("usr/share/mios")).unwrap();
-    std::fs::copy(repo.join("usr/share/mios/mios.toml"), root.join("usr/share/mios/mios.toml")).unwrap();
+    std::fs::copy(
+        repo.join("usr/share/mios/mios.toml"),
+        root.join("usr/share/mios/mios.toml"),
+    )
+    .unwrap();
     copy_tree(&repo.join("usr/share/containers/systemd"), &qdir);
     std::fs::write(qdir.join("mios-pinned-fixture.container"), fixture).unwrap();
     root
@@ -47,13 +57,20 @@ fn render(root: &Path) {
         .arg(root)
         .output()
         .unwrap();
-    assert!(out.status.success(), "render failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "render failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn snapshot_dir() -> PathBuf {
     let text = std::fs::read_to_string(repo_root().join("usr/share/mios/mios.toml")).unwrap();
     let doc: toml::Value = text.parse().unwrap();
-    let rel = doc["build"]["quadlet_render"]["snapshot_dir"].as_str().unwrap().to_string();
+    let rel = doc["build"]["quadlet_render"]["snapshot_dir"]
+        .as_str()
+        .unwrap()
+        .to_string();
     repo_root().join(rel)
 }
 
@@ -67,7 +84,11 @@ fn assert_rendered_set(fixture: &str, snaps: PathBuf) {
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file())
         .map(|e| e.into_path())
-        .filter(|p| p.extension().and_then(|x| x.to_str()).is_some_and(|x| UNIT_EXTS.contains(&x)))
+        .filter(|p| {
+            p.extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| UNIT_EXTS.contains(&x))
+        })
         .collect();
     units.sort();
     assert!(!units.is_empty(), "no Quadlet unit rendered");

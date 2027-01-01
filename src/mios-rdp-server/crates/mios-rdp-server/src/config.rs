@@ -1,3 +1,4 @@
+// AI-hint: Reads native.json, which mios-rdp writes from [remote.rdp] and its subtables plus runtime facts; every default here equals the SSOT value.
 //! native.json, written by `mios-rdp native` from the SSOT ([remote.rdp], [remote.rdp.native],
 //! [remote.rdp.redirect], [remote.rdp.naming]) plus runtime facts. Every default here equals the
 //! SSOT value (rdp-native-design.md 9); a missing key never changes behaviour.

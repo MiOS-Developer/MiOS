@@ -167,25 +167,12 @@ def main():
 # ==============================================================================
 # Consolidated from test_mios_approutes.py (task_1006)
 # ==============================================================================
-# AI-hint: Runtime route-parity gate for the agent-pipe strangler-fig refactor (WS R13 Step 2b) -- the LIVE-FastAPI complement to the...
+# AI-hint: server.py builds a real FastAPI application with routes, and names no module of this repo that is missing.
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
-"""Live-app route-parity gate: the REAL FastAPI app server.py builds must serve
-EXACTLY the MiOS routes the committed surface golden promises (refactor R13 Step 2b)."""
-
-import json
 import os
 import sys
 import types
 import unittest
-
-_FASTAPI_BUILTIN_PATHS = frozenset({
-    "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc",
-})
-
-_WS_METHOD = "WS"
-_GOLDEN_WS_TOKEN = "WEBSOCKET"   # how the AST projector spells a websocket route
-_HEAD_METHOD = "HEAD"
-_ROUTE_SEP = " -> "
 
 def _is_repo_module(name: str) -> bool:
     """True when a missing module is one THIS repo ships, so its absence is a
@@ -219,17 +206,10 @@ def _install_websockets_stub():
 
 def _repo_root():
     """Repo root = four levels up from this file (usr/lib/mios/agent-pipe/), the SAME
-    anchor test_server_import._resolve_toml uses, so the golden and the vendor toml are
+    anchor test_server_import._resolve_toml uses, so the vendor toml is
     found relative to the checkout on any host (no absolute path baked in)."""
     here = os.path.dirname(os.path.abspath(__file__))
     return os.path.abspath(os.path.join(here, "..", "..", "..", ".."))
-
-def _golden_path():
-    """Canonical committed surface golden. Referencing the canonical golden path mirrors
-    test_mios_surface.py's relative-to-__file__ convention -- the golden's location IS
-    its single source of truth, so this resolves rather than restates it."""
-    return os.path.join(_repo_root(), "usr", "share", "mios", "ai", "v1",
-                        "surface.generated.json")
 
 def _resolve_mios_toml():
     """Point MIOS_TOML at the real vendor mios.toml before importing server, reusing
@@ -246,59 +226,12 @@ def _resolve_mios_toml():
         return
     _resolve_toml()
 
-def _app_route_pairs(app, websocket_route_cls):
-    """``(method, path)`` for every route the LIVE app serves, minus the FastAPI
-    built-ins. Explicit HEAD routes remain part of the surface. A websocket route carries no HTTP ``methods`` and is
-    identified by the framework's own websocket route class, then recorded under the
-    normalised _WS_METHOD token. Replaces flat iteration with recursive routing traversal
-    to handle _IncludedRouter and Mount sub-routes introduced in newer FastAPI/Starlette versions."""
-    pairs = set()
-
-    def traverse(routes):
-        for route in routes:
-            cls_name = type(route).__name__
-            if cls_name == "_IncludedRouter":
-                traverse(route.original_router.routes)
-            elif cls_name == "Mount" or hasattr(route, "routes"):
-                traverse(route.routes)
-            else:
-                path = getattr(route, "path", None)
-                if path is None or path in _FASTAPI_BUILTIN_PATHS:
-                    continue
-                if isinstance(route, websocket_route_cls):
-                    pairs.add((_WS_METHOD, path))
-                    continue
-                methods = getattr(route, "methods", None)
-                if not methods:
-                    continue
-                for method in methods:
-                    pairs.add((method, path))
-
-    traverse(app.routes)
-    return pairs
-
-def _golden_route_pairs(golden):
-    """``(method, path)`` parsed from each ``"{METHOD} {path} -> {handler}"`` golden
-    record, normalising the websocket token to _WS_METHOD so it matches the live app.
-    The AST projector emits ONE record per method, so a multi-method / api_route route
-    is already split into distinct records and needs no special handling here."""
-    pairs = set()
-    for record in golden.get("routes", []):
-        method, _, after = record.partition(" ")
-        path = after.split(_ROUTE_SEP, 1)[0]
-        if method == _GOLDEN_WS_TOKEN:
-            method = _WS_METHOD
-        pairs.add((method, path))
-    return pairs
-
-class TestAppRouteParity(unittest.TestCase):
-    """Runtime route-parity gate: the REAL FastAPI app server.py builds must serve
-    EXACTLY the MiOS routes the committed surface golden promises (method + path) --
-    the strong runtime complement to the AST-only mios_surface parity gate."""
+class TestRealApp(unittest.TestCase):
+    """The app server.py builds is a real FastAPI application with routes. Which routes are served is
+    the Rust server's matter: its crate's tests and check_surface_parity compare them."""
 
     app = None
     fastapi = None
-    websocket_route_cls = None
 
     @classmethod
     def setUpClass(cls):
@@ -306,10 +239,6 @@ class TestAppRouteParity(unittest.TestCase):
             import fastapi
         except Exception as exc:  # noqa: BLE001 -- web stack absent on a bare checkout
             raise unittest.SkipTest(f"fastapi unavailable: {exc!r}")
-        try:
-            from starlette.routing import WebSocketRoute
-        except Exception as exc:  # noqa: BLE001 -- starlette ships with fastapi; guard anyway
-            raise unittest.SkipTest(f"starlette unavailable: {exc!r}")
         _resolve_mios_toml()
         _install_websockets_stub()
         try:
@@ -327,7 +256,6 @@ class TestAppRouteParity(unittest.TestCase):
             # made this gate vacuous while agent-pipe was unimportable.
             raise AssertionError(f"server.py is unimportable (repo defect): {exc!r}") from exc
         cls.fastapi = fastapi
-        cls.websocket_route_cls = WebSocketRoute
         cls.app = server.app
 
     def test_app_is_real_fastapi(self):
@@ -339,39 +267,13 @@ class TestAppRouteParity(unittest.TestCase):
         self.assertEqual(type(app).__module__.split(".")[0], self.fastapi.__name__)
         self.assertTrue(app.routes, "real app exposes a non-empty route table")
 
-    def test_route_parity_with_golden(self):
-        """The live app's served MiOS routes == the golden's routes (method + path).
-        On drift the message lists missing_from_app and extra_in_app so a migration that
-        drops or renames a served route fails LOUDLY."""
-        golden_path = _golden_path()
-        if not os.path.isfile(golden_path):
-            self.skipTest(f"surface golden absent (partial checkout): {golden_path}")
-        with open(golden_path, encoding="utf-8") as fh:
-            golden = json.load(fh)
-
-        app_pairs = _app_route_pairs(self.app, self.websocket_route_cls)
-        golden_pairs = _golden_route_pairs(golden)
-
-        missing_from_app = sorted(f"{m} {p}" for m, p in golden_pairs - app_pairs)
-        extra_in_app = sorted(f"{m} {p}" for m, p in app_pairs - golden_pairs)
-        self.assertEqual(
-            app_pairs, golden_pairs,
-            "served route surface drifted from the committed golden:\n"
-            f"  missing_from_app (golden promises, app does NOT serve): {missing_from_app}\n"
-            f"  extra_in_app (app serves, golden does NOT list): {extra_in_app}",
-        )
-        self.assertEqual(len(app_pairs), golden.get("counts", {}).get("routes"))
-        print(f"[test_mios_approutes] MiOS route parity OK: app={len(app_pairs)} "
-              f"golden={len(golden_pairs)} (method+path, real fastapi.FastAPI app)")
-
-
 def _run_extra_approutes():
     import os
     _saved_env = dict(os.environ)
     try:
         import unittest
         suite = unittest.TestSuite()
-        suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(TestAppRouteParity))
+        suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(TestRealApp))
         res = unittest.TextTestRunner().run(suite)
         return 0 if res.wasSuccessful() else 1
     except SystemExit as _e:

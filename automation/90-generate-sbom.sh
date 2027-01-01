@@ -150,12 +150,13 @@ if ! command -v syft &>/dev/null; then
     mios_log "Syft not found; checksum-verified release install"
     _here_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     _toml_get="${MIOS_TOML_GET:-$_here_root/usr/libexec/mios/mios-toml-get}"
-    _tc() { MIOS_TOML_ROOT="$_here_root" "$_toml_get" --vendor security.toolchain.syft "$1" "" 2>/dev/null; }
+    _tc=(env MIOS_TOML_ROOT="$_here_root" "$_toml_get" --vendor security.toolchain.syft)
     (
         # Run under `||` below, so set -e is inert in here: every step is chained with `|| exit`.
         # shellcheck source=automation/lib/upstream-latest.sh
         source "$(dirname "$0")/lib/upstream-latest.sh" || exit 1
-        url="$(_tc release_url)"; re="$(_tc tag_re)"; asset="$(_tc asset)"; sums="$(_tc checksums)"
+        url="$("${_tc[@]}" release_url "")"; re="$("${_tc[@]}" tag_re "")"
+        asset="$("${_tc[@]}" asset "")"; sums="$("${_tc[@]}" checksums "")"
         [[ -n "$url" && -n "$re" && -n "$asset" && -n "$sums" ]] || { mios_err "SSOT [security.toolchain.syft] incomplete"; exit 1; }
         case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) exit 1 ;; esac
         tag="$(mios_latest_git_tag_matching "${url%/releases/download*}.git" "$re")" || exit 1

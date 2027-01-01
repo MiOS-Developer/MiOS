@@ -1,3 +1,4 @@
+# AI-hint: Hardware tests folded into one file; each section names the file that it came from.
 from __future__ import annotations
 
 

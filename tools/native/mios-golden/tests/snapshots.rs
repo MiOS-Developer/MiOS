@@ -12,5 +12,8 @@ fn policy_json() {
 #[test]
 fn env_projection_security() {
     let g = std::fs::read_to_string(repo_root().join("automation/lib/globals.sh")).unwrap();
-    insta::assert_snapshot!("env_projection_security", env_projection(&g, "MIOS_SECURITY_").join("\n"));
+    insta::assert_snapshot!(
+        "env_projection_security",
+        env_projection(&g, "MIOS_SECURITY_").join("\n")
+    );
 }

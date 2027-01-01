@@ -1,3 +1,4 @@
+// AI-hint: HDR probe: transparent click-through window drawn into a 16-bit float surface.
 import QtQuick
 import org.kde.layershell as LayerShell
 // Transparent, click-through, noninteractive, no focus nor reservation. Color

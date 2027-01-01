@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# AI-hint: Private native-server session for the RDP tests: server, FreeRDP client in Xvfb, optional test window, and guards on the live session before and after.
 """Private native-server session for tests: mios-rdp-server on 127.0.0.1:<port> (test-auth build,
 test certificate) attached to HEADLESS-MIOS-SCALETEST of the live Hyprland, a FreeRDP client in a
 private Xvfb, an optional test window on the scaletest workspace. Guards before/after: fuse.portal

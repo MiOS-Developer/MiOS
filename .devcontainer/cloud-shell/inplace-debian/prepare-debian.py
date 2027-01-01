@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Unpacks the locked Debian packages of the in-place cloud shell profile into the user-owned prefix, checking each digest.
 import hashlib
 import json
 import lzma

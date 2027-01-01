@@ -1,3 +1,4 @@
+<!-- AI-hint: Handoff: explicit K3s node address and the guarded recovery, with the owned files and what was not touched. -->
 # K3s explicit node address and guarded recovery
 
 Owned source: `usr/share/mios/mios.toml` (`[k3s]` only),

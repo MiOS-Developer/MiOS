@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: task_3562: agent-pipe refuses a Host or Origin outside the SSOT allowlist; socket stays loopback + peercred unix.
 """task_3562: agent-pipe refuses a Host or Origin outside the SSOT allowlist; socket stays loopback + peercred unix."""
 import asyncio, pathlib, sys, tomllib, unittest
 

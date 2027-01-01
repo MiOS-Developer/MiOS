@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: task_1774: typed MCP tool manifest at the boundary; http_caps off the ceiling list.
 """task_1774: typed MCP tool manifest at the boundary; http_caps off the ceiling list."""
 import sys
 import tomllib

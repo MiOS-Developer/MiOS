@@ -30,7 +30,9 @@ impl FakeRoot {
     /// Fresh scratch tree `<tmp>/mios-fakeroot-<label>-<pid>-<n>/{root,bin,calls.log}` with the default shims installed.
     pub fn new(label: &str) -> io::Result<Self> {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = std::env::var_os("CARGO_TARGET_TMPDIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let tmp = std::env::var_os("CARGO_TARGET_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
         let base = tmp.join(format!("mios-fakeroot-{label}-{}-{n}", std::process::id()));
         if base.exists() {
             fs::remove_dir_all(&base)?;
@@ -108,8 +110,14 @@ impl FakeRoot {
     /// Panic with a readable diff unless the recorded calls equal `expected` in order.
     pub fn assert_invocations(&self, expected: &[&[&str]]) {
         let got = self.invocations();
-        let want: Vec<Vec<String>> = expected.iter().map(|e| e.iter().map(|s| s.to_string()).collect()).collect();
-        assert!(got == want, "external-command sequence differs\n  expected: {want:?}\n  recorded: {got:?}");
+        let want: Vec<Vec<String>> = expected
+            .iter()
+            .map(|e| e.iter().map(|s| s.to_string()).collect())
+            .collect();
+        assert!(
+            got == want,
+            "external-command sequence differs\n  expected: {want:?}\n  recorded: {got:?}"
+        );
     }
 
     /// Relative path -> content (`<dir>` for directories, `<symlink>` for links, `<mode>` suffix as octal) for the whole fake root.
@@ -124,10 +132,18 @@ impl FakeRoot {
         let got: BTreeMap<String, String> = self
             .tree()
             .into_iter()
-            .filter(|(k, v)| v != "<dir>" && !k.starts_with("tmp/") && !k.starts_with("home/mios/."))
+            .filter(|(k, v)| {
+                v != "<dir>" && !k.starts_with("tmp/") && !k.starts_with("home/mios/.")
+            })
             .collect();
-        let want: BTreeMap<String, String> = expected.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        assert!(got == want, "filesystem effects differ\n  expected: {want:?}\n  actual:   {got:?}");
+        let want: BTreeMap<String, String> = expected
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert!(
+            got == want,
+            "filesystem effects differ\n  expected: {want:?}\n  actual:   {got:?}"
+        );
     }
 }
 
@@ -160,14 +176,19 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
     for e in rd.flatten() {
         let p = e.path();
         let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
-        let Ok(md) = fs::symlink_metadata(&p) else { continue };
+        let Ok(md) = fs::symlink_metadata(&p) else {
+            continue;
+        };
         if md.is_symlink() {
             out.insert(rel, "<symlink>".into());
         } else if md.is_dir() {
             out.insert(rel, "<dir>".into());
             walk(root, &p, out);
         } else {
-            out.insert(rel, fs::read_to_string(&p).unwrap_or_else(|_| "<binary>".into()));
+            out.insert(
+                rel,
+                fs::read_to_string(&p).unwrap_or_else(|_| "<binary>".into()),
+            );
         }
     }
 }
@@ -181,7 +202,10 @@ mod tests {
         let fr = FakeRoot::new("order").unwrap();
         let st = fr
             .command("sh")
-            .args(["-c", "podman build -t a 'b c'; systemctl enable --now x.service; bootc status"])
+            .args([
+                "-c",
+                "podman build -t a 'b c'; systemctl enable --now x.service; bootc status",
+            ])
             .status()
             .unwrap();
         assert!(st.success());
@@ -210,7 +234,10 @@ mod tests {
     #[should_panic(expected = "sequence differs")]
     fn a_skipped_command_is_caught() {
         let fr = FakeRoot::new("skip").unwrap();
-        fr.command("sh").args(["-c", "systemctl daemon-reload"]).status().unwrap();
+        fr.command("sh")
+            .args(["-c", "systemctl daemon-reload"])
+            .status()
+            .unwrap();
         fr.assert_invocations(&[&["podman", "build"], &["systemctl", "daemon-reload"]]);
     }
 

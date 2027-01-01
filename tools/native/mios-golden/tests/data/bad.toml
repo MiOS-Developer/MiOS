@@ -1,3 +1,4 @@
+# AI-hint: Fixture: [security.luks] with a wrong type, which the generator refuses.
 [security.luks]
 enabled = "yes"
 pin = "tpm2"

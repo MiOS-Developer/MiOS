@@ -157,22 +157,34 @@ pub const FAULTS: &[Fault] = &[
     Fault {
         check: "check_hint_coverage",
         base: Files(&[SSOT, MIOSD, "usr/libexec/mios/mios-ai-hint-coverage"]),
-        // As many as the ceiling allows; fewer are refused too.
-        setup: &[Write("automation/a.sh", UNTAGGED)],
+        setup: &[Write("automation/a.sh", "#!/bin/bash\n# AI-hint: A probe.\n")],
         rows: &[
             (
-                "one more than the ceiling allows",
+                "a file without a header",
                 &[Write("automation/b.sh", UNTAGGED)],
                 &[
-                    "2 untagged > [ai_tag].max_untagged 1",
-                    "automation/a.sh:1: taggable file has no AI-hint header",
+                    "1 untagged > [ai_tag].max_untagged 0",
                     "automation/b.sh:1: taggable file has no AI-hint header",
                 ],
             ),
             (
-                "a lowered ceiling",
-                &[Swap(SSOT, "\nmax_untagged = 1\n", "\nmax_untagged = 0\n")],
-                &["1 untagged > [ai_tag].max_untagged 0", "automation/a.sh:1: taggable file has no AI-hint header"],
+                "files beside expected test output and rendered agents",
+                &[
+                    Write("a/tests/snapshots/x.snap", "true\n"),
+                    Write(".claude/agents/worker.md", "Work.\n"),
+                    Write("a/tests/run.sh", UNTAGGED),
+                    Write(".claude/hooks/x.sh", UNTAGGED),
+                ],
+                &[
+                    "2 untagged > [ai_tag].max_untagged 0",
+                    "a/tests/run.sh:1: taggable file has no AI-hint header",
+                    ".claude/hooks/x.sh:1: taggable file has no AI-hint header",
+                ],
+            ),
+            (
+                "a ceiling above the count",
+                &[Swap(SSOT, "\nmax_untagged = 0\n", "\nmax_untagged = 1\n")],
+                &["max_untagged 1 leaves 1 file(s) of slack over the measured 0 untagged"],
             ),
         ],
     },

@@ -1,3 +1,4 @@
+// AI-hint: Tests of the Portal home page: its settings, requests and answers.
 use super::*;
 use axum::{body::Body, http::Request};
 use tower::ServiceExt;

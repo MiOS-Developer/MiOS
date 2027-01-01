@@ -272,8 +272,8 @@
 [98-drift-checks] VIOLATION: check_module_test_coverage:     [module-test-coverage] usr/share/mios/reference/python-untested-baseline.txt is missing, so the tools/libexec sibling-test ratchet has no ledger to hold new modules against
 [98-drift-checks] VIOLATION: check_raw_toml_readers: raw TOML readers -- a tracked deliverable is missing, so this check cannot run
 [98-drift-checks] VIOLATION: check_capability_manifest: ai/v1/capabilities.generated.json is STALE vs mios.toml [verbs.*]+[recipes.*] -- regenerate with mios-ai-capabilities-gen
-python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file or directory
-[98-drift-checks] VIOLATION: check_surface_parity: server.py PUBLIC SURFACE drifted from usr/share/mios/ai/v1/surface.generated.json -- a route/symbol was dropped or added during the refactor. If intended, regenerate: python3 usr/lib/mios/agent-pipe/mios_surface.py usr/lib/mios/agent-pipe/server.py --package --out usr/share/mios/ai/v1/surface.generated.json (refactor WS R0)
+    the served routes are unknown: <ROOT>/src/mios-rs/mios-agent-pipe/src: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_surface_parity: the routes of agent-pipe's Rust server are not those of usr/share/mios/ai/v1/surface.generated.json. If the change is meant, record it: mios-gen server-routes --root <ROOT>
     [mios-hardcode-lint] FAIL: scanned 0 files under <ROOT> -- nothing was linted, so this is not a pass
 [98-drift-checks] VIOLATION: check_no_hardcode: NO-HARDCODE law (Law 7): a date/timestamp in a comment/docstring OR an AI-Hint header crash-risk -- strip the date (timeless comment) or move the header below the shebang/BOM (see mios-hardcode-lint)
 [98-drift-checks] VIOLATION: check_no_hardcode_version: usr/libexec/mios/mios-version-lint absent -- a tracked deliverable is missing, so this check cannot run
@@ -312,7 +312,7 @@ grep: <ROOT>/usr/share/mios/mios.toml: No such file or directory
 [98-drift-checks] VIOLATION: check_edge_generators: usr/libexec/mios/desktop/gpu_terminal.py absent -- a tracked generator is missing, so its golden cannot be regenerated
 [98-drift-checks] VIOLATION: check_edge_generators: usr/libexec/mios/win/wt_profile_inject.py absent -- a tracked generator is missing, so its golden cannot be regenerated
 [98-drift-checks] VIOLATION: check_edge_generators: render-tmux-theme --check: Error: generate-render-tmux-theme: Missing SSOT toml file: <ROOT>/usr/share/mios/mios.toml
-[98-drift-checks] VIOLATION: check_edge_generators: usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py absent -- a tracked generator is missing, so its golden cannot be regenerated
+[98-drift-checks] VIOLATION: check_edge_generators: src/mios-rs/mios-agent-pipe/src/routing/portal_edge.rs absent -- a tracked generator is missing, so its golden cannot be regenerated
 [98-drift-checks] VIOLATION: check_edge_generators: usr/libexec/mios/win/xbox/render_spec.py absent -- a tracked generator is missing, so its golden cannot be regenerated
 <SCRIPT>: cd: <ROOT>/tools/native: No such file or directory
     

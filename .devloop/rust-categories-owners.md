@@ -1,3 +1,4 @@
+<!-- AI-hint: Proposed [rust.categories] owner of each script that had none, with the reason. -->
 # Lane R: proposed [rust.categories] owners
 
 Unowned went from 151 to 5, and `max_unowned` went from 128 to 5. Each mapping is based on the script's AI-hint header.

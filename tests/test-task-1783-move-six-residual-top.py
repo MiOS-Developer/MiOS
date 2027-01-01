@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Task 1783: five residual agent-pipe modules live under mios_pipe.*, top-level files are shims, and gateway_queue takes a typed context instead of globals.
 """Task 1783: five residual agent-pipe modules live under mios_pipe.*, top-level
 files are shims, and gateway_queue takes a typed context instead of globals."""
 import ast

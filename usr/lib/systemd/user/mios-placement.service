@@ -1,3 +1,4 @@
+# AI-hint: MiOS float-first window placement (centered floating size, tile on move).
 [Unit]
 Description=MiOS float-first window placement (centered floating size, tile on move)
 PartOf=mios-desktop.target

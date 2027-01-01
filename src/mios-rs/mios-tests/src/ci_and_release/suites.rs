@@ -1199,6 +1199,7 @@ impl Portal {
         );
         stand_in(&root, "usr/libexec/mios/mios-portal-build", &config);
         let miosd = stand_in(dir.path(), "miosd", "#!/bin/sh\necho mios-portal-tree\n");
+        stand_in(dir.path(), "native/mios-agent-relay", RELAY_STAND_IN);
         let (verb, code) = self.fails;
         let sudo = format!("#!/bin/bash\nprintf '%s\\x1f' \"$@\" >>'{0}'; printf '\\x1e' >>'{0}'\n[ \"$1 $2\" != 'podman {verb}' ] || exit {code}\n", log.display());
         stand_in(&dir.path().join("bin"), "sudo", &sudo);
@@ -1217,6 +1218,7 @@ impl Portal {
             .path_first(&dir.path().join("bin"))
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .env("MIOS_MIOSD_BIN", miosd)
+            .env("MIOS_NATIVE_BIN_DIR", dir.path().join("native"))
             .done()?;
         let calls = fs::read_to_string(&log).unwrap_or_default();
         let words = |call: &str| call.split_terminator('\x1f').map(String::from).collect();
@@ -1247,6 +1249,9 @@ const BUILD: &str = ". tools/lib/ci-runtime.sh; mios_ci_build_portal \"$1\" \"$2
 const VERIFY: &str = ". tools/lib/ci-runtime.sh; mios_ci_verify_portal \"$1\" \"$3\"";
 const STORAGE: &str = ". tools/lib/ci-runtime.sh; mios_ci_prepare_storage \"$1\"";
 const MIOSD: &str = "/miosd:/usr/bin/miosd:ro";
+const RELAY: &str = "/native/mios-agent-relay:/usr/libexec/mios/mios-agent-relay:ro";
+const RELAY_STAND_IN: &str =
+    "#!/bin/sh\necho 'usage: mios-agent-relay run mios|mios-agent-pipe [ARGS]' >&2\nexit 2\n";
 const OVERRIDE: &str = "CONTAINERS_CONF_OVERRIDE=/var/lib/mios-build/containers.conf";
 
 /// What would stop a nested build in the container the helper started.
@@ -1279,25 +1284,8 @@ fn nested_build_problem(ran: &Ran) -> Option<&'static str> {
     (set("containers", "netns") != Some("host")).then_some("no name resolution")
 }
 
-/// The Portal server the build starts, with a stand-in for the build itself.
-fn smoke_backend(host: &str, port: u16, exit: &str) -> Result<(Done, bool), Box<dyn Error>> {
-    let script = text(RUNTIME)
-        .split_once("<<\"MIOS_PORTAL_RUNTIME\"\n")
-        .unwrap()
-        .1;
-    let script = script.split_once("\nMIOS_PORTAL_RUNTIME\n").unwrap().0;
-    let dir = tempfile::tempdir()?;
-    let ran = dir.path().join("ran");
-    let config = dir.path().join("mios.toml");
-    // Nothing listens on the database's port, so the settings come from this file.
-    write(
-        &config,
-        "[portal]\nrequire_login = true\n[ports]\nagent_pipe = 8700\npgvector = 1\n[ci]\nsuite_timeout_s = 20\n",
-    );
-    let build = stand_in(
-        dir.path(),
-        "build",
-        r#"#!/bin/bash
+/// What the build does on the Portal it is given: URL, file to leave, exit code.
+const SMOKE: &str = r#"#!/bin/bash
 set -euo pipefail
 get() { curl -sS --noproxy '*' --max-time 5 "$@"; }
 page="$(get -L -w '%{http_code} %{url_effective}' "$1")"
@@ -1306,24 +1294,39 @@ page="$(get -L -w '%{http_code} %{url_effective}' "$1")"
 [[ "$(get -o /dev/null -w '%{http_code}' "${1}portal/stats")" == 401 ]]
 touch "$2"
 exit "$3"
-"#,
+"#;
+/// The Portal server the build starts, with a stand-in for the build itself: how it ended, and whether the
+/// build ran to its end.
+fn smoke_backend(
+    relay: &Path,
+    url: &str,
+    build: &str,
+    exit: &str,
+) -> Result<(Done, bool), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let ran = dir.path().join("ran");
+    let config = dir.path().join("mios.toml");
+    write(
+        &config,
+        "[portal]\nrequire_login = true\n[ci]\nsuite_timeout_s = 60\n",
     );
-    let url = format!("http://{host}:{port}/");
-    let run = run("python3")
-        .args(["-c", script, &url])
+    let build = stand_in(dir.path(), "build", build);
+    let run = bash(". tools/lib/ci-runtime.sh; mios_ci_with_portal \"$@\"")
+        .args([Path::new("ci"), relay, Path::new(url)])
         .args([
             &dir.path().join("a lock"),
             &build,
-            Path::new(&url),
+            Path::new(url),
             &ran,
             Path::new(exit),
         ])
-        .env("PYTHONPATH", "usr/lib/mios/agent-pipe:usr/lib/mios")
         .env("MIOS_TOML_ROOT", repo())
         // The backend talks to itself, whatever proxy the runner uses.
         .env("HTTP_PROXY", "http://127.0.0.1:9")
+        .env("http_proxy", "http://127.0.0.1:9")
         .env("HTTPS_PROXY", "http://127.0.0.1:9");
-    Ok((only_settings(run, &config).done()?, ran.exists()))
+    let run = only_settings(run, &repo().join(SSOT)).env("MIOS_HOST_TOML", &config);
+    Ok((run.done()?, ran.exists()))
 }
 
 const PORTAL_CASES: &[Case] = &[
@@ -1345,10 +1348,17 @@ const PORTAL_CASES: &[Case] = &[
         }
         assert!(ran.call("podman rm").is_some() && ran.call("chown").is_some());
         // The staging tool is a link to miosd, so the container gets that program.
-        assert!(after(run, "-v").iter().any(|mount| mount.ends_with(MIOSD)));
+        for program in [MIOSD, RELAY] {
+            assert!(after(run, "-v")
+                .iter()
+                .any(|mount| mount.ends_with(program)));
+        }
         has(
             exec.last().unwrap(),
-            &["./tools/lib/miosd.sh mios-portal-tree stage-run "],
+            &[
+                "./tools/lib/miosd.sh mios-portal-tree stage-run ",
+                "mios_ci_with_portal /usr/libexec/mios/mios-agent-relay \"$PB_PORTAL_URL\" \"$PB_LOCK\"",
+            ],
         )?;
         // The nested settings stay inside that one command; the host's files are not touched.
         assert!(exec.contains(&OVERRIDE.to_owned()) && !run.contains(&OVERRIDE.to_owned()));
@@ -1560,36 +1570,62 @@ const PORTAL_CASES: &[Case] = &[
         lacks(workflow, &["python3-pil\n"])
     }),
     ("the Portal smoke serves the real pages", || {
-        if run("python3")
-            .args(["-c", "import fastapi, httpx, uvicorn"])
-            .done()?
-            .code
-            != 0
-            || !installed("curl")
-        {
-            return skip("python3 with fastapi, httpx and uvicorn, or curl, is missing");
+        if !installed("curl") {
+            return skip("curl is missing");
         }
+        let relay = match native_path("mios-agent-relay") {
+            Ok(relay) => relay,
+            Err(why) => return skip(&why),
+        };
+        let free = || -> Result<u16, Box<dyn Error>> {
+            Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+        };
         for exit in ["0", "43"] {
-            let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-            let (done, ran) = smoke_backend("localhost", port, exit)?;
+            let port = free()?;
+            let url = format!("http://localhost:{port}/");
+            let (done, ran) = smoke_backend(&relay, &url, SMOKE, exit)?;
             assert!(ran && done.code.to_string() == exit, "{done:?}");
             has(
                 &done.out,
-                &[&format!(
-                    "Portal smoke backend ready at http://localhost:{port}/"
-                )],
+                &[&format!("Portal smoke backend ready at {url}")],
             )?;
             assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
         }
+        // A server that ends under the build fails it: the browser would have seen nothing.
+        let dir = tempfile::tempdir()?;
+        let id = dir.path().join("id");
+        let noted = format!(
+            "#!/bin/sh\necho $$ >'{}'\nexec '{}' \"$@\"\n",
+            id.display(),
+            relay.display()
+        );
+        let noted = stand_in(dir.path(), "relay", &noted);
+        let ends = format!(
+            "#!/bin/sh\nkill \"$(cat '{}')\"\nsleep 15\ntouch \"$2\"\n",
+            id.display()
+        );
+        let url = format!("http://localhost:{}/", free()?);
+        let (done, ran) = smoke_backend(&noted, &url, &ends, "0")?;
+        assert!(!ran && done.code != 0, "{done:?}");
+        has(&done.err, &["Portal server exited during the build"])?;
         // A port in use is its owner's, and an address elsewhere is nobody's to serve.
         let owner = TcpListener::bind("127.0.0.1:0")?;
-        let (done, ran) = smoke_backend("localhost", owner.local_addr()?.port(), "0")?;
+        let taken = format!("http://localhost:{}/", owner.local_addr()?.port());
+        let (done, ran) = smoke_backend(&relay, &taken, SMOKE, "0")?;
         assert!(!ran && done.code != 0);
         lacks(&done.out, &["Portal smoke backend ready"])?;
+        has(&done.err, &["did not start", "Address in use"])?;
         TcpStream::connect(owner.local_addr()?)?;
-        let (done, ran) = smoke_backend("example.invalid", 43210, "0")?;
-        assert!(!ran && done.code != 0);
-        has(&done.err, &["configured localhost HTTP endpoint"])
+        for elsewhere in [
+            "http://example.invalid:43210/",
+            "https://localhost:43210/",
+            "http://localhost/",
+        ] {
+            let (done, ran) = smoke_backend(&relay, elsewhere, SMOKE, "0")?;
+            assert!(!ran && done.code != 0);
+            has(&done.err, &["configured localhost HTTP endpoint"])?;
+        }
+        Ok(())
     }),
 ];
 

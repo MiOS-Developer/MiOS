@@ -6,6 +6,7 @@ mod dev_refresh;
 mod glyphs;
 mod ios_themes;
 mod png;
+mod server_routes;
 pub mod support;
 mod workspace_agents;
 
@@ -18,6 +19,7 @@ const TOOLS: &[&[Tool]] = &[
     dev_refresh::TOOLS,
     glyphs::TOOLS,
     ios_themes::TOOLS,
+    server_routes::TOOLS,
     workspace_agents::TOOLS,
 ];
 

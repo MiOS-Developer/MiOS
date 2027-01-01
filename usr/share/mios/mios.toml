@@ -546,7 +546,7 @@ MemoryMax = "256M"
 WantedBy = "multi-user.target"
 
 [units."mios-k3s.service.d/40-boot-order.conf".Unit]
-comment = "# An offline update can pull in the MiOS pod before the mesh is available.\n# Order only jobs already queued. Never request an update or a new network service."
+comment = "# AI-hint: Starts k3s after a queued offline update and the mesh, without requesting either.\n# An offline update can pull in the MiOS pod before the mesh is available.\n# Order only jobs already queued. Never request an update or a new network service."
 After = "system-update.target dnf5-offline-transaction.service tailscaled.service"
 
 [units."mios-k3s.service.d/40-boot-order.conf".Service]
@@ -1221,6 +1221,7 @@ BindIPv6Only = "both"
 WantedBy = "sockets.target"
 
 [units."xrdp.service.d/10-mios.conf".Unit]
+comment = "# AI-hint: Runs xrdp from the configuration that mios-rdp renders, and only when [remote.rdp] enables xrdp."
 Documentation = "file:///usr/libexec/mios/mios-rdp"
 After = "network-online.target"
 Wants = "network-online.target"
@@ -1230,6 +1231,7 @@ ExecStartPre = "/usr/libexec/mios/mios-rdp render"
 ExecStart = ["", "/usr/bin/xrdp --nodaemon --config /run/mios/rdp/xrdp.ini"]
 
 [units."xrdp-sesman.service.d/10-mios.conf".Service]
+comment = "# AI-hint: Runs the xrdp session manager from the configuration that mios-rdp renders, and only when [remote.rdp] enables xrdp."
 ExecCondition = "/usr/libexec/mios/mios-rdp enabled xrdp"
 ExecStartPre = "/usr/libexec/mios/mios-rdp render"
 ExecStart = ["", "/usr/bin/xrdp-sesman --nodaemon --config /run/mios/rdp/sesman.ini"]
@@ -1724,6 +1726,7 @@ OnUnitInactiveSec = "10min"
 WantedBy = "timers.target"
 
 [units."mios-swarm-pack-firstboot.service".Unit]
+comment = "# AI-hint: Arms the small-model swarm pack at first boot when gpu_profile is swarm."
 Description = "'MiOS' swarm small-model pack arming (gpu_profile=swarm only)"
 After = "network-online.target mios-cdi-detect.service mios-ai-firstboot.service"
 Wants = "network-online.target"
@@ -2682,9 +2685,8 @@ unreachable = []
 # fails the gate. At 130 against an actual 42 it had 88 files of slack
 # and could not catch a regression until 88 files had degraded.
 # Header-free prompts, fixtures, vendored files and generated artifacts are
-# excluded by the native classifier. The remaining taggable source census
-# leaves one untagged file; the check fails above AND below this number.
-max_untagged = 1
+# excluded by the native classifier. The check fails above AND below this number.
+max_untagged = 0
 max_unconforming = 0
 # Shrink-only ceiling on the live entry count of
 # usr/share/mios/templates/conformance-grandfathered.list (check_grandfather_ceiling).
@@ -5630,6 +5632,18 @@ extensions = [".go"]
 globs = ["tests/fixtures/*"]
 reason = "Upstream test fixtures verifying integration with external CLI/APIs retain their native upstream source language."
 
+[laws.target_languages.domains.cpp_test_fixtures]
+language = "C++"
+extensions = [".cpp", ".cc", ".cxx"]
+globs = ["tests/fixtures/*", "src/mios-rs/mios-tests/fixtures/*"]
+reason = "Test fixtures that stand in for, excerpt or compile against C++ code (Qt, Hyprland plugins, the desktop portal) are C++; none of them ships in the image."
+
+[laws.target_languages.domains.wallpaper_hdr_host]
+language = "C++"
+extensions = [".cpp", ".cc", ".cxx"]
+globs = ["tools/native/mios-wallpaper-hdr-host/*"]
+reason = "The wallpaper's HDR host is a Qt WebEngine and QRhi program: Qt offers those interfaces in C++ only."
+
 # A row here means "a file is generated": `generator` is the path of the program that
 # writes it, `output` the tracked file(s), `check` the drift check that regenerates and
 # diffs, `consumer` the validator of whatever reads the file. A check that only audits
@@ -5643,7 +5657,7 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/usb_storage.rs", check = "check_projection_self_checks", output = "usr/lib/udev/rules.d/99-mios-usb-storage-power.rules", self_check = { tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}", "--check"] }, consumer = "udev-rules", consumer_paths = ["usr/lib/udev/rules.d/99-mios-usb-storage-power.rules"] },
   { generator = "tools/native/mios-gen/src/light_tiers.rs", check = "check_projection_self_checks", output = "usr/share/mios/llamacpp/mios-llm-light-cpu.yaml", self_check = { tool = "mios-gen", args = ["light-tiers", "--root", "{root}", "--check"] }, consumer = "yaml-parse", consumer_paths = ["usr/share/mios/llamacpp/mios-llm-light-cpu.yaml"] },
   { generator = "tools/native/mios-gen/src/port/workspace_agents.rs", check = "check_projection_self_checks", output = ".agents/subagents.json and each CLI's agent files (from .agents/agents/<role>.md and usr/share/mios/ai/mios-workspace-agent.md)", self_check = { tool = "mios-gen", args = ["render-mios-workspace-agent.py", "--root", "{root}", "--check"] }, consumer = "json-parse", consumer_paths = [".agents/subagents.json"] },
-  { generator = "tools/native/mios-gen/src/port/glyphs.rs", check = "check_projection_self_checks", output = "usr/lib/mios/ts/portal/application-glyphs-generated.ts, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glyphs_generated.py, usr/share/icons/hicolor/scalable/actions/mios-app-*-symbolic.svg", self_check = { tool = "mios-gen", args = ["render-application-glyphs.py", "--root", "{root}", "--check"] }, consumer = "xml-parse", consumer_paths = ["usr/share/icons/hicolor/scalable/actions/mios-app-*.svg"] },
+  { generator = "tools/native/mios-gen/src/port/glyphs.rs", check = "check_projection_self_checks", output = "usr/lib/mios/ts/portal/application-glyphs-generated.ts, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glyphs_generated.py, src/mios-rs/mios-agent-pipe/src/routing/portal_glyphs_generated.rs, usr/share/icons/hicolor/scalable/actions/mios-app-*-symbolic.svg", self_check = { tool = "mios-gen", args = ["render-application-glyphs.py", "--root", "{root}", "--check"] }, consumer = "xml-parse", consumer_paths = ["usr/share/icons/hicolor/scalable/actions/mios-app-*.svg"] },
   { generator = "tools/native/mios-gen/src/port/android_themes.rs", check = "check_projection_self_checks", output = "tools/mios-portal-app/app/src/main/res/ (theme, glass, brand, glyph and launcher resources)", self_check = { tool = "mios-gen", args = ["render-android-portal-themes.py", "--out", "{root}/tools/mios-portal-app/app/src/main/res", "--check"] }, consumer = "xml-parse", consumer_paths = ["tools/mios-portal-app/app/src/main/res/values*/*_generated.xml", "tools/mios-portal-app/app/src/main/res/drawable/portal_glyph_*.xml"] },
   { generator = "tools/native/mios-gen/src/port/ios_themes.rs", check = "check_projection_self_checks", output = "tools/mios-portal-ios/ (MiOSThemeTokensGenerated.swift, the colorsets and AppIcon-1024.png)", self_check = { tool = "mios-gen", args = ["render-ios-portal-themes.py", "--out", "{root}/tools/mios-portal-ios", "--check"] }, consumer = "json-parse", consumer_paths = ["tools/mios-portal-ios/Resources/Assets.xcassets/*/Contents.json"] },
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },
@@ -5671,6 +5685,7 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/main.rs", check = "check_egress_firewall", output = "usr/share/mios/security/egress.nft", consumer = "nft", consumer_paths = ["usr/share/mios/security/egress.nft"] },
   { generator = "tools/native/mios-gen/src/flatpak_overrides.rs", check = "check_flatpak_overrides", output = "var/lib/flatpak/overrides/global" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_gate_index", output = "usr/share/mios/reference/drift-gate-index.tsv" },
+  { generator = "tools/native/mios-gen/src/port/server_routes.rs", check = "check_surface_parity", output = "usr/share/mios/ai/v1/surface.generated.json", consumer = "json-parse", consumer_paths = ["usr/share/mios/ai/v1/surface.generated.json"] },
   { generator = "tools/native/mios-gen/src/ai.rs", check = "check_pipe_boundaries", output = "usr/share/mios/pipe-boundaries.manifest.json", consumer = "json-parse", consumer_paths = ["usr/share/mios/pipe-boundaries.manifest.json"] },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_ipa_enroll_projection", output = "etc/mios/ipa-enroll.env" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml", consumer = "toml-parse", consumer_paths = ["usr/lib/bootc/install/00-mios.toml"] },
@@ -6988,7 +7003,6 @@ oversize = [
 "usr/lib/mios/mios_credentials.py" = 2360
 "usr/lib/mios/mios_toml.py" = 1696
 "usr/libexec/mios/mios-ipkvm-manager" = 923
-"usr/libexec/mios/mios-portal-probe" = 922
 "usr/libexec/mios/mios-shadow-test" = 1055
 "usr/libexec/mios/mios-socket-swap" = 964
 
@@ -19893,7 +19907,7 @@ routing = ["mios_router", "mios_routing", "mios_smartroute", "mios_classify", "m
 dispatch = ["mios_dispatch", "mios_dispatcher", "mios_fanout", "mios_swarm", "mios_council_diversity", "mios_dag_exec", "mios_sched", "mios_preempt", "mios_task_failover", "mios_gateway_queue", "mios_agent_call", "mios_agentreg", "mios_secondary_loop", "mios_native_loop", "mios_turn", "mios_hopbudget", "mios_worktree", "mios_blades", "mios_mesh_distributor", "mios_gossip", "mios_selfimprove", "mios_selfimprove_act", "mios_worker_tools", "mios_subagent_sandbox"]
 memory = ["mios_memory", "mios_pg", "mios_pg_events", "mios_knowledge", "mios_manifest", "mios_manifest_rag", "mios_embed_backfill", "mios_scratchpad", "mios_compact", "mios_ctxpack", "mios_kvfork", "mios_kvgc", "mios_cold_evict", "mios_evict", "mios_skills", "mios_tokenize", "mios_jsonsalvage"]
 tools = ["mios_mcp", "mios_mcp_manifest", "mios_mcp_schema", "mios_toolexec", "mios_toolsearch", "mios_tool_batch", "mios_toolconflict", "mios_verbcatalog", "mios_argval", "mios_aci", "mios_codemode", "mios_sandbox", "mios_oscontrol", "mios_cua", "mios_web_research", "mios_ast_diff", "mios_template", "mios_native_sharing"]
-transport = ["server", "mios_sse", "mios_http_caps", "mios_mcp_transport", "bench_mios_mcp_transport", "mios_a2a", "mios_a2a_client", "mios_a2a_principal", "mios_chat", "mios_owui", "mios_portal", "mios_webhook", "mios_interop", "mios_audio_stream", "mios_audio_tts", "mios_surface", "mios_pipe"]
+transport = ["server", "mios_sse", "mios_http_caps", "mios_mcp_transport", "bench_mios_mcp_transport", "mios_a2a", "mios_a2a_client", "mios_a2a_principal", "mios_chat", "mios_owui", "mios_portal", "mios_webhook", "mios_interop", "mios_audio_stream", "mios_audio_tts", "mios_pipe"]
 runtime = ["mios_audit", "mios_bench", "mios_clusterhealth", "mios_config", "mios_cost", "mios_crl", "mios_daemons", "mios_dci", "mios_events", "mios_firewall", "mios_hitl", "mios_hitlflow", "mios_isolation", "mios_kernel", "mios_memguard", "mios_net_anomaly", "mios_pdp", "mios_policy", "mios_psi", "mios_quarantine", "mios_quota", "mios_reputation", "mios_ruleof2", "mios_secset", "mios_slo", "mios_stress", "mios_trace", "mios_verity", "macaroon_auth", "run_tests"]
 
 [agent_pipe.quality]
@@ -30535,13 +30549,11 @@ unit = [
     "tests/test-task-1768-type-harden-access-security.py",
     "tests/test-task-1771-split-routing-portal-py.py",
     "tests/test-task-1775-type-observability-audit-trace.py",
-    "tests/test-task-1777-mios-surface-py-deterministic.py",
     "tests/test-task-1783-move-six-residual-top.py",
     "tests/test-task-1784-retire-shimmodule-re-exports.py",
     "tests/test-task-1788-type-golden-kv-cache.py",
     "tests/test-task-2190-shared-golden-output-normalizer.py",
     "tests/test-task-2265-implement-blade-workload-mobility.py",
-    "tests/test-task-2278-prove-bake-plan-against.py",
     "tests/test-task-240-task-model-embedding-mios.py",
     "tests/test-task-2494-agent-pipe-server-has.py",
     "tests/test-task-281-bypass-live.py",
@@ -30567,6 +30579,7 @@ unit = [
     "tests/test-task-3159-consult-policy-arbiter-default.py",
     "tests/test-task-3416-conform-mcp-transport-negotiation.py",
     "tests/test-task-3795-portal-status-spec-writer.py",
+    "usr/libexec/mios/test_mios_cli.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
@@ -31977,10 +31990,10 @@ calls = [{ tool = "mios-gen", args = ["ai-manifest", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "ai.verb-catalog"
 calls = [{ tool = "miosd", args = ["run", "mios-ai-manifest-gen", "--root", "{root}"] }]
-# Canonical AST package surface includes every mounted public router before parity gates run.
+# The routes of agent-pipe's Rust server, which check_surface_parity compares.
 [[generation.sync.steps]]
 id = "ai.surface"
-calls = [{ script = "usr/lib/mios/agent-pipe/mios_surface.py", args = ["{root}/usr/lib/mios/agent-pipe/server.py", "--package", "--out", "{root}/usr/share/mios/ai/v1/surface.generated.json"] }]
+calls = [{ tool = "mios-gen", args = ["server-routes", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "ai.metadata"
 calls = [{ tool = "mios-gen", args = ["ai-metadata", "--root", "{root}"] }]
@@ -32144,6 +32157,7 @@ bevel_alpha = 1.0
 # Wants= starts the desktop's services. Nothing enables them one by one, so a unit with WantedBy = "mios-desktop.target"
 # runs only when it is listed here too (src/mios-rs/mios-tests/src/theme_and_apps/session.rs). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
+comment = "# AI-hint: Target of the MiOS graphical user session: starts the shell, launcher, input, wallpaper and placement services."
 Description = "MiOS graphical user session"
 Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-gamemode-watch.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path mios-gnome-rfkill.service"
 Requires = "graphical-session.target"
@@ -32151,6 +32165,7 @@ After = "graphical-session.target"
 BindsTo = "graphical-session.target"
 
 [user_units."mios-wallpaper.service".Unit]
+comment = "# AI-hint: MiOS shared Windows and Linux living wallpaper."
 Description = "MiOS shared Windows and Linux living wallpaper"
 PartOf = "mios-desktop.target"
 After = "graphical-session.target"
@@ -32240,6 +32255,7 @@ StandardError = "journal"
 NoNewPrivileges = "yes"
 
 [user_units."mios-shell.service".Unit]
+comment = "# AI-hint: MiOS Quickshell desktop surfaces."
 Description = "MiOS Quickshell desktop surfaces"
 PartOf = "mios-desktop.target"
 After = "graphical-session.target"
@@ -32259,6 +32275,7 @@ WantedBy = "mios-desktop.target"
 
 # Restarts the shell when it hangs ([desktop.shell_watchdog]; `miosd shell-watchdog serve`, src/mios-rs/miosd/src/shell_watchdog.rs).
 [user_units."mios-shell-watchdog.service".Unit]
+comment = "# AI-hint: MiOS desktop shell watchdog (restart a hung Quickshell)."
 Description = "MiOS desktop shell watchdog (restart a hung Quickshell)"
 PartOf = "mios-desktop.target"
 Requisite = "graphical-session.target"
@@ -32272,6 +32289,7 @@ WantedBy = "mios-desktop.target"
 
 # Auto-registers Steam/gamescope games with Feral GameMode and refreshes game OOM protection.
 [user_units."mios-gamemode-watch.service".Unit]
+comment = "# AI-hint: MiOS GameMode watcher (auto-register Steam/gamescope games and refresh game OOM protection)."
 Description = "MiOS GameMode watcher (auto-register Steam/gamescope games and refresh game OOM protection)"
 PartOf = "mios-desktop.target"
 After = "graphical-session.target gamemoded.service"
@@ -32314,6 +32332,7 @@ comment = "# AI-hint: Keeps a tmux pane (and the tmux session around it) alive w
 OOMPolicy = "continue"
 
 [user_units."mios-appmenu.service".Unit]
+comment = "# AI-hint: MiOS application menu exporter (GTK org.gtk.Menus + dbusmenu AppMenu registrar)."
 Description = "MiOS application menu exporter (GTK org.gtk.Menus + dbusmenu AppMenu registrar)"
 Documentation = "file:///usr/share/doc/mios/manual/root.md"
 PartOf = "mios-desktop.target"
@@ -32332,6 +32351,7 @@ WantedBy = "mios-desktop.target"
 # alter vendor units, or reserve a third name. Track the real daemon process and
 # independently verify its D-Bus name ownership before accepting readiness.
 [user_units."mios-ibus.service".Unit]
+comment = "# AI-hint: MiOS input methods (IBus for Hyprland)."
 Description = "MiOS input methods (IBus for Hyprland)"
 Documentation = "man:ibus-daemon(1)"
 PartOf = "mios-desktop.target"
@@ -32389,6 +32409,7 @@ WantedBy = "mios-desktop.target"
 # Float-first window placement daemon (src/mios-rs/miosd/src/placement.rs); tunables in
 # [desktop.hyprland.placement].
 [user_units."mios-placement.service".Unit]
+comment = "# AI-hint: MiOS float-first window placement (centered floating size, tile on move)."
 Description = "MiOS float-first window placement (centered floating size, tile on move)"
 PartOf = "mios-desktop.target"
 After = "graphical-session.target"
@@ -32405,6 +32426,7 @@ WantedBy = "mios-desktop.target"
 # A config error is not fixed by retrying: StartLimit* gives up after 5 tries in a minute instead of restarting every
 # 2 s for the life of the session (b550: 1,260+ restarts on "[desktop.resume] is missing").
 [user_units."mios-session-resume.service".Unit]
+comment = "# AI-hint: MiOS desktop resume: what was open opens again where it was ([desktop.resume])."
 Description = "MiOS desktop resume: what was open opens again where it was ([desktop.resume])"
 Documentation = "file:///usr/share/doc/mios/desktop-resume.md"
 PartOf = "mios-desktop.target"
@@ -32424,6 +32446,7 @@ WantedBy = "mios-desktop.target"
 
 # Desktop frame-rate policy daemon (src/mios-rs/miosd/src/framerate.rs); policy in [desktop.framerate].
 [user_units."mios-framerate.service".Unit]
+comment = "# AI-hint: MiOS desktop frame-rate policy (power profile, battery, GameMode -> compositor, glass, wallpaper rates)."
 Description = "MiOS desktop frame-rate policy (power profile, battery, GameMode -> compositor, glass, wallpaper rates)"
 PartOf = "mios-desktop.target"
 After = "graphical-session.target"
@@ -32441,6 +32464,7 @@ WantedBy = "mios-desktop.target"
 # $XDG_STATE_HOME, %S in a user unit) unless every connected output already has a saved layout.
 # Re-run any time from the drawer/top bar (Displays -> Recommended) or `mios-displays gui --setup`.
 [user_units."mios-displays-setup.service".Unit]
+comment = "# AI-hint: MiOS first-logon display setup (guided Displays app, once per user)."
 Description = "MiOS first-logon display setup (guided Displays app, once per user)"
 PartOf = "mios-desktop.target"
 After = "graphical-session.target mios-shell.service"
@@ -32459,6 +32483,7 @@ WantedBy = "mios-desktop.target"
 # Hyprland instance (lock-file PID + wayland socket) every time so it follows Hyprland restarts.
 # Stopping the unit removes the remote display. xrdp fronts it.
 [user_units."mios-rdp-vnc.service".Unit]
+comment = "# AI-hint: MiOS RDP remote display (per-attach wayvnc + RFB bridge on UNIX sockets, fronted by xrdp)."
 Description = "MiOS RDP remote display (per-attach wayvnc + RFB bridge on UNIX sockets, fronted by xrdp)"
 Documentation = "man:wayvnc(1) man:xrdp.ini(5)"
 ConditionPathExists = "/usr/bin/wayvnc"
@@ -32480,6 +32505,7 @@ WantedBy = "default.target"
 # Global surface alpha reveals Hyprglass beneath opaque apps in every window state.
 
 [user_units."mios-rdp-native.service".Unit]
+comment = "# AI-hint: MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264)."
 Description = "MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264)"
 Documentation = "file:///usr/libexec/mios/mios-rdp"
 ConditionPathExists = "/usr/libexec/mios/rdp-native/mios-rdp-server"
@@ -32506,6 +32532,7 @@ TimeoutStopSec = 15
 WantedBy = "default.target"
 
 [user_units."mios-rdp-native-failed.service".Unit]
+comment = "# AI-hint: MiOS native RDP failure (fail closed; no automatic fallback listener)."
 Description = "MiOS native RDP failure (fail closed; no automatic fallback listener)"
 Documentation = "file:///usr/libexec/mios/mios-rdp"
 [user_units."mios-rdp-native-failed.service".Service]
@@ -32612,6 +32639,7 @@ MaxConnections = 8
 WantedBy = "sockets.target"
 
 [units."mios-rdp-priv@.service".Unit]
+comment = "# AI-hint: Root helper of the native RDP server: one instance per request, for sign-in, TLS key and devices."
 Description = "MiOS RDP root helper (one request from the native RDP server)"
 Documentation = "file:///usr/libexec/mios/rdp-native"
 ConditionFileIsExecutable = "/usr/libexec/mios/rdp-native/mios-rdp-priv"
@@ -32643,6 +32671,7 @@ SystemCallFilter = ["@system-service", "~process_vm_readv process_vm_writev"]
 CapabilityBoundingSet = "CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_AUDIT_WRITE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE"
 
 [units."mios-rdp-usb.socket".Unit]
+comment = "# AI-hint: Socket of the RDP USB helper: each connection attaches one redirected device to a free vhci port."
 Description = "MiOS RDP USB helper socket (attach a redirected device to an already-loaded vhci_hcd port)"
 Documentation = "file:///usr/share/doc/mios/remote-usb.md"
 ConditionFileIsExecutable = "/usr/libexec/mios/rdp-native/mios-rdp-priv"
@@ -32655,6 +32684,7 @@ MaxConnections = 16
 WantedBy = "sockets.target"
 
 [units."mios-rdp-usb@.service".Unit]
+comment = "# AI-hint: RDP USB helper: holds one vhci port for one redirected device."
 Description = "MiOS RDP USB helper (holds one vhci port for one redirected device)"
 Documentation = "file:///usr/share/doc/mios/remote-usb.md"
 comment_degrade_open = '# Degrade open: a profile without mios-rdp-priv (core) skips mios-rdp-usb@.service, not 203/EXEC.'
@@ -32702,6 +32732,7 @@ file_min_chars = 2
 # I3 (C-16): it serves the Linux console too, so it is not part of the graphical session: any seated login of the user
 # (a VT included) starts it; it follows the active session (graphical, console, or another session: no grab).
 [user_units."mios-inputd.service".Unit]
+comment = "# AI-hint: MiOS native global input controller bridge."
 Description = "MiOS native global input controller bridge"
 After = "graphical-session.target"
 ConditionUser = "!@system"
@@ -34068,6 +34099,7 @@ comment = "# AI-hint: Ensures the cockpit.socket unit waits for libvirtd.socket 
 After = 'libvirtd.socket'
 
 [units."cockpit.socket.d/listen.conf".Socket]
+comment = "# AI-hint: Cockpit listens on the address and port of [network] and [ports] instead of its own default."
 ListenStream = ['', '${MIOS_NETWORK_BIND_ALL:-0.0.0.0}:${MIOS_PORTS_COCKPIT_INTERNAL:-9090}']
 FreeBind = 'yes'
 ReusePort = 'yes'
@@ -34086,9 +34118,11 @@ comment = "# AI-hint: Overrides dbus-broker's ExecStart to remove the --audit fl
 ExecStart = ['', '/usr/bin/dbus-broker-launch --scope system']
 
 [units."dev-binderfs.mount.d/10-mios-wsl2.conf".Unit]
+comment = "# AI-hint: Keeps the unit from starting under WSL, which has no use for it."
 ConditionVirtualization = '!wsl'
 
 [units."dkms.service.d/10-mios-wsl2.conf".Unit]
+comment = "# AI-hint: Keeps the unit from starting under WSL, which has no use for it."
 ConditionVirtualization = '!wsl'
 
 [units."gnome-remote-desktop.service.d/10-network-wait.conf".Unit]
@@ -37466,6 +37500,7 @@ comment = '# AI-hint: Gate nut-server on non-empty /etc/ups/ups.conf (gated on [
 ConditionFileNotEmpty = '/etc/ups/ups.conf'
 
 [units."nvidia-cdi-refresh.service.d/10-mios-akmod-guard.conf".Service]
+comment = "# AI-hint: Runs the CDI refresh only where the NVIDIA driver owns the card."
 ExecCondition = ['', '/usr/libexec/mios/mios-cdi-gen --check-nvidia-owner']
 
 [units."nvidia-cdi-refresh.service.d/10-mios-ordering.conf".Unit]
@@ -37475,21 +37510,27 @@ ConditionVirtualization = "!wsl"
 After = ['', 'systemd-modules-load.service systemd-udev-trigger.service']
 
 [units."nvidia-hibernate.service.d/10-mios-akmod-guard.conf".Service]
+comment = "# AI-hint: Keeps the service from starting on a kernel without an nvidia module."
 ExecCondition = "/bin/bash -c 'grep -Eq \"(^|/)nvidia\\\\.ko(\\\\.[xz]z|\\\\.zst)?:\" /lib/modules/$(uname -r)/modules.dep'"
 
 [units."nvidia-persistenced.service.d/10-mios-akmod-guard.conf".Service]
+comment = "# AI-hint: Keeps the service from starting on a kernel without an nvidia module."
 ExecCondition = ["/bin/bash -c 'grep -Eq \"(^|/)nvidia\\\\.ko(\\\\.[xz]z|\\\\.zst)?:\" /lib/modules/$(uname -r)/modules.dep'", "/bin/bash -c 'compgen -G \"/sys/bus/pci/drivers/nvidia/????:??:??.?\" >/dev/null'"]
 
 [units."nvidia-powerd.service.d/10-mios-akmod-guard.conf".Service]
+comment = "# AI-hint: Keeps the service from starting on a kernel without an nvidia module."
 ExecCondition = "/bin/bash -c 'grep -Eq \"(^|/)nvidia\\\\.ko(\\\\.[xz]z|\\\\.zst)?:\" /lib/modules/$(uname -r)/modules.dep'"
 
 [units."nvidia-resume.service.d/10-mios-akmod-guard.conf".Service]
+comment = "# AI-hint: Keeps the service from starting on a kernel without an nvidia module."
 ExecCondition = "/bin/bash -c 'grep -Eq \"(^|/)nvidia\\\\.ko(\\\\.[xz]z|\\\\.zst)?:\" /lib/modules/$(uname -r)/modules.dep'"
 
 [units."nvidia-suspend-then-hibernate.service.d/10-mios-akmod-guard.conf".Service]
+comment = "# AI-hint: Keeps the service from starting on a kernel without an nvidia module."
 ExecCondition = "/bin/bash -c 'grep -Eq \"(^|/)nvidia\\\\.ko(\\\\.[xz]z|\\\\.zst)?:\" /lib/modules/$(uname -r)/modules.dep'"
 
 [units."nvidia-suspend.service.d/10-mios-akmod-guard.conf".Service]
+comment = "# AI-hint: Keeps the service from starting on a kernel without an nvidia module."
 ExecCondition = "/bin/bash -c 'grep -Eq \"(^|/)nvidia\\\\.ko(\\\\.[xz]z|\\\\.zst)?:\" /lib/modules/$(uname -r)/modules.dep'"
 
 [units."podman.socket.d/10-mios-operator-access.conf".Socket]
@@ -37558,7 +37599,7 @@ comment = '# AI-hint: Prevents systemd-binfmt.service from entering a failed sta
 ConditionPathIsReadWrite = '/proc/sys/fs/binfmt_misc'
 
 [units."systemd-hibernate.service.d/nvidia-suspend-nofreeze.conf".Service]
-comment = "# Systemd does not interact well with Xorg during system suspend when a kernel\n# driver requests a VT switch because systemd freezes all userspace processes,\n# including Xorg, before triggering kernel suspend. This deadlocks with the Xorg\n# server, which can't respond to the request to switch VTs because it was frozen\n# by systemd.\n#\n# For now, disable freeze on suspend."
+comment = "# AI-hint: Lets systemd sleep without freezing user sessions first, which deadlocks the NVIDIA driver with Xorg.\n# Systemd does not interact well with Xorg during system suspend when a kernel\n# driver requests a VT switch because systemd freezes all userspace processes,\n# including Xorg, before triggering kernel suspend. This deadlocks with the Xorg\n# server, which can't respond to the request to switch VTs because it was frozen\n# by systemd.\n#\n# For now, disable freeze on suspend."
 Environment = 'SYSTEMD_SLEEP_FREEZE_USER_SESSIONS=false'
 
 [units."systemd-hostnamed.service.d/10-remain-after-exit.conf".Service]
@@ -37566,7 +37607,7 @@ comment = "# AI-hint: Configuration profile for 10-remain-after-exit.conf in the
 RemainAfterExit = 'yes'
 
 [units."systemd-hybrid-sleep.service.d/nvidia-suspend-nofreeze.conf".Service]
-comment = "# Systemd does not interact well with Xorg during system suspend when a kernel\n# driver requests a VT switch because systemd freezes all userspace processes,\n# including Xorg, before triggering kernel suspend. This deadlocks with the Xorg\n# server, which can't respond to the request to switch VTs because it was frozen\n# by systemd.\n#\n# For now, disable freeze on suspend."
+comment = "# AI-hint: Lets systemd sleep without freezing user sessions first, which deadlocks the NVIDIA driver with Xorg.\n# Systemd does not interact well with Xorg during system suspend when a kernel\n# driver requests a VT switch because systemd freezes all userspace processes,\n# including Xorg, before triggering kernel suspend. This deadlocks with the Xorg\n# server, which can't respond to the request to switch VTs because it was frozen\n# by systemd.\n#\n# For now, disable freeze on suspend."
 Environment = 'SYSTEMD_SLEEP_FREEZE_USER_SESSIONS=false'
 
 [units."systemd-journald.service.d/nice.conf".Service]
@@ -37614,11 +37655,11 @@ comment_1 = "# 'MiOS': Redundant in OCI containers (handled by Podman/Docker)"
 ConditionVirtualization = '!container'
 
 [units."systemd-suspend-then-hibernate.service.d/nvidia-suspend-nofreeze.conf".Service]
-comment = "# Systemd does not interact well with Xorg during system suspend when a kernel\n# driver requests a VT switch because systemd freezes all userspace processes,\n# including Xorg, before triggering kernel suspend. This deadlocks with the Xorg\n# server, which can't respond to the request to switch VTs because it was frozen\n# by systemd.\n#\n# For now, disable freeze on suspend."
+comment = "# AI-hint: Lets systemd sleep without freezing user sessions first, which deadlocks the NVIDIA driver with Xorg.\n# Systemd does not interact well with Xorg during system suspend when a kernel\n# driver requests a VT switch because systemd freezes all userspace processes,\n# including Xorg, before triggering kernel suspend. This deadlocks with the Xorg\n# server, which can't respond to the request to switch VTs because it was frozen\n# by systemd.\n#\n# For now, disable freeze on suspend."
 Environment = 'SYSTEMD_SLEEP_FREEZE_USER_SESSIONS=false'
 
 [units."systemd-suspend.service.d/nvidia-suspend-nofreeze.conf".Service]
-comment = "# Systemd does not interact well with Xorg during system suspend when a kernel\n# driver requests a VT switch because systemd freezes all userspace processes,\n# including Xorg, before triggering kernel suspend. This deadlocks with the Xorg\n# server, which can't respond to the request to switch VTs because it was frozen\n# by systemd.\n#\n# For now, disable freeze on suspend."
+comment = "# AI-hint: Lets systemd sleep without freezing user sessions first, which deadlocks the NVIDIA driver with Xorg.\n# Systemd does not interact well with Xorg during system suspend when a kernel\n# driver requests a VT switch because systemd freezes all userspace processes,\n# including Xorg, before triggering kernel suspend. This deadlocks with the Xorg\n# server, which can't respond to the request to switch VTs because it was frozen\n# by systemd.\n#\n# For now, disable freeze on suspend."
 Environment = 'SYSTEMD_SLEEP_FREEZE_USER_SESSIONS=false'
 
 [units."systemd-timedated.service.d/10-remain-after-exit.conf".Service]
@@ -37834,6 +37875,7 @@ RemainAfterExit = 'yes'
 WantedBy = 'default.target'
 
 [user_units."mios-pip-gravity.service".Unit]
+comment = "# AI-hint: MiOS PiP gravity (magnetic flank rails, HUD magnetism, springy snap)."
 Description = 'MiOS PiP gravity (magnetic flank rails, HUD magnetism, springy snap)'
 PartOf = 'mios-desktop.target'
 After = 'graphical-session.target'
@@ -37854,6 +37896,7 @@ UMask = '0077'
 WantedBy = 'mios-desktop.target'
 
 [user_units."mios-steam-bridge.service".Unit]
+comment = "# AI-hint: MiOS Steam Notification Bridge."
 Description = 'MiOS Steam Notification Bridge'
 PartOf = 'mios-desktop.target'
 After = 'graphical-session.target'
@@ -37944,6 +37987,7 @@ Unit = 'mios-wsl-flatpak-heal.service'
 WantedBy = 'timers.target'
 
 [user_units."mios-workspace-peer.service".Unit]
+comment = "# AI-hint: MiOS workspace peer mail over authenticated SSH."
 Description = "MiOS workspace peer mail over authenticated SSH"
 After = "mios-workspace-dispatch.service"
 ConditionPathExists = "%h/.config/mios/workspace-peer.env"
@@ -37963,6 +38007,7 @@ WantedBy = "default.target"
 
 # One instance per further peer: %i names ~/.config/mios/workspace-peers/%i.env.
 [user_units."mios-workspace-peer@.service".Unit]
+comment = "# AI-hint: MiOS workspace peer mail with %i over authenticated SSH."
 Description = "MiOS workspace peer mail with %i over authenticated SSH"
 After = "mios-workspace-dispatch.service"
 ConditionPathExists = "%h/.config/mios/workspace-peers/%i.env"
@@ -38087,6 +38132,7 @@ ExecStart = "/bin/sh -c '/usr/bin/miosd wsl wslg-env || exec /usr/libexec/mios/m
 WantedBy = 'default.target'
 
 [user_units."xdg-desktop-portal-hyprland.service.d/10-mios-restart.conf".Service]
+comment = "# AI-hint: Restarts the Hyprland desktop portal whenever it ends."
 Restart = 'always'
 RestartSec = '1'
 

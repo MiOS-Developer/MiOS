@@ -337,7 +337,10 @@ pub fn render(
         .as_bool()
         .ok_or("Invalid SSOT terminal.desktop.views.system.dashboard.show_title")?
     {
-        emit(&mut out, string(doc, "/terminal/desktop/views/system/dashboard/title")?);
+        emit(
+            &mut out,
+            string(doc, "/terminal/desktop/views/system/dashboard/title")?,
+        );
     }
     out.push_str(&rule);
     // Paired columns retain alignment at narrow widths by wrapping independently.
@@ -416,7 +419,10 @@ pub fn render(
         .ok_or("Invalid SSOT terminal.desktop.views.system.dashboard.show_verb_hints")?
     {
         out.push_str(&rule);
-        emit(&mut out, string(doc, "/terminal/desktop/views/system/dashboard/verb_hint")?);
+        emit(
+            &mut out,
+            string(doc, "/terminal/desktop/views/system/dashboard/verb_hint")?,
+        );
     }
     out.push_str(&rule);
     Ok(out)

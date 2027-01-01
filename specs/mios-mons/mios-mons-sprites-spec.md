@@ -1,3 +1,4 @@
+<!-- AI-hint: Specification of the 8-bit and 16-bit-style MiOS-Mons sprites. -->
 # MiOS-Mons TUI - 8-Bit & Pseudo-16-Bit Sprite Specification
 
 ## Implemented graphics scope (task_3711)

@@ -166,12 +166,14 @@ fn approved_peer(fd: RawFd) -> io::Result<bool> {
     }
     let pid = credential.pid;
     let cgroup = fs::read_to_string(format!("/proc/{pid}/cgroup"))?;
-    let user_slice = format!("/user-{}.slice/user@{}.service/", credential.uid, credential.uid);
+    let user_slice = format!(
+        "/user-{}.slice/user@{}.service/",
+        credential.uid, credential.uid
+    );
     let input_service = cgroup.lines().any(|line| {
-        line.split_once("::")
-            .is_some_and(|(_, path)| {
-                path.contains(&user_slice) && path.ends_with("/mios-inputd.service")
-            })
+        line.split_once("::").is_some_and(|(_, path)| {
+            path.contains(&user_slice) && path.ends_with("/mios-inputd.service")
+        })
     });
     if !input_service {
         return Ok(false);
@@ -180,9 +182,11 @@ fn approved_peer(fd: RawFd) -> io::Result<bool> {
 }
 
 fn logind_field<'a>(contents: &'a str, key: &str) -> Option<&'a str> {
-    contents
-        .lines()
-        .find_map(|line| line.split_once('=').filter(|(name, _)| *name == key).map(|(_, value)| value.trim()))
+    contents.lines().find_map(|line| {
+        line.split_once('=')
+            .filter(|(name, _)| *name == key)
+            .map(|(_, value)| value.trim())
+    })
 }
 
 fn active_seat0_uid() -> io::Result<u32> {
@@ -200,7 +204,9 @@ fn active_seat0_uid() -> io::Result<u32> {
     if logind_field(&session, "SEAT") != Some("seat0")
         || !matches!(logind_field(&session, "CLASS"), Some("user" | "user-early"))
     {
-        return Err(io::Error::other("seat0 active logind session is not a user session"));
+        return Err(io::Error::other(
+            "seat0 active logind session is not a user session",
+        ));
     }
     logind_field(&session, "UID")
         .and_then(|uid| uid.parse::<u32>().ok())

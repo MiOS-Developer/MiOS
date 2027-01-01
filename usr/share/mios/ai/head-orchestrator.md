@@ -1,3 +1,4 @@
+<!-- AI-hint: Head brief of the MiOS AI workspace: how the head assigns, captions, monitors and publishes work. -->
 # MiOS AI workspace: head orchestrator brief
 
 Generate a distinct short caption for each assignment from the actual change or

@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# AI-hint: Private nested Hyprland for the RDP tests, on a hidden workspace with its own seat, without D-Bus, plugins or portals. Library: Nest().start() and .stop().
 """Private nested Hyprland for tier-1 tests (clipboard, keyboard, mouse): its aquamarine window is parked on
 the live session's hidden special workspace special:mios-rdp-nest by a class-scoped rule that is enabled only
 while it opens; no D-Bus at all (DBUS_SESSION_BUS_ADDRESS=disabled:), no plugins, no exec, no portals; its own

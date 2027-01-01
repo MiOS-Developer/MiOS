@@ -1,3 +1,4 @@
+// AI-hint: Tests of the Portal probes: programs, machine addresses and service health.
 use super::super::{home_config, ssot_facts};
 use super::*;
 use axum::{routing::get, Router};

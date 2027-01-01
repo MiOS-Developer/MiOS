@@ -1,3 +1,4 @@
+# AI-hint: MiOS native RDP failure (fail closed; no automatic fallback listener).
 [Unit]
 Description=MiOS native RDP failure (fail closed; no automatic fallback listener)
 Documentation=file:///usr/libexec/mios/mios-rdp

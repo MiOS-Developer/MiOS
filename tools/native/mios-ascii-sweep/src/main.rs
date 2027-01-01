@@ -107,14 +107,57 @@ const STATUS_EMOJI: &[(&str, &str)] = &[
 ];
 
 const TEXT_EXTS: &[&str] = &[
-    ".md", ".txt", ".sh", ".bash", ".zsh", ".ps1", ".psd1", ".py", ".pl", ".rb", ".toml", ".yaml",
-    ".yml", ".json", ".jsonl", ".conf", ".cfg", ".ini", ".rules", ".preset", ".target", ".service",
-    ".socket", ".timer", ".mount", ".path", ".container", ".image", ".network", ".volume", ".te",
-    ".fc", ".if", ".kbd", ".env", ".xml",
+    ".md",
+    ".txt",
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".ps1",
+    ".psd1",
+    ".py",
+    ".pl",
+    ".rb",
+    ".toml",
+    ".yaml",
+    ".yml",
+    ".json",
+    ".jsonl",
+    ".conf",
+    ".cfg",
+    ".ini",
+    ".rules",
+    ".preset",
+    ".target",
+    ".service",
+    ".socket",
+    ".timer",
+    ".mount",
+    ".path",
+    ".container",
+    ".image",
+    ".network",
+    ".volume",
+    ".te",
+    ".fc",
+    ".if",
+    ".kbd",
+    ".env",
+    ".xml",
 ];
 const TEXT_BASENAMES: &[&str] = &[
-    "Containerfile", "Justfile", "Dockerfile", "Makefile", "LICENSE", "VERSION", ".gitignore",
-    ".gitattributes", ".editorconfig", ".clinerules", ".cursorrules", ".env", ".env.mios",
+    "Containerfile",
+    "Justfile",
+    "Dockerfile",
+    "Makefile",
+    "LICENSE",
+    "VERSION",
+    ".gitignore",
+    ".gitattributes",
+    ".editorconfig",
+    ".clinerules",
+    ".cursorrules",
+    ".env",
+    ".env.mios",
     "env.defaults",
 ];
 const SKIP_PATTERNS: &[&str] = &[
@@ -148,7 +191,9 @@ fn suffix(name: &str) -> &str {
 
 fn shebang_is_text(path: &Path) -> bool {
     use std::io::Read;
-    let Ok(f) = std::fs::File::open(path) else { return false };
+    let Ok(f) = std::fs::File::open(path) else {
+        return false;
+    };
     let mut head = Vec::new();
     if f.take(512).read_to_end(&mut head).is_err() {
         return false;
@@ -157,7 +202,10 @@ fn shebang_is_text(path: &Path) -> bool {
 }
 
 fn is_text_file(path: &Path) -> bool {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     if TEXT_BASENAMES.contains(&name.as_str()) {
         return true;
     }
@@ -169,7 +217,9 @@ fn is_text_file(path: &Path) -> bool {
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -181,8 +231,13 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn list_tracked_files() -> Vec<PathBuf> {
-    let out = Command::new("git").args(["ls-files", "-z"]).stderr(Stdio::null()).output();
-    let Ok(out) = out.map_err(|_| ()).and_then(|o| if o.status.success() { Ok(o) } else { Err(()) })
+    let out = Command::new("git")
+        .args(["ls-files", "-z"])
+        .stderr(Stdio::null())
+        .output();
+    let Ok(out) = out
+        .map_err(|_| ())
+        .and_then(|o| if o.status.success() { Ok(o) } else { Err(()) })
     else {
         let mut files = Vec::new();
         walk(Path::new("."), &mut files);
@@ -250,7 +305,10 @@ fn sweep_text(text: &str) -> (String, Counts) {
 }
 
 fn fmt_counts(c: &BTreeMap<&str, usize>) -> String {
-    c.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ")
+    c.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub fn main() -> ExitCode {
@@ -290,7 +348,9 @@ pub fn main() -> ExitCode {
         if raw.iter().take(8192).any(|b| *b == 0) {
             continue;
         }
-        let Ok(text) = String::from_utf8(raw) else { continue };
+        let Ok(text) = String::from_utf8(raw) else {
+            continue;
+        };
         let (new, counts) = sweep_text(&text);
         if counts.is_empty() {
             continue;

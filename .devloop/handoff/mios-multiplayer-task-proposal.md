@@ -1,3 +1,4 @@
+<!-- AI-hint: Proposed canonical tasks for MiOS-Mons multiplayer. -->
 # MiOS-Mons multiplayer: proposed canonical tasks
 
 Proposed for root to register in `tasks.jsonl` and `TASKS.md`. Design: [mios-multiplayer-design.md](mios-multiplayer-design.md), revision 3, in the same directory. The baseline is worktree HEAD `fc4ad36ec`.

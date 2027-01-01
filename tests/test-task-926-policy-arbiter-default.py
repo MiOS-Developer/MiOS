@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: task_926: the policy arbiter is consulted by default and fails closed.
 """task_926: the policy arbiter is consulted by default and fails closed."""
 import asyncio, os, re, sys, tomllib, unittest
 from pathlib import Path

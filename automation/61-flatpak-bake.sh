@@ -269,6 +269,7 @@ fi
 
 install -d -m 0755 "${MIOS_USR_DIR}/state"
 {
+    echo '# AI-hint: Result of the Flatpak bake: date, installed, failed and the list; written by automation/61-flatpak-bake.sh.'
     printf 'MIOS_FLATPAK_BAKE_DATE=%s\n' "$(date -u +%FT%TZ)"
     printf 'MIOS_FLATPAK_BAKE_INSTALLED=%d\n' "$INSTALLED"
     printf 'MIOS_FLATPAK_BAKE_FAILED=%d\n'    "$FAILED"
