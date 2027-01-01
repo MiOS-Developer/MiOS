@@ -250,7 +250,7 @@ pub const CASES: &[Case] = &[
         write(&root.join("t"), "@MIOS:accent@");
         write(&root.join("out/s"), "#old");
         run("git").dir(root).args(["init", "-q"]).ok()?;
-        let miosd = miosd_program()?;
+        let miosd = native_path("miosd")?;
         let path = format!("{}:/usr/bin:/bin", miosd.parent().unwrap().display());
         let sync = native("mios-gen").args(["sync", "--root"]).args([root]);
         sync.env("PATH", path).ok()?;
