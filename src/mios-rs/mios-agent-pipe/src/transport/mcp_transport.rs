@@ -951,7 +951,7 @@ impl Session {
                 }
             }
             let result = result?;
-            if !(self.peer.modern() && result["resultType"] == "input_required") {
+            if !(self.peer.modern() && held_back(&result)) {
                 let shaped = shaped_call(&result, self.peer.modern()).ok_or_else(|| {
                     RpcError::new(INTERNAL_ERROR, "the server's tool result is not valid")
                 })?;

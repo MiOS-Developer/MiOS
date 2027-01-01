@@ -184,6 +184,40 @@ static MODERN_ELICITATION: Shape = Shape::Either(&[
         ("url", Shape::Text, true),
     ]),
 ]);
+/// What a result that is held back has, to count by.
+static HELD_BACK: Shape = Shape::Fields(&[
+    META,
+    (
+        "inputRequests",
+        Shape::MapOf(&Shape::Either(&[
+            Shape::Fields(&[
+                ("method", Shape::One(&["roots/list"]), true),
+                ("params", Shape::Fields(&[PROGRESS]), false),
+            ]),
+            Shape::Fields(&[
+                ("method", Shape::Text, true),
+                (
+                    "params",
+                    Shape::Fields(&[
+                        PROGRESS,
+                        TASK,
+                        ("mode", Shape::Text, false),
+                        ("message", Shape::Text, false),
+                        ("requestedSchema", Shape::Map, false),
+                        ("url", Shape::Text, false),
+                        ("elicitationId", Shape::Text, false),
+                        ("messages", Shape::Any, false),
+                        ("maxTokens", Shape::Int, false),
+                    ]),
+                    false,
+                ),
+            ]),
+        ])),
+        false,
+    ),
+    ("requestState", Shape::Text, false),
+    ("resultType", Shape::Text, true),
+]);
 static CONTENT: &[Shape] = &[
     Shape::Fields(&[
         ("type", Shape::One(&["text"]), true),
@@ -429,6 +463,64 @@ pub(super) fn elicitation(params: &Value, modern: bool) -> bool {
         .iter()
         .any(|at| params.pointer(at) == Some(&Value::Null));
     !null && conform(shape, params).is_some()
+}
+
+/// How many of the fields that `shape` knows are in `value`, at every depth.
+fn known_fields(shape: &Shape, value: &Value) -> usize {
+    match (shape, value) {
+        (Shape::Fields(fields), Value::Object(given)) => fields
+            .iter()
+            .filter_map(|(name, shape, _)| Some(1 + known_fields(shape, given.get(*name)?)))
+            .sum(),
+        (Shape::MapOf(inner), Value::Object(rows)) => {
+            rows.values().map(|row| known_fields(inner, row)).sum()
+        }
+        (Shape::List(inner), Value::Array(rows)) => {
+            rows.iter().map(|row| known_fields(inner, row)).sum()
+        }
+        (Shape::Either(shapes), _) => shapes
+            .iter()
+            .find(|shape| conform(shape, value).is_some())
+            .map_or(0, |shape| known_fields(shape, value)),
+        _ => 0,
+    }
+}
+
+/// Whether the server holds its result back. One that carries content as well is whichever of the two it says more of.
+pub(super) fn held_back(result: &Value) -> bool {
+    if result["resultType"] != "input_required" {
+        return false;
+    }
+    let (asked, state) = (&result["inputRequests"], &result["requestState"]);
+    let fits = |row: &Value| match row["method"].as_str() {
+        Some("elicitation/create") => elicitation(&row["params"], true),
+        Some("roots/list") => matches!(row["params"], Value::Null | Value::Object(_)),
+        Some("sampling/createMessage") => row["params"].is_object(),
+        _ => false,
+    };
+    let valid = match asked {
+        Value::Null => true,
+        Value::Object(rows) => rows.values().all(fits),
+        _ => false,
+    } && matches!(state, Value::Null | Value::String(_));
+    let Some(shaped) = shaped_call(result, true) else {
+        return true;
+    };
+    // Counted with the types that its content was given, which were not said.
+    let mut whole = result.clone();
+    let mut untyped = 0;
+    let blocks = whole["content"].as_array_mut().into_iter().flatten();
+    for (block, shaped) in blocks.zip(shaped["content"].as_array().into_iter().flatten()) {
+        if block.get("type").is_none() {
+            block["type"] = shaped["type"].clone();
+            untyped += 1;
+        }
+    }
+    if !valid {
+        return untyped > 0;
+    }
+    (py::truthy(asked) || state.is_string())
+        && known_fields(&HELD_BACK, result) + untyped > known_fields(&CALLED, &whole)
 }
 
 /// What a tool wants before it goes on: the names of its requests for input, and the state to hand back. None when it
