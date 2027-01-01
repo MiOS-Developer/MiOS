@@ -128,6 +128,7 @@ pub mod mios_portal_probe;
 pub mod mios_portal_tree;
 pub mod mios_portal_winpack;
 pub mod mios_pstore;
+pub mod mios_rdp_data;
 pub mod mios_rdp_rfb_bridge;
 pub mod mios_rechunk;
 pub mod mios_registry;
@@ -317,6 +318,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_portal_tree::TOOLS,
     mios_portal_winpack::TOOLS,
     mios_pstore::TOOLS,
+    mios_rdp_data::TOOLS,
     mios_rdp_rfb_bridge::TOOLS,
     mios_rechunk::TOOLS,
     mios_registry::TOOLS,

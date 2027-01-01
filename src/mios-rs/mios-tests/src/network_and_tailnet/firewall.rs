@@ -1,6 +1,6 @@
 // AI-hint: Tests of the firewall, DNS and served ports: the bake steps 30, 44 and 45, the boot-time tailnet-only openings, the VPN guard, and the routes tailscale serve gets on Linux and Windows.
 // AI-related: src/mios-rs/mios-tests/src/network_and_tailnet.rs, usr/libexec/mios/mios-rdp, automation/30-dns-config.sh, automation/44-firewall-ports.sh, automation/45-firewall.sh
-use crate::support::*;
+use crate::{remote_desktop_streaming::stage::miosd_in, support::*};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -152,8 +152,10 @@ impl Machine {
         }
         machine.put("virt", "none\n");
         machine.put("interface-tailscale0", "FedoraServer\n");
-        let firewall = serde_json::to_string(setting(&["firewall"])).unwrap();
-        machine.put("toml/firewall", &firewall);
+        for (key, value) in setting(&["firewall"]).as_table().unwrap() {
+            let value = serde_json::to_string(value).unwrap();
+            machine.put(&format!("toml/firewall.{key}"), &value);
+        }
         machine.put("toml/remote.rdp", r#"{"enabled": true}"#);
         for (key, value) in setting(&["ports"]).as_table().unwrap() {
             machine.put(&format!("toml/ports.{key}"), &format!("{value}\n"));
@@ -187,6 +189,7 @@ impl Machine {
             .args(["usr/libexec/mios/mios-rdp", "services-firewall"])
             .path_first(&self.path("bin"))
             .env("MIOS_TOML_GET", self.path("bin/mios-toml-get"))
+            .env("MIOS_MIOSD_BIN", miosd_in(&self.path("bin")))
             .env("FAKE", self.0.path())
             .done()?;
         match done.code {

@@ -122,11 +122,10 @@ fn refusing(error: &str) -> Stage {
     let note = json!({"state": "listening", "pid": 4242, "mode": "loopback", "listen": "127.0.0.1:8300",
                       "device": "", "addresses": [], "ifindex": null, "authority": false});
     write(&stage.at("binding.json"), &note.to_string());
-    let python = format!(
-        "#!/bin/bash\na=(\"$@\")\nfor i in \"${{!a[@]}}\"; do [[ ${{a[i]}} != --classify ]] || a[i+1]={}; done\nexec /usr/bin/python3 \"${{a[@]}}\"\n",
-        stage.at("binding.json").display()
-    );
-    stand_in(&stage.at("bin"), "python3", &python);
+    let (note, miosd) = (stage.at("binding.json"), miosd_in(&stage.at("real")));
+    let (note, miosd) = (note.display(), miosd.display());
+    let script = format!("#!/bin/bash\n[[ $3 != listener ]] || set -- \"${{@:1:3}}\" '{note}' \"${{@:5}}\"\nexec '{miosd}' \"$@\"\n");
+    stand_in(&stage.at("bin"), "miosd", &script);
     stage
 }
 /// What `mios-rdp native-config` gives the native server.
@@ -136,7 +135,7 @@ fn native_config(stage: &Stage) -> Res<Value> {
         .ok()?;
     Ok(stage.json("native.json"))
 }
-/// The interface and addresses that `mios-rdp-bind` picks of these on a WSL guest that shares its Windows host's network, which has `host`.
+/// The interface and addresses that mios-rdp picks of these on a WSL guest that shares its Windows host's network, which has `host`.
 fn bound(
     settings: &Value,
     interfaces: &[(&str, &[&str])],
@@ -157,7 +156,7 @@ fn bound(
             .filter(|a| a.contains(':') == (call.args[1] == "-6"));
         (0, own.map(|a| format!("{a}\n")).collect())
     });
-    let ask = run(repo().join(BIND)).args(["mirrored", windows.to_str().unwrap(), ""]);
+    let ask = miosd("mios-rdp-data").args(["bind", "mirrored", windows.to_str().unwrap(), ""]);
     let done = ask
         .env("PATH", stage.path())
         .input(&settings.to_string())
@@ -180,8 +179,8 @@ fn listening(
     let file = dir.path().join("note.json");
     write(&file, &note.to_string());
     let pid = pid.to_string();
-    let done = run(repo().join(BIND))
-        .args(["--classify", file.to_str().unwrap(), wanted, "8300", &pid])
+    let done = miosd("mios-rdp-data")
+        .args(["listener", file.to_str().unwrap(), wanted, "8300", &pid])
         .env(
             "SOCKETS",
             format!("LISTEN 0 128 {socket} *:* users:((\"mios-rdp-server\",pid=4242,fd=15))"),
@@ -265,7 +264,6 @@ impl Issuer {
         assert_eq!(fs::read_dir(self.0.at("certs")).unwrap().count(), 2);
     }
 }
-const BIND: &str = "usr/libexec/mios/mios-rdp-bind";
 const ROOT_ONLY: &str = "switching the RDP server needs root";
 
 /// Whether a build of the native server is the one its receipt describes.
@@ -433,7 +431,7 @@ pub const CASES: &[Case] = &[
             assert!(!all.contains_key(old), "{old} is back");
         }
         has(
-            text(RDP),
+            text("src/mios-rs/mios-runtime/src/port/mios_rdp_data.rs"),
             &["\"server\": \"native\", \"native_binary\": \"auto\""],
         )
     }),
