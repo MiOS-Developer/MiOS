@@ -40,6 +40,11 @@ class HdrGradient(unittest.TestCase):
     def test_dither_at_output_precision(self):
         source=SHADER.read_text()
         encoded=source[source.index('vec3 encoded=pq(nits);'):source.index('fragColor=vec4(encoded,1.0);')]
+        linear_path=source[source.index('if (u_hdr > 1.5)'):source.index('vec3 encoded=pq(nits);')]
+        self.assertIn('nits/scRGBUnitNits', linear_path)
+        self.assertIn('return;', linear_path)
+        self.assertNotIn('dither', linear_path)
+        self.assertIn('if (u_hdr < 1.5) nits=toBt2020*nits;', source)
         self.assertIn('/1023.0', encoded)
         self.assertNotIn('/300.0', encoded)
         self.assertIn('maximum>0.0 && s>0.0', encoded)
