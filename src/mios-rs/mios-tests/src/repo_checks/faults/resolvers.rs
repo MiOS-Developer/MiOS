@@ -15,7 +15,8 @@ const CLOSURE: &str = "usr/share/mios/reference/var-closure-baseline.tsv";
 const NO_RESOLVER: Do = Env("MIOS_NATIVE_BIN_DIR", "<root>/nowhere");
 const RESOLVER_MISSING: &str = "configured resolver is missing or not executable: <root>/nowhere";
 const READS_PROBE: &str = "#!/usr/bin/env bash\necho \"${MIOS_NEVER_EMITTED_PROBE}\"\n";
-const NOT_EMITTED: &str = "var-closure: 'MIOS_NEVER_EMITTED_PROBE' is referenced but NOT emitted and is not on the ledger";
+const NOT_EMITTED: &str =
+    "probe.sh:2: MIOS_NEVER_EMITTED_PROBE referenced but not emitted or on closure ledger";
 const AGENT_PIPE: &str = "usr/lib/mios/agent-pipe/ok.py";
 const PIPE_PROBE: &str = "usr/lib/mios/agent-pipe/mios_probe.py";
 const RAW_OPEN: &str = "fh = open(\"/usr/share/mios/mios.toml\", \"rb\")\n";
@@ -104,7 +105,7 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_var_closure",
-        base: Files(&["automation/lib/mios_var_closure.py"]),
+        base: Files(&[USERENV]),
         setup: &[
             Write(SSOT, "[a]\nv = 1\n"),
             Write("tools/known.sh", "echo \"${MIOS_LISTED_PROBE}\"\n"),
@@ -117,19 +118,19 @@ pub const FAULTS: &[Fault] = &[
             (
                 "a name taken off the ledger",
                 &[Swap(CLOSURE, "MIOS_LISTED_PROBE\ttools/known.sh:1\n", "")],
-                &["var-closure: 'MIOS_LISTED_PROBE' is referenced but NOT emitted and is not on the ledger"],
+                &["tools/known.sh:1: MIOS_LISTED_PROBE referenced but not emitted or on closure ledger"],
             ),
             (
                 "a listed name nothing reads",
                 &[Append(CLOSURE, "MIOS_GHOST_NAME\tnowhere\n")],
-                &["var-closure: 'MIOS_GHOST_NAME' is on the ledger but no longer found"],
+                &["MIOS_GHOST_NAME is no longer found"],
             ),
             (
                 "a ledger without a ceiling",
                 &[Swap(CLOSURE, "#!ceiling 1\n", "")],
-                &["var-closure-baseline.tsv carries no #!ceiling"],
+                &["var-closure-baseline.tsv: carries no #!ceiling"],
             ),
-            ("no ledger", &[Gone(CLOSURE)], &["var-closure-baseline.tsv absent"]),
+            ("no ledger", &[Gone(CLOSURE)], &["var-closure-baseline.tsv: No such file"]),
         ],
     },
     Fault {

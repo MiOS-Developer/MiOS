@@ -997,7 +997,7 @@ fn closure_ratchet(
     stale.sort();
     for name in stale {
         errors.push(format!(
-            "{name}: stale closure ledger entry; remove it and lower ceiling in {CLOSURE_LEDGER}"
+            "{name} is no longer found; remove it from {CLOSURE_LEDGER} and lower its ceiling"
         ));
     }
     if rows.len() != ceiling {
@@ -1408,13 +1408,13 @@ mod tests {
                 Put(".git/y.sh", "echo $MIOS_THROUGH_FILE_LINK\n"),
                 Link("linked", ".git"),
                 Link("automation/linked.sh", "../.git/y.sh"),
-                Link("automation/dangling.sh", "/nonexistent/zz.sh"),
+                Link("automation/dangling.sh", "gone/zz.sh"),
             ], Err(&["automation/linked.sh:1: MIOS_THROUGH_FILE_LINK ", "found 1"])),
             ("a link that never ends", &[Link("automation/loop.sh", "loop.sh")], Err(&["automation/loop.sh: "])),
             ("a file that cannot be read", &[Link("automation/mem.sh", "/proc/self/mem")], Err(&["automation/mem.sh: "])),
             ("exact ledger", &[probe, ledger("#!ceiling 2\nMIOS_A\tx:1\nMIOS_B\tx:2\n")], Ok("2 referenced-but-unemitted name(s), all on the ledger (ceiling 2)")),
             ("name dropped from the ledger", &[probe, ledger("#!ceiling 1\nMIOS_B\tx:2\n")], Err(&["automation/x.sh:1: MIOS_A referenced but not emitted", "found 2 referenced-but-unemitted name(s) against #!ceiling 1"])),
-            ("stale ledger entry", &[probe, ledger("#!ceiling 3\nMIOS_A\tx:1\nMIOS_B\tx:2\nMIOS_GONE\tx:3\n")], Err(&["MIOS_GONE: stale closure ledger entry", "found 2"])),
+            ("stale ledger entry", &[probe, ledger("#!ceiling 3\nMIOS_A\tx:1\nMIOS_B\tx:2\nMIOS_GONE\tx:3\n")], Err(&["MIOS_GONE is no longer found", "found 2"])),
             ("ceiling above the ledger", &[probe, ledger("#!ceiling 3\nMIOS_A\tx:1\nMIOS_B\tx:2\n")], Err(&["holds 2 name row(s) but declares #!ceiling 3", "found 2"])),
             ("doubled ledger entry", &[probe, ledger("#!ceiling 2\nMIOS_A\tx:1\nMIOS_A\tx:1\nMIOS_B\tx:2\n")], Err(&["holds 3 name row(s) but declares #!ceiling 2"])),
             ("ceiling that is no number", &[ledger("#!ceiling none\n")], Err(&["carries no #!ceiling <n>"])),

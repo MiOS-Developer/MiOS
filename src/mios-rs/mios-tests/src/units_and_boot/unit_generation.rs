@@ -1,5 +1,5 @@
 // AI-hint: Tests: units generated from mios.toml, as one table of cases.
-// AI-related: src/mios-rs/mios-tests/src/support.rs, automation/33-generate-quadlets.sh, tools/mios-unit-ref.py
+// AI-related: src/mios-rs/mios-tests/src/support.rs, automation/33-generate-quadlets.sh
 use crate::support::*;
 use regex::Regex;
 use std::{collections::BTreeSet, fs, path::Path};
@@ -71,32 +71,12 @@ fn firstboot_faults(units: &Table) -> Vec<String> {
     faults
 }
 
-const UNITS: &str = r#"
-[units."a.service"]
-base = "once"
-[units."a.service".Unit]
-Description = "A"
-[units."a.service".Service]
-ExecStart = "/bin/true"
-[units."b.timer"]
-extends = "often"
-[units."b.timer".Timer]
-OnCalendar = "@base"
-RandomizedDelaySec = "${MIOS_K3S_DELAY}"
-[unit_bases.once.Service]
-Type = "oneshot"
-[unit_bases.often.Timer]
-OnCalendar = "hourly"
-[k3s]
-delay = 5
-"#;
 /// Runs the phase on a small tree. Stands in for the compiled generator: it notes its environment and marks each unit.
 struct Phase(tempfile::TempDir);
 impl Phase {
-    fn new(migration: &str, more: &str) -> Phase {
+    fn new() -> Phase {
         let tree = tempfile::tempdir().unwrap();
-        let toml = format!("[migration]\n{migration}\n{UNITS}{more}");
-        write(&tree.path().join("usr/share/mios/mios.toml"), &toml);
+        write(&tree.path().join("usr/share/mios/mios.toml"), "[units]\n");
         let stub = format!(
             "#!/bin/bash\nenv > {0}/ran\necho \"$*\" >> {0}/ran\n[ ! -e {0}/fail ] || exit 1\nto=$MIOS_ROOT/{SYSTEM}\nmkdir -p $to\nfor unit in a.service b.timer; do echo compiled > $to/$unit; done\n",
             tree.path().display()
@@ -120,10 +100,6 @@ impl Phase {
         fs::read_to_string(self.at("out").join(name)).unwrap_or_default()
     }
 }
-const PYTHON_SERVICE: &str =
-    "[Unit]\nDescription=A\n\n[Service]\nType=oneshot\nExecStart=/bin/true\n";
-const PYTHON_TIMER: &str = "[Timer]\nOnCalendar=hourly\nRandomizedDelaySec=5\n";
-
 const CASES: &[Case] = &[
     ("the generator crate refuses unwrap and panic", || {
         let read = |path: &str| text(path).parse::<Table>().unwrap();
@@ -274,17 +250,6 @@ const CASES: &[Case] = &[
         assert_eq!(files(r"^automation/.*generate-units"), [""; 0]);
         // Run by every build, not only with --units-only.
         has(text(PHASE), &["\ngenerate_units\n"])?;
-        // The compiled generator renders every family as shipped.
-        assert_eq!(
-            setting(&["migration", "use_rust_unit_gen"]).as_bool(),
-            Some(true)
-        );
-        for family in [
-            "services", "timers", "sockets", "paths", "mounts", "slices", "targets", "others",
-        ] {
-            let on = setting(&["migration", "unit_families", family]);
-            assert_eq!(on.as_bool(), Some(true), "{family}");
-        }
         Ok(())
     }),
     ("the drift check ignores the caller's settings", || {
@@ -342,7 +307,7 @@ const CASES: &[Case] = &[
         lacks(&said, &["MIOS_PORTS_HERMES"])
     }),
     ("the build replaces a hand-edited unit", || {
-        let phase = Phase::new("use_rust_unit_gen = true", "");
+        let phase = Phase::new();
         phase.run().ok()?;
         for unit in ["a.service", "b.timer"] {
             assert_eq!(phase.unit(unit), "compiled\n");
@@ -351,24 +316,8 @@ const CASES: &[Case] = &[
         has(&ran, &["--write"])?;
         lacks(&ran, &["MIOS_PORTS_HERMES"])
     }),
-    (
-        "unit families go back to Python together or one by one",
-        || {
-            let phase = Phase::new("use_rust_unit_gen = false", "");
-            phase.run().env("MIOS_UNIT_GEN_BIN", "/absent").ok()?;
-            assert_eq!(phase.unit("a.service"), PYTHON_SERVICE);
-            assert_eq!(phase.unit("b.timer"), PYTHON_TIMER);
-            assert!(!phase.at("ran").exists());
-
-            let phase = Phase::new("unit_families = { timers = false }", "");
-            phase.run().ok()?;
-            assert_eq!(phase.unit("a.service"), "compiled\n");
-            assert_eq!(phase.unit("b.timer"), PYTHON_TIMER);
-            Ok(())
-        },
-    ),
-    ("a failed generator does not fall back to Python", || {
-        let phase = Phase::new("", "");
+    ("a failed generator leaves the units alone", || {
+        let phase = Phase::new();
         write(&phase.at("fail"), "");
         phase.run().refused("")?;
         assert!(phase.at("ran").exists(), "refused before the generator ran");
@@ -382,29 +331,9 @@ const CASES: &[Case] = &[
             return skip("an installed mios-unit-gen would be used");
         }
         let missing = phase.run().env("MIOS_UNIT_GEN_BIN", "/absent");
-        missing.refused("use_rust_unit_gen").map(drop)
-    }),
-    ("the Python renderer refuses what it cannot resolve", || {
-        let unit = |body: &str| format!("[units.\"c.timer\"]\n{body}\n");
-        for (body, why) in [
-            (
-                unit("Unit.Description = \"x ${MIOS_NOT_A_NAME}\""),
-                "refusing to guess c.timer",
-            ),
-            (unit("base = \"nope\""), "unknown unit base nope"),
-            (unit("extends = \"nope\""), "unknown unit base nope"),
-            (
-                unit("Timer.OnCalendar = \"@base\""),
-                "without a matching base",
-            ),
-        ] {
-            let phase = Phase::new("unit_families = { timers = false }", &body);
-            phase.run().refused(why)?;
-            assert_eq!(phase.unit("c.timer"), "");
-        }
-        let empty = tempfile::tempdir()?;
-        let plan = run("python3").args(["tools/mios-unit-ref.py", "plan", "--root"]);
-        plan.args([empty.path()]).refused("mios.toml").map(drop)
+        missing
+            .refused("compiled mios-unit-gen not found")
+            .map(drop)
     }),
 ];
 #[test]

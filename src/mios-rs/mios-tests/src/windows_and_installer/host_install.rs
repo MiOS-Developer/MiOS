@@ -641,6 +641,7 @@ fn fedora_host() -> Check {
 
     const BUILD: &str = "automation/55-native-build.sh";
     const SERVER: &str = "usr/libexec/mios/mios-mcp-server";
+    const RUNNER: &str = "automation/mios-apply";
     assert!(repo().join(BUILD).is_file());
     let body = claim.replace("${ROOT}/", "/") + &installer("prepare_fedora_host");
     let ours = Regex::new(r"(^|[\s!\x22])/(usr|automation)/").unwrap();
@@ -653,7 +654,7 @@ fn fedora_host() -> Check {
         ("mios-mcp-server", "mcp person --install-native --source-root /"),
         ("", ""),
     ];
-    // A source that has the runtime's installer already does not build it.
+    // A machine whose programs know the stage runner does not build them; one with older programs does.
     for steps in [steps.to_vec(), [&steps[..2], &steps[3..]].concat()] {
         for (last, (failing, _)) in steps.iter().enumerate() {
             let (_keep, root) = temp();
@@ -661,11 +662,15 @@ fn fedora_host() -> Check {
                 let end = "[[ \"$FAIL\" != \"${0##*/}\" ]]";
                 stand_in(&root, path, &format!("#!/bin/bash\necho {does}\n{end}\n"));
             };
-            let server = if steps.len() == 5 { "server" } else { SERVER };
-            program(server, "mcp $MIOS_IDENTITY_USERNAME $*");
+            let knows = if steps.len() == 5 {
+                "exit 2"
+            } else {
+                "[ $* = --list-stages ]"
+            };
+            stand_in(&root, RUNNER, &format!("#!/bin/bash\n{knows}\n"));
+            program(SERVER, "mcp $MIOS_IDENTITY_USERNAME $*");
             program(LOGIN, "login $*");
-            let build = format!("build; cp {0}/server {0}/{SERVER}", root.display());
-            program(BUILD, &build);
+            program(BUILD, "build");
             // Every program is a stand-in: the real ones would rename the login of this machine.
             let body = ours.replace_all(&body, format!("${{1}}{}/$2/", root.display()));
             let set = format!("FAIL='{failing}' LINUX_USER=person; export FAIL");
@@ -808,7 +813,6 @@ rpm() { echo "no package provides fixture-system"; return 1; }
 systemd-sysusers() { step sysusers; }
 systemd-tmpfiles() { step tmpfiles; }
 systemctl() { [[ "$1" != daemon-reload ]] || step reload; }
-python3() { [[ "$FAIL" != refused ]] || return 1; step stages "$@" || return 3; }
 chmod() { step MUTATION; }; find() { step MUTATION; }
 _resolve_mios_toml() { echo "$FIXTURE/mios.toml"; }
 get_packages_from_toml() { [[ "$FAIL" != no-repos ]] && echo fixture-repo; }
@@ -837,9 +841,12 @@ const FAILURES: &[Pair] = &[
 ];
 fn step_failures() -> Check {
     let mut body = installer("trigger_mios_install");
-    for tool in ["system-sync-env.sh", "miosd"] {
-        let path = format!("/usr/libexec/mios/{tool}");
-        body = swap(&body, &path, &format!("$FIXTURE{path}"));
+    for path in [
+        "/usr/libexec/mios/system-sync-env.sh",
+        "/usr/libexec/mios/miosd",
+        "/automation/mios-apply --apply ||",
+    ] {
+        body = swap(&body, path, &format!("$FIXTURE{path}"));
     }
     let (_keep, root) = temp();
     let (libexec, trace) = (root.join("usr/libexec/mios"), root.join("trace"));
@@ -849,6 +856,8 @@ fn step_failures() -> Check {
     for tool in ["system-sync-env.sh", "miosd"] {
         stand_in(&libexec, tool, &format!("#!/bin/bash\n{step}\n"));
     }
+    let runner = "#!/bin/bash\n[[ \"$FAIL\" != refused ]] || exit 1\necho \"stages $*\" >> \"$TRACE\"; [[ \"$FAIL\" != stages ]] || exit 3\n";
+    stand_in(&root, "automation/mios-apply", runner);
     let shipped = [("config.toml", 0o644), ("tool", 0o755)];
     for (name, bits) in shipped {
         let file = root.join("bootstrap/usr/libexec/mios").join(name);
@@ -874,7 +883,7 @@ fn step_failures() -> Check {
         "system-sync-env.sh",
         "sysusers",
         "tmpfiles",
-        "stages /automation/mios-apply --apply",
+        "stages --apply",
         "miosd native-runtime-check --root /",
         "presets /",
         "reload",
