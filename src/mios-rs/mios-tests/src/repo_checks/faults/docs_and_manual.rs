@@ -33,11 +33,30 @@ pub const FAULTS: &[Fault] = &[
         check: "check_doc_refs_resolve",
         base: Files(&[]),
         setup: &[Write(SSOT, "[docs]\nmax_stale_doc_refs = 0\n")],
-        rows: &[(
-            "a header that names a missing file",
-            &[Write("automation/probe.sh", "#!/bin/sh\n# AI-hint: probe.\n# AI-related: automation/no-such.sh\ntrue\n")],
-            &["1 stale reference(s) across 2 tracked file(s)", "automation/probe.sh: automation/no-such.sh"],
-        )],
+        rows: &[
+            (
+                "a header that names a missing file",
+                &[Write("automation/probe.sh", "#!/bin/sh\n# AI-hint: probe.\n# AI-related: automation/no-such.sh\ntrue\n")],
+                &["1 stale reference(s) across 2 tracked file(s)", "automation/probe.sh: automation/no-such.sh"],
+            ),
+            (
+                "a header that names settings and a ported tool",
+                &[
+                    Write("src/mios-rs/mios-runtime/src/port/probe.rs", "pub const TOOLS: &[crate::Tool] = &[(\"probe.py\", main)];\n"),
+                    Link("usr/libexec/mios/probe.py", "../../bin/miosd"),
+                    Write("automation/probe.sh", "#!/bin/sh\n# AI-related: usr/share/mios/mios.toml [docs] [a.b].c, usr/libexec/mios/probe.py\ntrue\n"),
+                ],
+                &[],
+            ),
+            (
+                "settings of a missing file and a link that no program answers to",
+                &[
+                    Link("usr/libexec/mios/gone.py", "../../bin/miosd"),
+                    Write("automation/probe.sh", "#!/bin/sh\n# AI-related: usr/share/mios/gone.toml [docs] [a.b].c, usr/libexec/mios/gone.py\ntrue\n"),
+                ],
+                &["2 stale reference(s)", "automation/probe.sh: usr/share/mios/gone.toml", "automation/probe.sh: usr/libexec/mios/gone.py"],
+            ),
+        ],
     },
     Fault {
         check: "check_doc_near_duplicates",

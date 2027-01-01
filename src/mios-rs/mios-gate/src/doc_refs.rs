@@ -1,7 +1,7 @@
 // AI-hint: Asserts every path named in an AI-related/AI-doc header or a markdown link resolves in the repository; the corpus is the TRACKED tree, so the verdict never moves with a developer's untracked working copies.
 // AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh
 
-use crate::port::support::{present, ssot, text, tracked};
+use crate::port::support::{linked_to_program, present, ssot, text, tracked};
 use crate::Report;
 use regex::Regex;
 use std::collections::HashSet;
@@ -81,7 +81,7 @@ impl Res {
             link: regex(r"\[([^\]]+)\]\(([^)]+)\)")?,
             line_suffix: regex(r":\d+.*$")?,
             parens: regex(r"\s*\([^)]*\)")?,
-            section: regex(r"\s*\[[^\]]*\]\s*$")?,
+            section: regex(r"(?:\s*\[[^\]]*\]|(?:\s+\[[^\]]*\](?:\.[\w.-]+)?)+)\s*$")?,
         })
     }
 }
@@ -119,7 +119,8 @@ fn resolves(root: &Path, dir: &Path, rel: &str) -> bool {
     }
     cands.push(root.join("usr/lib/mios/agent-pipe").join(rel));
     cands.push(root.join(rel));
-    cands.iter().any(|c| c.exists())
+    // A ported tool is a link that dangles in a checkout; its program must still know its name.
+    cands.iter().any(|c| c.exists()) || cands.iter().any(|c| linked_to_program(root, c))
 }
 
 /// One AI-header token, reduced to the path it names.
@@ -127,7 +128,7 @@ fn clean(tok: &str, re: &Res) -> String {
     let t = tok.trim().trim_end_matches(',').trim();
     let t = re.line_suffix.replace(t, "");
     let t = re.parens.replace_all(t.trim(), "");
-    // "file.toml [section]" is a file plus a section, not a path.
+    // "file.toml [section] [other].key" is a file and its settings, not a path.
     re.section.replace(t.trim(), "").trim().to_string()
 }
 
@@ -141,7 +142,8 @@ fn header_ref_is_path(t: &str) -> bool {
     if RUNTIME_PREFIX.iter().any(|p| t.starts_with(p)) {
         return false;
     }
-    !URL_PREFIX.iter().any(|p| t.starts_with(p))
+    // In a format string, {} stands for a path.
+    !t.contains("{}") && !URL_PREFIX.iter().any(|p| t.starts_with(p))
 }
 
 fn link_is_path(t: &str) -> bool {
@@ -413,6 +415,8 @@ fn header_stale(root: &Path, dir: &Path, body: &str, re: &Res, allow: &[String])
             .or_else(|| c.get(2))
             .map(|m| m.as_str())
             .unwrap_or("");
+        // In a string literal, the header ends at the escaped line break.
+        let raw = raw.split("\\n").next().unwrap_or(raw);
         for tok in raw.split(',') {
             let t = clean(tok, re);
             if header_ref_is_path(&t) && !is_allowlisted(&t, allow) && !resolves(root, dir, &t) {
@@ -807,6 +811,7 @@ mod tests {
     const RESOLVE: &str = "doc-refs-resolve";
     const HEADERS: &str = "doc-refs-headers";
     const SSOT: &str = "usr/share/mios/mios.toml";
+    const PORTED: &str = "src/mios-rs/mios-runtime/src/port/tool.rs";
     const POLICY: Pairs = &[(
         SSOT,
         "[docs]\nmax_stale_doc_refs = 0\nref_allowlist = [\"some/allowed/path.py\", \"gen-\", \"*.unit\"]\n",
@@ -850,6 +855,11 @@ mod tests {
                 row("a TOML header", &[("config.toml", "# AI-related: nonexistent/missing.toml\n")], &stale(2, "config.toml: nonexistent/missing.toml")),
                 row("a unit header", &[("app.service", "# AI-related: nonexistent/missing.service\n")], &stale(2, "app.service: nonexistent/missing.service")),
                 row("a name outside ASCII", &[("\u{e9}.py", "# AI-related: tools/gone.py\n")], &stale(2, "\u{e9}.py: tools/gone.py")),
+                row("a file and its settings", &[("lib.rs", "// AI-related: lib.rs [a] [b.c], lib.rs [a].key [d-e].f, lib.rs[a]\n")], &clean(2)),
+                row("settings of a missing file", &[("lib.rs", "// AI-related: gone.toml [a] [b.c], gone.py [a].key\n")], &stale(2, "lib.rs: gone.toml\nlib.rs: gone.py")),
+                row("a header in a string literal", &[("lib.rs", "    \"\\\n# AI-related: lib.rs, /{}, a.sh\\n{body}\"\n"), ("a.sh", "")], &clean(3)),
+                row("a dead one there", &[("lib.rs", "    \"\\\n# AI-related: lib.rs, gone.sh\\n{body}\"\n")], &stale(2, "lib.rs: gone.sh")),
+                row("links to programs", &[("a.py", "# AI-related: bin/tool, bin/other, bin/lost\n"), ("bin/tool", "link:../../bin/miosd"), ("bin/other", "link:../../bin/miosd"), ("bin/lost", "link:gone.py"), (PORTED, "(\"tool\", main)\n")], &stale(3, "a.py: bin/other\na.py: bin/lost")),
                 row("one rename", &[("a.py", "# AI-related: old_module.py\n"), ("new_module.py", "was:old_module.py")], &stale(3, "a.py: old_module.py (renamed: new_module.py)")),
                 row("two candidates", &[("a.py", "# AI-related: target.py\n"), ("dir_a/target.py", "# A\n"), ("dir_b/target.py", "# B\n")], &stale(4, "a.py: target.py (candidates: dir_a/target.py, dir_b/target.py)")),
                 row("one tolerated break", &[(BASELINE_FILE, baseline), ("a.py", "# AI-related: tools/gone.py\n")], "clean: 1 stale reference(s) across 2 tracked file(s) (max allowed 1); the remainder is tolerated by the ceiling, not resolved"),

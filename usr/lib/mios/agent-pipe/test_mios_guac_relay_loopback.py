@@ -1,4 +1,4 @@
-# AI-hint: Loopback regression for the Portal Guacamole WebSocket relay (portal_proxy.proxy_ws/bridge_ws): a real uvicorn ASGI server and a real upstream WebSocket carry 20 synthetic 64 KiB text packets per round plus sync and pointer round trips, paced so the relay is exercised under sustained traffic. MIOS_GUAC_RELAY_ROUNDS (1..30) sets the rounds. No desktop data, credentials or live nodes are used.
+# AI-hint: Loopback regression for the Portal's Guacamole WebSocket relay: a real ASGI server and upstream carry sustained synthetic traffic. MIOS_GUAC_RELAY_ROUNDS (1..30) sets the rounds.
 # AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, usr/lib/mios/agent-pipe/test_mios_guac_backpressure.py
 # AI-doc: tools/patches/portal/README.md
 """Exercise real ASGI and upstream WebSockets with synthetic Portal traffic."""

@@ -1,5 +1,5 @@
 // AI-hint: Captures the Start layout of a Windows build family in one worker session, verifies the record, installs it into the tree, and tells the build whether a family's layout is there and unaltered.
-// AI-related: usr/libexec/mios/win/xbox/capture.py, usr/share/mios/windows/build/MiOS-Xbox-Capture.ps1, tools/native/mios-install/src/xbox/worker.rs, usr/share/mios/mios.toml
+// AI-related: usr/share/mios/windows/build/MiOS-Xbox-Capture.ps1, tools/native/mios-install/src/xbox/worker.rs, usr/share/mios/mios.toml
 use super::{
     base::sha256_bytes,
     value::{repr, Value},

@@ -1,12 +1,6 @@
 #!/bin/bash
-# AI-hint: Lead-only, transactional install and exact rollback of the staged Quickshell candidate
-# (usr/bin/quickshell, usr/bin/qs, usr/lib64/qt6/qml/Quickshell/**, its desktop entry and icon). Every file is
-# installed one by one with an explicit mode into a temp name next to its destination and renamed into place; no
-# archive is ever extracted over the root, no existing directory is created, chmod'ed or chown'ed, the binary is
-# stripped, every replaced file is backed up and verified first, a failure undoes the partial install, and rollback
-# restores the replaced files exactly and removes the files and directories only the candidate created. It starts,
-# stops and signals nothing: the running shell keeps the binary it has mapped.
-# AI-related: /usr/share/doc/mios/quickshell-candidate.md, /tests/test-quickshell-candidate-install.py,
+# AI-hint: Transactional install, for root, and exact rollback of the staged Quickshell candidate: each file goes in by rename with an explicit mode, replaced files are backed up first, and a failure undoes the partial install.
+# AI-related: /usr/share/doc/mios/quickshell-candidate.md, /src/mios-rs/mios-tests/src/dock_and_shell_qml/greeter_and_install.rs,
 # /src/quickshell/patches/hyprland-event-socket-reconnect.patch, /automation/66-bake-quickshell.sh
 # AI-functions: main, parse_args, validate_stage, ancestors_of, dir_snapshot, open_stage_file, check_state_readable, do_plan, do_install, do_rollback, do_status, undo_entries
 

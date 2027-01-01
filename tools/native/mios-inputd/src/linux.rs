@@ -1,4 +1,4 @@
-// AI-hint: Linux evdev/uinput file-descriptor ownership, which evdev nodes are controllers (refusal), each controller's stable identity (EVIOCGUNIQ/EVIOCGPHYS and the sysfs USB serial -> controller_identity), capability cloning, rumble through the clone (EV_FF bits, uinput UI_FF_UPLOAD/UI_FF_ERASE replayed on the grabbed pad through FfLink), the virtual pointer and keyboard, and private fixture gates.
+// AI-hint: Linux evdev and uinput file descriptors: which nodes are controllers, each one's stable identity, its clone with rumble, the virtual pointer and keyboard, and the gates for private fixtures.
 // AI-related: https://docs.kernel.org/input/uinput.html, https://docs.kernel.org/input/event-codes.html, https://docs.kernel.org/input/ff.html, usr/lib/udev/rules.d/71-mios-xbox-gip.rules (xbox_gip_rule_tests), usr/share/mios/mios.toml [keybindings.global.controller] (clone_ff_effects_max), [keybindings.global.controller.teleport]
 use crate::config::VIRTUAL_PREFIX;
 use crate::router::{Axis, Event, EV_ABS, EV_KEY, EV_REL, EV_SYN, SYN_REPORT};

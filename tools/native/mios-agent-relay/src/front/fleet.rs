@@ -1,5 +1,5 @@
 // AI-hint: Rolling fleet admission and task handoff checks for one witnessed head.
-// AI-related: usr/lib/mios/mios_worker_launch.py
+// AI-related: tools/native/mios-agent-relay/src/front/mod.rs
 use super::common::*;
 use super::ledger::{canonical, digest, public, worktree_identity, Ledger};
 use super::{headctx, ledger, mail, names, relay, review, trust, worker};

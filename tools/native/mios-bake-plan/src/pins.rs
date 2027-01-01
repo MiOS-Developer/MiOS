@@ -1,4 +1,4 @@
-// AI-hint: `mios-bake-plan refresh-pins [--check]` refreshes the [build.pins] SSOT digests the image bake proves release assets with (automation/lib/upstream-latest.sh mios_pinned_asset): newest release or the release an SSOT ref names, each asset downloaded and sha256-hashed, cross-checked against GitHub's published digest when GH_TOKEN/GITHUB_TOKEN is set, the vendored copy rewritten. Network-bound and operator-run (`just refresh-pins`), never at build time (Law 12 BAKE-NOT-FETCH).
+// AI-hint: `mios-bake-plan refresh-pins [--check]`: refreshes the [build.pins] digests from the newest or named release, each asset downloaded, hashed and checked against GitHub's digest. Run by the operator, never at build time.
 // AI-related: usr/share/mios/mios.toml, automation/lib/upstream-latest.sh, automation/57-gnome.sh, automation/59-tools.sh, Justfile, tools/native/mios-bake-plan/src/latest.rs
 //! The bake proves a pinned release with no REST call, so the pins must be
 //! fresh for "latest packages" to hold. This is the one place they move: the

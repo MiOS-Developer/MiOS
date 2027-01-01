@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # MIOS_APPLY_CLASS=universal
-# AI-hint: Builds the sign-in program behind SSH and web terminal logins ([terminal.remote_login].greetd: upstream greetd at greetd_source_revision plus tools/patches/greetd-remote.patch) and records the digest of that build for miosd, which runs no other copy. Without the program miosd closes every interactive SSH login, so a machine that cannot build it gets the logon turned off instead: sshd has already authenticated the account.
+# AI-hint: Builds greetd with the MiOS remote-login patch for SSH and web terminal logins ([terminal.remote_login].greetd) and records its digest, the only copy miosd runs; a machine that cannot build it gets that logon turned off.
 # AI-related: tools/patches/greetd-remote.patch, src/mios-rs/miosd/src/remote_login.rs, /usr/share/mios/mios.toml [terminal.remote_login]
 # AI-doc: usr/share/doc/mios/manual/automation.md
 set -euo pipefail

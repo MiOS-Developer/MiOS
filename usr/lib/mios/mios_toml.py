@@ -1389,7 +1389,7 @@ def process_val(dotted, v, stack_offset=0):
         #
         # A boolean member renders as TOML spells it (`true`), never Python's
         # `True`: mios-resolver joined `["ai", 7, true]` as `ai,7,true` while this
-        # twin printed `ai,7,True` (Law 13; tests/test-resolver-dropin-parity.py).
+        # twin printed `ai,7,True` (Law 13; src/mios-rs/mios-tests/src/ssot_and_config/resolver.rs).
         return ",".join(
             _toml_inline(x) if isinstance(x, (dict, list, bool)) else str(x) for x in v
         )

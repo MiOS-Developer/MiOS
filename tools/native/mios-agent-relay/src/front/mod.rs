@@ -1,5 +1,5 @@
 // AI-hint: The agent front door: what mios-mcp-server, mios and @ run, one module per part.
-// AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_worker_launch.py, usr/bin/mios, usr/bin/@, tools/native/mios-agent-relay/src/main.rs
+// AI-related: usr/libexec/mios/mios-mcp-server, usr/bin/mios, usr/bin/@, tools/native/mios-agent-relay/src/main.rs
 //! `mios-agent-relay run NAME [ARGS]`, or a link to mios-agent-relay with that name, runs the program.
 pub mod adopt;
 pub mod agents;

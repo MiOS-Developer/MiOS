@@ -1,5 +1,5 @@
 // AI-hint: Native goal delivery to a headless worker over its JSON-RPC stdio server, with checkpoint sync.
-// AI-related: usr/lib/mios/mios_worker_launch.py
+// AI-related: tools/native/mios-agent-relay/src/front/mod.rs
 use super::{
     common::*,
     ledger::{canonical, digest, worker_prompt, worktree_identity, Ledger, BRIEF},

@@ -1,4 +1,4 @@
-# AI-hint: Pester unit tests for the USB tether task of build-mios.ps1 ([wsl2].tether_route_metric): Update-MiosTetherMetric raises the metric of phone networks only, on both address families, and changes nothing twice; Get-MiosTetherMetricTask carries that function and the SSOT value; Register-MiosTetherMetric triggers it at startup and at each network connection, and removes the task when the value is 0. Mocks only: no network interface or task of the host is read or written.
+# AI-hint: Pester tests for the USB tether task of build-mios.ps1 ([wsl2].tether_route_metric): raises the metric of phone networks only, runs at startup and network connection, and goes at value 0. Mocks only.
 # AI-related: build-mios.ps1, usr/share/mios/mios.toml [wsl2], usr/lib/NetworkManager/conf.d/30-mios-tether-metric.conf
 # AI-doc: usr/share/doc/mios/manual/tests.md
 

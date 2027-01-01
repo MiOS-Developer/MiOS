@@ -1,4 +1,4 @@
-# AI-hint: Pester tests for Get-MiOS.ps1's people of mios.toml on Windows (SSOT ADDS USERS): a [users.<name>] entry of the host tier with os "windows" becomes a LOCAL standard account, made switched off and without a password, never a Microsoft account or an administrator; removed people are switched off, never deleted; what mios-people refuses on Linux is refused here too; accounts MiOS did not make are never taken over; no login while the login database lets every local program in; the first sign-in is opened only from the owner's own console session. Every Windows cmdlet is a recording stub.
+# AI-hint: Pester tests for Get-MiOS.ps1's people of mios.toml on Windows: a [users.<name>] entry becomes a local standard account, switched off and without a password; others are never taken over. Cmdlets are stubs.
 # AI-doc: usr/share/doc/mios/manual/tests.md
 
 BeforeAll {

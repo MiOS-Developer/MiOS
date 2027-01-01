@@ -1,4 +1,4 @@
-// AI-hint: mios-launch --headless: the Windows Blade half of the headless-Blade toggle. A Win32 host (Toolhelp processes, the service control manager, the Winlogon AutoRestartShell value, the shell's tray window) under the shared core in mios-service-core, and the on/off/toggle/status/plan/help verbs of the user part (the operator's desktop session) and the elevated part (--admin, over Windows OpenSSH as an administrator).
+// AI-hint: mios-launch --headless: the Windows half of the headless-Blade toggle: a Win32 host under the core in mios-service-core, with the user verbs and the elevated part (--admin over OpenSSH).
 // AI-related: tools/native/mios-service-core/src/headless.rs, tools/native/mios-launch/src/main.rs, usr/share/mios/mios.toml, src/mios-rs/miosd/src/headless.rs
 // AI-functions: run, Win32Host, usage
 

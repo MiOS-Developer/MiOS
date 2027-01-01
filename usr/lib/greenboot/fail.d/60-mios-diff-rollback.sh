@@ -1,6 +1,6 @@
 #!/usr/bin/bash
 # AI-hint: Greenboot fail.d hook (runs only after boot attempts are exhausted): preserves post-upgrade /etc edits as a restorable tarball, quarantines the offending diff, queues `bootc rollback`, and appends a rollback event to the journal log.
-# AI-related: usr/lib/greenboot/check/required.d/60-mios-diff-bake-verify.sh, tests/test-greenboot-diff-rollback.py
+# AI-related: usr/lib/greenboot/check/required.d/60-mios-diff-bake-verify.sh, src/mios-rs/mios-tests/src/units_and_boot/greenboot.rs
 # bootc rollback only reorders deployments: /etc edits made on the failing deployment are NOT merged
 # into the previous one, so they are saved to $STATE_DIR/etc-restore/ first (restore with tar -C / -xpf).
 set -uo pipefail

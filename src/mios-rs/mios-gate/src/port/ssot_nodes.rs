@@ -1,5 +1,5 @@
 // AI-hint: Checks the SSOT's machine declarations: every node in the fan-out pool is a distinct, movable, budgeted lane, and every configuration unsafe on more than one Blade is fixed or registered.
-// AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-k3s.container, usr/lib/systemd/system, usr/libexec/mios
+// AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system, usr/libexec/mios
 use super::support::{at, present, repr, ssot, text_lossy, Check, Ctx};
 use regex::Regex;
 use std::cmp::Ordering;

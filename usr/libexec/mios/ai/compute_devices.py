@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Lists the compute devices (CPU, GPU, NPU) this machine really has, and refuses saved entries that are false or old. Opt-in: nothing starts it and no lane reads it yet.
-# AI-related: usr/share/mios/mios.toml [llamacpp.tier_policy], usr/share/mios/llamacpp/native/README.md, tests/test-compute-devices.py
+# AI-related: usr/share/mios/mios.toml [llamacpp.tier_policy], usr/share/mios/llamacpp/native/README.md, src/mios-rs/mios-tests/src/ai_models/ai_models_unused.rs
 """The compute devices this machine really has.
 
 Every fact comes from the kernel or the GPU's driver, never from an inference engine: OpenVINO and

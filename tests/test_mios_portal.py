@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Portal web rounded glass SSOT conformance test suite (task mp-20).
-# Verifies that [theme.portal_style] plus the desktop shared surface radius
-# (desktop.hyprland.config.decoration.rounding) and the hyprglass glass spec are
-# the single source for web radii/shapes/sizes/scales (--mh-rad, --mh-rad-in, --mh-pill,
-# shadows, glass fill/outline); portal_glass.py renders them and home.js/glass.css
-# consume only tokens with no hardcoded radii and no disagreeing built-in fallbacks.
-# Positive control: changing desktop.hyprland.config.decoration.rounding and portal_style
-# radius/glass keys re-renders glass.css with matching radii.
-# Negative control: hardcoded border-radius or disagreeing fallback radius fails.
+# AI-hint: Conformance tests of the Portal's rounded glass: [theme.portal_style], the desktop rounding and the glass spec are the one source of web radii, shapes and sizes, and home.js and glass.css hold no values of their own.
 
 import copy
 import os

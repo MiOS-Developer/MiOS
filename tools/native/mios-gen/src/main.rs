@@ -5547,7 +5547,7 @@ mod skills_archive {
 
     pub use super::archive::{Failure, EXIT_CANNOT_RUN, EXIT_VIOLATIONS};
 
-    /// The canonical inventory; tests/test-m4-root-git-substrate.py reads the same path.
+    /// The canonical inventory; src/mios-rs/mios-tests/src/units_and_boot/changes_and_git.rs reads the same path.
     pub const INVENTORY: &str = "SKILLS/MANIFEST.json";
     /// Files the repository directory tracks itself; every other payload file is packed from its source.
     const README: &str = "README.md";

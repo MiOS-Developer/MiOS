@@ -1,5 +1,5 @@
 // AI-hint: miosd tune: Rust port of usr/libexec/mios/tune-performance.sh's mutation set. `--dry-run` prints one `PLAN ...` line per mutation (identical to the script's own --dry-run); `--apply` performs them as explicit, error-checked writes and exits non-zero if any fails. Parameters come from [tune] in the layered mios.toml; flags override.
-// AI-related: usr/libexec/mios/tune-performance.sh, usr/share/mios/mios.toml, tests/test-task-1684-port-tune-performance-sh.py
+// AI-related: usr/libexec/mios/tune-performance.sh, usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/units_and_boot/performance.rs
 // AI-functions: run, plan, expand_cpus, apply, load_params
 
 use std::fs;

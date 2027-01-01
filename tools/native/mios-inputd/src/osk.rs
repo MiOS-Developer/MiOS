@@ -1,8 +1,4 @@
-// AI-hint: `mios-inputd osk serve`: the MiOS glass keyboard's link to the focused text field. It holds the session's
-// input method (zwp_input_method_v2) on the Wayland seat, tells the keyboard (QML, JSON lines on stdout) when a text
-// field takes or loses focus and what kind of field it is, commits the keyboard's text (JSON lines on stdin), and
-// answers mios-inputd's routing question on $XDG_RUNTIME_DIR/<[keybindings.global.controller.osk].socket>: does this
-// controller press belong to the keyboard right now. Surrounding text is never read into memory we keep, never logged.
+// AI-hint: `mios-inputd osk serve`: links the glass keyboard to the focused text field as the seat's input method, and tells mios-inputd whether a controller press belongs to the keyboard. Field text is never kept or logged.
 // AI-related: usr/share/mios/quickshell/OskBridge.qml, usr/share/mios/quickshell/Sidebar.qml, src/runtime.rs (PadRoute),
 // usr/share/mios/mios.toml [keybindings.global.controller.osk] [desktop.dock.osk]
 use std::collections::{BTreeMap, BTreeSet};
@@ -727,10 +723,10 @@ impl Dictation {
             .ok_or(std::io::ErrorKind::PermissionDenied)?;
         let (node, serial) = target.source.filter(|(node, serial)| *node > 0 && *serial > 0)
             .ok_or(std::io::ErrorKind::InvalidInput)?;
-        let mut child = Command::new("/usr/bin/python3")
+        let mut child = Command::new("/usr/libexec/mios/mios-agent-relay")
             .env("MIOS_OSK_SOURCE", format!("{node}:{serial}"))
             .env("MIOS_OSK_COMPOSITOR_PID", compositor.pid.to_string())
-            .args(["-I", "-B", "/usr/lib/mios/agent-pipe/mios_audio_stream.py", "dictate"])
+            .args(["run", "mios-audio-stream", "dictate"])
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

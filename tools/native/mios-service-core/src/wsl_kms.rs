@@ -1,4 +1,4 @@
-// AI-hint: [wsl2].kms + [wsl2.kernel] shared by `mios-gen wsl-kernel` and the remote-session availability report: the validated SSOT table, the build manifest a staged vkms build carries, and -- probed read-only on the WSL guest itself -- whether it has the virtual KMS device (vkms) the MiOS (Hyprland) desktop needs, and if not, the one step that is missing (no build for this kernel, built but not installed, installed but not loaded, a load the kernel refused, no device alias).
+// AI-hint: [wsl2].kms and [wsl2.kernel], shared by `mios-gen wsl-kernel` and the availability report: the validated table, the build manifest, and whether this guest has the vkms device or which step is missing.
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/wsl_kernel.rs, tools/native/mios-service-core/src/remote_avail.rs, usr/share/doc/mios/wsl-kms.md
 // AI-functions: Config::from_ssot, Fragment::parse, Manifest, Status, status, missing, release, version_of, tag_for, vkms_card
 //! A WSL guest's kernel (Microsoft's) has DRM with vgem only: a render node, no KMS. vkms is the

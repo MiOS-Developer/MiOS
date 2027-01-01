@@ -1,6 +1,6 @@
 #!/usr/bin/bash
 # AI-hint: Greenboot required gate that verifies the [greenboot].critical_services baked by a self-rebuilt (diff-baked) deployment are active, and only when a pending diff exists; on failure it records the failing set for fail.d/60-mios-diff-rollback.sh, which queues the rollback.
-# AI-related: usr/lib/greenboot/fail.d/60-mios-diff-rollback.sh, usr/share/mios/mios.toml [greenboot], tests/test-greenboot-diff-rollback.py
+# AI-related: usr/lib/greenboot/fail.d/60-mios-diff-rollback.sh, usr/share/mios/mios.toml [greenboot], src/mios-rs/mios-tests/src/units_and_boot/greenboot.rs
 set -uo pipefail
 
 STATE_DIR="${MIOS_GB_STATE_DIR:-/var/lib/mios/greenboot}"
