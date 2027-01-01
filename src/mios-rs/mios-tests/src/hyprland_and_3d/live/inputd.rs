@@ -4,7 +4,9 @@
 //! `MIOS_INPUTD_OLD_BIN` and `MIOS_INPUTD_OLD_SSOT` name an earlier mios-inputd and its mios.toml, for the controls.
 use super::*;
 
+pub mod console;
 pub mod pad;
+pub mod vpad;
 pub(super) use pad::*;
 
 /// A session, the pad and the bridge between them.
@@ -45,11 +47,15 @@ impl Lab {
     fn close(self) -> Check {
         let Lab { bridge, pad, .. } = self;
         bridge.stop()?;
-        drop(pad);
-        let left = || devices("mios-input-fixture-*");
-        until(3.0, "no private pad is left", || left().is_empty())?;
+        remove(pad)?;
         self.session.close()
     }
+}
+/// Removes a pad, after which none of a test may be left.
+fn remove(pad: Pad) -> Check {
+    drop(pad);
+    let left = || devices("mios-input-fixture-*");
+    until(3.0, "no private pad is left", || left().is_empty())
 }
 
 /// Guide and Select: half capture in a captured app, cursor mode elsewhere; again takes it back.

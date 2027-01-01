@@ -193,7 +193,7 @@ fn link(session: &Session) -> PathBuf {
     around.join(format!("mios-nested-desktop-{}", session.launcher.id()))
 }
 /// Ends a session; its link and seat entry must go with it.
-fn finish(session: Session) -> Check {
+pub(super) fn finish(session: Session) -> Check {
     let mut all = vec![link(&session)];
     all.extend(session.about["registry"].as_str().map(PathBuf::from));
     session.close()?;

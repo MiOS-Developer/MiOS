@@ -38,7 +38,9 @@ pub const CASES: &[&[Case]] = &[
     framerate::CASES,
     games::CASES,
     inputd::CASES,
+    inputd::console::CASES,
     inputd::pad::CASES,
+    inputd::vpad::CASES,
     nested::CASES,
     osk::CASES,
     pip::CASES,
@@ -284,12 +286,9 @@ impl Plan {
         self.env.push((name.into(), value.into()));
         self
     }
-    /// Opens the session here. One case at a time: they share the screen.
+    /// Opens the session here.
     pub fn open(self) -> Fallible<Session> {
-        static ONE: Mutex<()> = Mutex::new(());
-        let host = Host::here()?;
-        let turn = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        Session::begin(host, self, Some(turn))
+        Session::begin(Host::here()?, self, Some(turn()))
     }
     /// Opens the session inside another one.
     pub fn open_in(self, parent: &Session) -> Fallible<Session> {
@@ -323,6 +322,11 @@ impl Plan {
     }
 }
 
+/// Waits until no other case has the desktop: they share its screen, one at a time.
+fn turn() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
 /// Ends a program: politely, then after `seconds` by force.
 fn end(child: &mut Child, seconds: f64) {
     if seconds > 0.0 && child.try_wait().ok().flatten().is_none() {

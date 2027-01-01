@@ -11,8 +11,10 @@ pub const SOUTH: u16 = 0x130;
 pub const EAST: u16 = 0x131;
 pub const NORTH: u16 = 0x133;
 pub const WEST: u16 = 0x134;
+pub const LB: u16 = 0x136;
 pub const RB: u16 = 0x137;
 pub const LT: u16 = 0x138;
+pub const RT: u16 = 0x139;
 pub const SELECT: u16 = 0x13a;
 pub const START: u16 = 0x13b;
 pub const GUIDE: u16 = 0x13c;
@@ -193,8 +195,12 @@ impl Inputd {
     }
     /// Whether this build's bridge can follow a private session.
     pub fn follows(&self) -> Fallible<bool> {
+        self.knows("--live-context")
+    }
+    /// Whether this build's bridge has this option.
+    pub fn knows(&self, option: &str) -> Fallible<bool> {
         let help = run(&self.program).args(["bridge", "--help"]).ok()?;
-        Ok(help.contains("--live-context"))
+        Ok(help.contains(option))
     }
     /// A checked command that needs no desktop; gives its JSON.
     pub fn ask(&self, args: &[&str], input: &str) -> Fallible<Value> {
@@ -203,9 +209,13 @@ impl Inputd {
     }
     /// A command that acts on the session.
     pub fn command(&self, session: &Session) -> Command {
-        let mut command = session.command(&self.program);
+        self.on(&session.host)
+    }
+    /// A command that acts on a desktop.
+    pub fn on(&self, host: &Host) -> Command {
+        let mut command = host.command(&self.program);
         // The caller's settings would win over the root.
-        let names = session.host.env.keys();
+        let names = host.env.keys();
         for name in names.filter(|name| name.starts_with("MIOS_") && name.contains("TOML")) {
             command.env_remove(name);
         }
@@ -271,8 +281,12 @@ impl Bridge {
     }
     /// The actions it took, oldest first.
     pub fn actions(&self) -> Vec<Value> {
-        let all = with_key(&self.read("out"), "action").into_iter();
+        let all = self.answers("action").into_iter();
         all.map(|one| one["action"].clone()).collect()
+    }
+    /// The records with this key on its output, oldest first.
+    pub fn answers(&self, key: &str) -> Vec<Value> {
+        with_key(&self.read("out"), key)
     }
     /// Ends it, which must work when asked politely.
     pub fn stop(mut self) -> Check {
@@ -287,7 +301,8 @@ impl Drop for Bridge {
         end(&mut self.child, 3.0);
     }
 }
-fn with_key(lines: &str, key: &str) -> Vec<Value> {
+/// The lines that are JSON records with this key.
+pub fn with_key(lines: &str, key: &str) -> Vec<Value> {
     let all = lines.lines().filter_map(|line| line.parse::<Value>().ok());
     all.filter(|one| one.get(key).is_some()).collect()
 }
@@ -301,9 +316,12 @@ impl Probe {
     pub fn open(session: &mut Session, class: &str) -> Fallible<Probe> {
         let bytes = session.out.join(format!("{class}.bytes"));
         fs::write(&bytes, "")?;
-        let keep = format!("stty raw -echo; exec cat > '{}'", bytes.display());
-        let window = session.terminal(class, class, &keep)?;
+        let window = session.terminal(class, class, &Probe::keep(&bytes))?;
         Ok(Probe { window, bytes })
+    }
+    /// The script for a terminal that keeps its bytes in this file.
+    pub fn keep(bytes: &Path) -> String {
+        format!("stty raw -echo; exec cat > '{}'", bytes.display())
     }
     /// The bytes that arrive while this is done, as text with escapes.
     pub fn during(&self, act: impl FnOnce() -> Check) -> Fallible<String> {
@@ -315,22 +333,29 @@ impl Probe {
 }
 
 /// A tmux server of our own. It ends with the session.
-pub struct Tmux(PathBuf);
+pub struct Tmux(pub PathBuf);
 impl Tmux {
     /// The name of its socket, for the setting `tmux_sockets`.
     pub const SOCKET: &str = "mios-live-pads";
     pub fn start(session: &mut Session, settings: &str) -> Fallible<Tmux> {
         needs(&["tmux"])?;
         let tmux = Tmux(session.out.join("tmux"));
-        write(&tmux.0.join("tmux.conf"), settings);
         let mut server = session.command("tmux");
-        server.env("TMUX_TMPDIR", &tmux.0).arg("-D");
-        server.args(["-L", Tmux::SOCKET, "-f"]);
-        session.start("tmux", server.arg(tmux.0.join("tmux.conf")))?;
-        // This asks only, where start-server could start a second one first.
-        let up = || tmux.ask("show-options -g prefix").is_ok();
-        until(5.0, "the tmux server answers", up)?;
+        session.start("tmux", tmux.serve(&mut server, settings))?;
+        tmux.up()?;
         Ok(tmux)
+    }
+    /// Makes this command its server.
+    pub fn serve<'a>(&self, server: &'a mut Command, settings: &str) -> &'a mut Command {
+        write(&self.0.join("tmux.conf"), settings);
+        server.env("TMUX_TMPDIR", &self.0).arg("-D");
+        server.args(["-L", Tmux::SOCKET, "-f"]);
+        server.arg(self.0.join("tmux.conf"))
+    }
+    pub fn up(&self) -> Check {
+        // This asks only, where start-server could start a second one first.
+        let up = || self.ask("show-options -g prefix").is_ok();
+        until(5.0, "the tmux server answers", up)
     }
     pub fn ask(&self, args: &str) -> Fallible<String> {
         let tmux = run("tmux").env("TMUX_TMPDIR", &self.0).limit(5);
