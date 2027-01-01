@@ -1,5 +1,5 @@
 <!-- AI-hint: Desktop frame-rate policy: tiers, VRR cap, extended-vblank display modes (DP-3 90 Hz) and the confirm-or-revert guard; plus how Hypr3D windows open at Retina size. -->
-<!-- AI-related: usr/share/mios/mios.toml [desktop.framerate], src/mios-rs/miosd/src/framerate.rs, src/mios-rs/miosd/src/framerate/plan.rs, tools/native/mios-resolver/src/framerate.rs, tools/native/mios-resolver/src/edid_timing.rs, tools/native/mios-gen/src/hypr3d_spawn.rs, tests/test-framerate.py, tests/test-hypr3d-retina-spawn.py, tests/test-framerate-retina-nested-live.py -->
+<!-- AI-related: usr/share/mios/mios.toml [desktop.framerate], src/mios-rs/miosd/src/framerate.rs, src/mios-rs/miosd/src/framerate/plan.rs, tools/native/mios-resolver/src/framerate.rs, tools/native/mios-resolver/src/render_view.rs, tools/native/mios-resolver/src/edid_timing.rs, tools/native/mios-gen/src/hypr3d_spawn.rs, tests/test-framerate.py, tests/test-hypr3d-retina-spawn.py, tests/test-framerate-retina-nested-live.py -->
 # Desktop frame rate and Retina window opening
 
 ## Frame-rate tiers
@@ -19,6 +19,26 @@ compositor, Hypr3D, the glass and the wallpaper. The first match wins:
 - **W** bounds the native wallpaper and the Hypr3D live dome.
 - The numbers are in `[desktop.framerate.tiers]`. The configurator lists them under Displays.
 - `miosd framerate status` shows the running tier.
+
+## Render settings per view
+
+`miosd framerate status` ends with one line per view. `--json` lists the same records under `views`. Each record belongs
+to one account, compositor instance, view, output and generation. Two seats on one GPU therefore hold separate records.
+A new size, rotation, format or transport starts a new generation, and an update meant for the old one is refused.
+
+- **Viewport:** the output's mode after rotation, in physical pixels. The desktop scale does not change it, so a 1440p
+  output is 2560x1440 at any desktop scale.
+- **Scene scale:** `hypr3d_render_scale` of the running hardware profile, else
+  `desktop.hyprland.hypr3d.config.render.scale`, else 1. No GPU tier supersamples on its own. The daemon and the room
+  toggle resolve it the same way, so leaving a reduced scene returns to the operator's own value.
+- **Multisampling:** `render.msaa`, one of 0, 2, 4, 8 or 16. Unset is off. Any other value is off, with the reason in the
+  toggle's output and in the status. The toggle always sends a value, because the plugin's own default is 4 samples.
+- **Applied:** what the renderer confirmed. Without the 3D room this is native output. With the room loaded it stays at
+  the last confirmed value, or `unconfirmed`, because the plugin's status file is shared by the whole host.
+- **Capabilities:** an unmeasured field is left out. Reconstruction needs the format, GPU timer, memory limit and shader
+  probes, so a view without them renders at native resolution.
+
+The record does not yet name the effect scope (off, one window or the whole canvas). ShaderGlass still owns that choice.
 
 ## Living wallpaper
 

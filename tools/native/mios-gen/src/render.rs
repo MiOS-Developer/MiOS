@@ -7929,20 +7929,6 @@ report("again")
     /// binding the compositor runs (the room toggle among them) inherits it.
     const SESSION_PROFILE_ENV: &str = "MIOS_DESKTOP_HARDWARE_PROFILE";
 
-    /// `[desktop.hyprland.hardware_profiles.<p>].hypr3d_render_scale`: a number in the plugin's 1..4 range.
-    fn hypr3d_render_scale(value: &Value, key: &str) -> Result<f64, String> {
-        let scale = match value {
-            Value::Float(f) => *f,
-            Value::Integer(i) => *i as f64,
-            _ => f64::NAN,
-        };
-        if (1.0..=4.0).contains(&scale) {
-            Ok(scale)
-        } else {
-            Err(format!("{key} must be a number in 1..4"))
-        }
-    }
-
     /// Hyprglass' fallback values (hyprglass src/BuiltInPresets.hpp): the theme defaults for the toned keys and
     /// the global defaults for the rest, and the built-in `glass` preset presets usually inherit from.
     const HYPRGLASS_DARK_DEFAULTS: &[(&str, f64)] = &[
@@ -8145,6 +8131,31 @@ report("again")
         Ok(Value::Table(out))
     }
 
+    /// Write the resolved scale and sample count into `config.render`. Both are always explicit: the plugin's own
+    /// default multisamples, so an unset key would come back on at every entry.
+    fn set_render_quality(
+        data: &Value,
+        profile: Option<&str>,
+        config: &mut Value,
+    ) -> Result<(), String> {
+        use mios_resolver::render_view::{scene_scale, session_multisampling};
+        let scale = scene_scale(data, profile)?;
+        let samples = session_multisampling(data, None);
+        if let Some(why) = &samples.reason {
+            eprintln!("Hypr3DGlass: multisampling off: {why}");
+        }
+        let render = config
+            .as_table_mut()
+            .expect("checked table")
+            .entry("render")
+            .or_insert_with(|| Value::Table(Default::default()))
+            .as_table_mut()
+            .ok_or("desktop.hyprland.hypr3d.config.render must be a table")?;
+        render.insert("scale".into(), Value::Float(scale.effective));
+        render.insert("msaa".into(), Value::Integer(samples.effective));
+        Ok(())
+    }
+
     /// The Hypr3D config for the running session. The active hardware profile is the one the
     /// session exported, else the kernel's `mios.desktop.gpu=`, else the SSOT default. Its
     /// `hypr3d_render_scale` replaces `config.render.scale`; an unknown profile, or a profile
@@ -8195,28 +8206,11 @@ report("again")
             Ok(profile) => profile,
             Err(e) => {
                 eprintln!("Hypr3DGlass: {e}; using the global render.scale");
+                set_render_quality(data, None, &mut config)?;
                 return Ok(config);
             }
         };
-        let Some(value) = h
-            .get("hardware_profiles")
-            .and_then(|p| p.get(&profile))
-            .and_then(|p| p.get("hypr3d_render_scale"))
-        else {
-            return Ok(config);
-        };
-        let scale = hypr3d_render_scale(
-            value,
-            &format!("desktop.hyprland.hardware_profiles.{profile}.hypr3d_render_scale"),
-        )?;
-        config
-            .as_table_mut()
-            .expect("checked table")
-            .entry("render")
-            .or_insert_with(|| Value::Table(Default::default()))
-            .as_table_mut()
-            .ok_or("desktop.hyprland.hypr3d.config.render must be a table")?
-            .insert("scale".into(), Value::Float(scale));
+        set_render_quality(data, Some(&profile), &mut config)?;
         Ok(config)
     }
 
@@ -8320,29 +8314,7 @@ report("again")
         requested: Option<&str>,
         cmdline: &str,
     ) -> Result<String, String> {
-        let h = hardware_profile_table(data)?;
-        let name = requested
-            .or_else(|| {
-                cmdline
-                    .split_whitespace()
-                    .find_map(|arg| arg.strip_prefix("mios.desktop.gpu="))
-            })
-            .or_else(|| h.get("hardware_profile").and_then(Value::as_str))
-            .unwrap_or("igpu");
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        {
-            return Err("Invalid desktop hardware profile".into());
-        }
-        if (name != "igpu" && h.get("hardware_profiles").is_none())
-            || h.get("hardware_profiles")
-                .is_some_and(|p| p.get(name).is_none())
-        {
-            return Err(format!("Unknown desktop hardware profile: {name}"));
-        }
-        Ok(name.into())
+        mios_resolver::render_view::hardware_profile(data, requested, cmdline)
     }
 
     /// Only the Linux session() orders DRM cards, so the ordering is compiled where that session is.
@@ -8411,11 +8383,8 @@ report("again")
                 return Err("Invalid desktop session name".into());
             }
             // Read at the room toggle, not at login: check it here so render-hyprland --check catches it.
-            if let Some(scale) = cfg.get("hypr3d_render_scale") {
-                hypr3d_render_scale(
-                    scale,
-                    &format!("desktop.hyprland.hardware_profiles.{id}.hypr3d_render_scale"),
-                )?;
+            if cfg.get("hypr3d_render_scale").is_some() {
+                mios_resolver::render_view::scene_scale(data, Some(id))?;
             }
             entries.push((format!("usr/share/wayland-sessions/{file}"), format!(
                 "# AI-hint: Generated MiOS desktop session; hardware profile is the only session difference.\n# AI-related: /usr/share/mios/mios.toml, /usr/share/mios/hyprland/session.lua\n[Desktop Entry]\nName={name}\nComment=MiOS Hyprland and Quickshell; {id} hardware profile\nExec=/usr/bin/mios-gen hyprland-session --hardware-profile {id}\nTryExec=/usr/bin/mios-gen\nType=Application\nDesktopNames=Hyprland\n"
@@ -9383,6 +9352,26 @@ end
                 .remove("hardware_profiles");
             assert_eq!(hypr3d_scale(&no_profiles, Some("igpu"), ""), Some(3.25));
             assert_eq!(hypr3d_scale(&no_profiles, None, ""), Some(3.25));
+        }
+
+        #[test]
+        fn hypr3d_multisampling_is_always_explicit() {
+            let mut d = real_ssot();
+            let msaa = |d: &Value, p: Option<&str>| {
+                hypr3d_session_config(d, p, "").unwrap()["render"]["msaa"].as_integer()
+            };
+            for (value, want) in [(None, 0), (Some(0), 0), (Some(4), 4), (Some(3), 0), (Some(99), 0)] {
+                let render = d["desktop"]["hyprland"]["hypr3d"]["config"]["render"]
+                    .as_table_mut()
+                    .unwrap();
+                render.remove("msaa");
+                if let Some(v) = value {
+                    render.insert("msaa".into(), Value::Integer(v));
+                }
+                for profile in [Some("igpu"), Some("dgpu"), Some("missing")] {
+                    assert_eq!(msaa(&d, profile), Some(want), "{value:?} {profile:?}");
+                }
+            }
         }
 
         #[test]
@@ -10855,6 +10844,8 @@ for _, e in ipairs(MIOS_SESSION.errors or {{}}) do print("error " .. e) end
                     },
                 );
                 let s = RateState {
+                    adaptive: None,
+                    views: Vec::new(),
                     version: mios_resolver::framerate::STATE_VERSION,
                     pid,
                     seq: 7,
@@ -11083,6 +11074,8 @@ for _, e in ipairs(MIOS_SESSION.errors or {{}}) do print("error " .. e) end
             hypr3d_rate_overlay(&mut c, &policy, None, &inputs(Some("balanced"), true)).unwrap();
             assert_eq!(keys(&c), [60, 20, 30]);
             let live = RateState {
+                adaptive: None,
+                views: Vec::new(),
                 version: mios_resolver::framerate::STATE_VERSION,
                 pid: 1,
                 seq: 1,

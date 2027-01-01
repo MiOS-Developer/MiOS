@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use mios_resolver::framerate::{ppd_profile_for_tuned, Inputs, Policy, State};
+use mios_resolver::render_view::{
+    self, Capabilities, PolicyId, RenderViews, Setting, Settings, Transport, ViewKey, Viewport,
+};
 use serde_json::Value as Json;
 use toml::Value;
 use zbus::Connection;
@@ -111,7 +114,10 @@ fn log(msg: &str) {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub policy: Policy,
-    pub scene_base: Option<f64>,
+    /// the room's scale and sample count as `mios-gen hyprland-3d-toggle` resolves them, so leaving a reduced scene
+    /// restores the operator's own setting for this hardware profile
+    pub scene_base: Setting<f64>,
+    pub msaa: Setting<i64>,
     pub allow_subnative: bool,
     pub require_vrr: bool,
     pub pinned: BTreeSet<String>,
@@ -183,20 +189,24 @@ impl Config {
             .unwrap_or("preferred")
             .trim()
             .to_owned();
-        let render = ["desktop", "hyprland", "hypr3d", "config", "render"]
-            .iter()
-            .try_fold(doc, |v, k| v.get(*k));
-        let scene_base = render
-            .and_then(|v| v.get("scale"))
-            .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
-            .filter(|v| (1.0..=4.0).contains(v));
-        let allow_subnative = render
-            .and_then(|v| v.get("allow_subnative_scene"))
-            .and_then(Value::as_bool)
-            == Some(true);
+        let session = std::env::var("MIOS_DESKTOP_HARDWARE_PROFILE").ok();
+        let profile = render_view::hardware_profile(
+            doc,
+            session.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            &std::fs::read_to_string("/proc/cmdline").unwrap_or_default(),
+        )
+        .ok();
+        let scene_base =
+            render_view::scene_scale(doc, profile.as_deref()).unwrap_or_else(|why| Setting {
+                requested: None,
+                effective: render_view::NATIVE_SCALE,
+                reason: Some(why),
+            });
+        let msaa = render_view::session_multisampling(doc, None);
         Ok(Some(Config {
             scene_base,
-            allow_subnative,
+            allow_subnative: render_view::allow_subnative(doc),
+            msaa,
             policy,
             require_vrr,
             pinned,
@@ -949,6 +959,7 @@ struct Server {
     pending: Option<PendingMode>,
     pressure: Pressure,
     applied: Option<(Plan, Consumers)>,
+    views: RenderViews,
     seq: u64,
     wake: Option<Instant>,
 }
@@ -1072,6 +1083,109 @@ impl Pressure {
     }
 }
 
+/// Stage what the plan asks of every enabled output, keyed by account, compositor instance, output and geometry. Views
+/// of unplugged outputs are dropped.
+fn stage_views(
+    views: &mut RenderViews,
+    cfg: &Config,
+    session: &str,
+    mons: &[Monitor],
+    p: &Plan,
+) -> Vec<ViewKey> {
+    let policy = PolicyId {
+        account: unsafe { libc::getuid() },
+        session: session.to_owned(),
+        view: "desktop".into(),
+    };
+    let mut reasons = BTreeMap::new();
+    for (field, why) in [
+        ("scale", &cfg.scene_base.reason),
+        ("msaa", &cfg.msaa.reason),
+    ] {
+        if let Some(why) = why {
+            reasons.insert(field.to_owned(), why.clone());
+        }
+    }
+    let scale = match p.scene_scale {
+        Some((scale, _)) => scale,
+        None => cfg.scene_base.effective,
+    };
+    if scale < cfg.scene_base.effective {
+        reasons.insert("scale".into(), "reduced under presentation pressure".into());
+    }
+    let keys: Vec<ViewKey> = mons
+        .iter()
+        .filter(|m| !m.disabled && !m.mirror)
+        .filter_map(|m| {
+            let key = views.observe(
+                &policy,
+                &m.name,
+                Transport::of_output(&m.name, cfg.policy.excluded(&m.name)),
+                Viewport::of_mode(m.width, m.height, m.transform)?,
+                Capabilities {
+                    format: (!m.format.is_empty()).then(|| m.format.clone()),
+                    ..Capabilities::default()
+                },
+            );
+            let want = Settings {
+                scale,
+                msaa: cfg.msaa.effective,
+                ..Settings::default()
+            };
+            views.stage(&key, want, reasons.clone()).ok()?;
+            Some(key)
+        })
+        .collect();
+    views.retain(&keys);
+    keys
+}
+
+/// Without the 3D room nothing rescales or multisamples an output, so native settings are what is on screen. With it,
+/// its only report is one host-wide file that cannot tell two seats apart, so the update stays unconfirmed.
+fn settle_views(views: &mut RenderViews, keys: &[ViewKey], room: bool) {
+    for key in keys {
+        let done = if room {
+            views.reject(key, "the 3D room does not report its settings per session")
+        } else {
+            views.commit(key, Settings::default())
+        };
+        if let Err(e) = done {
+            log(&format!("view: {e}"));
+        }
+    }
+}
+
+fn view_line(v: &render_view::ViewState) -> String {
+    let show = |s: &Settings| {
+        let scene = v.viewport.scene(s.scale);
+        format!(
+            "{}x{} scale {} msaa {} {}",
+            scene.width,
+            scene.height,
+            s.scale,
+            s.msaa,
+            s.reconstruction.as_str()
+        )
+    };
+    let mut line = format!(
+        "  view {} #{} ({:?}) {}x{}: requested {}; applied {}",
+        v.key.output,
+        v.key.generation,
+        v.transport,
+        v.viewport.width,
+        v.viewport.height,
+        show(&v.requested),
+        v.applied
+            .as_ref()
+            .map(show)
+            .unwrap_or_else(|| "unconfirmed".into())
+    );
+    for (field, why) in &v.reasons {
+        line += &format!("; {field}: {why}");
+    }
+    line
+}
+
 impl Server {
     fn state_path(&self) -> PathBuf {
         self.cfg.policy.state_path(&runtime_dir())
@@ -1134,6 +1248,7 @@ impl Server {
         let Some(h) = self.hypr.as_ref() else {
             // No compositor: publish the tier anyway (Host.qml, the next login), nothing to apply (and nothing paces
             // the wallpaper: it keeps its own timer).
+            self.views.retain(&[]);
             let p = plan::plan(&self.cfg.policy, &inputs, &[], &Env::default());
             self.publish(&p, &inputs, Consumers::default());
             return;
@@ -1156,9 +1271,9 @@ impl Server {
                 && self.cfg.allow_subnative
                 && !self.cfg.policy.unlocked
                 && self.pressure.level == 2
-                && self.cfg.scene_base.is_some()
             {
-                p.scene_scale = a.scene_min_scale.map(|scale| (scale, true));
+                let base = self.cfg.scene_base.effective;
+                p.scene_scale = a.scene_min_scale.map(|scale| (scale.min(base), true));
             }
             if c.hyprglass
                 && (a.automatic()
@@ -1198,8 +1313,14 @@ impl Server {
                 .as_ref()
                 .is_some_and(|(old, _)| old.scene_scale.is_some())
         {
-            p.scene_scale = self.cfg.scene_base.map(|s| (s, self.cfg.allow_subnative));
+            p.scene_scale = Some((self.cfg.scene_base.effective, self.cfg.allow_subnative));
         }
+        let session = h
+            .dir()
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let keys = stage_views(&mut self.views, &self.cfg, &session, &mons, &p);
         let changed = self
             .applied
             .as_ref()
@@ -1237,9 +1358,15 @@ impl Server {
                 }
                 Err(e) => {
                     log(&format!("eval: {e}"));
+                    for key in &keys {
+                        let _ = self.views.reject(key, &format!("eval: {e}"));
+                    }
                     self.applied = None;
                 }
             }
+        }
+        if self.applied.is_some() {
+            settle_views(&mut self.views, &keys, c.hypr3d);
         }
         self.modes(&mons, &p).await;
         // The wallpaper is announced as paced only once the throttle is applied (else Host.qml would step per frame
@@ -1516,6 +1643,7 @@ impl Server {
                 serde_json::json!({"version":1,"band":self.pressure.level,"last_window_miss_estimate_at_apply":self.pressure.sample,"requested_rates_accepted":self.applied.as_ref().is_some_and(|(ap,_)|ap==p),"requested_glass_scale":p.glass_scale,"requested_scene_scale":p.scene_scale.map(|v|v.0)}),
             );
         }
+        s.views = self.views.states();
         if let Err(e) = write_atomic(&self.state_path(), s.to_json().as_bytes(), 0o644) {
             log(&format!("state: {e}"));
         }
@@ -1568,6 +1696,7 @@ async fn serve() -> Result<(), String> {
         baseline: BTreeMap::new(),
         set: BTreeMap::new(),
         pressure: Pressure::default(),
+        views: RenderViews::default(),
         applied: None,
         seq: 0,
         wake: None,
@@ -1751,6 +1880,9 @@ fn print_state(s: &State, header: &str) {
                 .map(|m| format!(" mode {m}"))
                 .unwrap_or_default()
         );
+    }
+    for v in &s.views {
+        println!("{}", view_line(v));
     }
     if let Some(p) = std::fs::read_to_string(pending_path())
         .ok()
@@ -2131,6 +2263,70 @@ direct_scanout = "preserve"
         doc["desktop"]["hyprland"]["mios-pacing"]["config"]["require_vrr"] =
             Value::String("yes".into());
         assert!(Config::from_ssot(&doc).unwrap_err().contains("require_vrr"));
+    }
+
+    #[test]
+    fn views_follow_the_framebuffer_and_report_only_what_is_confirmed() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        ))
+        .unwrap();
+        let mut doc: Value = text.parse().unwrap();
+        let mut cfg = Config::from_ssot(&doc).unwrap().unwrap();
+        assert_eq!((cfg.scene_base.effective, cfg.msaa.effective), (1.0, 0));
+        let mons = plan::parse_monitors(&serde_json::json!([
+            {"name":"DP-1","width":2560,"height":1440,"refreshRate":60.0,"scale":1.5,"transform":1,"currentFormat":"XRGB8888"},
+            {"name":"HEADLESS-MIOS-RDP","width":1170,"height":2532,"refreshRate":60.0,"scale":3.0,"transform":0},
+            {"name":"DP-2","width":1920,"height":1080,"refreshRate":60.0,"disabled":true}
+        ]));
+        let mut p = plan::plan(&cfg.policy, &Inputs::default(), &mons, &Env::default());
+        let mut views = RenderViews::default();
+        let keys = stage_views(&mut views, &cfg, "seat-a", &mons, &p);
+        assert_eq!(keys.len(), 2, "a disabled output is no view");
+        settle_views(&mut views, &keys, false);
+        let v = views.get(&keys[0]).unwrap();
+        assert_eq!((v.viewport.width, v.viewport.height), (1440, 2560));
+        assert_eq!(v.applied, Some(Settings::default()));
+        assert!(v.reasons.is_empty(), "{:?}", v.reasons);
+        assert_eq!(views.get(&keys[1]).unwrap().transport, Transport::Remote);
+
+        // the room scales one policy; its result is not confirmed, and the line says so
+        cfg.scene_base = Setting {
+            requested: Some(1.5),
+            effective: 1.5,
+            reason: None,
+        };
+        p.scene_scale = Some((0.75, true));
+        let again = stage_views(&mut views, &cfg, "seat-a", &mons, &p);
+        assert_eq!(again, keys, "the same geometry keeps its generation");
+        settle_views(&mut views, &again, true);
+        let v = views.get(&keys[0]).unwrap();
+        assert_eq!(v.requested.scale, 0.75);
+        assert_eq!(
+            v.applied,
+            Some(Settings::default()),
+            "the last confirmed settings stay"
+        );
+        assert!(v.reasons.contains_key("scale") && v.reasons.contains_key("update"));
+        assert!(
+            view_line(v).contains("1080x1920 scale 0.75"),
+            "{}",
+            view_line(v)
+        );
+
+        // a second compositor of the same account is another view; an unplugged output is none
+        let other = stage_views(&mut RenderViews::default(), &cfg, "seat-b", &mons, &p);
+        assert_ne!(other[0].policy, keys[0].policy);
+        let left = stage_views(&mut views, &cfg, "seat-a", &mons[1..], &p);
+        assert_eq!(left, keys[1..]);
+        assert!(views.get(&keys[0]).is_none());
+
+        // an invalid scale is native with its key named, never another number
+        doc["desktop"]["hyprland"]["hypr3d"]["config"]["render"]["scale"] = Value::Integer(9);
+        let bad = Config::from_ssot(&doc).unwrap().unwrap().scene_base;
+        assert_eq!(bad.effective, 1.0);
+        assert!(bad.reason.unwrap().contains("render.scale"));
     }
 
     #[test]

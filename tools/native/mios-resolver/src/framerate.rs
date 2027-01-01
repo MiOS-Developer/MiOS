@@ -734,6 +734,9 @@ pub struct State {
     pub wallpaper_paced: bool,
     pub inputs: Inputs,
     pub outputs: BTreeMap<String, OutputState>,
+    /// What each view asked for and what the renderer confirmed (render_view.rs). Absent from older writers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<crate::render_view::ViewState>,
 }
 
 pub const STATE_VERSION: u32 = 1;
@@ -1386,6 +1389,7 @@ wallpaper_divisor = 2
             wallpaper_paced: true,
             inputs: inputs("performance", false, false),
             outputs,
+            views: Vec::new(),
         };
         let text = s.to_json();
         assert!(
