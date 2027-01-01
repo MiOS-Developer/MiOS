@@ -264,7 +264,7 @@ fn menu_entry(menu: &str, title: &str, volumes: &Path) -> Got<String> {
     let entry = between(menu, &format!("menuentry \"{title}\" {{\n"), "\n}");
     let entry = entry.replace("(loop)", "loop");
     let run = run("bash").args(["-c", &(GRUB.to_owned() + &entry)]);
-    Ok(run.dir(volumes).ok()?)
+    run.dir(volumes).ok()
 }
 /// The kickstart (inst.ks=) that the menu's rescue entry finds on these volumes.
 fn boot_entry(menu: &str, volumes: &Path) -> Got<String> {

@@ -573,9 +573,10 @@ if [[ -z "$_law_miosd" ]]; then
 fi
 # Both laws judge the installed image. The bake exports MIOS_ROOT=/tmp/build, whose
 # bound-images.d never receives the links 01-system-files-overlay.sh creates.
-for _law in "6:UNPRIVILEGED-QUADLETS:every Quadlet declares User=" "3:BOUND-IMAGES:Quadlet -> bound-images.d/ coverage"; do
-    IFS=: read -r _law_id _law_slug _law_what <<<"$_law"
-    mios_log "Validate ${_law_slug} (Law ${_law_id}, native check_$([[ $_law_id == 6 ]] && echo quadlet_privilege || echo bound_images)): ${_law_what}"
+# Each entry names its native check; [laws].enforced_by for Law 3 points at that name.
+for _law in "6:UNPRIVILEGED-QUADLETS:check_quadlet_privilege:every Quadlet declares User=" "3:BOUND-IMAGES:check_bound_images:Quadlet -> bound-images.d/ coverage"; do
+    IFS=: read -r _law_id _law_slug _law_check _law_what <<<"$_law"
+    mios_log "Validate ${_law_slug} (Law ${_law_id}, native ${_law_check}): ${_law_what}"
     if [[ -n "$_law_runner" ]]; then
         env MIOS_ROOT=/ ${_law_miosd:+MIOSD_BIN="$_law_miosd"} "$_law_runner" --law "$_law_id" >&2 \
             || die "${_law_slug}: native Law ${_law_id} check failed"

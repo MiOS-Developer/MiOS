@@ -1,12 +1,12 @@
 // AI-hint: The MiOS MCP application: which tools each session sees and where every call goes.
 // AI-related: usr/libexec/mios/mios-mcp-server
 use super::{
-    ancestry,
+    agy, ancestry,
     bridge::for_request,
     catalog,
     common::*,
     dispatch, ext, federation, headctx, mail,
-    names::TOOL_NAMES,
+    names::{CONTEXT, SELF, TOOL_NAMES},
     nested::Sessions,
     observe::{workspace_inventory, ObservationCache},
     proto::{valid_resource, Ctx, Handler},
@@ -152,6 +152,10 @@ pub struct App {
     sessions: Option<Arc<Sessions>>,
     federation: Option<Arc<federation::Federation>>,
     inventory: Option<Arc<ObservationCache>>,
+    /// Set when a managed AGY client started this server.
+    agy: Option<agy::Link>,
+    /// Only answers the check before such a client starts.
+    preflight: bool,
 }
 
 impl App {
@@ -162,6 +166,8 @@ impl App {
             sessions: None,
             federation: None,
             inventory: None,
+            agy: None,
+            preflight: !http && agy::preflight(),
         };
         if agent_control {
             return Ok(Arc::new(app));
@@ -169,8 +175,14 @@ impl App {
         let data = config()?;
         let tmux = data.at("mcp.tmux").cloned().unwrap_or(obj! {});
         app.sessions = Some(Sessions::new(tmux)?);
+        if !http && !terminal_only {
+            app.agy = agy::Link::open();
+        }
         // Caller-owned servers run as this caller, never from the agent-pipe's terminal-only child.
-        if let Some(members) = (!terminal_only).then(|| federation::open(http)).flatten() {
+        if let Some(members) = (!terminal_only && !app.preflight)
+            .then(|| federation::open(http))
+            .flatten()
+        {
             let (refresh, max) = observation_bounds(&data)?;
             members.start_background();
             if let Some(refresh) = refresh {
@@ -205,9 +217,18 @@ impl App {
         catalog::local_worker_tools(self.terminal_only, self.http, ctx.http.is_some())
     }
 
+    fn listing(&self, ctx: &Ctx, sessions: &Sessions) -> Result<Vec<Json>, RpcError> {
+        let catalog = if self.terminal_only || self.preflight {
+            Vec::new()
+        } else {
+            catalog::handle_tools_list()?
+        };
+        self.rows(ctx, sessions, catalog).map_err(internal)
+    }
+
     fn rows(&self, ctx: &Ctx, sessions: &Sessions, catalog: Vec<Json>) -> Res<Vec<Json>> {
         let mut rows = catalog::with_output_schema(catalog);
-        if !catalog::scope_uses_workspace_only() {
+        if !self.preflight && !catalog::scope_uses_workspace_only() {
             sessions.default.start()?;
             rows.extend(sessions.default.tools().into_iter().map(with_session));
         }
@@ -237,10 +258,10 @@ impl App {
 
     fn agent_tool(&self, ctx: &Ctx, name: &str, args: &Json) -> Res<Json> {
         let mut data = if self.local_worker_tools(ctx) {
-            let owner_stdio = !self.terminal_only
+            let external = !self.terminal_only
                 && catalog::active_scopes().is_empty()
                 && verified_workspace().is_none();
-            dispatch::relay_call_from(name, args, owner_stdio)?
+            dispatch::relay_call(name, args, external)?
         } else {
             relay::agent_relay_call(name, args)?
         };
@@ -347,12 +368,10 @@ impl Handler for App {
             let found = relay::agent_control_call("control_catalog", obj! {}).map_err(internal)?;
             return Ok(obj! { "tools" => found.list("tools") });
         };
-        let catalog = if self.terminal_only {
-            Vec::new()
-        } else {
-            catalog::handle_tools_list()?
-        };
-        let rows = self.rows(ctx, sessions, catalog).map_err(internal)?;
+        let mut rows = self.listing(ctx, sessions)?;
+        if let Some(agy) = &self.agy {
+            rows = agy.list(rows).map_err(internal)?;
+        }
         Ok(obj! { "tools" => rows })
     }
 
@@ -362,12 +381,13 @@ impl Handler for App {
         } else {
             obj! {}
         };
+        let routed = ctx.http.as_ref().is_none_or(|http| http.routes_to(name));
         let Some(sessions) = &self.sessions else {
             let user = ctx
                 .http
                 .as_ref()
                 .and_then(|http| http.control_user.as_ref());
-            let Some(user) = user.filter(|user| !user.is_empty()) else {
+            let Some(user) = user.filter(|user| !user.is_empty() && routed) else {
                 return Ok(refused("remote control denied"));
             };
             let fields = obj! { "user" => user, "tool" => name, "arguments" => args };
@@ -382,11 +402,11 @@ impl Handler for App {
         if verified_workspace().is_some_and(|held| workspace_witness() != Some(held)) {
             return Ok(refused("Workspace identity changed"));
         }
-        if !catalog::scope_allows(name) {
-            let scope = catalog::tool_scope();
-            return Ok(refused(format!(
-                "{name} is outside MIOS_MCP_TOOL_SCOPE={scope}"
-            )));
+        let read_only = name == CONTEXT || name == SELF;
+        if !routed || self.preflight && !read_only || !catalog::scope_allows(name) {
+            return Ok(refused(
+                "tool is outside scope or MCP routing headers do not match",
+            ));
         }
         if TOOL_NAMES.contains(&name) {
             if !self.local_worker_tools(ctx) {
@@ -399,7 +419,7 @@ impl Handler for App {
         if let Some(members) = self.members(ctx).filter(|members| members.may_own(name)) {
             if !members.owns(name) {
                 // Called before a listing: list now, so the routes exist and a native name wins.
-                self.list_tools(ctx)?;
+                self.listing(ctx, sessions)?;
             }
             if members.owns(name) {
                 return Ok(members.call(name, &args, &ctx.cancelled));
@@ -469,7 +489,8 @@ pub fn federation_status() -> Json {
 /// "workspace_head", "workspace_worker" or None, from kernel and tmux evidence.
 /// A scope only restricts access; it never proves an identity.
 pub fn workspace_witness() -> Option<String> {
-    if let Some((_, row)) = headctx::find_worker().ok()? {
+    let worker = headctx::find_worker().ok()?.map(|found| found.1);
+    if let Some(row) = worker.or_else(headctx::slot_worker) {
         let root = Path::new(row.s("worktree"));
         let inside =
             root.canonicalize().ok()? == root && std::env::current_dir().ok()?.starts_with(root);
@@ -482,7 +503,7 @@ pub fn workspace_witness() -> Option<String> {
 
 /// PLAIN: the ordinary local command without arguments, whose head may be found by process ancestry.
 pub fn bind_workspace_stdio(http: bool, plain: bool) {
-    ancestry::allow(plain && !http);
+    ancestry::allow(plain, http);
     bind_workspace(http, workspace_witness);
 }
 pub(super) fn bind_workspace(http: bool, witness: impl FnOnce() -> Option<String>) {
@@ -505,7 +526,12 @@ pub(super) fn bind_workspace(http: bool, witness: impl FnOnce() -> Option<String
     let scoped = scopes
         .iter()
         .any(|scope| scope == "workspace_head" || scope == "workspace_worker");
-    if !scoped && env("TMUX_PANE").is_none() && ancestry::head_context().is_none() {
+    let pane = env("TMUX_PANE").or_else(|| env("MIOS_TMUX_UI_PANE"));
+    if !scoped
+        && pane.is_none()
+        && ancestry::head_context().is_none()
+        && ancestry::worker_context().is_none()
+    {
         return;
     }
     let witness = witness();
@@ -527,6 +553,8 @@ mod tests {
             sessions: None,
             federation: None,
             inventory: None,
+            agy: None,
+            preflight: false,
         }
     }
     fn ctx(http: Option<HttpInfo>) -> Ctx {
@@ -585,6 +613,38 @@ mod tests {
             ("control, empty user", control(Some(unnamed)), denied),
         ] {
             assert_eq!(got, want, "{name}");
+        }
+        // The routing headers of an older client may be missing, but never say something else.
+        let given = |values: &[&str]| {
+            values
+                .iter()
+                .map(|x| Some(x.to_string()))
+                .collect::<Vec<_>>()
+        };
+        for (methods, names, routed) in [
+            (given(&[]), given(&[]), true),
+            (given(&["tools/call"]), given(&["x"]), true),
+            (given(&["tools/list"]), given(&["x"]), false),
+            (given(&["tools/call"]), given(&["y"]), false),
+            (given(&["tools/call"]), given(&["x", "y"]), false),
+            (given(&[]), vec![None], false),
+        ] {
+            let http = HttpInfo {
+                methods,
+                names,
+                control_user: Some("u".into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                http.routes_to("x"),
+                routed,
+                "{:?} {:?}",
+                http.methods,
+                http.names
+            );
+            if !routed {
+                assert_eq!(control(Some(http)), denied);
+            }
         }
         assert!(!app(false).has_resources());
 

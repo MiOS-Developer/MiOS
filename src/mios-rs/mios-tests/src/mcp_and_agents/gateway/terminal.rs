@@ -414,6 +414,24 @@ pub const CASES: &[Case] = &[
             shell(&one, &a, "printf PLANTED-REUSE")?.refused("unknown or expired")?;
             assert_eq!(one.send("DELETE", "", json!({}))?.status, 200);
             assert_eq!(shell(&two, &b, "printf SURVIVOR")?.output()?, "SURVIVOR");
+            // A client of an older protocol may send the routing headers too, but they must say what it calls.
+            let mut routed = two;
+            for (header, value, sound) in [
+                ("Mcp-Method", "tools/call", true),
+                ("Mcp-Name", RUN, true),
+                ("Mcp-Name", "mios_tmux_session_open", false),
+                ("Mcp-Method", "tools/list", false),
+            ] {
+                routed.headers.push((header.into(), value.into()));
+                let given = shell(&routed, &b, "printf ROUTED")?;
+                match sound {
+                    true => assert_eq!(given.output()?, "ROUTED"),
+                    false => given.refused("routing headers do not match")?,
+                };
+                if !sound {
+                    routed.headers.pop();
+                }
+            }
             // The newest protocol has no session of its own, so the terminal's name is all that keeps it private.
             let call = |name: &str, args: Value| -> Res<Given> {
                 let params = json!({"name": name, "arguments": args});
@@ -630,13 +648,12 @@ pub const CASES: &[Case] = &[
             let (good, bad) = (home.at("good"), home.at("bad"));
             from(&repo().canonicalize()?, &good).ok()?;
             for path in [
-                "usr/libexec/mios/mios-mon.py",
-                "usr/lib/mios/mios_agent_tui.py",
+                "usr/libexec/mios/mios-terminal",
                 "usr/lib/mios/mios_toml.py",
             ] {
                 assert_eq!(fs::read_to_string(good.join(path))?, text(path), "{path}");
             }
-            let mode = fs::metadata(good.join("usr/libexec/mios/mios-mon.py"))?
+            let mode = fs::metadata(good.join("usr/libexec/mios/mios-terminal"))?
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o111, 0o111);
@@ -645,6 +662,8 @@ pub const CASES: &[Case] = &[
                 .args(["-B", "-c", load])
                 .args([good.join("usr/lib/mios")])
                 .ok()?;
+            let monitor = fs::read_link(good.join("usr/libexec/mios/mios-mon.py"))?;
+            assert_eq!(monitor, Path::new("../../bin/miosd"));
 
             let source = tree(&["usr/share/mios/mios.toml"]);
             let asset = setting(&["mcp", "tmux", "assets", std::env::consts::ARCH, "path"]);

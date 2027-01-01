@@ -28,7 +28,6 @@ ENV LANG=C.UTF-8 \
 # base, independent of which optional model, desktop or GPU layers are enabled.
 # The named mios context is the installed root, supplied by the native builder.
 COPY --from=mios /usr/lib/mios/mcp/ /usr/lib/mios/mcp/
-COPY --from=mios /usr/lib/mios/mios_mcp_federation.py /usr/lib/mios/mios_agent_tui.py /usr/lib/mios/
 COPY --from=mios /usr/lib/mios/mios_toml.py /usr/lib/mios/mios_toml.py
 COPY --from=mios /usr/libexec/mios/tmux-mcp /usr/libexec/mios/tmux-mcp
 COPY --from=mios /usr/share/mios/mios.toml /usr/share/mios/mios.toml
@@ -44,13 +43,13 @@ RUN set -eu; \
     ln -s ../libexec/mios/mios-agent-relay /usr/bin/mios; \
     ln -s mios-gen mios-unit-gen; \
     ln -s ../../bin/miosd mios-dotfiles-render; \
+    ln -s ../../bin/miosd mios-mon.py; \
     ln -s ../../../bin/miosd ux/theme_sync.py; \
     ln -s miosd /usr/bin/mios-toml-get
 COPY --from=mios /usr/libexec/mios/mios_cli.py /usr/libexec/mios/mios_cli.py
 COPY --from=mios /usr/libexec/mios/mios-terminal /usr/libexec/mios/mios-terminal
 COPY --from=mios /usr/libexec/mios/mios-ai-terminal /usr/libexec/mios/mios-ai-terminal
 COPY --from=mios /usr/libexec/mios/mios-dashboard /usr/libexec/mios/mios-dashboard
-COPY --from=mios /usr/libexec/mios/mios-mon.py /usr/libexec/mios/mios-mon.py
 COPY --from=mios /etc/profile.d/50-mios.sh /etc/profile.d/50-mios.sh
 COPY --from=mios /etc/tmux.conf /etc/tmux.conf
 COPY --from=mios /usr/share/mios/tmux/ /usr/share/mios/tmux/

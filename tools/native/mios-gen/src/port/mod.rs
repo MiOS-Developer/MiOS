@@ -5,6 +5,7 @@ mod android_themes;
 mod dev_refresh;
 mod glyphs;
 mod ios_themes;
+mod png;
 pub mod support;
 mod workspace_agents;
 

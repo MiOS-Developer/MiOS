@@ -739,14 +739,14 @@ fn page(halt: &Halt, config: &toml::Value, mut collector: Collector) -> Page {
             .unwrap_or_default()
     };
     let relay = || {
-        let every = feed::interval(config, "agent_poll_s", 5.0)?;
+        let every = feed::interval(config, "agents", 5.0)?;
         let directory = feed::probe_directory();
         let seen = feed::shared_probe(halt, directory, "agents-observe", every, || observe(halt));
         // While another dashboard asks for the first time there is nothing to list yet.
         Some(seen.unwrap_or(json!([]))).filter(|s| !s.is_null())
     };
     let git = || {
-        let every = feed::interval(config, "git_poll_s", 30.0);
+        let every = feed::interval(config, "logs", 30.0);
         let state = every.and_then(|every| feed::git_state(halt, every));
         state.unwrap_or(feed::GIT_LOADING.into())
     };

@@ -232,7 +232,7 @@ fn datastream(config: &Config, root: &Path) -> Option<PathBuf> {
         values.map(|value| value.trim().trim_matches('"'))
     };
     let likes = values("ID_LIKE=").flat_map(str::split_whitespace);
-    let systems = values("ID=").last().into_iter().chain(likes);
+    let systems = values("ID=").next_back().into_iter().chain(likes);
     systems.filter(|id| safe(id)).find_map(|id| {
         let path = format!("usr/share/xml/scap/ssg/content/ssg-{id}-ds.xml");
         let places = [root.join(&path), Path::new("/").join(&path)];

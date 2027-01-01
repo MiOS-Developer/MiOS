@@ -29,11 +29,8 @@ The concept of "Tmux as the Operating System" synthesizes proven patterns from c
 
 ### 2.3 Terminal UI Multiplexer Dashboards (`tuimux` & `btop`)
 - Upstream TUI dashboards leverage Ratatui to render real-time session lists, client attachments, and resource consumption.
-- MiOS uses no ratatui today: neither Rust workspace depends on it.
-  - `mios mon` is Python Textual (`usr/libexec/mios/mios-mon.py`), and it `pip install`s its own
-    dependencies at runtime.
-  - The head-pane chooser is also Python Textual.
-- Ruling R2 (M8) moves every pane to ratatui with crossterm, in Rust.
+- `mios mon` and the head-pane chooser are ratatui with crossterm (`tools/native/mios-mon`); `usr/libexec/mios/mios-mon.py`
+  is a link to miosd. Ruling R2 (M8) moves every pane there.
 
 ---
 
@@ -239,7 +236,7 @@ flowchart TD
     TTY -- No --> MCP["python3 mios-mcp-server --workspace"]
     Term --> MCP
     MCP --> Relay["mios-agent-relay --workspace\n(the layout engine)"]
-    Relay --> Head["head pane: mios-mcp-server --workspace-menu\n-> mios-mon.py --ui-mode clients (Python Textual)"]
+    Relay --> Head["head pane: mios-mcp-server --workspace-menu\n-> mios-mon.py --ui-mode clients (miosd)"]
     Front -- "Windows mios.cmd" --> Launch["mios-launch --dispatch ai\n-> wsl.exe -d <distro from the native binding> -- /usr/bin/mios ai"]
     Launch --> TTY
     Front -- "miosd (Rust)" --> WebUI["xdg-open Open WebUI\n(conflicts with every other front door)"]
@@ -252,16 +249,13 @@ Defects that M8 removes:
   - `usr/bin/mios` and `mios-launch --dispatch` route it to the tmux workspace.
 - **Five verb routers:** `usr/bin/mios`, miosd `cli.rs`, `etc/profile.d/mios-verbs.sh`,
   `mios-launch --dispatch` and `mios-native-entry.ps1` disagree on `mon` as well. Whether an
-  interactive bash login gets the mios-dashboard zipapp or Textual depends on the profile function.
-- **A literal WSL distro.** The Windows paths in `mios-mon.py` call `wsl.exe -d podman-MiOS-DEV`
-  (`:413`, `:600`, `:1641`, `:1660`). `mios-launch` already resolves the distro from the native
-  binding.
+  interactive bash login gets the mios-dashboard zipapp or the monitor depends on the profile function.
 
 ### 4.1 Head CLI chooser
 The head pane offers the `[agent_cli]` tools and then runs `mios agent NAME`. Three implementations
 exist:
 - **Production:** `mios-mcp-server --workspace-menu` (`:1917-1921`) runs `_run_monitor_ui("clients")`,
-  which starts `mios-mon.py --ui-mode clients`: the Python `mios_agent_tui.ClientView`.
+  which starts `mios-mon.py --ui-mode clients`, the chooser of `tools/native/mios-mon`.
 - **Test only:** the Rust `mios-agent-relay --workspace-menu` (`workspace_menu`) is called only from a
   test.
 - **Bash:** `usr/libexec/mios/mios-ai-terminal` is a prompt REPL.
@@ -327,7 +321,7 @@ It replaces today's monitors, dashboards and choosers. The goal, phases U1–U7 
 |---|---|---|
 | Session and namespace | `mios-terminal` (folded in; a path shim stays), the miosd guard, the runtime projection | bash `usr/libexec/mios/mios-terminal` creates `tmux -L <socket_name>` |
 | Layout engine | `workspace()` and `workspace_layout` from `mios-agent-relay`, generalized to every profile | Five engines: the relay, the Windows Terminal split panes in `launcher.rs`, three PowerShell copies, and `mios-a2o` |
-| Views | One ratatui panel set, listed below | Python Textual `mios-mon.py`, the mios-dashboard zipapp, `mios-gen dashboard`, PowerShell banners |
+| Views | One ratatui panel set, listed below | `tools/native/mios-mon`, the mios-dashboard zipapp, `mios-gen dashboard`, PowerShell banners |
 | Dispatch | One Rust table for terminal, ai, agents, mon, dash, mini and btop | Five routers that disagree (section 4) |
 | Projections | `mios-gen`: the tmux theme, keys and runtime config | `mios-gen` shells out to `mios-unit-gen` and to Python `theme_sync.py --render-prompt` |
 
@@ -356,7 +350,6 @@ The views are:
 - **`mios-launch`:** only places windows on Windows.
 
 Conflicts to clear on the way:
-- `[rust.categories.probe].scope` claims `mios-mon.py` and `mios_agent_tui.py`.
 - The ADR-0021 amendment plans miosd as a thin exec shim, so it must record R1.
 - `[rust.categories.serve]` names a binary, `mios-serve`, that nothing builds.
 
@@ -389,7 +382,7 @@ Conflicts to clear on the way:
 
 The following are deleted:
 - the mios-dashboard zipapp and `tools/compile-dashboard-binary.py` (the zipapp has no tracked source);
-- `mios-mon.py`, `mios_agent_tui.py` and `mios-ai-terminal`, once their tests are ported;
+- the Python of `mios-mon.py` and `mios_agent_tui.py` (gone), and `mios-ai-terminal`, once its tests are ported;
 - the relay chooser and observer duplicates;
 - the human-UI branches of `mios-mcp-server`;
 - the `mios-verbs.sh` mon/dash/mini routing;

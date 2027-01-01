@@ -1,11 +1,14 @@
 // AI-hint: Agent relay tools: catalog rows, state directory, calls into the native relay, static tool annotations.
 // AI-related: usr/libexec/mios/mios-mcp-server
 use super::common::*;
-use crate::obj;
-use mios_runtime::{shared::mios_callers::OWNER_UID, support::Json};
+use crate::{arr, obj};
+use mios_resolver::layers;
+use mios_runtime::{
+    shared::mios_callers::OWNER_UID,
+    support::{self, Json},
+};
 use std::{
     collections::BTreeSet,
-    ffi::OsStr,
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
     process::Command,
@@ -119,7 +122,7 @@ type Operation = (
     &'static [&'static str],
 );
 const OPERATIONS: [Operation; 12] = [
-    ("command", "Parse /agent commands with the native relay and reuse its tools. List/status are read-only; send requires the caller's existing private lease. Spawn/stop remain unavailable until the native lifecycle contract is installed. Never place credentials in command text.", &["command"], &["agent_id", "token", "message_id"]),
+    ("command", "Run an /agent command through the native relay. List and status only read; send needs the caller's existing private lease. Spawn and stop stay unavailable until the native lifecycle contract is installed. Never put credentials in the text.", &["command"], &["agent_id", "token", "message_id"]),
     ("register", "Register this running session with a workspace role (head, worker or operator); keep the returned lease private and refresh it with receive calls. An agent_id names a session, not an installed CLI.", &["agent_id", "kind"], &["role", "workspace_id", "label", "token", "parent_agent_id", "session_name", "node"]),
     ("list", "List registered live agent sessions with their roles, workspaces and pending message counts. Not A2A model services.", &[], &[]),
     ("observe", "Read the human-observable agent/tmux snapshot: registrations, message receipts, pane metadata; never leases, credentials, bodies or terminal text. A pane is no proof of relay use. scope=global adds MiOS-MCP sources; local avoids recursion.", &[], &["scope"]),
@@ -178,7 +181,8 @@ fn static_hints(name: &str) -> Option<Json> {
         | "mios_tmux_pane_state"
         | "mios_tmux_watch_pane"
         | "mios_tmux_list_slots" => obj! { "readOnlyHint" => true, "openWorldHint" => false },
-        "mios_agent_register"
+        "mios_agent_command"
+        | "mios_agent_register"
         | "mios_agent_send"
         | "mios_agent_receive"
         | "mios_agent_lease"
@@ -221,10 +225,11 @@ pub fn annotate_static(rows: &mut [Json]) {
 }
 
 pub fn agent_relay_call(name: &str, arguments: &Json) -> Res<Json> {
-    agent_relay_call_from(name, arguments, false)
+    relay_call(name, arguments, false)
 }
-/// OWNER_STDIO comes only from the local stdio handler; no argument, header or lease can set it.
-pub fn agent_relay_call_from(name: &str, arguments: &Json, owner_stdio: bool) -> Res<Json> {
+/// OWN_STDIO: the caller is the local stdio client of an unscoped server. Only its handler says so, never an
+/// argument, a header or a lease; only such a client may register as an external agent.
+pub fn relay_call(name: &str, arguments: &Json, own_stdio: bool) -> Res<Json> {
     let data = config()?;
     let cfg = need(&data, "mcp.agents")?;
     let Some(operation) = OPERATIONS
@@ -237,7 +242,21 @@ pub fn agent_relay_call_from(name: &str, arguments: &Json, owner_stdio: bool) ->
     check_arguments(name, operation, arguments)?;
     let action = operation.0;
     if action == "command" {
-        return agent_command(cfg, arguments);
+        let command = obj! {
+            "command" => arguments.s("command"), "catalog" => agent_cli_config()?.list("tools"),
+        };
+        let mut parser = agent_binary(cfg)?;
+        parser.arg("--agent-command");
+        let (ok, plan) = told(parser, &command, RELAY_WAIT)
+            .map_err(|_| Fail::Other("native agent command parser unavailable".into()))?;
+        if !ok {
+            return fail(match plan.s("error") {
+                "" => "invalid agent command",
+                why => why,
+            });
+        }
+        let plan = plan.get("result").unwrap_or(&Json::Null);
+        return agent_command(plan, arguments, command.list("catalog"), agent_relay_call);
     }
     let mut request = arguments.clone();
     request.put("action", action);
@@ -247,14 +266,14 @@ pub fn agent_relay_call_from(name: &str, arguments: &Json, owner_stdio: bool) ->
     }
     match action {
         "observe" => request = agent_observation_request()?,
-        "register" => {
-            let owner = owner_stdio && uid() == OWNER_UID && uid() == effective_uid();
-            prepare_registration(
-                &mut request,
-                agent_cli_config,
-                owner.then_some(external_registration_kinds),
-            )?
-        }
+        "register" => prepare_registration(&mut request, agent_cli_config, || {
+            // SAFETY: geteuid cannot fail and has no preconditions.
+            let effective = unsafe { libc::geteuid() };
+            if !own_stdio || [uid(), effective] != [OWNER_UID; 2] {
+                return fail("External agent registration requires authenticated owner stdio");
+            }
+            external_kinds(Path::new("/"), 0)
+        })?,
         "send" if !request.has("message_id") => request.put("message_id", token_hex(16)?),
         _ => {}
     }
@@ -312,137 +331,106 @@ fn check_arguments(name: &str, operation: &Operation, arguments: &Json) -> Res<(
     Ok(())
 }
 
-fn effective_uid() -> u32 {
-    // SAFETY: geteuid cannot fail and has no preconditions.
-    unsafe { libc::geteuid() }
-}
-
-/// One `/agent` command: the native relay parses it, the other relay tools do it.
-fn agent_command(cfg: &Json, arguments: &Json) -> Res<Json> {
-    let clis = agent_cli_config()?;
-    let request = obj! {
-        "command" => arguments.s("command"),
-        "catalog" => clis.get("tools").cloned().unwrap_or(Json::Null),
-    };
-    let (ok, mut reply) = ask(cfg, &["--agent-command".as_ref()], &request, RELAY_WAIT)
-        .map_err(|_| "native agent command parser unavailable")?;
-    if !ok {
-        return fail(match reply.s("error") {
-            "" => "invalid agent command",
-            told => told,
-        });
-    }
-    let plan = reply.take("result").unwrap_or(Json::Null);
-    let (tool, call) = command_call(&plan, arguments)?;
-    let mut result = agent_relay_call(tool, &call)?;
-    if tool == "mios_agent_list" {
-        let rows = clis.list("tools").iter().map(|row| {
-            let cloud = row.s("kind") == "cloud";
-            obj! { "name" => row.s("name"), "backend" => if cloud { "cloud" } else { "local" } }
-        });
-        result.put("catalog", rows.collect::<Vec<_>>());
-    }
-    Ok(result)
-}
-
-/// The relay tool and its arguments for a parsed `/agent` command.
-fn command_call(plan: &Json, arguments: &Json) -> Res<(&'static str, Json)> {
-    match plan.s("operation") {
-        operation @ ("spawn" | "stop") => {
-            fail(format!("native agent lifecycle unavailable: {operation}"))
+/// Carry out what the native parser read from a /agent command, over the ordinary relay tools: it
+/// takes no identity of its own.
+fn agent_command(
+    plan: &Json,
+    arguments: &Json,
+    catalog: &[Json],
+    relay: impl FnOnce(&str, &Json) -> Res<Json>,
+) -> Res<Json> {
+    let operation = plan.s("operation");
+    let read = |key| plan.get(key).ok_or("invalid agent command");
+    match operation {
+        "spawn" | "stop" => fail(format!("native agent lifecycle unavailable: {operation}")),
+        "list" => {
+            let place = |row: &Json| match row.s("kind") {
+                "cloud" => "cloud",
+                _ => "local",
+            };
+            let row = |row| obj! { "name" => Json::s(row, "name"), "backend" => place(row) };
+            let rows: Vec<Json> = catalog.iter().map(row).collect();
+            Ok(relay("mios_agent_list", &obj! {})?.with(&obj! { "catalog" => rows }))
         }
-        "list" => Ok(("mios_agent_list", obj! {})),
-        "status" => Ok((
-            "mios_agent_status",
-            obj! { "agent_id" => plan.s("agent_id"), "action" => "get" },
-        )),
+        "status" => {
+            let asked = obj! { "agent_id" => read("agent_id")?, "action" => "get" };
+            relay("mios_agent_status", &asked)
+        }
         "send" => {
             if arguments.s("agent_id").is_empty() || arguments.s("token").is_empty() {
                 return fail("send requires the caller's existing private relay identity; do not register or paste a lease into chat");
             }
-            let mut call = obj! { "to" => plan.s("to"), "message" => plan.s("message") };
-            for key in ["agent_id", "token", "message_id"] {
-                if let Some(value) = arguments.get(key) {
-                    call.put(key, value);
-                }
-            }
-            Ok(("mios_agent_send", call))
+            let mut call = arguments.clone();
+            call.take("command");
+            call.put("to", read("to")?.clone());
+            call.put("message", read("message")?.clone());
+            relay("mios_agent_send", &call)
         }
         _ => fail("unsupported agent command"),
     }
 }
 
-const POLICY: [(&str, &str); 2] = [
-    ("/usr/share/mios/mios.toml", "/usr/lib/mios/mios.d"),
-    ("/etc/mios/mios.toml", "/etc/mios/mios.d"),
-];
-/// The external kinds the host declares, read without the user's layer or any path from the environment.
-fn external_registration_kinds() -> Res<Vec<String>> {
-    let mut files = Vec::new();
-    for (base, fragments) in POLICY {
-        let (base, fragments) = (Path::new(base), Path::new(fragments));
-        if base.symlink_metadata().is_ok() {
-            protected(base)?;
-            files.push(base.to_owned());
-        }
-        if fragments.symlink_metadata().is_ok() {
-            protected(fragments)?;
-            if !fragments.is_dir() {
-                return fail("External registration policy fragments are not a directory");
-            }
-            for part in mios_resolver::layers::fragments(fragments) {
-                protected(&part)?;
-                files.push(part);
+/// The external kinds the vendor and the host allow to register, never a person's own file or a
+/// redirect. Every file and each directory above it up to ROOT belongs to OWNER, who alone writes there.
+fn external_kinds(root: &Path, owner: u32) -> Res<Vec<String>> {
+    let trusted = |path: &Path| -> Res<()> {
+        for part in path.ancestors().take_while(|part| part.starts_with(root)) {
+            let info = part.symlink_metadata()?;
+            if info.uid() != owner || info.mode() & 0o022 != 0 || info.is_symlink() {
+                return fail("External registration policy path is not root-owned and protected");
             }
         }
-    }
-    if files.iter().any(|file| !file.is_file()) {
-        return fail("External registration policy is not a regular file");
-    }
-    let policy = mios_resolver::layers::merge_layer_files(&files).map_err(|e| e.to_string())?;
-    declared_kinds(&policy)
-}
-
-/// PATH and every directory above it belong to root, are not links, and nobody else can write there.
-fn protected(path: &Path) -> Res<()> {
-    for part in path.ancestors() {
-        let info = part.symlink_metadata()?;
-        if info.uid() != 0 || info.mode() & 0o022 != 0 || info.file_type().is_symlink() {
-            return fail("External registration policy path is not root-owned and protected");
+        Ok(())
+    };
+    let there = |path: &Path| path.symlink_metadata().is_ok();
+    let mut paths = Vec::new();
+    for (base, fragments) in [
+        ("usr/share/mios/mios.toml", "usr/lib/mios/mios.d"),
+        ("etc/mios/mios.toml", "etc/mios/mios.d"),
+    ] {
+        let (base, fragments) = (root.join(base), root.join(fragments));
+        let mut files = Vec::new();
+        if there(&fragments) {
+            trusted(&fragments)?;
+            for entry in fragments.read_dir()? {
+                files.push(entry?.path());
+            }
+            files.retain(|path| path.to_string_lossy().ends_with(".toml"));
+            files.sort();
+        }
+        if there(&base) {
+            files.insert(0, base);
+        }
+        for path in files {
+            trusted(&path)?;
+            if !path.is_file() {
+                return fail("External registration policy is not a regular file");
+            }
+            paths.push(path);
         }
     }
-    Ok(())
-}
-
-fn declared_kinds(policy: &toml::Value) -> Res<Vec<String>> {
-    let declared = ["mcp", "agents", "external_registration_kinds"]
-        .iter()
-        .try_fold(policy, |table, key| table.get(key));
-    let Some(declared) = declared else {
+    let data = layers::merge_layer_files(&paths).map_err(|error| error.to_string())?;
+    let Some(kinds) = support::at(&data, "mcp.agents.external_registration_kinds") else {
         return Ok(Vec::new());
     };
-    let kinds: Option<Vec<String>> = declared.as_array().and_then(|rows| {
-        let kinds = rows.iter().map(|row| row.as_str().map(str::to_owned));
-        kinds.collect()
+    let kinds: Option<Vec<String>> = kinds.as_array().and_then(|kinds| {
+        let text = kinds.iter().map(|kind| kind.as_str().map(str::to_owned));
+        text.collect()
     });
-    match kinds {
-        Some(kinds)
-            if kinds.iter().collect::<BTreeSet<_>>().len() == kinds.len()
-                && kinds
-                    .iter()
-                    .all(|kind| kind != "operator" && matches("[a-z][a-z0-9-]*", kind)) =>
-        {
-            Ok(kinds)
-        }
-        _ => fail("Invalid host external agent registration catalogue"),
-    }
+    kinds
+        .filter(|kinds| {
+            let sound = |kind: &String| matches("[a-z][a-z0-9-]*", kind) && kind != "operator";
+            kinds.iter().all(sound) && kinds.iter().collect::<BTreeSet<_>>().len() == kinds.len()
+        })
+        .ok_or_else(|| "Invalid host external agent registration catalogue".into())
 }
 
-/// EXTERNAL reads the host's external kinds; it is None unless the owner calls over local stdio.
+/// Fill in a registration. A kind outside the catalog needs EXTERNAL, the host's external kinds, or
+/// the reason why this caller may not use them.
 fn prepare_registration(
     request: &mut Json,
     clis: impl FnOnce() -> Res<Json>,
-    external: Option<impl FnOnce() -> Res<Vec<String>>>,
+    external: impl FnOnce() -> Res<Vec<String>>,
 ) -> Res<()> {
     let (role, kind) = (request.s("role"), request.s("kind"));
     if !matches!(role, "" | "head" | "worker" | "operator") {
@@ -450,43 +438,37 @@ fn prepare_registration(
     }
     let clis = clis()?;
     let listed = |kind: &str| clis.list("tools").iter().any(|row| row.s("name") == kind);
-    let mut admitted = Vec::new();
-    if (role, kind) != ("operator", "operator") && !listed(kind) {
-        let Some(external) = external else {
-            return fail("External agent registration requires authenticated owner stdio");
-        };
-        admitted = external()?;
-        if admitted.iter().any(|kind| listed(kind)) {
+    let ordinary = (role, kind) == ("operator", "operator") || listed(kind);
+    // No layered setting may turn a normal client into an external one: the relay sees the host's kinds only.
+    let mut cfg = request.get("config").cloned().unwrap_or(obj! {});
+    cfg.put("external_registration_kinds", arr![]);
+    if !ordinary {
+        let kinds = external()?;
+        if kinds.iter().any(|kind| listed(kind)) {
             return fail("External registration catalogue overlaps CLI catalog");
         }
-        if !admitted.iter().any(|known| known == kind) {
+        if !kinds.iter().any(|allowed| allowed == kind) {
             return fail("Agent kind is not in the SSOT CLI or external registration catalog");
         }
-        let own_name = request
-            .s("agent_id")
-            .strip_prefix(kind)
-            .and_then(|rest| rest.strip_prefix('-'))
-            .is_some_and(|rest| !rest.is_empty());
+        let own = request.s("agent_id").strip_prefix(kind);
+        let own = own.and_then(|id| id.strip_prefix('-'));
         if !matches!(role, "" | "worker")
-            || !own_name
+            || own.is_none_or(str::is_empty)
             || !request.s("workspace_id").is_empty()
             || !request.s("parent_agent_id").is_empty()
         {
             return fail("External agent registration requires its own namespaced worker identity");
         }
+        cfg.put("external_registration_kinds", kinds);
+        request.put("role", "worker");
+        request.put("external_client", true);
     }
-    // A user's own layer may not make a kind external, so the relay gets only what was admitted here.
-    let is_external = !admitted.is_empty();
-    let cfg = request.get("config").cloned().unwrap_or(obj! {});
-    let cfg = cfg.with(&obj! { "external_registration_kinds" => admitted });
     request.put("config", cfg);
     if !request.has("token") {
         request.put("token", token_hex(32)?);
     }
-    if is_external {
-        // The stdio transport is short-lived and is not the external agent's runtime.
-        request.put("role", "worker");
-        request.put("external_client", true);
+    if !ordinary {
+        // This short-lived transport is not the external agent's own process, so it names none.
         return Ok(());
     }
     let pid = std::process::id();
@@ -498,22 +480,21 @@ fn prepare_registration(
 }
 
 const RELAY_WAIT: Duration = Duration::from_secs(15);
+fn agent_binary(cfg: &Json) -> Res<Command> {
+    let binary = cfg.get("binary").and_then(Json::as_str);
+    Ok(Command::new(
+        binary.ok_or("[mcp.agents].binary must be a command")?,
+    ))
+}
 /// One request to the native relay on its stdin: (accepted, reply).
 fn exchange(cfg: &Json, state: &Path, request: &Json, limit: Duration) -> Res<(bool, Json)> {
-    ask(
-        cfg,
-        &["--state".as_ref(), state.as_os_str()],
-        request,
-        limit,
-    )
+    let mut relay = agent_binary(cfg)?;
+    relay.arg("--state").arg(state);
+    told(relay, request, limit)
 }
-fn ask(cfg: &Json, args: &[&OsStr], request: &Json, limit: Duration) -> Res<(bool, Json)> {
-    let binary = cfg
-        .get("binary")
-        .and_then(Json::as_str)
-        .ok_or("[mcp.agents].binary must be a command")?;
-    let mut relay = Command::new(binary);
-    relay.args(args);
+/// Send REQUEST on RELAY's stdin and read its one JSON answer.
+fn told(relay: Command, request: &Json, limit: Duration) -> Res<(bool, Json)> {
+    let binary = relay.get_program().to_string_lossy().into_owned();
     let input = request.dumps(false, true);
     // capture() waits for its pipes to close after the relay exits; a process the relay left behind can hold them open.
     let (tell, answer) = mpsc::channel();
@@ -594,113 +575,7 @@ pub fn agent_control_call(action: &str, fields: Json) -> Res<Json> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arr;
     use std::os::unix::fs::PermissionsExt;
-
-    const NOT_OWNER: Option<fn() -> Res<Vec<String>>> = None;
-
-    #[test]
-    fn the_owner_registers_an_external_kind_under_its_own_name() {
-        let clis = || Ok(obj! { "tools" => arr![obj! { "name" => "cli-a" }] });
-        let ask = |request: &mut Json, kinds: &[&str]| {
-            let kinds = kinds.iter().map(|kind| kind.to_string()).collect();
-            prepare_registration(request, clis, Some(|| Ok(kinds)))
-        };
-        let row = || obj! { "kind" => "dot", "agent_id" => "dot-1", "config" => obj! { "a" => 1 } };
-        let mut request = row();
-        ask(&mut request, &["dot"]).unwrap();
-        let cfg = obj! { "a" => 1, "external_registration_kinds" => arr!["dot"] };
-        assert_eq!(request.get("config"), Some(&cfg));
-        assert_eq!(request.s("role"), "worker");
-        assert!(request.is_true("external_client") && is_hex(request.s("token")));
-        assert!(!request.has("runtime_pid"));
-
-        // A kind of the CLI catalog stays ordinary, whatever a layer says about external kinds.
-        let mut ordinary = obj! { "kind" => "cli-a", "config" => obj! { "external_registration_kinds" => arr!["cli-a"] } };
-        ask(&mut ordinary, &["cli-a"]).unwrap();
-        let sent = ordinary.at("config.external_registration_kinds").cloned();
-        assert_eq!(sent, Some(arr![]));
-        assert!(!ordinary.has("external_client") && ordinary.has("runtime_pid"));
-
-        let unknown = "Agent kind is not in the SSOT CLI or external registration catalog";
-        let identity = "External agent registration requires its own namespaced worker identity";
-        for (change, kinds, refusal) in [
-            (obj! {}, &["other"][..], unknown),
-            (obj! {}, &[], unknown),
-            (
-                obj! {},
-                &["dot", "cli-a"],
-                "External registration catalogue overlaps CLI catalog",
-            ),
-            (obj! { "agent_id" => "dot-" }, &["dot"], identity),
-            (obj! { "agent_id" => "head-1" }, &["dot"], identity),
-            (obj! { "role" => "head" }, &["dot"], identity),
-            (obj! { "workspace_id" => "w" }, &["dot"], identity),
-            (obj! { "parent_agent_id" => "h" }, &["dot"], identity),
-        ] {
-            let judged = ask(&mut row().with(&change), kinds);
-            assert_eq!(judged, fail(refusal), "{change:?} {kinds:?}");
-        }
-
-        let invalid = || fail("Invalid host external agent registration catalogue");
-        for (value, kinds) in [
-            (r#"["dot", "b-2"]"#, Ok(vec!["dot".into(), "b-2".into()])),
-            (r#"["dot", "dot"]"#, invalid()),
-            (r#"["operator"]"#, invalid()),
-            (r#"["Dot"]"#, invalid()),
-            ("[1]", invalid()),
-            (r#""dot""#, invalid()),
-        ] {
-            let policy = format!("[mcp.agents]\nexternal_registration_kinds = {value}\n");
-            assert_eq!(
-                declared_kinds(&toml::from_str(&policy).unwrap()),
-                kinds,
-                "{value}"
-            );
-        }
-        let none = toml::Value::Table(Default::default());
-        assert_eq!(declared_kinds(&none), Ok(Vec::new()));
-    }
-
-    #[test]
-    fn a_parsed_command_becomes_one_relay_call() {
-        let own =
-            obj! { "command" => "c", "agent_id" => "me", "token" => "t", "message_id" => "m" };
-        let send = obj! { "operation" => "send", "to" => "b", "message" => "hi" };
-        let private = "send requires the caller's existing private relay identity; do not register or paste a lease into chat";
-        for (plan, arguments, call) in [
-            (
-                obj! { "operation" => "list" },
-                obj! {},
-                Ok(("mios_agent_list", obj! {})),
-            ),
-            (
-                obj! { "operation" => "status", "agent_id" => "b" },
-                own.clone(),
-                Ok((
-                    "mios_agent_status",
-                    obj! { "agent_id" => "b", "action" => "get" },
-                )),
-            ),
-            (
-                send.clone(),
-                own,
-                Ok((
-                    "mios_agent_send",
-                    obj! { "to" => "b", "message" => "hi", "agent_id" => "me", "token" => "t", "message_id" => "m" },
-                )),
-            ),
-            (send, obj! { "agent_id" => "me" }, fail(private)),
-            (
-                obj! { "operation" => "spawn" },
-                obj! {},
-                fail("native agent lifecycle unavailable: spawn"),
-            ),
-            (Json::Null, obj! {}, fail("unsupported agent command")),
-        ] {
-            assert_eq!(command_call(&plan, &arguments), call, "{plan:?}");
-        }
-    }
 
     #[test]
     fn requests_are_judged_and_rows_annotated() {
@@ -741,15 +616,17 @@ mod tests {
         }
 
         let clis = || Ok(obj! { "tools" => arr![obj! { "name" => "cli-a" }] });
+        let none = || fail("no external kinds here");
+        let hosts = || Ok(vec!["dot".to_owned()]);
         let mut row = obj! { "kind" => "cli-a" };
-        prepare_registration(&mut row, clis, NOT_OWNER).unwrap();
+        prepare_registration(&mut row, clis, none).unwrap();
         let own = std::process::id();
         assert!(is_hex(row.s("token")));
         assert_eq!(row.s("runtime_pid"), own.to_string());
         let start = own_proc_start(own.into()).unwrap();
         assert_eq!(row.s("runtime_start"), start.to_string());
         let mut kept = obj! { "kind" => "operator", "role" => "operator", "token" => "" };
-        prepare_registration(&mut kept, clis, NOT_OWNER).unwrap();
+        prepare_registration(&mut kept, clis, none).unwrap();
         assert_eq!(kept.get("token"), Some(&Json::Str(String::new())));
         let role = "Agent role must be head, worker, or operator";
         for (mut request, catalog, refusal) in [
@@ -757,14 +634,50 @@ mod tests {
             (
                 obj! { "kind" => "operator" },
                 clis(),
-                "External agent registration requires authenticated owner stdio",
+                "no external kinds here",
             ),
             // The role is judged before the catalog is read.
             (obj! { "role" => "root" }, fail("no catalog"), role),
         ] {
-            let judged = prepare_registration(&mut request, || catalog, NOT_OWNER);
+            let judged = prepare_registration(&mut request, || catalog, none);
             assert_eq!(judged, fail(refusal), "{request:?}");
         }
+
+        // An external agent keeps its own process out, names itself after its kind and stands alone.
+        let config = obj! { "external_registration_kinds" => arr!["cli-a", "cat"], "lease_s" => 1 };
+        let ask = |kind: &str, id: &str, rest: Json| {
+            let row =
+                obj! { "kind" => kind, "agent_id" => id, "token" => "t", "config" => &config };
+            let mut row = row.with(&rest);
+            let done = prepare_registration(&mut row, clis, hosts);
+            done.map(|()| row.dumps(false, false))
+                .map_err(|error| error.to_string())
+        };
+        let own = "External agent registration requires its own namespaced worker identity";
+        let unknown = "Agent kind is not in the SSOT CLI or external registration catalog";
+        let admitted = r#"{"kind": "dot", "agent_id": "dot-1", "token": "t", "config": {"external_registration_kinds": ["dot"], "lease_s": 1}, "role": "worker", "external_client": true}"#;
+        for (kind, id, rest, told) in [
+            ("dot", "dot-1", obj! {}, Ok(admitted)),
+            ("dot", "dot-", obj! {}, Err(own)),
+            ("dot", "dotty", obj! {}, Err(own)),
+            ("dot", "dot-1", obj! { "role" => "head" }, Err(own)),
+            ("dot", "dot-1", obj! { "workspace_id" => "w" }, Err(own)),
+            ("dot", "dot-1", obj! { "parent_agent_id" => "h" }, Err(own)),
+            ("cat", "cat-1", obj! {}, Err(unknown)),
+        ] {
+            let told = told.map(str::to_owned).map_err(str::to_owned);
+            assert_eq!(ask(kind, id, rest.clone()), told, "{kind} {id} {rest:?}");
+        }
+        assert!(ask("cli-a", "x", obj! {})
+            .unwrap()
+            .contains(r#""external_registration_kinds": []"#));
+        let overlap = prepare_registration(&mut obj! { "kind" => "x" }, clis, || {
+            Ok(vec!["cli-a".into()])
+        });
+        assert_eq!(
+            overlap,
+            fail("External registration catalogue overlaps CLI catalog")
+        );
 
         let mut rows = [
             tool_row(&OPERATIONS[6]),
@@ -782,6 +695,173 @@ mod tests {
         );
         assert_eq!(rows[1].get("annotations"), Some(&obj! { "title" => "t" }));
         assert!(!rows[2].has("annotations"));
+    }
+
+    #[test]
+    fn agent_commands_use_the_relay_tools_and_take_no_identity() {
+        let catalog = [
+            obj! { "name" => "a", "kind" => "native" },
+            obj! { "name" => "c", "kind" => "cloud" },
+        ];
+        let held = obj! { "command" => "x", "agent_id" => "head", "token" => "t" };
+        let send = obj! { "operation" => "send", "to" => "worker", "message" => "review" };
+        let private = "send requires the caller's existing private relay identity; do not register or paste a lease into chat";
+        for (plan, arguments, expected) in [
+            (
+                obj! { "operation" => "list" },
+                &held,
+                Ok(
+                    r#"mios_agent_list {} {"agents": [], "catalog": [{"name": "a", "backend": "local"}, {"name": "c", "backend": "cloud"}]}"#,
+                ),
+            ),
+            (
+                obj! { "operation" => "status", "agent_id" => "worker" },
+                &held,
+                Ok(r#"mios_agent_status {"agent_id": "worker", "action": "get"} {"agents": []}"#),
+            ),
+            (
+                send.clone(),
+                &held,
+                Ok(
+                    r#"mios_agent_send {"agent_id": "head", "token": "t", "to": "worker", "message": "review"} {"agents": []}"#,
+                ),
+            ),
+            (
+                send,
+                &obj! { "command" => "x", "agent_id" => "head" },
+                Err(private),
+            ),
+            (
+                obj! { "operation" => "spawn" },
+                &held,
+                Err("native agent lifecycle unavailable: spawn"),
+            ),
+            (
+                obj! { "operation" => "stop" },
+                &held,
+                Err("native agent lifecycle unavailable: stop"),
+            ),
+            (obj! {}, &held, Err("unsupported agent command")),
+            (
+                obj! { "operation" => "status" },
+                &held,
+                Err("invalid agent command"),
+            ),
+        ] {
+            let mut asked = None;
+            let done = agent_command(&plan, arguments, &catalog, |name, arguments| {
+                asked = Some(format!("{name} {}", arguments.dumps(false, false)));
+                Ok(obj! { "agents" => arr![] })
+            });
+            let told = done
+                .map(|done| format!("{} {}", asked.clone().unwrap(), done.dumps(false, false)))
+                .map_err(|error| error.to_string());
+            assert_eq!(
+                told,
+                expected.map(str::to_owned).map_err(str::to_owned),
+                "{plan:?}"
+            );
+            assert_eq!(asked.is_some(), told.is_ok(), "{plan:?}");
+        }
+    }
+
+    #[test]
+    fn external_kinds_come_only_from_protected_host_files() {
+        let unsafe_path = "External registration policy path is not root-owned and protected";
+        let invalid = "Invalid host external agent registration catalogue";
+        let table = |kinds: &str| format!("[mcp.agents]\nexternal_registration_kinds = {kinds}\n");
+        let vendor = "usr/share/mios/mios.toml";
+        let fragment = "etc/mios/mios.d/a.toml";
+        for (name, kinds, extra, bits, owner, expected) in [
+            ("sound", r#"["dot"]"#, None, 0o644, uid(), Ok(vec!["dot"])),
+            ("none", "[]", None, 0o644, uid(), Ok(vec![])),
+            (
+                "a host fragment wins",
+                r#"["dot"]"#,
+                Some(r#"["cat"]"#),
+                0o644,
+                uid(),
+                Ok(vec!["cat"]),
+            ),
+            (
+                "writable by a group",
+                r#"["dot"]"#,
+                None,
+                0o664,
+                uid(),
+                Err(unsafe_path),
+            ),
+            (
+                "another owner",
+                r#"["dot"]"#,
+                None,
+                0o644,
+                uid() + 1,
+                Err(unsafe_path),
+            ),
+            (
+                "the operator",
+                r#"["operator"]"#,
+                None,
+                0o644,
+                uid(),
+                Err(invalid),
+            ),
+            (
+                "twice",
+                r#"["dot", "dot"]"#,
+                None,
+                0o644,
+                uid(),
+                Err(invalid),
+            ),
+            ("a number", "[1]", None, 0o644, uid(), Err(invalid)),
+            ("a word", r#""dot""#, None, 0o644, uid(), Err(invalid)),
+            ("a bad name", r#"["Dot"]"#, None, 0o644, uid(), Err(invalid)),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mode = |path: &Path, bits| {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap()
+            };
+            let put = |file: &str, text: String, bits| {
+                let path = root.path().join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                for part in path
+                    .parent()
+                    .unwrap()
+                    .ancestors()
+                    .take_while(|p| p.starts_with(root.path()))
+                {
+                    mode(part, 0o755);
+                }
+                std::fs::write(&path, text).unwrap();
+                mode(&path, bits);
+            };
+            put(vendor, table(kinds), bits);
+            if let Some(kinds) = extra {
+                put(fragment, table(kinds), 0o644);
+            }
+            let told = external_kinds(root.path(), owner).map_err(|error| error.to_string());
+            let expected = expected.map(|kinds| {
+                kinds
+                    .iter()
+                    .map(|kind| kind.to_string())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(told, expected.map_err(str::to_owned), "{name}");
+            if name == "sound" {
+                let base = root.path().join(vendor);
+                std::fs::rename(&base, root.path().join("real")).unwrap();
+                std::os::unix::fs::symlink(root.path().join("real"), &base).unwrap();
+                assert_eq!(
+                    external_kinds(root.path(), owner),
+                    fail(unsafe_path),
+                    "a link"
+                );
+                std::fs::remove_file(&base).unwrap();
+                assert_eq!(external_kinds(root.path(), owner), Ok(vec![]), "no file");
+            }
+        }
     }
 
     #[test]

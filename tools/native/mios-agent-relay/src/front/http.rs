@@ -793,7 +793,7 @@ pub fn serve_http(
 ) -> Res<()> {
     eprintln!(
         "[mios-mcp] SDK Streamable HTTP on {host}:{port}/mcp (verb relay -> {})",
-        catalog::agent_pipe_url()?
+        catalog::agent_pipe_url()
     );
     let settings = need(&*config()?, "mcp.gateway")?.s("settings").to_owned();
     let mut signals = Signals::new([SIGTERM, SIGINT])?;
@@ -1000,6 +1000,8 @@ impl Front {
         let http = HttpInfo {
             without: headers.held(),
             control_user: None,
+            methods: headers.all("mcp-method").map(unwrapped).collect(),
+            names: headers.all("mcp-name").map(unwrapped).collect(),
         };
         let mut call = Call {
             method: &head.method,

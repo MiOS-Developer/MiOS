@@ -363,6 +363,14 @@ pub const FAULTS: &[Fault] = &[
                 &[],
             ),
             (
+                "two units that wait for each other",
+                &[
+                    Write(QUADLET, "[Unit]\nAfter=planted-b.service\n[Container]\nImage=quay.io/planted:latest\n"),
+                    Write("usr/lib/systemd/system/planted-b.service", "[Unit]\nAfter=mios-planted.service\n"),
+                ],
+                &["systemd ordering cycle detected: mios-planted.service -> planted-b.service -> mios-planted.service"],
+            ),
+            (
                 "a local image that ships with the OS",
                 &[Write(QUADLET, "[Container]\nImage=localhost/planted:latest\nGlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage\n")],
                 &[],

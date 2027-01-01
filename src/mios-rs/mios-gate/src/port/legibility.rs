@@ -519,14 +519,7 @@ const CEILINGS: &[(&str, &[&str])] = &[
             "max_exempt_suites",
         ],
     ),
-    (
-        "tests",
-        &[
-            "max_leaked_fixtures",
-            "max_failure_path_leaks",
-            "max_checks_without_negative",
-        ],
-    ),
+    ("tests", &["max_leaked_fixtures", "max_failure_path_leaks"]),
 ];
 
 fn missing_ceilings(ssot: &Value) -> Result<Check, String> {
@@ -759,7 +752,7 @@ globs = ["*"]
         docs.max_retired_code_exemptions docs.harvest.max_files docs.harvest.max_words \
         resolver.max_key_divergence resolver.max_value_divergence testing.negative_coverage_exempt.max_exempt \
         langx.libexec_bash_ceiling ci.max_unclaimed_suites ci.max_tool_skips ci.max_exempt_suites \
-        tests.max_leaked_fixtures tests.max_failure_path_leaks tests.max_checks_without_negative";
+        tests.max_leaked_fixtures tests.max_failure_path_leaks";
 
     #[test]
     fn headers_and_ceilings() {

@@ -160,7 +160,8 @@ const LISTED: &[Case] = &[
             );
             for (hint, value, names) in [
                 ("openWorldHint", true, "discord_send"),
-                ("openWorldHint", false, "read_file"),
+                ("openWorldHint", false, "read_file mios_agent_command"),
+                ("readOnlyHint", false, "mios_agent_command mios_agent_send"),
                 (
                     "readOnlyHint",
                     true,

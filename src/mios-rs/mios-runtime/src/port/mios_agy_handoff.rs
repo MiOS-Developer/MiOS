@@ -1,5 +1,5 @@
 // AI-hint: Samples the monitored image build from its journal and the peers' relay files; only structured milestones leave this module.
-// AI-related: usr/lib/mios/mios_build_activity.py, usr/libexec/mios/mios-workspace-peer, usr/libexec/mios/mios-mon.py
+// AI-related: usr/libexec/mios/mios-workspace-peer, usr/libexec/mios/mios-mon.py
 use crate::support;
 use chrono::TimeZone;
 use regex::Regex;

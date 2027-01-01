@@ -2065,10 +2065,8 @@ window.MIOS_SSOT = {
       "scope": "per-blade",
       "implies_peers": false,
       "mesh": {
-        "enabled": false,
         "headscale_domain": "mesh.mios.local",
-        "vnet_cidr": "100.64.0.0/10",
-        "swtpm_vtpm": true
+        "vnet_cidr": "100.64.0.0/10"
       },
       "l1": {
         "flavours": [
@@ -2560,7 +2558,7 @@ window.MIOS_SSOT = {
           "id": 3,
           "slug": "BOUND-IMAGES",
           "applies_to": "bootc",
-          "enforced_by": "99-postcheck.sh:--law \"$_law_id\""
+          "enforced_by": "99-postcheck.sh:check_bound_images"
         },
         {
           "id": 4,

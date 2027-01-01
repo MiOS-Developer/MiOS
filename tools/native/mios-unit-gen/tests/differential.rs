@@ -1,50 +1,12 @@
-// AI-hint: proptest differential suite: random [units.*] documents rendered by render_units and by tools/mios-unit-oracle.py must match byte for byte; values outside the typed schema are refused.
-// AI-related: tools/mios-unit-oracle.py, tools/mios-unit-ref.py
-//! Set `PROPTEST_CASES` to raise N (default 256). `MIOS_UNIT_ORACLE` points at
-//! an alternative oracle, used to prove a divergence is caught and shrunk.
+// AI-hint: proptest suite: random [units.*] documents must render to the lines their keys spell out; values outside the typed schema are refused.
+// AI-related: tools/native/mios-unit-gen/src/lib.rs
+//! Set `PROPTEST_CASES` to raise N (default 256).
 #![allow(clippy::panic, clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
-use mios_unit_gen::{project_units, render_units, UnitGenError};
+use mios_unit_gen::{render_units, UnitGenError};
 use proptest::prelude::*;
-
-fn oracle() -> PathBuf {
-    std::env::var_os("MIOS_UNIT_ORACLE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mios-unit-oracle.py")
-        })
-}
-
-fn python_render(doc: &str) -> BTreeMap<String, String> {
-    python_try(doc).unwrap_or_else(|e| panic!("oracle failed: {e}"))
-}
-
-fn python_try(doc: &str) -> Result<BTreeMap<String, String>, String> {
-    let mut child = Command::new("python3")
-        .arg("-I")
-        .arg(oracle())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("python3 is required for the differential oracle");
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(doc.as_bytes())
-        .expect("the oracle reads the document");
-    let out = child.wait_with_output().expect("the oracle exits");
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-    }
-    Ok(serde_json::from_slice(&out.stdout).expect("oracle emits a JSON object"))
-}
 
 /// One directive value the typed schema accepts.
 #[derive(Debug, Clone)]
@@ -76,7 +38,7 @@ const TYPES: [(&str, &str); 4] = [
 ];
 
 fn text() -> impl Strategy<Value = String> {
-    // No `$`: placeholder resolution is out of the oracle's scope.
+    // No `$`: placeholders have their own tests.
     proptest::string::string_regex("[ -#%-~\u{e9}\u{4e2d}\n\t]{0,12}").expect("pattern")
 }
 
@@ -108,8 +70,7 @@ fn unit() -> impl Strategy<Value = Unit> {
     )
 }
 
-/// What the typed schema refuses. The oracle skips such a value; the renderer must not ship a unit
-/// that silently lost a directive.
+/// What the typed schema refuses: the renderer must not ship a unit that silently lost a directive.
 #[derive(Debug, Clone, Copy)]
 enum Fault {
     Float,
@@ -188,6 +149,47 @@ fn document(units: Vec<(String, toml::Table)>) -> String {
     toml::to_string(&toml::Table::from_iter([("units".to_owned(), all.into())])).expect("TOML")
 }
 
+fn prose(text: &str) -> String {
+    format!("{}\n", text.strip_suffix('\n').unwrap_or(text))
+}
+
+/// The unit file these keys spell out: `[Unit]`, the type's own section, then `[Install]`.
+fn written(unit: &Unit) -> String {
+    let unit_keys = unit_table(unit);
+    let comment = |table: &toml::Table| Some(prose(table.get("comment")?.as_str()?));
+    let mut out = comment(&unit_keys).unwrap_or_default();
+    for section in ["Unit", own_section(unit.1), "Install"] {
+        let Some(table) = unit_keys.get(section).and_then(toml::Value::as_table) else {
+            continue;
+        };
+        if !out.is_empty() && !out.ends_with("\n\n") {
+            out.push('\n');
+        }
+        out += &comment(table).unwrap_or_default();
+        out += &format!("[{section}]\n");
+        for (key, value) in table.iter().filter(|(key, _)| *key != "comment") {
+            // `Key#2` is a second `Key`.
+            let key = match key.split_once('#') {
+                Some((name, n)) if n.bytes().all(|b| b.is_ascii_digit()) => name,
+                _ => key,
+            };
+            out += &match value {
+                toml::Value::String(text) if key.starts_with("comment") => prose(text),
+                toml::Value::String(text) => format!("{key}={text}\n"),
+                toml::Value::Boolean(on) => format!("{key}={}\n", if *on { "yes" } else { "no" }),
+                toml::Value::Array(all) => {
+                    let lines = all
+                        .iter()
+                        .map(|v| format!("{key}={}\n", v.as_str().unwrap()));
+                    lines.collect()
+                }
+                number => format!("{key}={number}\n"),
+            };
+        }
+    }
+    out
+}
+
 fn file_name(unit: &Unit) -> String {
     format!("{}.{}", unit.0, unit.1)
 }
@@ -217,10 +219,11 @@ fn plant(fault: Fault, ext: &str, unit: &mut toml::Table) {
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
-    fn rust_matches_python_oracle(units in prop::collection::vec(unit(), 0..4)) {
+    fn a_unit_renders_to_the_lines_its_keys_spell_out(units in prop::collection::vec(unit(), 0..4)) {
         let doc = document(units.iter().map(|u| (file_name(u), unit_table(u))).collect());
-        let rust = render_units(&doc).expect("valid document renders");
-        prop_assert_eq!(rust, python_render(&doc), "document:\n{}", doc);
+        // Of two units with one name the document keeps the last.
+        let wanted: BTreeMap<_, _> = units.iter().map(|u| (file_name(u), written(u))).collect();
+        prop_assert_eq!(render_units(&doc).expect("valid document renders"), wanted, "document:\n{}", doc);
     }
 
     #[test]
@@ -235,68 +238,33 @@ proptest! {
     }
 }
 
+/// Recorded from the Python renderer that this generator was once compared with.
 #[test]
-fn oracle_renders_a_known_document() {
+fn a_known_document_renders_as_recorded() {
     let doc = r##"[units."a.service"]
 comment = "# hi"
+note = "left out"
 [units."a.service".Install]
 WantedBy = "multi-user.target"
 [units."a.service".Service]
 ExecStart = "/bin/true"
 Environment = ["A=1", "B="]
 "Environment#2" = "C=3"
+"Odd#x" = ""
 comment_1 = "# note"
 Remain = true
 Count = 3
+Skipped = []
+[units."a.service".Unit]
+comment = "# two\n# lines\n"
+Description = "\u4e2d"
 [units."empty.timer"]
 "##;
-    let want = "# hi\n\n[Service]\nExecStart=/bin/true\nEnvironment=A=1\nEnvironment=B=\nEnvironment=C=3\n# note\nRemain=yes\nCount=3\n\n[Install]\nWantedBy=multi-user.target\n";
+    let want = "# hi\n\n# two\n# lines\n[Unit]\nDescription=\u{4e2d}\n\n[Service]\nExecStart=/bin/true\nEnvironment=A=1\nEnvironment=B=\nEnvironment=C=3\nOdd#x=\n# note\nRemain=yes\nCount=3\n\n[Install]\nWantedBy=multi-user.target\n";
     let want = BTreeMap::from([("a.service".to_string(), want.to_string())]);
     for doc in [doc.to_string(), doc.replace('\n', "\r\n")] {
         assert_eq!(render_units(&doc).unwrap(), want);
-        assert_eq!(python_render(&doc), want);
     }
-    let skipped = doc
-        .replace("\"B=\"]", "\"B=\", 7]")
-        .replace("Count", "Skip = 1.5\nCount");
-    assert_eq!(
-        python_render(&skipped),
-        want,
-        "a value no directive can hold is left out"
-    );
-    assert!(
-        render_units(&skipped).is_err(),
-        "and the compiled generator refuses it"
-    );
-    assert!(python_render("[other]\nx = 1\n").is_empty());
-    assert!(python_try("[units\n")
-        .unwrap_err()
-        .contains("TOMLDecodeError"));
-}
-
-/// The rollback renderer writes the shipped units byte for byte as this generator does.
-#[test]
-fn from_test_the_python_rollback_renders_every_shipped_unit_alike() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let ssot = std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
-    let out = tempfile::tempdir().unwrap();
-    let done = Command::new("python3")
-        .arg(root.join("tools/mios-unit-ref.py"))
-        .args(["render", "--root"])
-        .arg(&root)
-        .arg("--out")
-        .arg(out.path())
-        .output()
-        .unwrap();
-    assert!(
-        done.status.success(),
-        "{}",
-        String::from_utf8_lossy(&done.stderr)
-    );
-    let units = project_units(&ssot).unwrap();
-    assert!(units.len() > 250, "{}", units.len());
-    for (name, body) in &units {
-        let python = std::fs::read_to_string(out.path().join(name)).unwrap_or_default();
-        assert_eq!(python, *body, "{name}");
-    }
+    assert!(render_units("[other]\nx = 1\n").unwrap().is_empty());
+    assert!(render_units("[units\n").is_err());
 }

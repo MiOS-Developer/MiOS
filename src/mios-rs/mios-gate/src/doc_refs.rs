@@ -1,5 +1,5 @@
 // AI-hint: Asserts every path named in an AI-related/AI-doc header or a markdown link resolves in the repository; the corpus is the TRACKED tree, so the verdict never moves with a developer's untracked working copies.
-// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh
+// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh
 
 use crate::port::support::{present, ssot, text, tracked};
 use crate::Report;
@@ -29,12 +29,8 @@ const SCAN_EXT: [&str; 16] = [
     ".md",
 ];
 /// Files whose references are deliberately outside the check: task registers
-/// name planned paths, and the negative-test harness plants paths on purpose.
-const SKIP_BASENAME: [&str; 3] = [
-    "tasks.jsonl",
-    "doc-generative-documentation.md",
-    "drift-gate-negatives.sh",
-];
+/// name planned paths.
+const SKIP_BASENAME: [&str; 2] = ["tasks.jsonl", "doc-generative-documentation.md"];
 /// Upstream code the repository carries but does not author.
 const SKIP_SEGMENT: &str = "vendored/";
 /// Runtime and system trees, never repository paths.

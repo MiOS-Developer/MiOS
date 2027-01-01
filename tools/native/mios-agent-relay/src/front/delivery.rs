@@ -259,7 +259,9 @@ pub fn head_goal(row: &Json, mail: &Json) -> Res<Json> {
 }
 fn directive(row: &Json, mail: &Json) -> Res<Option<(String, String, String)>> {
     let (head, worker) = (must(row, "head_id")?, must(row, "worker_id")?);
-    let exact = filled(row, "handoff_message_id");
+    // Once its goal is acknowledged, a handoff no longer stands before later instructions.
+    let handed = filled(row, "handoff_message_id");
+    let exact = handed.filter(|id| filled(row, "goal_ack_id") != Some(*id));
     let Json::List(mail) = mail else {
         return Ok(None);
     };
@@ -285,7 +287,7 @@ fn directive(row: &Json, mail: &Json) -> Res<Option<(String, String, String)>> {
         .map(|brief| brief.trim_matches(space))
         .filter(|brief| {
             !brief.is_empty()
-                && (exact.is_some() || row.get("goal_message_id") != message.get("message_id"))
+                && (handed == Some(id) || row.get("goal_message_id") != message.get("message_id"))
                 && time(message, "created") >= time(row, "handoff_at")
         });
     Ok(brief.map(|brief| (id.into(), task.into(), brief.into())))
@@ -542,9 +544,12 @@ impl<'a> PaneServer<'a> {
                 return blocked("headless_mcp_binding_mismatch");
             }
         }
-        let current = self.row.get("current_task_id");
-        self.handoff_capable =
-            val(&evidence, "current_task_id") == current.unwrap_or(val(&self.row, "task_id"));
+        let current = filled(&self.row, "current_task_id");
+        let task = current.or(filled(&self.row, "task_id"));
+        self.handoff_capable = filled(&evidence, "current_task_id") == task;
+        if current.is_some() && !self.handoff_capable {
+            return blocked("headless_current_task_mismatch");
+        }
         say!("MiOS · Codex headless · MCP verified");
         Ok(())
     }
@@ -557,7 +562,7 @@ impl<'a> PaneServer<'a> {
         goal.get("threadId").and_then(Json::as_str) == self.thread.as_deref()
     }
 
-    /// The native /goal equivalent. An existing goal stays unless `replace`; an operator's pause always does.
+    /// The native /goal equivalent. An operator's pause stays; another goal gives way only to `replace`, once complete.
     fn ensure_goal(&mut self, task_id: &str, brief: &str, replace: bool) -> Res<String> {
         let current = self.native_goal()?;
         let objective = goal_objective(task_id, brief);
@@ -566,11 +571,12 @@ impl<'a> PaneServer<'a> {
                 return blocked("worker_goal_thread_mismatch");
             }
             let status = must(&current, "status")?.as_str().unwrap_or("");
-            if !replace
-                || PROTECTED.contains(&status)
-                || (status == "active" && current.s("objective") == objective)
-            {
+            let same = current.s("objective") == objective;
+            if PROTECTED.contains(&status) || same && ["active", "complete"].contains(&status) {
                 return Ok(status.into());
+            }
+            if !replace || status != "complete" {
+                return blocked("worker_goal_reconciliation_required");
             }
         }
         self.rpc(
@@ -685,6 +691,7 @@ impl<'a> PaneServer<'a> {
         if receipt.s("status") != "received" || receipt.s("message_id") != id {
             return blocked("worker_goal_ack_unverified");
         }
+        self.record_status(obj! { "goal_ack_id" => id })?;
         say!("MiOS exact /goal {task} {status}");
         Ok(())
     }
@@ -903,6 +910,8 @@ impl<'a> PaneServer<'a> {
             },
         )?;
         let task = must(&self.row, "task_id")?.clone();
+        let current = filled(&self.row, "current_task_id").unwrap_or(task.as_str().unwrap_or(""));
+        let current = current.to_owned();
         let resumed = filled(&self.row, "resume_chat").is_some();
         let attached = digest(&arr![launch, self.thread, pid]);
         let receipt = self.tool(
@@ -911,26 +920,27 @@ impl<'a> PaneServer<'a> {
                 "to" => must(&self.row, "head_id")?,
                 "message_id" => format!("attached-{}", &attached[..44]),
                 "message" => canonical(&obj! { "event" => "headless_attached", "task_id" => task,
-                    "resumed" => resumed, "mcp_verified" => true }),
+                    "current_task_id" => current, "resumed" => resumed, "mcp_verified" => true }),
             },
         )?;
         if !["queued", "received"].contains(&receipt.s("status")) {
             return blocked("headless_relay_unverified");
         }
-        let task = task.as_str().unwrap_or("");
-        say!("Relay connected · {task}");
+        say!("Relay connected · {current}");
         if !resumed {
             let brief = fs::read_to_string(BRIEF)?;
             self.turn(&worker_prompt(&self.row, &brief))?;
         }
-        if !resumed || val(&self.row, "initialize_goal").truthy() {
-            let task = filled(&self.row, "current_task_id")
-                .unwrap_or(task)
-                .to_owned();
+        let handed = filled(&self.row, "handoff_message_id").is_some();
+        if !handed && (!resumed || val(&self.row, "initialize_goal").truthy()) {
             let brief = must(&self.row, "task")?.as_str().unwrap_or("").to_owned();
             let mut start = || {
-                let status = self.ensure_goal(&task, &brief, false)?;
-                self.record_status(obj! { "native_goal" => status })?;
+                let status = self.ensure_goal(&current, &brief, false)?;
+                let mut told = obj! { "native_goal" => status };
+                if ["active", "complete"].contains(&&*status) {
+                    told.put("goal_task_id", &current);
+                }
+                self.record_status(told)?;
                 say!("MiOS · native goal {status}");
                 Ok(())
             };
@@ -1522,8 +1532,10 @@ mod tests {
             (&bound, "paused", 0, deferred, "deferred_no_write"),
             (&old, "paused", 0, deferred, ""),
             (&stopped, "active", 0, "worker_goal_binding_changed", ""),
-            // The write was never answered, and another goal is active after it.
-            (&bound, "active", 1, unsettled, "unconfirmed"),
+            // Another goal is replaced once it is complete, never while it runs.
+            (&bound, "active", 0, unsettled, "unconfirmed"),
+            // The write was never answered, and the other goal is still there.
+            (&bound, "complete", 1, unsettled, "unconfirmed"),
         ] {
             let mut poll = 0;
             let (asked, last) = drive(changes.clone(), move |name, _, _| {
@@ -1790,6 +1802,8 @@ mod tests {
             ),
             (true, false, obj! { "cwd" => "/other" }, "%2", mismatch),
             (true, false, obj! {}, "%3", "headless_mcp_binding_mismatch"),
+            // An adapter that does not know the task the worker has now.
+            (true, false, obj! {}, "%2", "headless_current_task_mismatch"),
         ];
         for resumed in [false, true] {
             cases.extend([
@@ -1819,9 +1833,12 @@ mod tests {
                 row.put("approval_reviewer", "auto_review");
             }
             let answer = sound.clone().with(&change);
-            let evidence = obj! {
+            let mut evidence = obj! {
                 "launch_id" => "a".repeat(64), "task_id" => "t1", "worker_id" => "w", "pane" => pane,
             };
+            if refusal != "headless_current_task_mismatch" {
+                evidence.put("current_task_id", "t2");
+            }
             let reply = move |name: &str, _: &Json, _: &Ledger| match name {
                 "initialize" => obj! { "result" => obj! {} },
                 SELF => structured(evidence.clone()),

@@ -13,8 +13,11 @@ use tempfile::TempDir;
 
 mod agent_plane;
 mod build_and_images;
+mod code_and_ratchets;
+mod copies_and_registries;
 mod docs_and_manual;
 mod media_and_installers;
+mod names_and_values;
 mod network_and_access;
 mod nodes_and_blades;
 mod phases_and_steps;
@@ -24,6 +27,7 @@ mod resolvers;
 mod secrets_and_accounts;
 mod tasks_and_registers;
 mod units;
+mod units_and_trust;
 mod verbs_and_look;
 mod versions_and_pins;
 mod windows_and_shell;
@@ -31,8 +35,11 @@ mod windows_and_shell;
 const FAULTS: &[&[Fault]] = &[
     agent_plane::FAULTS,
     build_and_images::FAULTS,
+    code_and_ratchets::FAULTS,
+    copies_and_registries::FAULTS,
     docs_and_manual::FAULTS,
     media_and_installers::FAULTS,
+    names_and_values::FAULTS,
     network_and_access::FAULTS,
     nodes_and_blades::FAULTS,
     phases_and_steps::FAULTS,
@@ -42,6 +49,7 @@ const FAULTS: &[&[Fault]] = &[
     secrets_and_accounts::FAULTS,
     tasks_and_registers::FAULTS,
     units::FAULTS,
+    units_and_trust::FAULTS,
     verbs_and_look::FAULTS,
     versions_and_pins::FAULTS,
     windows_and_shell::FAULTS,
@@ -50,8 +58,11 @@ const FAULTS: &[&[Fault]] = &[
 const CASES: &[&[Case]] = &[
     agent_plane::CASES,
     build_and_images::CASES,
+    code_and_ratchets::CASES,
+    copies_and_registries::CASES,
     docs_and_manual::CASES,
     media_and_installers::CASES,
+    names_and_values::CASES,
     network_and_access::CASES,
     nodes_and_blades::CASES,
     phases_and_steps::CASES,
@@ -61,6 +72,7 @@ const CASES: &[&[Case]] = &[
     secrets_and_accounts::CASES,
     tasks_and_registers::CASES,
     units::CASES,
+    units_and_trust::CASES,
     verbs_and_look::CASES,
     versions_and_pins::CASES,
     windows_and_shell::CASES,
@@ -244,6 +256,19 @@ fn git(root: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
         .ok()
 }
 
+/// Commits everything in the tree.
+fn commit(tree: &Tree) -> Check {
+    tree.git(&["add", "-A", "-f"])?;
+    let who = [
+        "user.name=A",
+        "user.email=a@localhost",
+        "commit.gpgsign=false",
+    ];
+    let who: Vec<&str> = who.iter().flat_map(|set| ["-c", set]).collect();
+    tree.git(&[&who[..], &["commit", "-qm", "a"]].concat())?;
+    Ok(())
+}
+
 /// A copy with the same time, so that git need not read it again.
 fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to.parent().unwrap())?;
@@ -413,6 +438,34 @@ fn run_fault(fault: &Fault) -> Check {
     }
 }
 
+/// Like a [`Fault`], on a tree whose generated files are rendered first: the committed ones may be older than mios.toml.
+fn after_render(
+    check: &str,
+    files: &'static [&'static str],
+    render: fn(&Tree) -> Check,
+    rows: &[Row],
+) -> Check {
+    let tree = || -> Result<Tree, Box<dyn Error>> {
+        let tree = Tree::new(&Files(files), &[])?;
+        render(&tree)?;
+        Ok(tree)
+    };
+    let clean = tree()?.gate(check)?;
+    if clean.code != 0 {
+        return Err(format!("red on a freshly rendered tree:\n{}", clean.out).into());
+    }
+    for (name, changes, says) in rows {
+        let mut tree = tree()?;
+        for change in *changes {
+            tree.make(change, false)?;
+        }
+        if let Some(why) = judge(&tree.gate(check)?, &lines(&clean.out), 0, says) {
+            return Err(format!("[{name}] {why}").into());
+        }
+    }
+    Ok(())
+}
+
 /// Why the outcome of a row is not the wanted one.
 fn judge(done: &Done, before: &HashSet<&str>, clean_code: i32, says: &[&str]) -> Option<String> {
     let new: Vec<&str> = lines(&done.out).difference(before).copied().collect();
@@ -432,6 +485,55 @@ fn judge(done: &Done, before: &HashSet<&str>, clean_code: i32, says: &[&str]) ->
     Some(format!("refused, but not for: {missing}\n{new}"))
 }
 
+/// What the table must not take for a proof.
+fn only_the_right_refusal_counts() -> Check {
+    const CHECK: &str = "check_fapolicyd_integrity";
+    const CONF: &str = "usr/lib/fapolicyd/fapolicyd.conf";
+    const SOUND: &[Do] = &[Write(CONF, "integrity = sha256\n")];
+    const WEAK: &[Do] = &[Write(CONF, "integrity = size\n")];
+    const WHY: &[&str] = &["must set integrity = sha256"];
+    type Try = (&'static str, &'static [Do], &'static [Row], &'static str);
+    let tries: [Try; 8] = [
+        (CHECK, SOUND, &[("a", WEAK, WHY), ("b", SOUND, &[])], ""),
+        (CHECK, SOUND, &[("a", SOUND, WHY)], "[a] was accepted"),
+        (
+            CHECK,
+            SOUND,
+            &[("a", WEAK, &["other"])],
+            "refused, but not for: other",
+        ),
+        (CHECK, SOUND, &[("a", WEAK, &[])], "[a] was refused"),
+        (CHECK, WEAK, &[("a", WEAK, WHY)], "red on a clean tree"),
+        (CHECK, SOUND, &[], "no fault is planted"),
+        (
+            CHECK,
+            SOUND,
+            &[("a", &[Swap(CONF, "gone", "")], WHY)],
+            "nothing to change",
+        ),
+        (
+            "check_nope",
+            SOUND,
+            &[("a", WEAK, WHY)],
+            "Unknown check function",
+        ),
+    ];
+    for (check, setup, rows, why) in tries {
+        let fault = Fault {
+            check,
+            base: Files(&[]),
+            setup,
+            rows,
+        };
+        match run_fault(&fault) {
+            Ok(()) if why.is_empty() => {}
+            Err(e) if !why.is_empty() => has(&e.to_string(), &[why])?,
+            got => return Err(format!("{why:?}: {got:?}").into()),
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn faults() {
     type Job = Box<dyn Fn() -> Check + Sync>;
@@ -444,6 +546,10 @@ fn faults() {
     for &(name, run) in CASES.iter().copied().flatten() {
         jobs.push((name, Box::new(run)));
     }
+    jobs.push((
+        "the table: only a refusal for the planted reason counts",
+        Box::new(only_the_right_refusal_counts),
+    ));
     let _trees = Scratch;
     table(&jobs);
 }

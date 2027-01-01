@@ -278,7 +278,7 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_target_languages",
-        base: Whole,
+        base: Files(&[SSOT]),
         setup: &[],
         rows: &[(
             "C++ files that git does not know",

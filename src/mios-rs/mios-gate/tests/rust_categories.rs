@@ -1,5 +1,5 @@
 // AI-hint: Integration tests for mios-gate's rust-categories check -- the binary's exit-code and diagnostic contract over throwaway git repos, per the tests/<check>.rs convention.
-// AI-related: src/mios-rs/mios-gate/src/rust_categories.rs, usr/share/mios/mios.toml, tests/drift-gate-negatives.sh
+// AI-related: src/mios-rs/mios-gate/src/rust_categories.rs, usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs
 
 use std::fs;
 use std::process::Command;

@@ -49,7 +49,10 @@ fn parse(mut words: &[OsString]) -> Result<Option<Call>, String> {
         OPTIONS.into_iter().find(|option| option.starts_with(name))
     };
     let dashed = |word: &str| {
-        let plain = word.contains(' ') || word.parse::<f64>().is_ok();
+        let number = word.ends_with(|c: char| c.is_ascii_digit())
+            && !word.contains(['e', 'E'])
+            && word.parse::<f64>().is_ok();
+        let plain = word.contains(' ') || number;
         word.len() > 1 && word.starts_with('-') && (known(word).is_some() || !plain)
     };
     let (mut call, mut unknown) = (Call::default(), Vec::new());
@@ -63,7 +66,8 @@ fn parse(mut words: &[OsString]) -> Result<Option<Call>, String> {
                 (_, [dashes, args @ ..]) if dashes == "--" => (word, args),
                 _ => (word, rest),
             };
-            call.file = Some(file.into());
+            // The parts of a path carry no slash at its end, so `app.exe/` is the file too.
+            call.file = Some(Path::new(file).components().collect());
             call.args = args.to_vec();
             break;
         }
@@ -87,7 +91,10 @@ fn parse(mut words: &[OsString]) -> Result<Option<Call>, String> {
                 call.runtime = kind;
             }
             Some(name) if value.is_some() => {
-                return Err(format!("argument {name}: takes no value"))
+                let given = value.unwrap_or_default();
+                return Err(format!(
+                    "argument {name}: ignored explicit argument '{given}'"
+                ));
             }
             Some("--field") => call.field = true,
             Some("--check") => call.check = true,
@@ -432,7 +439,13 @@ mod tests {
                 "--runtime|steam|-h",
                 "argument --runtime: invalid choice: 'steam' (choose from auto, valve, ge, wine)",
             ),
-            ("--check=1", "argument --check: takes no value"),
+            (
+                "--check=1",
+                "argument --check: ignored explicit argument '1'",
+            ),
+            ("a.exe/|x/", " a.exe x/"),
+            ("-1.5|x", " -1.5 x"),
+            ("-1e3|-inf|a.exe", "unrecognized arguments: -1e3 -inf"),
             ("-x|--no|a.exe", "unrecognized arguments: -x --no"),
         ] {
             assert_eq!(shown(line), want, "{line}");
@@ -446,6 +459,7 @@ mod tests {
         fs::write(at("a.EXE"), "MZ..").unwrap();
         fs::write(at("a.msi"), b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1..").unwrap();
         fs::write(at("b.msi"), "MZ..").unwrap();
+        fs::write(at("b.exe"), "#!/bin/sh").unwrap();
         fs::write(at("a.txt"), "MZ..").unwrap();
         for (link, target) in [("link.exe", "a.txt"), ("link.msi", "a.EXE")] {
             std::os::unix::fs::symlink(at(target), at(link)).unwrap();
@@ -457,6 +471,7 @@ mod tests {
             ("link.msi", Ok("a.EXE")),
             ("link.exe", Err("unexpected file target")),
             ("b.msi", Err("invalid executable or installer header")),
+            ("b.exe", Err("invalid executable or installer header")),
             ("a.txt", Err(select)),
             ("absent.exe", Err(select)),
         ] {
@@ -546,6 +561,83 @@ mod tests {
         assert!(
             field_profile(&shared, data, bwrap()).is_err(),
             "a linked Data"
+        );
+    }
+
+    #[test]
+    fn each_runtime_gets_its_own_prefix_and_an_installer_goes_through_msiexec() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let shown = |kind: &str, exe: &str, field: bool| {
+            let made = (Path::new("/r"), Path::new(exe), ["-x".into()]);
+            let command = command(
+                (kind, made.0),
+                (made.1, &made.2),
+                field,
+                (data, "/s".as_ref()),
+            );
+            let command = command.unwrap();
+            let words: Vec<_> = command.get_args().map(|w| w.to_str().unwrap()).collect();
+            assert_eq!(command.get_program(), "/r");
+            assert_eq!(command.get_current_dir(), made.1.parent());
+            let var = |name: &str| {
+                let (_, value) = command.get_envs().find(|(key, _)| *key == name)?;
+                let value = value.map_or("unset", |value| value.to_str().unwrap());
+                Some(value.replace(data.to_str().unwrap(), "DATA"))
+            };
+            let vars = [
+                "WINEPREFIX",
+                "STEAM_COMPAT_DATA_PATH",
+                "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+                "PROTON_USE_WINED3D",
+            ];
+            let vars = vars.map(|name| var(name).unwrap_or("-".into()));
+            format!("{} {}", words.join("|"), vars.join(" "))
+        };
+        for (kind, exe, field, want) in [
+            (
+                "wine",
+                "/d/a.exe",
+                false,
+                "/d/a.exe|-x DATA/mios/windows-wine - - -",
+            ),
+            (
+                "wine",
+                "/d/a.exe",
+                true,
+                "/d/a.exe|-x DATA/mios/field-wine - - -",
+            ),
+            (
+                "valve",
+                "/d/a.exe",
+                false,
+                "run|/d/a.exe|-x unset DATA/mios/windows-proton /s -",
+            ),
+            (
+                "ge",
+                "/d/a.exe",
+                true,
+                "run|/d/a.exe|-x unset DATA/mios/field-ge-proton /s 1",
+            ),
+            (
+                "wine",
+                "/d e/a.MSI",
+                false,
+                "msiexec.exe|/i|Z:\\d e\\a.MSI|-x DATA/mios/windows-wine - - -",
+            ),
+        ] {
+            assert_eq!(shown(kind, exe, field), want);
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |name: &str| {
+            data.join(name)
+                .metadata()
+                .map(|m| m.permissions().mode() & 0o777)
+        };
+        assert_eq!(mode("mios/field-ge-proton").unwrap(), 0o700);
+        assert!(
+            mode("mios/field-wine").is_err(),
+            "Wine makes its own prefix"
         );
     }
 
