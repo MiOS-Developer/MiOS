@@ -42,7 +42,9 @@ fn attr(e: &BytesStart, name: &str) -> Result<Option<String>, String> {
     for a in e.attributes() {
         let a = a.map_err(|x| x.to_string())?;
         if a.key.local_name().as_ref() == name.as_bytes() {
-            let v = a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map_err(|x| x.to_string())?;
+            let v = a
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .map_err(|x| x.to_string())?;
             return Ok(Some(v.into_owned()));
         }
     }
@@ -55,15 +57,42 @@ fn norm(s: Option<String>) -> String {
 
 fn note_rule(e: &BytesStart, map: &mut HashMap<String, String>) -> Result<(), String> {
     if let Some(id) = attr(e, "id")? {
+        let id = id.trim();
         if !id.is_empty() {
-            map.insert(id, norm(attr(e, "severity")?));
+            map.insert(id.to_string(), norm(attr(e, "severity")?));
         }
     }
     Ok(())
 }
 
+/// A document has one root element: a second one may be a report appended to another.
+fn one_root(depth: usize, seen: bool) -> Result<(), String> {
+    if depth == 0 && seen {
+        return Err("more than one root element".to_string());
+    }
+    Ok(())
+}
+
+/// A rule that failed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub rule: String,
+    /// The result's own severity, else the rule's, in lower case; empty when neither names one.
+    pub severity: String,
+}
+
 /// Scan `xml` and return the verdict, or an error string for unparseable input.
 pub fn evaluate(xml: &str, gate: &str) -> Result<Verdict, String> {
+    let fails = failures(xml)?;
+    let counts = |fail: &&Failure| gate == "any" || rank(&fail.severity) >= rank(gate);
+    Ok(Verdict {
+        count: fails.iter().filter(counts).count(),
+        total_fails: fails.len(),
+    })
+}
+
+/// Every failed rule in the report, or an error string for unparseable input.
+pub fn failures(xml: &str) -> Result<Vec<Failure>, String> {
     let mut reader = Reader::from_str(xml);
     let mut rule_sev: HashMap<String, String> = HashMap::new();
     let mut fails: Vec<(String, String)> = Vec::new();
@@ -83,6 +112,7 @@ pub fn evaluate(xml: &str, gate: &str) -> Result<Verdict, String> {
         let ev = reader.read_event().map_err(|e| e.to_string())?;
         match ev {
             Event::Empty(e) => {
+                one_root(depth, saw_root)?;
                 saw_root = true;
                 // A self-closed element has no children or text: only a Rule matters.
                 if e.local_name().as_ref() == b"Rule" {
@@ -90,6 +120,7 @@ pub fn evaluate(xml: &str, gate: &str) -> Result<Verdict, String> {
                 }
             }
             Event::Start(e) => {
+                one_root(depth, saw_root)?;
                 saw_root = true;
                 depth += 1;
                 let name = e.local_name();
@@ -99,7 +130,7 @@ pub fn evaluate(xml: &str, gate: &str) -> Result<Verdict, String> {
                 }
                 if ln == b"rule-result" {
                     cur = Some(Rr {
-                        idref: attr(&e, "idref")?.unwrap_or_default(),
+                        idref: attr(&e, "idref")?.unwrap_or_default().trim().to_string(),
                         sev: norm(attr(&e, "severity")?),
                         depth,
                         text: String::new(),
@@ -128,6 +159,9 @@ pub fn evaluate(xml: &str, gate: &str) -> Result<Verdict, String> {
                 depth = depth.saturating_sub(1);
             }
             Event::Text(t) => {
+                if depth == 0 && !t.decode().map_err(|e| e.to_string())?.trim().is_empty() {
+                    return Err("text outside the root element".to_string());
+                }
                 if let Some(rr) = cur.as_mut() {
                     if rr.in_result == Some(depth) {
                         rr.text.push_str(&t.decode().map_err(|e| e.to_string())?);
@@ -166,20 +200,13 @@ pub fn evaluate(xml: &str, gate: &str) -> Result<Verdict, String> {
     if !saw_root || depth != 0 {
         return Err("no well-formed root element".to_string());
     }
-    let count = fails
-        .iter()
-        .filter(|(idref, own)| {
-            if gate == "any" {
-                return true;
-            }
-            let sev = if own.is_empty() {
-                rule_sev.get(idref).map(String::as_str).unwrap_or("")
-            } else {
-                own.as_str()
-            };
-            rank(sev) >= rank(gate)
-        })
-        .count();
-    Ok(Verdict { count, total_fails: fails.len() })
+    let named = |(rule, own): (String, String)| {
+        let severity = if own.is_empty() {
+            rule_sev.get(&rule).cloned().unwrap_or_default()
+        } else {
+            own
+        };
+        Failure { rule, severity }
+    };
+    Ok(fails.into_iter().map(named).collect())
 }
-

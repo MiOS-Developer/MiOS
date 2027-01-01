@@ -91,9 +91,10 @@ impl ManifestNode {
         Ok(ManifestNode {
             path: path.into(),
             summary: py::str_or_empty(field("summary")),
-            children: items(field("children"))?
+            children: names(field("children"))?
                 .iter()
-                .filter_map(|child| child_path(path, child.as_str().filter(|c| !c.is_empty())?))
+                .filter(|child| !child.is_empty())
+                .filter_map(|child| child_path(path, child))
                 .collect(),
             leaf_docs: items(field("leaf_docs"))?
                 .iter()
@@ -102,6 +103,18 @@ impl ManifestNode {
             emb: as_vector(field("emb")),
         })
     }
+}
+
+/// What the loop over `children` finds: the texts of a list, the keys of a table, the characters of a text.
+fn names(value: &Value) -> Result<Vec<String>, String> {
+    Ok(match value {
+        Value::Object(table) => table.keys().cloned().collect(),
+        Value::String(text) => text.chars().map(String::from).collect(),
+        _ => {
+            let names = items(value)?.iter().filter_map(Value::as_str);
+            names.map(str::to_string).collect()
+        }
+    })
 }
 
 /// A list's items; text and tables count as empty, a bare number or true makes the manifest invalid.
@@ -479,7 +492,9 @@ fn manifest_files(root: &Path) -> Vec<PathBuf> {
 }
 
 fn read_manifest(root: &Path, file: &Path) -> Result<ManifestNode, String> {
-    let data = py::loads(&std::fs::read_to_string(file).map_err(|e| e.to_string())?)?;
+    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+    // An id with more digits than a `Value` holds stays itself, as text.
+    let data = py::loads_with(&text, char::REPLACEMENT_CHARACTER, |number| number.into())?;
     let data = data.as_object().ok_or("manifest is not an object")?;
     let dir = file.parent().and_then(|dir| dir.strip_prefix(root).ok());
     let path = match dir.and_then(Path::to_str) {
@@ -1084,6 +1099,16 @@ mod tests {
             ("a", json!({"children": ["../b"]})),
             ("b", json!({"children": ["../a"]})),
         ]);
+        #[rustfmt::skip]
+        let odd = tree(vec![
+            ("t", json!({"children": "xy"})),
+            ("t/x", json!({"children": {"../y": ["z"], "": 1}})),
+            ("t/y", json!({})),
+        ]);
+        let long = r#"{"leaf_docs": [{"id": 12345678901234567890123}]}"#;
+        let (_long, long) = on_disk(&[("one", long)]);
+        let long = &long.node("one").unwrap().leaf_docs[0].id;
+        assert_eq!(long, "12345678901234567890123");
         let tuned = |rag: &ManifestRag, beam_width, max_depth| {
             let mut rag = rag.clone();
             rag.tuning = Tuning {
@@ -1105,6 +1130,7 @@ mod tests {
             ("beam", tuned(&stored, 1, 6), stored_nodes, stored_parents, "a a/x b", ". a a/x"),
             ("depth", tuned(&stored, 3, 1), stored_nodes, stored_parents, "a b", "."),
             ("several roots", from_rows(&rows[..3]).unwrap(), "[a b] a[a/x] a/x[] b[]", "<- a< b< a/x<a", "", " a a/x b"),
+            ("children no list", odd, "t[t/x t/y] t/x[t/y] t/y[]", "t<- t/x<t t/y<t", "t/y t/x", "t t/y t/x"),
             ("cycle", tuned(&looped, 3, 50), "a[b] b[a]", "a<- b<a", "a b", "a b"),
         ];
         for (label, rag, nodes, parents, picks, visited) in cases {

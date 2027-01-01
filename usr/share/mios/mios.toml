@@ -12709,6 +12709,7 @@ mios_agent_pipe = { account = "mios-ai", services = ["mios-agent-pipe.service"],
   "SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session",
   "UPDATE (emb, emb_model, emb_version) ON verb",
   "INSERT ON config_event",                             # verb's own record of changes
+  "SELECT, INSERT ON document_mutation_receipt",
 ] }
 mios_daemon         = { account = "mios-ai", services = ["mios-daemon.service"], in = ["mios_memory"] }
 mios_skills         = { account = "mios-ai", services = ["mios-skills-miner.service"], may = ["SELECT ON skill_invocation, tool_call, event", "SELECT, INSERT, UPDATE, DELETE ON skill"] }
@@ -28025,7 +28026,6 @@ scan_roots = ["usr/libexec/mios", "usr/lib/mios", "usr/bin", "tools"]
 grandfathered = [
   "tools/check-testhygiene.py",
   "tools/ci-suites.py",
-  "usr/bin/mios",
   "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py",
   "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_config.py",
   "usr/lib/mios/agent-pipe/test_mios_config.py",
@@ -30282,7 +30282,7 @@ repos = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.r
 # CI-only extras the harness needs beyond that set: sandbox tests (bubblewrap),
 # composefs sealing (mkcomposefs, composefs-info), unit verification
 # (systemd-analyze), the lint tier's pwsh and a Fedora-built .NET SDK, the
-# systemd-boot EFI program test-usb-format installs, test-boot-chain-verify's
+# systemd-boot EFI program the disks_and_media tests install, test-boot-chain-verify's
 # real-compiler tier (system ukify + the systemd-boot EFI stub build a UKI from the
 # image's own kernel, signed with sbsign and checked against a second key with
 # sbverify: systemd-ukify, sbsigntools), and the real OVMF firmware/descriptor
@@ -30344,7 +30344,6 @@ unit = [
     "tests/test-task-156-mao02-decision-packet.py",
     "tests/test-task-159-identity-delegation.py",
     "tests/test-task-162-mao08-topology-ssot.py",
-    "tests/test-task-3563-prompt-defense.py",
     "tests/test-task-429-psi-monitor.py",
     "tests/test-task-445-qemu-greenboot-runner.py",
     "tests/test-task-719-memory-distillation.py",
@@ -30353,8 +30352,6 @@ unit = [
     "tests/test-directory-dispatch.sh",
     "tests/test-deliberate.py",
     # Verified fixture suites: no real service, device, provider or image mutation.
-  "tests/test-android-signer-hook.py",
-  "tests/test-android-tv-parity-contract.py",
     "tests/test-mios-agy-handoff.py",
     "tools/mios-owui-migration/test_plan.py",
     "tools/mios-owui-migration/test_sqlite_inventory.py",
@@ -30440,9 +30437,6 @@ unit = [
     "tests/test-shared-login.py",
     "tests/test-portal-probe.py",
     "tests/test-portal-terminal-init.py",
-    "tests/test-android-app-only-browser.py",
-    "tests/test-crawl4ai-arch-fallback.py",
-    "tests/test-boot02-oscap-im-gate.py",
     "tests/test-account-identity.py",
     "tests/test-dock-catalog.py",
     "tests/test-agent-apps-launcher.py",
@@ -30954,7 +30948,7 @@ theme                  = { images = "all" }
 "theme.prompt"         = { images = ["mios", "mios-dev", "mios-field", "mios-xbox", "mios-xbox-arm"] }
 "theme.search"         = { images = ["mios", "mios-dev", "mios-field"] }
 "theme.shell"          = { images = ["mios", "mios-dev", "mios-field"] }
-"theme.surface_gate"   = { images = "all" }
+"theme.surface_gate"   = { images = ["mios", "mios-dev", "mios-field"] }
 "theme.terminal"       = { images = ["mios", "mios-dev", "mios-field", "mios-xbox", "mios-xbox-arm"] }
 "theme.tmux"           = { images = ["mios", "mios-dev", "mios-metal", "mios-field"] }
 "theme.wallpaper"      = { images = ["mios", "mios-dev", "mios-field", "mios-xbox", "mios-xbox-arm"] }
@@ -31001,6 +30995,7 @@ branding               = { images = "all" }
 "theme.wallpaper.linux_runner"      = "the Linux QML wallpaper host"
 "theme.wallpaper.linux_host"        = "the Linux QML wallpaper host"
 "theme.wallpaper.linux_web_host"    = "the Linux QML wallpaper host"
+"theme.surface_gate"                = "a check of the source tree when MiOS is built; no image reads it"
 "theme.wallpaper.hdr_policy"        = "Linux native HDR wallpaper host policy; MiOS-Xbox renders Windows wallpaper"
 "theme.wallpaper.hdr_exposure"      = "Linux native HDR wallpaper diffuse exposure; MiOS-Xbox renders Windows wallpaper"
 "theme.wallpaper.linux_hdr_runner"  = "the Linux native HDR wallpaper host"
@@ -34648,7 +34643,7 @@ WantedBy = 'timers.target'
 comment = "# AI-hint: Sends a snapshot of the pgvector dump directory to another Blade and prunes the snapshots this Blade received ([k3s.stateful.pgvector]); writes nothing on a node with no other Blade.\n# AI-related: usr/lib/systemd/system/mios-stateful-backup-pgvector.timer, src/mios-rs/miosd/src/stateful_backup.rs, usr/share/mios/mios.toml\n\n"
 Description = 'MiOS off-Blade backup of pgvector state'
 Documentation = 'file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md'
-After = 'network-online.target mios-ssh-mesh-identity.service mios-pgvector-backup.service'
+After = 'network-online.target mios-ssh-mesh-identity.service mios-pgvector-backup.service mios-backup-pgvector.service'
 Wants = 'network-online.target'
 
 [units."mios-stateful-backup-pgvector.service".Service]
@@ -38236,7 +38231,7 @@ default_ref = "HEAD"
 # Android USB tether: the CDC-NCM link every Android-node task depends on.
 # Consumer: usr/libexec/mios/mios-tether-android (status, setup_host). The udev
 # rule usr/lib/udev/rules.d/99-mios-ncm.rules carries the same NCM ids (udev
-# cannot read this file); tests/test-task-3153-usb-cdc-ncm-gadget.py pins them equal.
+# cannot read this file); src/mios-rs/mios-tests/src/phones_and_nanokvm/phones.rs pins them equal.
 # Gadget-side switching is documented, never assumed: the stock AOSP gadget
 # instance is rndis.gs4 and Android init unbinds by writing "none" to UDC.
 [edge.android_tether]

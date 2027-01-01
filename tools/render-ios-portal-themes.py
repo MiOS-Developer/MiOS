@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Generate iOS MiOS Portal SSOT theme, glass physics, brand constants, Asset Catalog colorsets, and AppIcon from mios.toml via the shared Android resolver.
-# AI-related: usr/share/mios/mios.toml, tools/render-android-portal-themes.py, tools/mios-portal-ios/, tests/test-ios-portal-themes.py
+# AI-related: usr/share/mios/mios.toml, tools/render-android-portal-themes.py, tools/mios-portal-ios/, src/mios-rs/mios-tests/src/phones_and_nanokvm/phones.rs
 """Export MiOS SSOT day/night palettes, desktop-matched hyprglass optics, brand strings, Xcode colorsets, and AppIcon for MiOS Portal on iPhone."""
 
 from __future__ import annotations

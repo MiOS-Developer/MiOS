@@ -8,31 +8,23 @@ use crate::{
     py,
 };
 use futures_util::future::BoxFuture;
+pub use mios_runtime::shared::psi::PsiSample;
+use mios_runtime::shared::psi::{
+    switched_on, Governor, Limits, Sample, Trigger, CRITICAL, PRESSURE_DIR,
+};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
-    fs,
-    io::{BufRead, BufReader},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
-const PRESSURE_DIR: &str = "/proc/pressure"; // kernel ABI, not a setting
-const RESOURCES: [&str; 3] = ["cpu", "memory", "io"];
-const NORMAL: &str = "NORMAL";
-const WARNING: &str = "WARNING";
-const CRITICAL: &str = "CRITICAL";
 /// How many samples `/v1/system/psi` lists.
 const HISTORY: usize = 10;
 
 fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// `round(value, 2)`
-fn round2(value: f64) -> f64 {
-    format!("{value:.2}").parse().unwrap_or(value)
 }
 
 // ---- settings ---------------------------------------------------------------------------------
@@ -57,279 +49,10 @@ fn number(app: &App, key: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("[psi].{key} is not a number"))
 }
 
-/// Percentages of `some avg10`, but `cpu_busy`, which is the host's CPU use.
-struct Limits {
-    interval_s: f64,
-    warning: f64,
-    critical: f64,
-    cpu_busy: f64,
-    clear: f64,
-    critical_clear: f64,
-}
-
-impl Limits {
-    fn read(app: &App) -> Result<Limits, String> {
-        let interval_s = number(app, "sample_interval_ms")? / 1000.0;
-        let warning = number(app, "warning_threshold")?;
-        let critical = number(app, "critical_threshold")?;
-        let cpu_busy = number(app, "cpu_busy_threshold_pct")?;
-        let margin = number(app, "clear_margin_pct")?;
-        Ok(Limits {
-            interval_s: interval_s.max(0.01),
-            warning,
-            critical,
-            cpu_busy,
-            clear: warning - margin,
-            critical_clear: critical - margin,
-        })
-    }
-
-    fn none() -> Limits {
-        Limits {
-            interval_s: f64::NAN,
-            warning: f64::NAN,
-            critical: f64::NAN,
-            cpu_busy: f64::NAN,
-            clear: f64::NAN,
-            critical_clear: f64::NAN,
-        }
-    }
-}
-
-/// Whether to sample, or why sampling cannot be used.
-fn switched_on(app: &App, limits: &Limits) -> Result<bool, String> {
-    let (warning, critical) = (limits.warning, limits.critical);
-    if !(0.0 <= warning && warning < critical && critical.is_finite()) {
-        return Err("[psi] thresholds must be finite with 0 <= warning < critical".into());
-    }
-    if !(limits.cpu_busy > 0.0 && limits.cpu_busy <= 100.0) {
-        return Err("[psi].cpu_busy_threshold_pct must be finite and in (0, 100]".into());
-    }
-    let text = setting(app, "enable")?.to_lowercase();
-    Ok(!matches!(text.as_str(), "false" | "0" | "no" | "off"))
-}
-
-// ---- one sample -------------------------------------------------------------------------------
-
-/// The share of time (%) stalled over three windows, and the total in microseconds.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Stall {
-    avg10: f64,
-    avg60: f64,
-    avg300: f64,
-    total: i64,
-}
-
-impl Stall {
-    fn to_json(&self) -> Value {
-        json!({
-            "avg10": round2(self.avg10),
-            "avg60": round2(self.avg60),
-            "avg300": round2(self.avg300),
-            "total": self.total,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Pressure {
-    resource: &'static str,
-    some: Stall,
-    full: Option<Stall>,
-}
-
-impl Pressure {
-    /// No pressure, for a host without this file.
-    fn zero(resource: &'static str) -> Pressure {
-        Pressure {
-            resource,
-            some: Stall::default(),
-            full: (resource != "cpu").then(Stall::default),
-        }
-    }
-
-    fn to_json(&self) -> Value {
-        json!({
-            "resource": self.resource,
-            "some": self.some.to_json(),
-            "full": self.full.as_ref().map(Stall::to_json),
-        })
-    }
-}
-
-/// `some avg10=0.00 avg60=0.00 avg300=0.00 total=0`, or the same for `full`. A field that does not
-/// read counts as 0, but without avg10 the line says nothing.
-fn parse_line(line: &str) -> Option<(String, Stall)> {
-    let mut parts = line.split_whitespace();
-    let kind = parts.next()?.to_lowercase();
-    if kind != "some" && kind != "full" {
-        return None;
-    }
-    let mut stall = Stall::default();
-    let mut avg10 = None;
-    for (key, value) in parts.filter_map(|part| part.split_once('=')) {
-        let value = Value::from(value);
-        match key.to_lowercase().as_str() {
-            "avg10" => avg10 = py::float(&value).or(avg10),
-            "avg60" => stall.avg60 = py::float(&value).unwrap_or(stall.avg60),
-            "avg300" => stall.avg300 = py::float(&value).unwrap_or(stall.avg300),
-            "total" => stall.total = py::int(&value).unwrap_or(stall.total),
-            _ => {}
-        }
-    }
-    stall.avg10 = avg10?;
-    Some((kind, stall))
-}
-
-fn parse(text: &str, resource: &'static str) -> Pressure {
-    let mut found = Pressure {
-        resource,
-        some: Stall::default(),
-        full: None,
-    };
-    for (kind, stall) in text.lines().filter_map(parse_line) {
-        if kind == "some" {
-            found.some = stall;
-        } else {
-            found.full = Some(stall);
-        }
-    }
-    found
-}
-
-/// A resource above a threshold.
-#[derive(Clone)]
-struct Trigger {
-    resource: &'static str,
-    value: f64,
-    threshold: f64,
-    level: &'static str,
-}
-
-impl Trigger {
-    const METRIC: &'static str = "some.avg10";
-
-    fn to_json(&self) -> Value {
-        json!({
-            "resource": self.resource,
-            "metric": Self::METRIC,
-            "value": round2(self.value),
-            "threshold": round2(self.threshold),
-            "level": self.level,
-        })
-    }
-}
-
-#[derive(Clone)]
-struct Sample {
-    at: f64,
-    /// In the order of RESOURCES.
-    pressures: [Pressure; 3],
-    level: &'static str,
-    triggers: Vec<Trigger>,
-    available: bool,
-    worst: PsiSample,
-    cpu_busy_pct: Option<f64>,
-    cpu_critical_eligible: bool,
-}
-
-impl Sample {
-    fn throttled(&self) -> bool {
-        self.level == CRITICAL
-    }
-
-    fn triggers_json(&self) -> Value {
-        self.triggers.iter().map(Trigger::to_json).collect()
-    }
-
-    fn resources_json(&self) -> Value {
-        let rows = self.pressures.iter();
-        Value::Object(rows.map(|p| (p.resource.into(), p.to_json())).collect())
-    }
-
-    fn to_json(&self) -> Value {
-        let [cpu, memory, io] = &self.pressures;
-        json!({
-            "available": self.available,
-            "timestamp": self.at,
-            "level": self.level,
-            "throttled": self.throttled(),
-            "highest_resource": self.worst.highest_resource,
-            "highest_avg10": round2(self.worst.highest_avg10),
-            "cpu_busy_pct": self.cpu_busy_pct,
-            "cpu_critical_eligible": self.cpu_critical_eligible,
-            "triggers": self.triggers_json(),
-            "resources": self.resources_json(),
-            "cpu": cpu.to_json(),
-            "memory": memory.to_json(),
-            "io": io.to_json(),
-        })
-    }
-
-    /// What subscribers are told about this sample.
-    fn event(&self, previous: &str) -> Value {
-        let throttled = self.throttled();
-        let over: Vec<_> = self
-            .triggers
-            .iter()
-            .map(|t| {
-                format!(
-                    "{} {}={:.1}% > {:.1}% ({})",
-                    t.resource,
-                    Trigger::METRIC,
-                    t.value,
-                    t.threshold,
-                    t.level
-                )
-            })
-            .collect();
-        let over = over.join(", ");
-        let (kind, message) = match self.level {
-            CRITICAL => (
-                "psi_throttling",
-                format!("PSI CRITICAL pressure detected (throttling active): {over}"),
-            ),
-            WARNING => (
-                "psi_warning",
-                format!("PSI WARNING elevated pressure detected: {over}"),
-            ),
-            _ => (
-                "psi_normal",
-                format!("PSI pressure normalized (recovered from {previous})"),
-            ),
-        };
-        json!({
-            "type": kind,
-            "level": self.level,
-            "throttled": throttled,
-            "timestamp": self.at,
-            "triggers": self.triggers_json(),
-            "resources": self.resources_json(),
-            "cpu_busy_pct": self.cpu_busy_pct,
-            "cpu_critical_eligible": self.cpu_critical_eligible,
-            "previous_level": previous,
-            "state_changed": previous != self.level,
-            "throttling_changed": (previous == CRITICAL) != throttled,
-            "message": message,
-        })
-    }
-}
-
 // ---- the sampler ------------------------------------------------------------------------------
 
-/// The worst resource of one sample; None when nothing is stalled.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PsiSample {
-    pub highest_resource: Option<&'static str>,
-    pub highest_avg10: f64,
-}
-
 struct State {
-    level: &'static str,
-    /// Samples in a row low enough to clear the level; two clear it.
-    low_samples: u8,
-    cpu_times: Option<[u128; 8]>,
-    cpu_busy_high: bool,
+    governor: Governor,
     /// The newest last.
     history: VecDeque<Sample>,
 }
@@ -338,9 +61,6 @@ struct State {
 /// With an unset or invalid `[psi]` it never reports pressure. `start` returns the error, unless it
 /// is only about `enable` or the range of a threshold, which leave the server running.
 pub struct PsiSampler {
-    dir: PathBuf,
-    enabled: bool,
-    limits: Limits,
     /// Why the server must not start.
     problem: Option<String>,
     state: Mutex<State>,
@@ -356,27 +76,21 @@ impl Part for PsiSampler {
 impl PsiSampler {
     /// `dir` holds the pressure files, and its parent the `stat` file that goes with them.
     fn reading(app: &App, dir: PathBuf) -> Self {
-        let (mut limits, problem) = match Limits::read(app) {
+        let (mut limits, problem) = match Limits::read(|key| number(app, key)) {
             Ok(limits) => (limits, None),
             Err(why) => (Limits::none(), Some(why)),
         };
         // These turn the sampler off; only an unreadable number keeps the server from starting.
         let enabled = problem.is_none()
-            && switched_on(app, &limits).unwrap_or_else(|why| {
+            && switched_on(&limits, |key| setting(app, key)).unwrap_or_else(|why| {
                 crate::warning!("Linux PSI monitor is off: {why}");
                 limits = Limits::none(); // nothing is over a limit that is refused
                 false
             });
         PsiSampler {
-            dir,
-            enabled,
-            limits,
             problem,
             state: Mutex::new(State {
-                level: NORMAL,
-                low_samples: 0,
-                cpu_times: None,
-                cpu_busy_high: false,
+                governor: Governor::new(dir, limits, enabled),
                 history: VecDeque::new(),
             }),
             task: Mutex::default(),
@@ -385,17 +99,17 @@ impl PsiSampler {
 
     /// Sampling is enabled and this host has pressure files.
     pub fn available(&self) -> bool {
-        self.enabled && RESOURCES.iter().any(|name| self.dir.join(name).is_file())
+        lock(&self.state).governor.available()
     }
 
     /// "NORMAL", "WARNING" or "CRITICAL".
     pub fn current_level(&self) -> &'static str {
-        lock(&self.state).level
+        lock(&self.state).governor.level
     }
 
     /// The last sample; takes one when there is none yet.
     pub fn latest_metrics(&self) -> PsiSample {
-        self.latest(&mut lock(&self.state)).worst
+        Self::latest(&mut lock(&self.state)).worst
     }
 
     pub fn is_critical(&self) -> bool {
@@ -405,7 +119,7 @@ impl PsiSampler {
     /// Why requests are shed now; None below critical pressure.
     pub fn get_shed_reason(&self) -> Option<String> {
         let state = lock(&self.state);
-        if state.level != CRITICAL {
+        if state.governor.level != CRITICAL {
             return None;
         }
         let sample = state.history.back()?;
@@ -432,7 +146,7 @@ impl PsiSampler {
                     t.resource,
                     Trigger::METRIC,
                     t.value,
-                    self.limits.critical_clear
+                    state.governor.limits.critical_clear
                 )
             },
         ))
@@ -441,16 +155,17 @@ impl PsiSampler {
     /// The JSON body of `/v1/system/psi`.
     pub fn get_metrics_dict(&self) -> Value {
         let mut state = lock(&self.state);
-        let mut body = self.latest(&mut state).to_json();
+        let mut body = Self::latest(&mut state).to_json();
+        let limits = &state.governor.limits;
         body["thresholds"] = json!({
-            "warning": self.limits.warning,
-            "critical": self.limits.critical,
-            "cpu_busy_threshold_pct": self.limits.cpu_busy,
-            "hysteresis_clear": self.limits.clear,
-            "hysteresis_crit_clear": self.limits.critical_clear,
-            "sample_interval_s": self.limits.interval_s,
+            "warning": limits.warning,
+            "critical": limits.critical,
+            "cpu_busy_threshold_pct": limits.cpu_busy,
+            "hysteresis_clear": limits.clear,
+            "hysteresis_crit_clear": limits.critical_clear,
+            "sample_interval_s": limits.interval_s,
         });
-        body["available"] = self.available().into();
+        body["available"] = state.governor.available().into();
         body["history"] = state.history.iter().map(Sample::to_json).collect();
         body
     }
@@ -459,115 +174,19 @@ impl PsiSampler {
     #[cfg(test)]
     pub fn hold_critical(&self) {
         let mut state = lock(&self.state);
-        self.latest(&mut state);
-        state.level = CRITICAL;
+        Self::latest(&mut state);
+        state.governor.level = CRITICAL;
     }
 
-    fn latest(&self, state: &mut State) -> Sample {
+    fn latest(state: &mut State) -> Sample {
         match state.history.back() {
             Some(sample) => sample.clone(),
-            None => self.sample(state),
+            None => Self::sample(state),
         }
     }
 
-    fn read(&self, resource: &'static str) -> Pressure {
-        let bytes = self.enabled.then(|| fs::read(self.dir.join(resource)));
-        match bytes {
-            Some(Ok(bytes)) => parse(&String::from_utf8_lossy(&bytes), resource),
-            _ => Pressure::zero(resource),
-        }
-    }
-
-    fn sample(&self, state: &mut State) -> Sample {
-        let limits = &self.limits;
-        let available = self.available();
-        let cpu_busy_pct = if available {
-            cpu_busy_pct(&self.dir, &mut state.cpu_times)
-        } else {
-            None
-        };
-        if let Some(busy) = cpu_busy_pct {
-            let margin = limits.critical - limits.critical_clear;
-            if busy >= limits.cpu_busy {
-                state.cpu_busy_high = true;
-            } else if busy <= (limits.cpu_busy - margin).max(0.0) {
-                state.cpu_busy_high = false;
-            }
-        }
-        // Tasks held back by a CPU quota stall while the host still has idle cores, so CPU stalls
-        // are critical only on a busy host. Without a reading they stay critical.
-        let cpu_critical_eligible = cpu_busy_pct.is_none() || state.cpu_busy_high;
-
-        let pressures = RESOURCES.map(|name| self.read(name));
-        let mut worst = PsiSample {
-            highest_resource: None,
-            highest_avg10: 0.0,
-        };
-        let mut critical_avg10 = 0.0_f64;
-        let mut triggers = Vec::new();
-        for pressure in &pressures {
-            let (resource, value) = (pressure.resource, pressure.some.avg10);
-            if value > worst.highest_avg10 {
-                worst = PsiSample {
-                    highest_resource: Some(resource),
-                    highest_avg10: value,
-                };
-            }
-            let eligible = resource != "cpu" || cpu_critical_eligible;
-            if eligible {
-                critical_avg10 = critical_avg10.max(value);
-            }
-            let (threshold, level) = if value > limits.critical && eligible {
-                (limits.critical, CRITICAL)
-            } else if value > limits.warning {
-                (limits.warning, WARNING)
-            } else {
-                continue;
-            };
-            triggers.push(Trigger {
-                resource,
-                value,
-                threshold,
-                level,
-            });
-        }
-
-        let mut low_samples = 0;
-        let level = if !available {
-            NORMAL
-        } else if state.level != CRITICAL && critical_avg10 > limits.critical {
-            CRITICAL
-        } else if state.level == NORMAL {
-            if worst.highest_avg10 > limits.warning {
-                WARNING
-            } else {
-                NORMAL
-            }
-        } else if worst.highest_avg10 <= limits.clear {
-            if state.low_samples >= 1 {
-                NORMAL
-            } else {
-                low_samples = 1;
-                state.level
-            }
-        } else if critical_avg10 <= limits.critical_clear {
-            WARNING
-        } else {
-            state.level
-        };
-        state.level = level;
-        state.low_samples = low_samples;
-
-        let sample = Sample {
-            at: py::now(),
-            pressures,
-            level,
-            triggers,
-            available,
-            worst,
-            cpu_busy_pct,
-            cpu_critical_eligible,
-        };
+    fn sample(state: &mut State) -> Sample {
+        let sample = state.governor.sample();
         if state.history.len() == HISTORY {
             state.history.pop_front();
         }
@@ -580,7 +199,7 @@ impl PsiSampler {
     fn sample_and_signal(&self) -> Option<(&'static str, Value)> {
         let (previous, sample) = {
             let mut state = lock(&self.state);
-            (state.level, self.sample(&mut state))
+            (state.governor.level, Self::sample(&mut state))
         };
         let throttled = sample.throttled();
         if !throttled && previous != CRITICAL {
@@ -606,36 +225,6 @@ fn sample_and_broadcast(app: &App, sampler: &PsiSampler) {
     }
 }
 
-/// The host's CPU use since the last call, without idle time and I/O wait. None, so that nothing is
-/// relaxed on it, for the first reading, an unreadable one, and counters that stood still or went back.
-fn cpu_busy_pct(pressure_dir: &Path, last: &mut Option<[u128; 8]>) -> Option<f64> {
-    let current = cpu_times(&pressure_dir.with_file_name("stat"));
-    let previous = std::mem::replace(last, current)?;
-    let mut spent = current?;
-    for (now, before) in spent.iter_mut().zip(previous) {
-        *now = now.checked_sub(before)?;
-    }
-    let total: u128 = spent.iter().sum();
-    (total > 0).then(|| 100.0 * (total - spent[3] - spent[4]) as f64 / total as f64)
-}
-
-/// The first eight counters of the `cpu` line: the guest counters after them are already in user and nice.
-fn cpu_times(stat: &Path) -> Option<[u128; 8]> {
-    let mut line = String::new();
-    BufReader::new(fs::File::open(stat).ok()?)
-        .read_line(&mut line)
-        .ok()?;
-    let mut fields = line.split_whitespace();
-    if fields.next() != Some("cpu") {
-        return None;
-    }
-    let mut times = [0; 8];
-    for time in &mut times {
-        *time = fields.next()?.parse::<u64>().ok()?.into();
-    }
-    Some(times)
-}
-
 /// `[psi].throttle_status` as configured. Read it once at start, where an error must stop the
 /// server; the caller replaces anything but 429 and 503 with 429.
 pub fn throttle_status(app: &Arc<App>) -> Result<i64, String> {
@@ -657,13 +246,16 @@ pub fn start<'a>(app: &'a Arc<App>) -> BoxFuture<'a, Result<(), String>> {
             return Ok(());
         }
         sample_and_broadcast(app, &sampler);
-        let limits = &sampler.limits;
+        let (limits, dir) = {
+            let state = lock(&sampler.state);
+            (state.governor.limits, state.governor.dir.clone())
+        };
         crate::info!(
             "Starting PSI sampler loop (interval={:.2}s, warn={:.1}%, crit={:.1}%, proc_dir={})",
             limits.interval_s,
             limits.warning,
             limits.critical,
-            sampler.dir.display()
+            dir.display()
         );
         let pause = Duration::try_from_secs_f64(limits.interval_s).unwrap_or(Duration::MAX);
         // The sampler owns the task, so the task must not own the sampler.
@@ -695,6 +287,8 @@ pub fn stop<'a>(app: &'a Arc<App>) -> BoxFuture<'a, ()> {
 mod tests {
     use super::*;
     use crate::scheduler::vram::over_global_ceiling;
+    use mios_runtime::shared::psi::{parse, parse_line, Stall, NORMAL, RESOURCES, WARNING};
+    use std::fs;
 
     const PSI: &str = "[psi]\nenable = true\nsample_interval_ms = 2000\nwarning_threshold = 40.0\n\
         critical_threshold = 70.0\ncpu_busy_threshold_pct = 90.0\nclear_margin_pct = 10.0\nthrottle_status = 429\n";

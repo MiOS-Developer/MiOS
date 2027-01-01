@@ -4,11 +4,13 @@ use crate::support::*;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{
+    collections::VecDeque,
     fs,
     io::{BufRead, BufReader, Read, Write},
-    net::{Shutdown, TcpListener},
+    net::{Shutdown, TcpListener, TcpStream},
     os::unix::fs::symlink,
     path::Path,
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
 };
 
@@ -41,6 +43,14 @@ pub(super) const CASES: &[Case] = &[
         journal_cursor,
     ),
     ("a repeated journal line is embedded once", journal_flood),
+    (
+        "a journal line that is not surely stored is not skipped",
+        journal_failures,
+    ),
+    (
+        "the journal stream keeps a batch until the database takes it",
+        journal_retry,
+    ),
     ("SQL values travel apart from the SQL", bound_values),
     (
         "a PostgreSQL connection has a time limit and no password",
@@ -406,18 +416,157 @@ fn overlay_sync() -> Check {
     Ok(())
 }
 
-/// A journal, and stand-ins for psql and journalctl that keep what they were given.
-struct Journal(tempfile::TempDir);
+/// What the database of a journal says to an insert that it does not store.
+enum Says {
+    /// An error with this code, whose text quotes the row.
+    Error(&'static str),
+    OneRowLess,
+}
+
+/// A PostgreSQL server that keeps the values it is sent.
+#[derive(Default)]
+struct Kept {
+    rows: Vec<Vec<Option<String>>>,
+    connections: usize,
+    /// What was asked for when signing in.
+    hello: String,
+}
+
+/// One message of a client, its kind and its body. The first one has no kind.
+fn heard(mut from: &TcpStream, first: bool) -> Option<(u8, Vec<u8>)> {
+    let (mut kind, mut size) = ([0], [0; 4]);
+    if !first {
+        from.read_exact(&mut kind).ok()?;
+    }
+    from.read_exact(&mut size).ok()?;
+    let mut body = vec![0; u32::from_be_bytes(size) as usize - 4];
+    from.read_exact(&mut body).ok()?;
+    Some((kind[0], body))
+}
+
+/// The values of a Bind message; all are text.
+fn bound(body: &[u8]) -> Vec<Option<String>> {
+    // After the names of the portal and of the statement.
+    let mut rest = body.splitn(3, |byte| *byte == 0).nth(2).unwrap();
+    let mut take = |size: usize| {
+        let (taken, left) = rest.split_at(size);
+        rest = left;
+        taken
+    };
+    let mut count = || usize::from(u16::from_be_bytes(take(2).try_into().unwrap()));
+    let formats = count();
+    (0..formats).for_each(|_| assert!(count() < 2));
+    let values = count();
+    let value = |_| {
+        let size = i32::from_be_bytes(take(4).try_into().unwrap());
+        let text = take(usize::try_from(size).ok()?).to_vec();
+        Some(String::from_utf8(text).unwrap())
+    };
+    (0..values).map(value).collect()
+}
+
+/// Serves one connection: `plan` says what to answer next, and `Stored` after its end.
+fn serve(mut stream: &TcpStream, kept: &Mutex<Kept>, plan: &Mutex<VecDeque<Says>>) -> Option<()> {
+    let hello = heard(stream, true)?.1;
+    {
+        let mut kept = kept.lock().unwrap();
+        kept.connections += 1;
+        kept.hello = String::from_utf8_lossy(&hello[4..]).replace('\0', " ");
+    }
+    stream.write_all(READY).ok()?;
+    let (mut out, mut sent) = (Vec::new(), Vec::new());
+    loop {
+        let (kind, body) = heard(stream, false)?;
+        match kind {
+            b'P' => {
+                let values = body.iter().filter(|byte| **byte == b'$').count();
+                // All of them are text, the type with the number 25.
+                let types = [
+                    &(values as u16).to_be_bytes()[..],
+                    &[0, 0, 0, 25].repeat(values),
+                ];
+                out.extend(message(b"1", b""));
+                out.extend(message(b"t", &types.concat()));
+                out.extend(message(b"n", b""));
+            }
+            b'B' => {
+                sent = bound(&body);
+                out.extend(message(b"2", b""));
+            }
+            b'E' => {
+                let rows = sent.len() / 8;
+                let done = |rows: usize| message(b"C", format!("INSERT 0 {rows}\0").as_bytes());
+                out.extend(match plan.lock().unwrap().pop_front() {
+                    Some(Says::Error(code)) => {
+                        let text = format!("SERROR\0VERROR\0C{code}\0Mrow: a secret\0\0");
+                        message(b"E", text.as_bytes())
+                    }
+                    Some(Says::OneRowLess) => done(rows - 1),
+                    None => {
+                        let values = sent.chunks(8).map(<[_]>::to_vec);
+                        kept.lock().unwrap().rows.extend(values);
+                        done(rows)
+                    }
+                });
+            }
+            b'C' => out.extend(message(b"3", b"")),
+            b'S' => {
+                out.extend(message(b"Z", b"I"));
+                stream.write_all(&std::mem::take(&mut out)).ok()?;
+            }
+            b'X' => return None,
+            _ => {}
+        }
+    }
+}
+
+/// A journal, its database, and a stand-in for journalctl that keeps what it was given.
+struct Journal {
+    dir: tempfile::TempDir,
+    port: u16,
+    database: Arc<Mutex<Kept>>,
+}
 impl Journal {
     fn new() -> Journal {
+        Journal::with([])
+    }
+    fn with<const N: usize>(plan: [Says; N]) -> Journal {
         let dir = tempfile::tempdir().unwrap();
-        stand_in(dir.path(), "psql", "#!/bin/sh\ncat >>\"$0.sql\"\n");
-        let journalctl = "#!/bin/sh\nprintf '%s\\n' \"$@\" >\"$0.args\"\n";
-        stand_in(dir.path(), "journalctl", journalctl);
-        Journal(dir)
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let database = Arc::<Mutex<Kept>>::default();
+        let (kept, plan) = (database.clone(), Mutex::new(VecDeque::from(plan)));
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                serve(&stream, &kept, &plan);
+            }
+        });
+        let journal = Journal {
+            dir,
+            port,
+            database,
+        };
+        journal.says("");
+        journal
+    }
+    /// What journalctl does besides.
+    fn says(&self, script: &str) {
+        let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >\"$0.args\"\n{script}\n");
+        stand_in(self.dir.path(), "journalctl", &script);
     }
     fn kept(&self, name: &str) -> Option<String> {
-        fs::read_to_string(self.0.path().join(name)).ok()
+        fs::read_to_string(self.dir.path().join(name)).ok()
+    }
+    fn tool(&self, args: &[&str]) -> Run {
+        let dir = self.dir.path();
+        let port = self.port.to_string();
+        miosd("mios-log-streamer")
+            .args(["--json", "--db-host", "127.0.0.1", "--db-port", &port])
+            .args(["--cursor-file".into(), dir.join("state/cursor")])
+            .args(args)
+            .env("MIOS_TOML_ROOT", repo())
+            .env("XDG_CONFIG_HOME", dir)
+            .path_first(dir)
     }
     /// Streams these records, or journalctl's without any, and returns the summary.
     fn stream(
@@ -425,34 +574,25 @@ impl Journal {
         records: &[Value],
         args: &[&str],
     ) -> Result<Value, Box<dyn std::error::Error>> {
-        let dir = self.0.path();
-        let mut tool = miosd("mios-log-streamer")
-            .args(["--once", "--json", "--cursor-file"])
-            .args([dir.join("state/cursor")])
-            .args(args)
-            .env("MIOS_TOML_ROOT", repo())
-            .env("XDG_CONFIG_HOME", dir)
-            .path_first(dir);
+        let mut tool = self.tool(args).args(["--once"]);
         if !records.is_empty() {
-            let lines: String = records.iter().map(|r| format!("{r}\n")).collect();
-            write(&dir.join("journal"), &lines);
-            tool = tool.args(["--input-file".into(), dir.join("journal")]);
+            let journal = self.dir.path().join("journal");
+            write(&journal, &lines(records));
+            tool = tool.args(["--input-file".into(), journal]);
         }
         Ok(serde_json::from_str(&tool.ok()?)?)
     }
-    /// The inserted rows: unit, priority, message, other fields, vector, and "NULL" or the vector's version.
-    fn rows(&self) -> Vec<[String; 6]> {
-        let quoted = r"'((?:[^']|'')*)'";
-        let row = format!(
-            r"\({quoted}, (\d+), {quoted}, {quoted}::jsonb, {quoted}::vector, {quoted}, {quoted}, ([^)]+)\)"
-        );
-        let sql = self.kept("psql.sql").unwrap_or_default();
-        assert!(sql.starts_with("INSERT INTO system_logs "), "{sql}");
-        let rows = Regex::new(&row).unwrap();
-        let rows = rows.captures_iter(&sql);
-        rows.map(|row| [1, 2, 3, 4, 5, 8].map(|i| row[i].replace("''", "'")))
+    /// The stored rows: unit, priority, message, other fields, vector, time, origin and the vector's version.
+    fn rows(&self) -> Vec<[Option<String>; 8]> {
+        let rows = self.database.lock().unwrap().rows.clone();
+        rows.into_iter()
+            .map(|row| row.try_into().unwrap())
             .collect()
     }
+}
+
+fn lines(records: &[Value]) -> String {
+    records.iter().map(|record| format!("{record}\n")).collect()
 }
 
 fn journal_rows() -> Check {
@@ -484,17 +624,28 @@ fn journal_rows() -> Check {
     let rows = journal.rows();
     let seen: Vec<_> = rows
         .iter()
-        .map(|[unit, priority, message, ..]| [unit, priority, message].map(String::clone))
+        .map(|[unit, priority, message, ..]| [unit, priority, message].map(|v| v.clone().unwrap()))
         .collect();
     assert_eq!(seen, stored);
-    for [.., fields, vector, version] in &rows {
+    for [_, _, _, fields, vector, _, origin, version] in &rows {
+        let [fields, vector] = [fields, vector].map(|text| text.as_deref().unwrap());
         assert_eq!(serde_json::from_str::<Value>(fields)?["pid"], "10442");
+        assert_eq!(origin.as_deref(), Some("local"));
         let vector: Vec<f64> = serde_json::from_str(vector)?;
         let length = vector.iter().map(|x| x * x).sum::<f64>().sqrt();
-        assert_eq!((vector.len(), &**version), (768, "NULL"));
+        assert_eq!((vector.len(), version), (768, &None));
         assert!((length - 1.0).abs() < 1e-3, "{length}");
     }
-    Ok(())
+    let database = journal.database.lock().unwrap();
+    assert_eq!(database.connections, 1);
+    has(
+        &database.hello,
+        &[
+            "application_name mios-log-streamer",
+            "statement_timeout=15000",
+            "synchronous_commit=on",
+        ],
+    )
 }
 
 fn journal_cursor() -> Check {
@@ -503,16 +654,119 @@ fn journal_cursor() -> Check {
     journal.stream(&[], &[])?;
     lacks(&asked(), &["--after-cursor"])?;
     let line = [json!({"PRIORITY": "3", "MESSAGE": "disk full", "__CURSOR": "s=548a;i=1a4b"})];
-    let summary = journal.stream(&line, &["--mock-embeddings", "--mock-db"])?;
+    let cursor = || journal.kept("state/cursor");
+    for mock in [&["--mock"][..], &["--mock-embeddings", "--dry-run"]] {
+        let summary = journal.stream(&line, mock)?;
+        assert_eq!(summary["batches_flushed"], 1);
+        assert!(journal.rows().is_empty(), "a mock run stores nothing");
+        assert_eq!(cursor(), None, "and moves no cursor");
+    }
+    let summary = journal.stream(&line, &["--mock-embeddings"])?;
     assert_eq!(summary["status"], "success");
-    assert_eq!(summary["batches_flushed"], 1);
-    assert_eq!(journal.kept("psql.sql"), None, "a mock run stores nothing");
     assert_eq!(
-        journal.kept("state/cursor").as_deref(),
-        Some("s=548a;i=1a4b")
+        (journal.rows().len(), cursor()),
+        (1, Some("s=548a;i=1a4b".into()))
     );
     journal.stream(&[], &[])?;
-    has(&asked(), &["--after-cursor\ns=548a;i=1a4b\n"])
+    has(&asked(), &["--after-cursor\ns=548a;i=1a4b\n"])?;
+    lacks(&asked(), &["--no-tail"])?;
+    // One that follows takes the whole backlog, not only its last ten lines.
+    journal.tool(&["--since", "yesterday"]).ok()?;
+    has(&asked(), &["-f\n--no-tail\n--after-cursor\n"])?;
+    lacks(&asked(), &["--since"])
+}
+
+fn journal_failures() -> Check {
+    let record = [json!({"PRIORITY": "3", "MESSAGE": "a secret", "__CURSOR": "new"})];
+    let run = |journal: &Journal, args: &[&str]| -> Result<Done, Box<dyn std::error::Error>> {
+        let done = journal.tool(args).args(["--mock-embeddings"]).done()?;
+        assert_eq!(done.code, 1, "{done:?}");
+        lacks(&format!("{done:?}"), &["secret"])?;
+        Ok(done)
+    };
+    for (says, why) in [
+        (
+            Says::Error("53100"),
+            "database_insert_unconfirmed:sqlstate=53100; cursor retained",
+        ),
+        (
+            Says::OneRowLess,
+            "database_insert_count_unconfirmed; cursor retained",
+        ),
+    ] {
+        let journal = Journal::with([says]);
+        write(&journal.dir.path().join("journal"), &lines(&record));
+        let input = journal.dir.path().join("journal").display().to_string();
+        let done = run(&journal, &["--once", "--input-file", &input])?;
+        has(&done.err, &[why])?;
+        has(&done.out, &["\"degraded\"", "\"batches_flushed\": 0"])?;
+        assert_eq!(journal.kept("state/cursor"), None);
+        // Nothing is lost: the next run stores it.
+        journal.stream(&record, &["--mock-embeddings"])?;
+        assert_eq!(journal.rows().len(), 1);
+        assert_eq!(journal.kept("state/cursor").as_deref(), Some("new"));
+    }
+    // Port 1 has no server, and nobody can write below /proc.
+    for (args, why, stored) in [
+        (["--db-port", "1"], "database_signin_failed", 0),
+        (
+            ["--cursor-file", "/proc/none/cursor"],
+            "journal_cursor_write_failed",
+            1,
+        ),
+    ] {
+        let journal = Journal::new();
+        let line = lines(&record);
+        let args = [&args[..], &["--once"]].concat();
+        journal.says(&format!("printf '%s' '{line}'"));
+        let done = run(&journal, &args)?;
+        has(&done.err, &[why, "; cursor retained"])?;
+        assert_eq!(journal.rows().len(), stored, "{why}");
+        assert_eq!(journal.kept("state/cursor"), None);
+    }
+    // journalctl itself fails, also after a line, or gives a line that cannot be resumed from.
+    let without = json!({"PRIORITY": "3", "MESSAGE": "a secret"});
+    for script in [
+        "exit 1".to_owned(),
+        format!("echo '{}'; exit 1", record[0]),
+        format!("echo '{without}'"),
+    ] {
+        let journal = Journal::new();
+        journal.says(&script);
+        let done = run(&journal, &[])?;
+        has(&done.err, &["journal_or_batch_failed; cursor retained"])?;
+        assert!(journal.rows().is_empty(), "{script}");
+    }
+    // To start anew would skip what came since.
+    let journal = Journal::new();
+    write(&journal.dir.path().join("state/cursor"), "\n");
+    let done = run(&journal, &[])?;
+    has(&done.err, &["journal_cursor_unreadable; not advancing"])?;
+    assert_eq!(journal.kept("journalctl.args"), None);
+    let many = journal.tool(&["--batch-size", "8192"]).done()?;
+    assert_eq!(many.code, 2);
+    has(&many.err, &["batch-size must be 1..8191"])
+}
+
+fn journal_retry() -> Check {
+    let journal = Journal::with([Says::Error("57P01")]);
+    let record = |n: i32| json!({"PRIORITY": "3", "MESSAGE": "down", "__CURSOR": n.to_string()});
+    let args = ["--mock-embeddings", "--input-file", "-"];
+    let args = [&args[..], &["--batch-size", "2"]].concat();
+    let input = lines(&[1, 2, 3].map(record));
+    let done = journal.tool(&args).input(&input).done()?;
+    assert_eq!(done.code, 0, "{done:?}");
+    let why = "database_insert_unconfirmed:sqlstate=57P01; retry in 5s; batch retained";
+    has(&done.err, &[why])?;
+    let summary: Value = serde_json::from_str(&done.out)?;
+    let counts = ["records_processed", "batches_flushed", "errors"].map(|key| &summary[key]);
+    assert_eq!(counts, [3, 2, 1], "each batch once");
+    assert_eq!(summary["status"], "degraded");
+    assert_eq!(journal.rows().len(), 3);
+    assert_eq!(journal.kept("state/cursor").as_deref(), Some("3"));
+    let connections = journal.database.lock().unwrap().connections;
+    assert_eq!(connections, 2, "a new one after the failure, and no more");
+    Ok(())
 }
 
 fn journal_flood() -> Check {
@@ -541,12 +795,10 @@ fn journal_flood() -> Check {
         .map(|m| json!({"PRIORITY": "3", "_SYSTEMD_UNIT": "a.service", "MESSAGE": m}));
     journal.stream(&lines, &["--endpoint", &endpoint])?;
     let rows = journal.rows();
-    let vectors: Vec<f64> = rows
-        .iter()
-        .map(|row| serde_json::from_str::<[f64; 1]>(&row[4]).unwrap()[0])
-        .collect();
-    assert_eq!(vectors, [1.0, 1.0, 2.0, 1.0]);
-    assert!(rows.iter().all(|row| row[5].len() > 2 && row[5] != "NULL"));
+    let vectors = rows.iter().map(|row| row[4].as_deref().unwrap());
+    let vectors: Result<Vec<[f64; 1]>, _> = vectors.map(serde_json::from_str).collect();
+    assert_eq!(vectors?, [[1.0], [1.0], [2.0], [1.0]]);
+    assert!(rows.iter().all(|row| row[7].is_some()), "the version");
     let asked = asked.join().unwrap();
     assert_eq!(
         asked["input"],

@@ -3529,6 +3529,7 @@ dependencies = [
  "icu_normalizer",
  "image",
  "libc",
+ "mios-oscap-gate",
  "mios-resolver",
  "postgres",
  "regex",

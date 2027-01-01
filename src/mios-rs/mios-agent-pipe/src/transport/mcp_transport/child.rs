@@ -1,7 +1,7 @@
 // AI-hint: Runs an MCP server as a child process, behind the sandbox gatekeeper when that is on, and ends its whole process group.
 // AI-related: src/mios-rs/mios-agent-pipe/src/transport/mcp_transport.rs
 use super::*;
-use crate::{access::sandbox, dispatch::os_error, kernel::config};
+use crate::{access::sandbox, dispatch::os_error};
 use std::{path::Path, process::Stdio};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -63,11 +63,7 @@ impl Launch {
     pub(super) fn confined(mut self, app: &Arc<App>, gatekeeper: &Path) -> Launch {
         let security = config::toml_section(app, "security");
         let settings = &security["mcp_sandbox"];
-        let on = app
-            .env()
-            .get("MIOS_MCP_SANDBOX")
-            .filter(|text| !text.is_empty())
-            .cloned()
+        let on = config::env_set(app, "MIOS_MCP_SANDBOX")
             .or_else(|| settings.get("enable").map(py::str))
             .unwrap_or_default();
         let on = on.trim().to_lowercase();

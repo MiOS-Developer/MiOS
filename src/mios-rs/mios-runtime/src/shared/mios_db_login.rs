@@ -39,7 +39,42 @@ pub struct Login {
 
 /// The login of this program, from its environment.
 pub fn login() -> Outcome<Login> {
-    resolve(|name| std::env::var(name).ok(), own_role)
+    login_with(&[])
+}
+
+/// The same with some settings given: (MIOS_PGVECTOR_..., value).
+pub fn login_with(given: &[(&str, String)]) -> Outcome<Login> {
+    let of = |name: &str| given.iter().find(|set| set.0 == name);
+    let env = |name: &str| std::env::var(name).ok();
+    resolve(
+        |name| of(name).map(|set| set.1.clone()).or_else(|| env(name)),
+        own_role,
+    )
+}
+
+impl Login {
+    pub fn config(&self) -> Config {
+        let mut server = Config::new();
+        server.host(&self.host).port(self.port);
+        server.user(&self.user).dbname(&self.dbname);
+        if !self.password.is_empty() {
+            server.password(&self.password);
+        }
+        server
+    }
+}
+
+/// Connects within `limit`. The driver limits only the wait for the TCP connection. A server that accepts it
+/// and then says nothing, as one that is starting can, is given up here.
+pub fn sign_in(mut server: Config, limit: Duration) -> Outcome<Client> {
+    server.connect_timeout(limit);
+    let (send, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(server.connect(NoTls));
+    });
+    Ok(answer
+        .recv_timeout(limit)
+        .map_err(|_| "the server gave no answer in time")??)
 }
 
 /// The login with the settings `env` returns; an empty one counts as unset.
@@ -378,6 +413,16 @@ mod tests {
         io::Write,
         net::{TcpListener, TcpStream},
     };
+
+    #[test]
+    fn a_silent_server_is_given_up() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut server = Config::new();
+        let port = silent.local_addr().unwrap().port();
+        server.host("127.0.0.1").port(port).user("mios");
+        let error = sign_in(server, Duration::from_millis(300)).err().unwrap();
+        assert_eq!(error.to_string(), "the server gave no answer in time");
+    }
 
     #[test]
     fn a_login_comes_from_the_role_list_and_the_settings() {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Non-key-exposing, fail-closed per-device Android/TV APK signing hook and signer-verification wrapper (PR 920). Never reads, prints, or exports private keys or passwords; invokes an operator-supplied external signer hook and verifies the resulting APK certificate SHA-256 against --expected-sha256 via apksigner before allowing any scoped `adb -s <serial> install -r`.
-# AI-related: tools/mios-portal-app/app/build.gradle, tests/test-android-signer-hook.py
+# AI-related: tools/mios-portal-app/app/build.gradle, src/mios-rs/mios-tests/src/phones_and_nanokvm/phones.rs
 set -euo pipefail
 
 usage() {

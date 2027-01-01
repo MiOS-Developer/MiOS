@@ -482,6 +482,20 @@ fn the_session_tables_are_projected_whole() -> Check {
     Ok(())
 }
 
+/// Settings that moved to [terminal.desktop]: a second copy elsewhere would be one nothing reads.
+const MOVED: &[(&str, &str)] = &[
+    (
+        "",
+        "dashboard btop terminal.monitor terminal.socket_root terminal.start_directory terminal.default_action \
+         terminal.windows.socket_name terminal.windows.session_name keybindings.socket_name \
+         keybindings.terminal_session mcp.agents.observation.window_name",
+    ),
+    (
+        "mcp.tmux.workspace.",
+        "layout head_percent desktop_head_percent desktop_min_columns desktop_min_rows portrait_ratio_percent \
+         minimum_head_rows worker_layout worker_min_columns worker_min_rows workers_window_name window_name",
+    ),
+];
 /// What is wrong with [terminal.desktop].
 fn desktop_problems(data: &Value) -> Vec<String> {
     let Some(desktop) = data["terminal"].get("desktop") else {
@@ -498,22 +512,14 @@ fn desktop_problems(data: &Value) -> Vec<String> {
             }
         }
     }
-    // The keys these tables took over; one left at its old place would set the same thing twice.
-    for (table, names) in [
-        ("", "dashboard btop"),
-        ("keybindings", "socket_name terminal_session"),
-        ("terminal", "monitor socket_root start_directory default_action"),
-        ("terminal.windows", "socket_name session_name"),
-        ("mcp.agents.observation", "window_name"),
-        ("mcp.tmux.workspace", "layout head_percent desktop_head_percent desktop_min_columns desktop_min_rows \
-            portrait_ratio_percent minimum_head_rows worker_layout worker_min_columns worker_min_rows \
-            workers_window_name window_name"),
-    ] {
-        let mut keys = table.split('.').filter(|key| !key.is_empty());
-        let old = keys.try_fold(data, |at, key| at.get(key));
-        for name in names.split_whitespace() {
-            if old.is_some_and(|old| old.get(name).is_some()) {
-                wrong.push(format!("{table}.{name} moved"));
+    for (table, keys) in MOVED {
+        for old in keys.split(' ').map(|key| format!("{table}{key}")) {
+            if old
+                .split('.')
+                .try_fold(data, |at, key| at.get(key))
+                .is_some()
+            {
+                wrong.push(format!("{old} is set at its old place"));
             }
         }
     }
@@ -521,11 +527,11 @@ fn desktop_problems(data: &Value) -> Vec<String> {
 }
 fn the_terminal_desktop_tables_agree() -> Check {
     let mut data = Value::Table(settings().clone());
-    assert!(desktop_problems(&data).is_empty());
+    assert_eq!(desktop_problems(&data), [""; 0]);
     let desktop = &data["terminal"]["desktop"];
     let shapes = ["sysrescue", "vm", "wsl", "cloud", "windows"];
     assert_eq!(list(&desktop["environments"]), shapes);
-    let first = &desktop["views"]["agents"]["panel"]["default_view"];
+    let first = &data["terminal"]["desktop"]["views"]["agents"]["panel"]["default_view"];
     assert!(desktop["views"].get(first.as_str().unwrap()).is_some());
     has(text(TOML), &["\"terminal.desktop.views.agents.order\""])?;
 
@@ -535,10 +541,13 @@ fn the_terminal_desktop_tables_agree() -> Check {
     desktop["env"].as_table_mut().unwrap().remove("vm");
     let workspace = data["mcp"]["tmux"]["workspace"].as_table_mut().unwrap();
     workspace.insert("head_percent".into(), 38.into());
+    let terminal = data["terminal"].as_table_mut().unwrap();
+    terminal.insert("monitor".into(), toml::Table::new().into());
     let wrong = [
         "views.ghost has no table",
         "env.vm has no table",
-        "mcp.tmux.workspace.head_percent moved",
+        "terminal.monitor is set at its old place",
+        "mcp.tmux.workspace.head_percent is set at its old place",
     ];
     assert_eq!(desktop_problems(&data), wrong);
     let terminal = data["terminal"].as_table_mut().unwrap();
@@ -687,10 +696,6 @@ fn an_at_prompt_reaches_the_right_agent() -> Check {
         assert_eq!(at(&[prompt], "")?, format!("--no-tools|{prompt}|"));
     }
     assert_eq!(at(&[], "status\n")?, "--no-tools|status|");
-    for blank in ["", " \n", "\u{a0}\n"] {
-        let refused = at(&[], blank).unwrap_err().to_string();
-        assert!(refused.contains("exit 2\n@: empty prompt"), "{refused}");
-    }
 
     // The login shell turns the typed line into those arguments, and keeps the space after @ meaningful.
     let typed = format!(

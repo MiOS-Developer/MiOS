@@ -299,6 +299,25 @@ mod tests {
         let seen = database.rows(swept).await;
         assert_eq!(seen, [row(102, 1), row(105, 0), row(106, 0)]);
         database.until(SESSIONS, 1).await;
+
+        // A change that has its receipt and a row of another kind bring no new sweep. The last one says both are done.
+        let last = "INSERT INTO event (kind, severity, payload) \
+                      VALUES ('document_mutation', 'info', '{\"table\": \"agent_memory\"}'); \
+                    SELECT pg_notify('mios_document_mutations', json_build_object('event_id', max(id))::text) FROM event";
+        run(last).await;
+        // From here on the new session surely listens.
+        database.until(RECEIPTS, 105).await;
+        run(&format!(
+            "INSERT INTO knowledge (q, answer) VALUES ('b', '1'), ('B', '2'); \
+             SELECT pg_notify('mios_document_mutations', '{{\"event_id\": 106}}'); \
+             SELECT pg_notify('mios_document_mutations', '{{\"event_id\": 104}}'); {last}"
+        ))
+        .await;
+        database.until(RECEIPTS, 106).await;
+        let kept = "SELECT count(*) AS n, (SELECT string_agg(DISTINCT subscriber, ',') \
+                      FROM document_mutation_receipt) AS by FROM knowledge WHERE lower(q) = 'b'";
+        let by = json!({"n": 2, "by": "agent-pipe-memory-coordinator"});
+        assert_eq!(database.rows(kept).await, [by]);
         drop(listener);
         database.until(SESSIONS, 0).await;
     }
