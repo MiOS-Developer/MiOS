@@ -40,6 +40,17 @@ fn list(table: &Table, key: &str) -> Result<Option<Vec<String>>, String> {
         .ok_or_else(|| format!("{key} is not an array of strings"))
 }
 
+/// Whether `table` says that only mios.git has what it names; then a copy in mios-bootstrap is a finding.
+fn owned_here(table: &Table, name: &str) -> Result<bool, String> {
+    let text = |key: &str| table.get(key).and_then(Value::as_str).map(str::trim);
+    match text("owner") {
+        None if !table.contains_key("owner") => Ok(false),
+        Some("mios.git") if text("reason").is_some_and(|r| !r.is_empty()) => Ok(true),
+        Some("mios.git") => Err(format!("[{name}] names an owner without a `reason`")),
+        _ => Err(format!("[{name}] owner can only be \"mios.git\"")),
+    }
+}
+
 /// Every file below `base` with its bytes; links to directories are not followed.
 fn files(base: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     fn go(dir: &Path, prefix: &str, out: &mut BTreeMap<String, Vec<u8>>) -> std::io::Result<()> {
@@ -159,6 +170,29 @@ fn equivalence(root: &Path, sibling: &str) -> Result<Check, String> {
     let table = string("registry_table")?;
     let ours = registry_hash(root, &candidates, table)?;
     let theirs = registry_hash(Path::new(&boot), &candidates, table)?;
+    let trees = strings("trees")?;
+    if owned_here(&config, "dotfiles.cross_repo")? {
+        let mut sides = vec![(format!("[{table}]"), ours.is_some(), theirs.is_some())];
+        sides.extend(trees.iter().map(|rel| {
+            let there = Path::new(&boot).join(rel).exists();
+            (rel.clone(), root.join(rel).is_dir(), there)
+        }));
+        for (what, here, there) in sides {
+            if !here {
+                bad.push(format!("{what}: absent in mios.git, its owner"));
+            }
+            if there {
+                bad.push(format!(
+                    "{what}: only mios.git owns it, but bootstrap has one"
+                ));
+            }
+        }
+        let count = trees.len();
+        return Ok(Check::of(
+            bad,
+            format!("cross-repo equivalence: registry and {count} trees are in mios.git alone"),
+        ));
+    }
     if ours.is_none() && theirs.is_none() {
         bad.push(format!("[{table}] absent in both repositories"));
     } else if ours != theirs {
@@ -169,7 +203,6 @@ fn equivalence(root: &Path, sibling: &str) -> Result<Check, String> {
             short(&theirs)
         ));
     }
-    let trees = strings("trees")?;
     for rel in &trees {
         let (here, there) = (root.join(rel), Path::new(&boot).join(rel));
         let side = match (here.is_dir(), there.is_dir()) {
@@ -323,17 +356,6 @@ fn templates_parity(root: &Path, sibling: &Path) -> Result<Check, String> {
             .collect())
     };
     let (ours, theirs) = (keys(&here)?, keys(&there)?);
-    for key in ours.difference(&theirs).filter(|k| !only_here.contains(k)) {
-        bad.push(format!(
-            "[templates.{key}] only in mios.git (declare in mios_only_keys or mirror it)"
-        ));
-    }
-    for key in theirs.difference(&ours).filter(|k| !only_there.contains(k)) {
-        bad.push(format!(
-            "[templates.{key}] only in mios-bootstrap (declare in bootstrap_only_keys or mirror it)"
-        ));
-    }
-
     let templates = |repo: &Path| {
         let base = repo.join(TEMPLATES);
         if base.is_dir() {
@@ -349,6 +371,27 @@ fn templates_parity(root: &Path, sibling: &Path) -> Result<Check, String> {
             "neither repository has [templates.*] keys or files under {TEMPLATES}, so nothing was compared"
         ));
     }
+    if owned_here(&declared, "templates_parity")? {
+        let copies = theirs.iter().map(|k| format!("[templates.{k}]"));
+        let copies = copies.chain(b.keys().map(|n| format!("{TEMPLATES}/{n}")));
+        bad.extend(copies.map(|c| format!("{c} is in mios-bootstrap, but only mios.git owns it")));
+        let (keys, count) = (ours.len(), a.len());
+        return Ok(Check::of(
+            bad,
+            format!("{keys} template keys and {count} template files are in mios.git alone"),
+        ));
+    }
+    for key in ours.difference(&theirs).filter(|k| !only_here.contains(k)) {
+        bad.push(format!(
+            "[templates.{key}] only in mios.git (declare in mios_only_keys or mirror it)"
+        ));
+    }
+    for key in theirs.difference(&ours).filter(|k| !only_there.contains(k)) {
+        bad.push(format!(
+            "[templates.{key}] only in mios-bootstrap (declare in bootstrap_only_keys or mirror it)"
+        ));
+    }
+
     for name in all.into_iter().filter(|n| !diverged.contains(n)) {
         let what = match (a.get(name), b.get(name)) {
             (Some(x), Some(y)) if x == y => continue,
@@ -464,6 +507,17 @@ sibling_candidates = [\"../none\"]
     const INJECTIVE: &str = "ok: namespace derivation is injective (allowlist honoured)";
     const NO_REASON: &str = "[templates_parity] declares divergence but `reason` is empty";
 
+    const OWN_TREES: Edit = Swap(
+        OURS,
+        "trees =",
+        "owner = \"mios.git\"\nreason = \"test\"\ntrees =",
+    );
+    const OWN_TEMPLATES: Edit = Swap(
+        OURS,
+        "[templates.x]",
+        "[templates_parity]\nowner = \"mios.git\"\nreason = \"test\"\n[templates.x]",
+    );
+
     /// Name, the comparison, the planted changes and what it says.
     type Row = (
         &'static str,
@@ -530,6 +584,26 @@ sibling_candidates = [\"../none\"]
         ("trees that are no list", Equivalence(Some("b")), &[Swap(OURS, "[\"t\"]", "1")], &["cannot run: trees is not an array of strings"]),
         ("equivalence without an SSOT", Equivalence(Some("b")), &[Del(OURS)], &["cannot run: ROOT/a/usr/share/mios/mios.toml: No such file*"]),
         ("a sibling SSOT that does not parse", Equivalence(Some("b")), &[Put(THEIRS, "x = [")], &["cannot run: ROOT/b/mios.toml: *"]),
+        (
+            "what only this repository owns",
+            Equivalence(Some("b")),
+            &[OWN_TREES, Put(THEIRS, ""), Del("b/t")],
+            &["ok: cross-repo equivalence: registry and 1 trees are in mios.git alone"],
+        ),
+        (
+            "a copy of what only this repository owns",
+            Equivalence(Some("b")),
+            &[OWN_TREES],
+            &["[dotfiles.registry]: only mios.git owns it, but bootstrap has one", "t: only mios.git owns it, but bootstrap has one"],
+        ),
+        (
+            "an owner that lost what it owns",
+            Equivalence(Some("b")),
+            &[OWN_TREES, Put(THEIRS, ""), Del("b/t"), Del("a/t")],
+            &["t: absent in mios.git, its owner"],
+        ),
+        ("an owner without a reason", Equivalence(Some("b")), &[OWN_TREES, Swap(OURS, "\"test\"", "\" \"")], &["cannot run: [dotfiles.cross_repo] names an owner without a `reason`"]),
+        ("another owner", Equivalence(Some("b")), &[OWN_TREES, Swap(OURS, "\"mios.git\"", "\"x\"")], &["cannot run: [dotfiles.cross_repo] owner can only be \"mios.git\""]),
         // [templates.*] and the files below usr/share/mios/templates.
         ("identical templates", Templates("b"), &[], &[PARITY]),
         ("no sibling to compare templates with", Templates("nope"), &[], &["ok: SOFT skip: mios-bootstrap checkout not found (set MIOS_BOOTSTRAP_ROOT)"]),
@@ -570,6 +644,18 @@ sibling_candidates = [\"../none\"]
                 Put("b/usr/share/mios/templates/b", ""),
             ],
             &[PARITY],
+        ),
+        (
+            "templates only this repository owns",
+            Templates("b"),
+            &[OWN_TEMPLATES, Swap(THEIRS, "templates.x", "x"), Del("b/usr/share/mios/templates")],
+            &["ok: 1 template keys and 1 template files are in mios.git alone"],
+        ),
+        (
+            "a copy of a template only this repository owns",
+            Templates("b"),
+            &[OWN_TEMPLATES],
+            &["[templates.x] is in mios-bootstrap, but only mios.git owns it", "usr/share/mios/templates/x is in mios-bootstrap, but only mios.git owns it"],
         ),
         (
             "no template on either side",

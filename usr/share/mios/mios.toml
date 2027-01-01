@@ -26499,9 +26499,12 @@ wipe_passphrase   = "mios"        # generic default passphrase gating the "Wipe 
 
 [dotfiles]
 
-# Law 15 cross-repo equivalence gate (mios-gate check-cross-repo-equivalence.py, `just verify-both-repos`,
-# check_cross_repo_equivalence): the registry table and these trees must be byte-identical in the sibling mios-bootstrap.
+# Law 15 cross-repo gate (mios-gate check-cross-repo-equivalence.py, `just verify-both-repos`,
+# check_cross_repo_equivalence): only mios.git has the registry table and these trees; a copy in the sibling
+# mios-bootstrap is refused. Without `owner` both repos must hold them, byte for byte.
 [dotfiles.cross_repo]
+owner              = "mios.git"
+reason             = "mios-bootstrap renders no dotfiles and never had these files; the system overlay is mios.git's."
 registry_table     = "dotfiles.registry"
 trees              = ["usr/share/mios/theme/templates", "usr/share/mios/theme/fixtures"]
 toml_candidates    = ["usr/share/mios/mios.toml", "mios.toml"]
@@ -27256,15 +27259,13 @@ check = ["cargo", "clippy", "--quiet", "--", "-D", "warnings"]
 # ----------------------------------------------------------------------------
 # [templates] -- global template schema configurations.
 # ----------------------------------------------------------------------------
-# [templates_parity] -- Law 15 cross-repo parity of the template surface. mios-gate templates-parity.py
-# requires the [templates.*] key set and every file under usr/share/mios/templates/ to be identical
-# in mios-bootstrap (sibling checkout, or MIOS_BOOTSTRAP_ROOT); a missing sibling is a SOFT skip.
-# Escape hatch for intentional divergence: list the key or file here AND give a non-empty reason.
+# [templates_parity] -- Law 15: one owner. mios-gate templates-parity.py refuses a [templates.*] key or a
+# file of usr/share/mios/templates/ in mios-bootstrap (sibling checkout, or MIOS_BOOTSTRAP_ROOT); a missing
+# sibling is a SOFT skip. Without `owner` the two repos must be identical but for the keys and files listed
+# in mios_only_keys, bootstrap_only_keys and diverged_files.
 [templates_parity]
-mios_only_keys      = ["k3s-manifest"]
-bootstrap_only_keys = []
-diverged_files      = ["k3s-manifest"]
-reason              = "Only the MiOS system image projects k3s.workloads into cluster manifests. The bootstrap installer does not render these objects."
+owner  = "mios.git"
+reason = "mios-bootstrap scaffolds nothing and never had a template: a second copy is the double-tracking that Law 15 forbids."
 
 # [template_exclude] -- shared vendored/generated exclude for every [templates.*] match. A tracked file
 # with any of these directory names in its path is never claimed by a template and is not counted as

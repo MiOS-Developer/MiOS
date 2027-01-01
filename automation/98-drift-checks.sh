@@ -5221,9 +5221,9 @@ check_bootstrap_sync() {
     echo "[98-drift-checks]   $out"
 }
 
-# --- Law 15: dotfiles registry, templates and fixtures identical in the sibling mios-bootstrap ---
+# --- Law 15: dotfiles registry, templates and fixtures have one owner across the two repos ---
 check_cross_repo_equivalence() {
-    echo "[98-drift-checks] Law 15: dotfiles registry, templates and fixtures identical in the sibling mios-bootstrap"
+    echo "[98-drift-checks] Law 15: dotfiles registry, templates and fixtures have one owner across the two repos"
     local out; out="$(_native_check mios-gate check-cross-repo-equivalence.py --root "$ROOT")" || {
         _violations_from "check_cross_repo_equivalence: " "$out"; return; }
     echo "[98-drift-checks]   $out"

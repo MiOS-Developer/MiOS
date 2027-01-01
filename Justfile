@@ -143,7 +143,7 @@ lint-shell:
     @echo "[lint-shell] Running shellcheck"
     bash ./automation/lint-shell.sh
 
-# Law 15: registry, templates and fixtures byte-identical in mios.git and the sibling mios-bootstrap.
+# Law 15: registry, templates and fixtures have one owner ([dotfiles.cross_repo]).
 verify-both-repos:
     ./tools/lib/native.sh mios-gate check-cross-repo-equivalence.py
 
