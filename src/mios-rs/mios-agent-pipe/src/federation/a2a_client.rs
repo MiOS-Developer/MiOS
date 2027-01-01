@@ -5,6 +5,7 @@ use crate::{
     dispatch::on_behalf,
     federation::{
         a2a::{self, A2a},
+        a2a_msg::TS_COMPLETED,
         agentcard_sign::verify_sent_card,
         payload_negotiation as pn,
     },
@@ -498,14 +499,20 @@ async fn probe_peer(app: &Arc<App>, cfg: &Value) {
     let skills = shown["skills"].take();
     let ids = skills.as_array().into_iter().flatten();
     let skill_ids: Vec<String> = ids.map(|skill| py::str(&skill["id"])).collect();
-    let profile = pn::peer_reasoning_profile(&card);
+    // What a card says of its agent counts only when it is signed with the key on file.
+    let attested = signed == "ok";
+    let believed = attested.then_some(&card);
+    let profile = believed.and_then(pn::peer_reasoning_profile);
+    let identity = believed.and_then(pn::peer_identity_profile);
     let frames = app.part::<A2a>().payload_semantic_frame;
     state["status"] = "ready".into();
     state["card_signature"] = signed.into();
+    state["card_attested"] = attested.into();
     state["protocolVersion"] = protocol.clone();
     state["agent_name"] = shown["agent_name"].take();
     state["payload_format"] = pn::negotiate(&card, frames).into();
     state["reasoning_profile"] = json!(profile);
+    state["identity_profile"] = json!(identity);
     state["skills"] = skills.clone();
     state["card"] = card;
     publish(state, exact);
@@ -538,6 +545,9 @@ async fn probe_peer(app: &Arc<App>, cfg: &Value) {
     });
     if let Some(profile) = profile {
         agent["reasoning_profile"] = profile;
+    }
+    if let Some(identity) = identity {
+        agent["identity_profile"] = identity;
     }
     if settings.route_on_card_skills && !skill_ids.is_empty() {
         agent["card_skills"] = skills;
@@ -634,10 +644,39 @@ struct Reply {
     refused_shape: bool,
 }
 
-impl Reply {
-    fn failed(&self) -> bool {
-        py::truthy(&self.value["error"])
-    }
+/// How this node's messages to a peer went so far, for the signed claims; None before the first one.
+fn attestation(app: &App, peer_id: &str) -> Option<Value> {
+    let (seen, evaluator) = (
+        app.part::<PeerReputation>(),
+        &app.part::<Settings>().a2a_self_id,
+    );
+    let rows = seen.rows();
+    let counts = rows.iter().find(|row| row["peer_id"] == peer_id)?;
+    let count = |key: &str| counts[key].as_i64().unwrap_or(0);
+    let quality: f64 = format!("{:.6}", seen.score(peer_id)).parse().ok()?;
+    (!evaluator.is_empty() && count("ok") + count("bad") > 0).then(|| {
+        json!({
+            "version": 1,
+            "peer_id": peer_id,
+            "evaluator": evaluator,
+            "observed_successes": count("ok"),
+            "observed_failures": count("bad"),
+            "quality": quality,
+            "source": "local_observed_delegation_outcomes",
+        })
+    })
+}
+
+/// Whether a peer's answer says that the work is done. An answer without a state counts as done, a task in any other
+/// state does not.
+fn succeeded(reply: &Value) -> bool {
+    let task = if reply["task"].is_object() {
+        &reply["task"]
+    } else {
+        reply
+    };
+    let state = &task["status"]["state"];
+    !py::truthy(&reply["error"]) && (!py::truthy(state) || state == TS_COMPLETED)
 }
 
 /// One `message/send` round trip. What is signed is always the text the receiver will read.
@@ -666,7 +705,9 @@ async fn post_message(
     if let Some(id) = context_id.filter(|id| !id.is_empty()) {
         message["contextId"] = id.into();
     }
-    if let Some(principal) = a2a::a2a_principal_metadata(app, &signed, peer_id, context_id) {
+    let seen = attestation(app, peer_id);
+    let principal = a2a::a2a_principal_metadata(app, &signed, peer_id, context_id, seen.as_ref());
+    if let Some(principal) = principal {
         message["metadata"] = json!({"mios_principal": principal});
     }
     let mut params = json!({"message": message});
@@ -748,7 +789,7 @@ pub fn a2a_send_message_to_peer<'a>(
     context_id: Option<&'a str>,
 ) -> BoxFuture<'a, Value> {
     Box::pin(async move {
-        match send_to_peer(app, peer_id, text, context_id).await {
+        match send_to_peer(app, peer_id, text, context_id, None).await {
             (value, Some(kept)) => kept.plain(value),
             (value, None) => value,
         }
@@ -757,13 +798,14 @@ pub fn a2a_send_message_to_peer<'a>(
 
 /// `a2a_send_message_to_peer`, with what puts the numbers back in the text of the value.
 ///
-/// A peer that negotiated semantic frames gets one. If it refuses the shape after all, the same
+/// A peer that negotiated semantic frames gets one, with the effort asked for or else the one of its profile. If it refuses the shape after all, the same
 /// request goes out once more as text, and the peer stays on text until its next probe.
 pub(super) fn send_to_peer<'a>(
     app: &'a Arc<App>,
     peer_id: &'a str,
     text: &'a str,
     context_id: Option<&'a str>,
+    effort: Option<&'a str>,
 ) -> BoxFuture<'a, (Value, Option<py::Kept>)> {
     Box::pin(async move {
         let peers = app.part::<A2aPeers>();
@@ -780,8 +822,10 @@ pub(super) fn send_to_peer<'a>(
         let url = py::str_or_empty(&peer["url"]);
         let url = format!("{}/a2a", url.trim_end_matches('/'));
         let headers = headers_for(app, &peer["headers_template"], &["Content-Type", "Accept"]);
+        let profile = &peer["reasoning_profile"];
+        let effort = effort.or(profile["effort"].as_str());
         let frame = (peer["payload_format"] == pn::FORMAT_SEMANTIC_FRAME)
-            .then(|| pn::request_frame(text, peer["reasoning_profile"].get("maxOutputTokens")));
+            .then(|| pn::request_frame(text, profile.get("maxOutputTokens"), effort));
         let send = |text, frame| {
             let (app, url, headers) = (app, &url, &headers);
             async move { post_message(app, peer_id, url, headers, text, context_id, frame).await }
@@ -804,7 +848,7 @@ pub(super) fn send_to_peer<'a>(
             reply = send(text, None).await;
         }
         app.part::<PeerReputation>()
-            .record(peer_id, !reply.failed());
+            .record(peer_id, succeeded(&reply.value));
         (reply.value, reply.kept)
     })
 }
@@ -893,6 +937,9 @@ mod tests {
             (Some("odd"), _) => ok("[1]"),
             (Some("junk"), _) => ok("x"),
             (Some("mark"), _) => ok("\u{feff}{\"result\":{\"b\":1,\"_fallback\":true}}"),
+            (Some("loop"), _) => ok(
+                r#"{"result":{"task":{"id":"task-loop-1","status":{"state":"completed"},"artifacts":[{"parts":[{"text":"artifact:loop"}]}]}}}"#,
+            ),
             (Some("auth"), _) => ok(r#"{"error": {"code": -32001, "message": ""}}"#),
             _ => ok(r#"{"result": {"task": {"id": "t1"}}}"#),
         }
@@ -936,7 +983,7 @@ mod tests {
             {"id": "bare", "url": "AT/bare"}, {"id": "bad", "url": "AT/bad"}, {"id": "none", "url": "AT/none/"},
             {"id": "nokey", "url": "AT/one", "headers": {"X-Key": "k ${UNSET}"}},
             {"id": "nohead", "url": "AT/one", "headers": ["X-Key"]},
-            {"id": "nourl"}, {"id": "notext", "url": 5, "base_url": "AT"}, {"id": "wide", "url": "AT/wide"},
+            {"id": "nourl"}, {"id": "dead", "url": "http://127.0.0.1:2"}, {"id": "notext", "url": 5, "base_url": "AT"}, {"id": "wide", "url": "AT/wide"},
             {"url": "x"}, 3, NaN]}"#;
         let (low, high) = (low.replace("AT", at), high.replace("AT", at));
         let (app, dir) = node(&[&low, "not json", &high], env);
@@ -981,6 +1028,7 @@ mod tests {
             nokey => card-fetch-failed false http error at AT/one/v1/agent-card: Illegal value for header X-Key
             nohead => card-fetch-failed false headers is not a table
             nourl => config-error false missing url
+            dead => card-fetch-failed false http error at http://127.0.0.1:2/v1/agent-card: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
             wide => ready true");
         assert_eq!(
             peers.keys().collect::<Vec<_>>(),
@@ -1026,9 +1074,9 @@ mod tests {
         );
         assert_eq!(peers["bare"]["card"]["_cardless"], true);
         for (id, expected) in rows(
-            r#"one => {"id":"one","url":"AT/one","status":"ready","label":"L","card":null,"skills":[{"id":"plan","name":"Plan","description":null,"tags":["t"]},{"id":"7","name":null,"description":null,"tags":[]}],"headers_template":{"X-Key":"k-${KEY}"},"card_signature":"unsigned","protocolVersion":"1.0","agent_name":"One","payload_format":"semantic-frame","reasoning_profile":{"effort":"high","style":"balanced","maxOutputTokens":512}}
-            bare => {"id":"bare","url":"AT/bare","status":"ready","label":"bare","card":null,"skills":[{"id":"text-generation","name":"Text Generation","description":"Generative text generation and reasoning capabilities","tags":[]},{"id":"embeddings","name":"Embeddings","description":"Vector embedding generation","tags":[]},{"id":"image-generation","name":"Image Generation","description":"Image generation and styling capabilities","tags":[]}],"headers_template":{},"card_signature":"unsigned","protocolVersion":"0.3.0","agent_name":"127.0.0.1","payload_format":"text","reasoning_profile":null}
-            a2a:one => {"endpoint":"","model":"one","role":"general","default":false,"lane":"remote","fanout":true,"a2a_peer_id":"one","research_only":false,"engines":{},"strengths":["plan","7"],"reasoning_profile":{"effort":"high","style":"balanced","maxOutputTokens":512},"card_skills":[{"id":"plan","name":"Plan","description":null,"tags":["t"]},{"id":"7","name":null,"description":null,"tags":[]}]}"#,
+            r#"one => {"id":"one","url":"AT/one","status":"ready","label":"L","card":null,"skills":[{"id":"plan","name":"Plan","description":null,"tags":["t"]},{"id":"7","name":null,"description":null,"tags":[]}],"headers_template":{"X-Key":"k-${KEY}"},"card_signature":"unsigned","card_attested":false,"protocolVersion":"1.0","agent_name":"One","payload_format":"semantic-frame","reasoning_profile":null,"identity_profile":null}
+            bare => {"id":"bare","url":"AT/bare","status":"ready","label":"bare","card":null,"skills":[{"id":"text-generation","name":"Text Generation","description":"Generative text generation and reasoning capabilities","tags":[]},{"id":"embeddings","name":"Embeddings","description":"Vector embedding generation","tags":[]},{"id":"image-generation","name":"Image Generation","description":"Image generation and styling capabilities","tags":[]}],"headers_template":{},"card_signature":"unsigned","card_attested":false,"protocolVersion":"0.3.0","agent_name":"127.0.0.1","payload_format":"text","reasoning_profile":null,"identity_profile":null}
+            a2a:one => {"endpoint":"","model":"one","role":"general","default":false,"lane":"remote","fanout":true,"a2a_peer_id":"one","research_only":false,"engines":{},"strengths":["plan","7"],"card_skills":[{"id":"plan","name":"Plan","description":null,"tags":["t"]},{"id":"7","name":null,"description":null,"tags":[]}]}"#,
         ) {
             let mut state = peers.get(id).cloned().or_else(|| agents.get(id)).unwrap();
             if let Some(card) = state.get_mut("card") {
@@ -1210,7 +1258,7 @@ mod tests {
             .collect();
         assert_eq!(
             requests.join("\n"),
-            r#"{"message":{"role":"ROLE_USER","messageId":null,"parts":[{"data":{"v":1,"k":"req","g":"hi there","o":{"max_tokens":512}},"mediaType":"application/vnd.mios.semantic-frame+json"}],"extensions":["urn:mios:a2a:ext:semantic-frame:v1"],"contextId":"ctx"},"configuration":{"acceptedOutputModes":["application/vnd.mios.semantic-frame+json","text/plain"]}}
+            r#"{"message":{"role":"ROLE_USER","messageId":null,"parts":[{"data":{"v":1,"k":"req","g":"hi there"},"mediaType":"application/vnd.mios.semantic-frame+json"}],"extensions":["urn:mios:a2a:ext:semantic-frame:v1"],"contextId":"ctx"},"configuration":{"acceptedOutputModes":["application/vnd.mios.semantic-frame+json","text/plain"]}}
 {"message":{"role":"ROLE_USER","messageId":null,"parts":[{"text":"hi there","mediaType":"text/plain"}],"contextId":"ctx"}}
 {"message":{"role":"ROLE_USER","messageId":null,"parts":[{"text":"again","mediaType":"text/plain"}]}}"#
         );
@@ -1225,6 +1273,8 @@ bare latin => {"error":"status 500: café","peer_id":"bare"}
 bare odd => {"error":"non-object response","peer_id":"bare"}
 bare junk => {"error":"non-JSON response","peer_id":"bare"}
 bare auth => {"error":"rpc error","code":-32001,"peer_id":"bare"}
+bare loop => {"id":"task-loop-1","status":{"state":"completed"},"artifacts":[{"parts":[{"text":"artifact:loop"}]}]}
+dead x => {"error":"peer dead not ready (card-fetch-failed)"}
 bare mark => {"b":1}
 one kept => {"b":2}
 one mark => {"b":1}
@@ -1242,7 +1292,24 @@ zz x => {"error":"unknown A2A peer: zz"}"#
             .iter()
             .map(|r| json!([r["peer_id"], r["ok"], r["bad"]]));
         let counts: Value = counts.collect();
-        assert_eq!(counts, json!([["bare", 1, 5], ["one", 4, 0]]));
+        assert_eq!(counts, json!([["bare", 1, 6], ["one", 4, 0]]));
+
+        for (reply, good) in rows(
+            r#"{} => true
+{"error": "x", "status": {"state": "TASK_STATE_COMPLETED"}} => false
+{"error": null, "status": {"state": ""}} => true
+{"status": {"state": "TASK_STATE_COMPLETED"}} => true
+{"status": {"state": "TASK_STATE_FAILED"}} => false
+{"status": {"state": "TASK_STATE_WORKING"}} => false
+{"status": {"state": "completed"}} => false
+{"status": {"state": 1}} => false
+{"status": "TASK_STATE_FAILED"} => true
+{"task": {"status": {"state": "TASK_STATE_FAILED"}}} => false
+{"task": 1, "status": {"state": "TASK_STATE_FAILED"}} => false"#,
+        ) {
+            let reply: Value = serde_json::from_str(reply).unwrap();
+            assert_eq!(succeeded(&reply).to_string(), good, "{reply}");
+        }
 
         for (kind, body, text) in [
             ("", &b"\xc3\xa9\xe9"[..], "\u{e9}\u{fffd}"),
@@ -1304,6 +1371,7 @@ zz x => {"error":"unknown A2A peer: zz"}"#
         for (env, text) in rows(
             r#"{"artifacts": [{"parts": [{"text": " "}]}, {"parts": [{"text": " a"}, 3, {"text": "b "}]}]} => ab
 {"artifacts": [{"parts": [FRAME]}]} => done
+{"id":"task-loop-1","status":{"state":"completed"},"artifacts":[{"parts":[{"text":"artifact:loop"}]}]} => artifact:loop
 {"status": {"message": {"parts": [{"text": "from-status"}]}}} => from-status
 {"message": {"parts": [{"text": "m"}]}} => m
 {"error": "x", "message": {"parts": [{"text": "m"}]}} => -
@@ -1320,8 +1388,10 @@ null => -"#,
         use crate::{
             federation::agentcard_sign::agent_card_signature, identity::principal::tests::keyed_app,
         };
-        let (dir, app) = keyed_app();
+        let (dir, _) = keyed_app();
         std::fs::rename(dir.path().join("agent-pipe"), dir.path().join("p1")).unwrap();
+        let keys = ("MIOS_PASSPORT_KEY_DIR", dir.path().to_str().unwrap());
+        let app = App::for_test("", &[keys, ("MIOS_A2A_SELF_ID", "Agent-Pipe")]);
         let signer = App::for_test(
             "",
             &[
@@ -1329,7 +1399,9 @@ null => -"#,
                 ("MIOS_PASSPORT_AGENT_NAME", "p1"),
             ],
         );
-        let mut signed = json!({"name": "Peer", "skills": []});
+        let mut signed = json!({"name": "Peer", "skills": [],
+            "capabilities": {"extensions": [{"uri": pn::REASONING_PROFILE_EXTENSION_URI, "params": {"effort": "high", "modelTier": "heavy"}}]},
+            "x-mios": {"identity": {"trust_domain": "home", "max_permission": "read"}}});
         signed["signatures"] = json!([agent_card_signature(&signer, &signed).unwrap()]);
         let mut other = signed.clone();
         other["name"] = "Impostor".into();
@@ -1354,6 +1426,54 @@ null => -"#,
                 [reason, "ready"],
                 "{id}"
             );
+            // Nobody believes what an unproven card says of its agent.
+            let state = app.part::<A2aPeers>().lock().peers[id].clone();
+            let agent = app.part::<AgentRegistry>().get(&format!("a2a:{id}"));
+            let held = [&state, &agent.unwrap()].map(|held| {
+                let [effort, domain] = [
+                    "/reasoning_profile/effort",
+                    "/identity_profile/trust_domain",
+                ]
+                .map(|at| held.pointer(at).cloned());
+                (effort, domain)
+            });
+            let (effort, domain) = (json!("high"), json!("home"));
+            let believed = (reason == "ok").then_some((effort, domain)).unzip();
+            assert_eq!(held, [believed.clone(), believed], "{id} {reason}");
+            assert_eq!(state["card_attested"], reason == "ok", "{id} {reason}");
+        }
+
+        // What was seen of a peer goes into the signed claims once there is something, and only under the name that signs.
+        let (at, seen) = network().await;
+        let other = App::for_test("", &[keys]);
+        for (app, want) in [
+            (&app, r#"[null,[1,0,0.666667],[1,1,0.35]]"#),
+            (&other, "[null,null,null]"),
+        ] {
+            probe_peer(app, &json!({"id": "bare", "url": format!("{at}/bare")})).await;
+            for text in ["hi", "boom", "hi"] {
+                a2a_send_message_to_peer(app, "bare", text, None).await;
+            }
+            let mut sent = std::mem::take(&mut *seen.lock().unwrap());
+            sent.retain(|(path, _)| path.ends_with("/a2a"));
+            let claimed = sent.iter().map(|(_, params)| {
+                let claims = &params["message"]["metadata"]["mios_principal"]["claims"];
+                let claim = claims.get("routing_attestation")?;
+                let told = ["version", "peer_id", "evaluator", "source"].map(|key| &claim[key]);
+                let source = "local_observed_delegation_outcomes";
+                assert_eq!(
+                    told,
+                    [
+                        &json!(1),
+                        &json!("bare"),
+                        &json!("agent-pipe"),
+                        &json!(source)
+                    ]
+                );
+                Some(["observed_successes", "observed_failures", "quality"].map(|key| &claim[key]))
+            });
+            let claimed: Vec<_> = claimed.collect();
+            assert_eq!(json!(claimed).to_string(), want);
         }
     }
 }

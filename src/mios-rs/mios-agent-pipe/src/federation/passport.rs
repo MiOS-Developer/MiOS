@@ -1,6 +1,6 @@
 // AI-hint: Builds the Open Agent Passport document from the configuration and signs it when a key is set.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/federation/passport.py, usr/lib/mios/agent-pipe/mios_pipe/federation/a2a.py
-use super::agentcard_sign::jcs_canonicalize;
+use super::{agentcard_sign::jcs_canonicalize, payload_negotiation::build_reasoning_profile};
 use crate::{
     app::App,
     identity::principal::pem_block,
@@ -16,26 +16,67 @@ const AGENT_PASSPORT_VERSION: &str = "0.1.0";
 
 const UNSIGNED: &str = "UNSIGNED: provision an Ed25519 key via [agent_passport].signing_key_path (or MIOS_AGENT_PASSPORT_KEY) and publish the DNS TXT at signingKeyDns (v=ap1; kid=<keyId>; alg=ed25519; pk=<base64url-public-key>) to make this passport verifiable. The document is schema-valid as-is.";
 
+/// The text of a value that is set.
+fn set(value: &Value) -> Option<String> {
+    py::truthy(value).then(|| py::str(value))
+}
+
+fn public_domain(app: &App, ap: &Value) -> String {
+    env_set(app, "MIOS_PUBLIC_DOMAIN")
+        .or_else(|| set(&ap["domain"]))
+        .or_else(|| set(&toml_section(app, "a2a")["public_domain"]))
+        .unwrap_or_else(|| "localhost".into())
+}
+
+/// Whom this node answers to, what it may do and how it handles data, as the agent card and the passport say it.
+/// It holds no measure of quality: peers keep their own.
+pub fn build_agent_identity_profile(app: &App) -> Value {
+    let ap = toml_section(app, "agent_passport");
+    let a2a = toml_section(app, "a2a");
+    let text = |key: &str, default: &str| set(&ap[key]).unwrap_or_else(|| default.to_owned());
+    let list = |key: &str, default: &[&str]| -> Vec<String> {
+        if !py::truthy(&ap[key]) {
+            return default.iter().map(ToString::to_string).collect();
+        }
+        let listed = ap[key].as_array().into_iter().flatten();
+        let named = listed.filter_map(Value::as_str).map(py::strip);
+        let named = named.filter(|name| !name.is_empty()).map(String::from);
+        named.take(64).collect()
+    };
+    json!({
+        "trust_domain": set(&ap["trust_domain"]).unwrap_or_else(|| public_domain(app, &ap)),
+        "max_permission": text("max_permission", "interactive"),
+        "capability_scopes": list("scope", &["assist.local", "tools.invoke", "web.search"]),
+        "reasoning_profile": build_reasoning_profile(&json!({
+            "effort": a2a["reasoning_effort"],
+            "style": a2a["reasoning_style"],
+            "max_output_tokens": a2a["reasoning_max_output_tokens"],
+            "context_window": a2a["reasoning_context_window"],
+            "model_tier": a2a["reasoning_model_tier"],
+            "cost_hint": a2a["reasoning_cost_hint"],
+            "capabilities": a2a["reasoning_capabilities"],
+        })),
+        "data_handling": {
+            "classification": text("data_classification", "local-only"),
+            "regions": list("regions", &["US"]),
+            "subprocessors": list("subprocessors", &[]),
+            "human_review_log": ap.get("human_review_log").is_none_or(py::truthy),
+        },
+    })
+}
+
 /// Signed when a signing key is configured, otherwise marked unsigned.
 pub fn build_agent_passport(app: &Arc<App>) -> Value {
     let ap = toml_section(app, "agent_passport");
     let identity = toml_section(app, "identity");
-    let set = |value: &Value| py::truthy(value).then(|| py::str(value));
     let text = |key: &str, default: &str| set(&ap[key]).unwrap_or_else(|| default.to_owned());
-    let list = |key: &str, default: Value| match &ap[key] {
-        rows @ Value::Array(_) if py::truthy(rows) => rows.clone(),
-        value if py::truthy(value) => json!([value]),
-        _ => default,
-    };
     let number = |key: &str, default: i64| py::int(&ap[key]).unwrap_or(default);
     let amount = |key: &str| py::float(&ap[key]).unwrap_or(0.0);
-    let on = |key: &str| ap.get(key).is_none_or(py::truthy);
 
     let base = format!("http://localhost:{}", app.part::<Config>().port);
-    let domain = env_set(app, "MIOS_PUBLIC_DOMAIN")
-        .or_else(|| set(&ap["domain"]))
-        .or_else(|| set(&toml_section(app, "a2a")["public_domain"]))
-        .unwrap_or_else(|| "localhost".into());
+    let domain = public_domain(app, &ap);
+    let profile = build_agent_identity_profile(app);
+    let (reasoning, data) = (&profile["reasoning_profile"], &profile["data_handling"]);
     let agent = set(&toml_section(app, "ai")["agent_model"]).unwrap_or_else(|| "MiOS AI".into());
     let organization = set(&identity["org"]).unwrap_or_else(|| "MiOS".into());
     let email = set(&identity["email"]).unwrap_or_else(|| format!("admin@{domain}"));
@@ -65,13 +106,17 @@ pub fn build_agent_passport(app: &Arc<App>) -> Value {
             "purpose": text("purpose", "Local agentic operating-system assistant (MiOS)."),
             "model": agent,
             "endpoints": {"rest": format!("{base}/v1"), "a2a": format!("{base}/a2a")},
+            "reasoningProfile": reasoning,
+            "capabilities": reasoning.get("capabilities").unwrap_or(&json!([])),
         },
         "authority": {
-            "scope": list("scope", json!(["assist.local", "tools.invoke", "web.search"])),
+            "scope": profile["capability_scopes"],
+            "max_permission": profile["max_permission"],
+            "trust_domain": profile["trust_domain"],
             "spendCeiling": {
                 "amount": amount("spend_ceiling_amount"),
                 "currency": currency,
-                "perEngagement": on("spend_per_engagement"),
+                "perEngagement": ap.get("spend_per_engagement").is_none_or(py::truthy),
             },
             "humanInLoop": {
                 "above": {"amount": amount("hitl_above_amount"), "currency": currency},
@@ -83,10 +128,11 @@ pub fn build_agent_passport(app: &Arc<App>) -> Value {
         },
         "counterparties": {"openTo": text("open_to", "allowlist")},
         "compliance": {
-            "dataClassification": text("data_classification", "local-only"),
-            "regions": list("regions", json!(["US"])),
-            "subprocessors": list("subprocessors", json!([])),
-            "humanReviewLog": on("human_review_log"),
+            "dataClassification": data["classification"],
+            "regions": data["regions"],
+            "subprocessors": data["subprocessors"],
+            "humanReviewLog": data["human_review_log"],
+            "dataHandling": data,
         },
         "issuedAt": utc(issued),
         "expiresAt": utc(expires),
@@ -133,10 +179,14 @@ mod tests {
     use crate::identity::principal::{check_signature, tests::PRIVATE};
 
     /// The Python service's documents, without their times: one without configuration, one for CONFIGURED.
-    const DEFAULT: &str = r#"{"version": "0.1.0", "issuer": {"domain": "localhost", "legalName": "MiOS", "displayName": "MiOS AI", "logo": "https://localhost/favicon.svg", "signingKeyDns": "_agent-passport.localhost", "contact": {"email": "admin@localhost", "url": "https://localhost"}}, "agent": {"id": "localhost:MiOS AI", "displayName": "MiOS AI", "purpose": "Local agentic operating-system assistant (MiOS).", "model": "MiOS AI", "endpoints": {"rest": "http://localhost:18640/v1", "a2a": "http://localhost:18640/a2a"}}, "authority": {"scope": ["assist.local", "tools.invoke", "web.search"], "spendCeiling": {"amount": 0.0, "currency": "USD", "perEngagement": true}, "humanInLoop": {"above": {"amount": 0.0, "currency": "USD"}, "escalation": "admin@localhost", "slaHours": 24}, "decisionAudit": "http://localhost:18640/a2a/contexts/{id}", "termsUrl": "https://localhost/terms"}, "counterparties": {"openTo": "allowlist"}, "compliance": {"dataClassification": "local-only", "regions": ["US"], "subprocessors": [], "humanReviewLog": true}, "issuedAt": "I", "expiresAt": "E", "signature": {"alg": "ed25519", "keyId": "mios-ap-1", "value": ""}, "x-mios-unsigned": "WHY"}"#;
-    const SIGNED: &str = r#"{"version": "0.1.0", "issuer": {"domain": "d.example", "legalName": "Örg", "displayName": "MiOS AI", "logo": "https://d.example/favicon.svg", "signingKeyDns": "_agent-passport.d.example", "contact": {"email": "e@x", "url": "https://d.example"}}, "agent": {"id": "d.example:M", "displayName": "M", "purpose": "Local agentic operating-system assistant (MiOS).", "model": "M", "endpoints": {"rest": "http://localhost:18640/v1", "a2a": "http://localhost:18640/a2a"}}, "authority": {"scope": ["one"], "spendCeiling": {"amount": 5.0, "currency": "USD", "perEngagement": true}, "humanInLoop": {"above": {"amount": 0.0, "currency": "USD"}, "escalation": "e@x", "slaHours": 7}, "decisionAudit": "http://localhost:18640/a2a/contexts/{id}", "termsUrl": "https://d.example/terms"}, "counterparties": {"openTo": "allowlist"}, "compliance": {"dataClassification": "local-only", "regions": ["US"], "subprocessors": [], "humanReviewLog": false}, "issuedAt": "I", "expiresAt": "E", "signature": {"alg": "ed25519", "keyId": "mios-ap-1", "value": ""}, "revocationListUrl": "https://r"}"#;
+    const DEFAULT: &str = r#"{"version": "0.1.0", "issuer": {"domain": "localhost", "legalName": "MiOS", "displayName": "MiOS AI", "logo": "https://localhost/favicon.svg", "signingKeyDns": "_agent-passport.localhost", "contact": {"email": "admin@localhost", "url": "https://localhost"}}, "agent": {"id": "localhost:MiOS AI", "displayName": "MiOS AI", "purpose": "Local agentic operating-system assistant (MiOS).", "model": "MiOS AI", "endpoints": {"rest": "http://localhost:18640/v1", "a2a": "http://localhost:18640/a2a"}, "reasoningProfile": {"effort": "medium", "style": "balanced"}, "capabilities": []}, "authority": {"scope": ["assist.local", "tools.invoke", "web.search"], "max_permission": "interactive", "trust_domain": "localhost", "spendCeiling": {"amount": 0.0, "currency": "USD", "perEngagement": true}, "humanInLoop": {"above": {"amount": 0.0, "currency": "USD"}, "escalation": "admin@localhost", "slaHours": 24}, "decisionAudit": "http://localhost:18640/a2a/contexts/{id}", "termsUrl": "https://localhost/terms"}, "counterparties": {"openTo": "allowlist"}, "compliance": {"dataClassification": "local-only", "regions": ["US"], "subprocessors": [], "humanReviewLog": true, "dataHandling": {"classification": "local-only", "regions": ["US"], "subprocessors": [], "human_review_log": true}}, "issuedAt": "I", "expiresAt": "E", "signature": {"alg": "ed25519", "keyId": "mios-ap-1", "value": ""}, "x-mios-unsigned": "WHY"}"#;
+    const SIGNED: &str = r#"{"version": "0.1.0", "issuer": {"domain": "d.example", "legalName": "Örg", "displayName": "MiOS AI", "logo": "https://d.example/favicon.svg", "signingKeyDns": "_agent-passport.d.example", "contact": {"email": "e@x", "url": "https://d.example"}}, "agent": {"id": "d.example:M", "displayName": "M", "purpose": "Local agentic operating-system assistant (MiOS).", "model": "M", "endpoints": {"rest": "http://localhost:18640/v1", "a2a": "http://localhost:18640/a2a"}, "reasoningProfile": {"effort": "high", "style": "balanced", "costHint": 2.0, "capabilities": ["chat"]}, "capabilities": ["chat"]}, "authority": {"scope": ["one"], "max_permission": "read", "trust_domain": "home", "spendCeiling": {"amount": 5.0, "currency": "USD", "perEngagement": true}, "humanInLoop": {"above": {"amount": 0.0, "currency": "USD"}, "escalation": "e@x", "slaHours": 7}, "decisionAudit": "http://localhost:18640/a2a/contexts/{id}", "termsUrl": "https://d.example/terms"}, "counterparties": {"openTo": "allowlist"}, "compliance": {"dataClassification": "local-only", "regions": [], "subprocessors": ["s1"], "humanReviewLog": false, "dataHandling": {"classification": "local-only", "regions": [], "subprocessors": ["s1"], "human_review_log": false}}, "issuedAt": "I", "expiresAt": "E", "signature": {"alg": "ed25519", "keyId": "mios-ap-1", "value": ""}, "revocationListUrl": "https://r"}"#;
     const CONFIGURED: &str = r#"domain = "d.example"
-scope = ["one"]
+scope = [" one ", 5, ""]
+regions = "EU"
+subprocessors = ["s1"]
+max_permission = "read"
+trust_domain = "home"
 validity_days = 2
 spend_ceiling_amount = 5
 sla_hours = "7"
@@ -147,6 +197,10 @@ org = "Örg"
 email = "e@x"
 [ai]
 agent_model = "M"
+[a2a]
+reasoning_effort = "high"
+reasoning_cost_hint = 2
+reasoning_capabilities = ["Chat"]
 "#;
 
     #[test]

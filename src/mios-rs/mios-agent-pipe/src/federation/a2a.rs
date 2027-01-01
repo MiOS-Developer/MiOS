@@ -17,8 +17,10 @@ use crate::{
         a2a_rpc::jsonrpc_dispatch,
         agentcard::{self, AgentCardInput},
         agentcard_sign::agent_card_signature,
-        passport::build_agent_passport,
-        payload_negotiation::{self, build_reasoning_profile, frame_max_tokens, FORMAT_TEXT},
+        passport::{build_agent_identity_profile, build_agent_passport},
+        payload_negotiation::{
+            self, build_reasoning_profile, frame_max_tokens, FORMAT_TEXT, REASONING_EFFORTS,
+        },
     },
     http,
     identity::{principal, reputation::PeerReputation},
@@ -129,11 +131,18 @@ impl Part for A2a {
 
 /// How this node says it reasons, from `[a2a].reasoning_*`.
 fn reasoning_profile(app: &App) -> Value {
+    let or = |key: &str, default: Value| match a2a_cfg(app, key) {
+        Value::Null => default,
+        value => value,
+    };
     build_reasoning_profile(&json!({
         "effort": a2a_cfg(app, "reasoning_effort"),
         "style": a2a_cfg(app, "reasoning_style"),
         "max_output_tokens": a2a_cfg(app, "reasoning_max_output_tokens"),
         "context_window": a2a_cfg(app, "reasoning_context_window"),
+        "model_tier": or("reasoning_model_tier", "adaptive".into()),
+        "cost_hint": or("reasoning_cost_hint", 1.0.into()),
+        "capabilities": a2a_cfg(app, "reasoning_capabilities"),
     }))
 }
 
@@ -174,6 +183,7 @@ pub fn build_agent_card(app: &Arc<App>) -> Value {
             require_auth: settings.api_require_auth,
             reasoning_profile: Some(&reasoning_profile(app)),
             semantic_frame: state.payload_semantic_frame,
+            identity_profile: &build_agent_identity_profile(app),
         },
     );
     if let Some(signature) = agent_card_signature(app, &card) {
@@ -199,12 +209,13 @@ pub fn a2a_principal_audit(outcome: &str, reason: &str, claims: &Value) {
 }
 
 /// The signed `mios_principal` metadata for a message to a peer; None when passports are off.
-/// The person it speaks for comes from the current request's variables.
+/// The person it speaks for comes from the current request's variables; `seen` is how earlier messages to the peer went.
 pub fn a2a_principal_metadata(
     app: &Arc<App>,
     text: &str,
     peer_id: &str,
     context_id: Option<&str>,
+    seen: Option<&Value>,
 ) -> Option<Value> {
     if !app.part::<Settings>().passport_enable {
         return None;
@@ -221,7 +232,7 @@ pub fn a2a_principal_metadata(
         peer_id,
         context_id,
         text,
-        None,
+        seen,
     ))
 }
 
@@ -400,6 +411,21 @@ async fn ask_backend(app: &Arc<App>, body: &Value) -> Result<String, String> {
         .ok_or_else(|| failed("the reply is not a chat completion".into()))
 }
 
+/// The chat session of a task. Messages that a verified agent signed for the same person in the same context share one;
+/// any other message gets its own, so that nobody can enter the session of someone else.
+fn session_of(app: &Arc<App>, task: &Value, in_msg: &Value) -> String {
+    let (verdict, _, claims) = a2a_verify_principal(app, in_msg);
+    let context = py::str_or_empty(&task["contextId"]);
+    let context = py::strip(&context);
+    if context.is_empty() || verdict != Some(true) {
+        return format!("a2a:unverified:{}", py::str(&task["id"]));
+    }
+    let [agent, person] = ["agent", "principal"].map(|name| py::str_or_empty(&claims[name]));
+    let owner = principal::text_digest(&format!("{agent}\0{person}"));
+    let context = principal::text_digest(context);
+    format!("a2a:{}:{}", &owner[..24], &context[..32])
+}
+
 /// Run a recorded task through this server's own chat endpoint; returns it completed or failed.
 /// `reply_format` is one of the `payload_negotiation` formats.
 pub fn a2a_dispatch_send<'a>(
@@ -415,19 +441,23 @@ pub fn a2a_dispatch_send<'a>(
         a2a_task_record(app, &task).await;
         a2a_fire_push_notifications(app, &task).await;
 
-        let chat = Some(&task["contextId"]).filter(|id| py::truthy(id));
         let mut body = json!({
             "model": env_str(app, "MIOS_A2A_DEFAULT_MODEL", "MiOS AI"),
             "messages": [{"role": "user", "content": a2a_text_from_message(&in_msg, frames)}],
             "stream": false,
-            "metadata": {"chat_id": chat.unwrap_or(&task["id"])},
+            "metadata": {"chat_id": session_of(app, &task, &in_msg)},
         });
         let ceiling = reasoning_profile(app)["maxOutputTokens"]
             .as_i64()
             .unwrap_or(0);
-        let budget = frame_max_tokens(a2a_request_frame(&in_msg, frames), ceiling);
+        let frame = a2a_request_frame(&in_msg, frames);
+        let budget = frame_max_tokens(frame, ceiling);
         if budget > 0 {
             body["max_tokens"] = budget.into();
+        }
+        let effort = frame.and_then(|frame| frame["o"]["effort"].as_str());
+        if let Some(effort) = effort.filter(|effort| REASONING_EFFORTS.contains(effort)) {
+            body["reasoning_effort"] = effort.into();
         }
         let part = |text: &str, ok: bool| a2a_reply_part(text, reply_format, ok);
         let message = |task: &Value, part: &Value| {
@@ -846,7 +876,78 @@ fn ready_peers(app: &App, skill: &str) -> Vec<String> {
         .collect()
 }
 
-/// `{peer_id?, skill?, text|message, contextId?}`: without a peer, the most reliable ready one with that skill.
+/// The effort asked for, else one that fits the length of the text.
+fn effort_for(asked: &str, text: &str) -> &'static str {
+    let asked = py::strip(asked).to_lowercase();
+    let known = REASONING_EFFORTS.into_iter().find(|known| *known == asked);
+    known.unwrap_or_else(|| {
+        let words = text.split(py::is_space).filter(|word| !word.is_empty());
+        match words.count() {
+            ..=64 => "low",
+            65..320 => "medium",
+            _ => "high",
+        }
+    })
+}
+
+/// What a peer's signed card must say before it may get the message; empty parts ask nothing.
+struct TrustPolicy {
+    scopes: Vec<String>,
+    trust_domain: String,
+    classification: String,
+    region: String,
+}
+
+impl TrustPolicy {
+    fn allows(&self, peer: &Value) -> bool {
+        let identity = &peer["identity_profile"];
+        let data = &identity["data_handling"];
+        let has = |list: &Value, name: &str| {
+            let mut listed = list.as_array().into_iter().flatten();
+            listed.any(|have| have == name)
+        };
+        self.scopes
+            .iter()
+            .all(|scope| has(&identity["capability_scopes"], scope))
+            && (self.trust_domain.is_empty() || identity["trust_domain"] == *self.trust_domain)
+            && (self.classification.is_empty() || data["classification"] == *self.classification)
+            && (self.region.is_empty() || has(&data["regions"], &self.region.to_lowercase()))
+    }
+}
+
+/// The best of these peers that the policy allows. What this node saw of their work comes first; what their signed
+/// cards say of effort, tier and cost only settles ties.
+fn best_peer(app: &App, ids: &[String], effort: &str, policy: &TrustPolicy) -> Option<String> {
+    let level = |effort: &Value| REASONING_EFFORTS.iter().position(|known| effort == known);
+    let wanted = level(&effort.into());
+    let tier = match effort {
+        "high" => "heavy",
+        "medium" => "standard",
+        _ => "light",
+    };
+    let reputation = app.part::<PeerReputation>();
+    let seen = reputation.snapshot();
+    let table = app.part::<A2aPeers>();
+    let table = table.lock();
+    let ranked = ids.iter().filter_map(|id| {
+        let peer = table.peers.get(id).unwrap_or(&Value::Null);
+        let profile = &peer["reasoning_profile"];
+        let count = |key: &str| seen[id][key].as_i64().unwrap_or(0);
+        let fits = [&json!(tier), &json!("adaptive")].contains(&&profile["modelTier"]);
+        let seen = (-reputation.score(id), -(count("ok") + count("bad")));
+        let misfit = (level(&profile["effort"]) < wanted, !fits);
+        let cost = profile["costHint"].as_f64().unwrap_or(f64::INFINITY);
+        policy.allows(peer).then_some((seen, misfit, cost, id))
+    });
+    let best = ranked.min_by(|a, b| {
+        let seen = a.0 .0.total_cmp(&b.0 .0).then(a.0 .1.cmp(&b.0 .1));
+        seen.then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2))
+    });
+    best.map(|(.., id)| id.clone())
+}
+
+/// `{peer_id?, skill?, text|message, contextId?, reasoning_effort?, required_scopes?, trust_domain?,
+/// data_classification?, data_region?}`: without a peer, the best ready one with that skill.
 async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
     let raw = axum::body::to_bytes(body, usize::MAX).await.ok();
     let Some(kept) = raw.and_then(|raw| py::Kept::whole(&raw).ok()) else {
@@ -881,21 +982,41 @@ async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
     }
     let (mut peer, skill) = (param(&["peer_id"]), param(&["skill"]));
     let context = Some(param(&["contextId", "context_id"])).filter(|id| !id.is_empty());
+    let scopes = body["required_scopes"].as_array().into_iter().flatten();
+    // A number that a `Value` cannot hold stands there as a text, which it is not.
+    let scopes = scopes
+        .filter(|scope| scope.is_string() && (kept.exact(scope, scope) || !kept.has_str(scope)));
+    let scopes = scopes.map(|scope| py::strip(&kept.str(scope)).to_owned());
+    let policy = TrustPolicy {
+        scopes: scopes.filter(|scope| !scope.is_empty()).collect(),
+        trust_domain: param(&["trust_domain"]),
+        classification: param(&["data_classification"]),
+        region: param(&["data_region"]),
+    };
+    let asked = Some(&body["reasoning_effort"]).filter(|asked| py::truthy(asked));
+    let effort = effort_for(
+        &asked.map_or_else(String::new, |asked| kept.str(asked)),
+        &text,
+    );
     if altered.into_inner() {
         return error(StatusCode::BAD_REQUEST, "half a surrogate pair is no text");
     }
     if peer.is_empty() && !skill.is_empty() {
-        let ranked = app
-            .part::<PeerReputation>()
-            .rank(&ready_peers(&app, &skill));
-        peer = ranked.into_iter().next().unwrap_or_default();
+        let ready = ready_peers(&app, &skill);
+        peer = best_peer(&app, &ready, effort, &policy).unwrap_or_default();
     }
     if peer.is_empty() {
         let why = "no peer matched (provide peer_id or skill)";
         return error(StatusCode::NOT_FOUND, why);
     }
-    let reply =
-        to_the_end(async move { send_to_peer(&app, &peer, &text, context.as_deref()).await });
+    let selected = app.part::<A2aPeers>().lock().peers.get(&peer).cloned();
+    if !policy.allows(&selected.unwrap_or_default()) {
+        let why = "peer identity does not satisfy the requested trust policy";
+        return error(StatusCode::FORBIDDEN, why);
+    }
+    let reply = to_the_end(async move {
+        send_to_peer(&app, &peer, &text, context.as_deref(), Some(effort)).await
+    });
     match reply.await {
         Ok((value, Some(kept))) => json_response(kept.json(&value.to_string())),
         Ok((value, None)) => Json(value).into_response(),
@@ -1080,7 +1201,8 @@ mod tests {
             ("MIOS_A2A_REASONING_STYLE", "bogus"),
         ];
         let app = App::for_test(toml, &env);
-        let want = json!({"effort": "low", "style": "balanced", "maxOutputTokens": 900, "contextWindow": 8});
+        let want = json!({"effort": "low", "style": "balanced", "maxOutputTokens": 900, "contextWindow": 8,
+            "modelTier": "adaptive", "costHint": 1.0});
         assert_eq!(reasoning_profile(&app), want, "environment, then file");
         let mode = app.part::<A2a>().principal_mode;
         assert_eq!(mode, PrincipalMode::Verify, "of the file");
@@ -1202,6 +1324,7 @@ mod tests {
             json!([got.0, message["parts"][0]["text"], message["contextId"]]),
             json!(["/a2a", "hi", "c"])
         );
+        choices().await;
         // What a caller may not do goes along to the peer, and to the chat route that answers a message.
         let (chats, asked) = server(200, chat()).await;
         for (without, want) in [(None, ""), (Some("desktop"), " without desktop")] {
@@ -1331,8 +1454,11 @@ mod tests {
                 assert_eq!(got, want, "{row}");
                 assert_eq!(app.part::<A2a>().tasks.lock().await[id], *task, "{row}");
             }
+            // Nobody signed for the context it names, so each message has its own session.
+            let ids = [&sent["result"]["task"], streamed, &hooked].map(|task| &task["id"]);
+            let sessions = ids.map(|id| format!("a2a:unverified:{}", id.as_str().unwrap()));
             let mut body = json!({"model": "MiOS AI", "messages": [{"role": "user", "content": row[5]}],
-                "stream": false, "metadata": {"chat_id": "c"}});
+                "stream": false, "metadata": {"chat_id": null}});
             if row[6].is_u64() {
                 body["max_tokens"] = row[6].clone();
             }
@@ -1342,11 +1468,11 @@ mod tests {
                 .iter()
                 .map(|(path, _, body)| format!("{path} {body}"))
                 .collect();
-            assert_eq!(
-                asked,
-                vec![format!("/v1/chat/completions {body}"); 3],
-                "{row}"
-            );
+            let want = sessions.map(|session| {
+                body["metadata"]["chat_id"] = session.into();
+                format!("/v1/chat/completions {body}")
+            });
+            assert_eq!(asked, want, "{row}");
             let told = std::mem::take(&mut *told.lock().unwrap());
             let message = redacted(&hooked["history"][0]);
             for ((path, auth, task), state) in told.iter().zip([&json!(TS_WORKING), state]) {
@@ -1356,6 +1482,123 @@ mod tests {
             }
             assert_eq!(told.len(), 2, "{row}");
             assert!(!format!("{told:?}").contains("hunter2"), "{told:?}");
+        }
+    }
+
+    /// Who gets a message that names a skill: what was seen of the peers so far, the order, and the status with the
+    /// peer and the effort in its frame, all as the Python chooses.
+    async fn choices() {
+        let (port, seen) = server(200, json!({"result": {"id": "t"}})).await;
+        let profile = |effort: &str, tier: &str, cost: f64| json!({"effort": effort, "modelTier": tier, "costHint": cost});
+        let identity = |domain: &str, scopes: &[&str], regions: &[&str]| {
+            json!({"trust_domain": domain, "capability_scopes": scopes,
+                "data_handling": {"classification": "local-only", "regions": regions}})
+        };
+        let peers = [
+            ("plain", "ready", json!(null), json!(null)),
+            (
+                "light",
+                "ready",
+                profile("low", "light", 2.0),
+                identity("home", &["chat"], &["eu"]),
+            ),
+            (
+                "cheap",
+                "ready",
+                profile("low", "adaptive", 1.0),
+                identity("other", &[], &[]),
+            ),
+            (
+                "heavy",
+                "ready",
+                profile("high", "heavy", 9.0),
+                identity("home", &["chat", "tools.invoke"], &["eu", "us"]),
+            ),
+            ("down", "error", profile("low", "light", 0.1), json!(null)),
+        ];
+        let table = r#"
+            | "text":"hi" => 200 cheap low
+            | "text":"hi","reasoning_effort":"high" => 200 heavy high
+            | "text":"hi","reasoning_effort":"medium" => 200 heavy medium
+            | "text":"hi","reasoning_effort":" MINIMAL " => 200 cheap minimal
+            | "text":"hi","reasoning_effort":"max" => 200 cheap low
+            | "text":"hi","reasoning_effort":["low"] => 200 cheap low
+            | "text":"W64" => 200 cheap low
+            | "text":"W65" => 200 heavy medium
+            | "text":"W319" => 200 heavy medium
+            | "text":"W320" => 200 heavy high
+            light 1+ | "text":"hi" => 200 light low
+            plain 3+ | "text":"hi" => 200 plain low
+            cheap 1- | "text":"hi" => 200 light low
+            plain 1- 1+ | "text":"hi" => 200 plain low
+            plain 1- 1+; light 2- 2+ | "text":"hi" => 200 light low
+            heavy 1+; light 1+ | "text":"hi" => 200 light low
+            cheap 1-; light 1-; heavy 1-; plain 1- | "text":"hi" => 200 cheap low
+            | "text":"hi","required_scopes":["chat"] => 200 light low
+            | "text":"hi","required_scopes":[" chat","tools.invoke"] => 200 heavy low
+            | "text":"hi","required_scopes":["CHAT"] => 404
+            | "text":"hi","required_scopes":[5," ",1e400,100000000000000000000] => 200 cheap low
+            | "text":"hi","required_scopes":"chat" => 200 cheap low
+            | "text":"hi","required_scopes":["\ud800"] => 404
+            | "text":"hi","trust_domain":" home " => 200 light low
+            | "text":"hi","trust_domain":"Home" => 404
+            | "text":"hi","data_region":"EU" => 200 light low
+            | "text":"hi","data_region":"US" => 200 heavy low
+            | "text":"hi","data_classification":"local-only" => 200 cheap low
+            | "text":"hi","data_classification":"secret" => 404
+            | "text":"hi","trust_domain":"home","reasoning_effort":"high" => 200 heavy high
+            | "text":"hi","peer_id":"plain" => 200 plain low
+            | "text":"hi","peer_id":"plain","trust_domain":"home" => 403
+            | "text":"hi","peer_id":"heavy","trust_domain":"home","required_scopes":["chat"] => 200 heavy low
+            | "text":"hi","peer_id":"light","data_region":"us" => 403
+            | "text":"hi","peer_id":"zz","trust_domain":"home" => 403
+            | "text":"hi","peer_id":"down","trust_domain":"home" => 403
+            plain 3+ | "text":"hi","trust_domain":"home" => 200 light low"#;
+        for line in table.trim().lines() {
+            let (given, want) = line.trim().split_once(" => ").unwrap();
+            let (history, order) = given
+                .trim_start_matches('|')
+                .split_once(" | ")
+                .unwrap_or(("", given.trim_start_matches("| ")));
+            let (app, _dir) = node("", &[("MIOS_PASSPORT_ENABLE", "false")]);
+            {
+                let table = app.part::<A2aPeers>();
+                let mut table = table.lock();
+                for (id, status, profile, identity) in &peers {
+                    let peer = json!({"id": id, "status": status, "url": format!("http://127.0.0.1:{port}/{id}"),
+                        "payload_format": "semantic-frame", "reasoning_profile": profile, "identity_profile": identity});
+                    table.peers.insert(id.to_string(), peer);
+                }
+                let ids = peers.iter().map(|(id, ..)| id.to_string());
+                table.skills.push(("s".into(), ids.collect()));
+            }
+            for peer in history.split("; ").filter(|peer| !peer.is_empty()) {
+                let mut words = peer.split(' ');
+                let id = words.next().unwrap();
+                for runs in words {
+                    let (times, outcome) = runs.split_at(runs.len() - 1);
+                    for _ in 0..times.parse().unwrap() {
+                        app.part::<PeerReputation>().record(id, outcome == "+");
+                    }
+                }
+            }
+            // `W64` stands for 64 words.
+            let mut body = format!(r#"{{{order},"skill":"s"}}"#);
+            for words in [64, 65, 319, 320] {
+                body = body.replace(&format!("W{words}"), &vec!["w"; words].join(" \\u001f"));
+            }
+            let (status, _, _) = call(&app, "POST /v1/a2a/dispatch", body).await;
+            let got = std::mem::take(&mut *seen.lock().unwrap());
+            let got = got.iter().map(|(path, _, body)| {
+                let peer = path.split('/').nth(1).unwrap();
+                let effort = &body["params"]["message"]["parts"][0]["data"]["o"]["effort"];
+                format!(" {peer} {}", effort.as_str().unwrap())
+            });
+            assert_eq!(
+                format!("{status}{}", got.collect::<String>()),
+                want,
+                "{line}"
+            );
         }
     }
 
@@ -1482,7 +1725,7 @@ mod tests {
         ];
         let (strict, _dir) = node("", &env);
         let text = "hi \u{fffd}";
-        let mut block = a2a_principal_metadata(&strict, text, "peer", None).unwrap();
+        let mut block = a2a_principal_metadata(&strict, text, "peer", None, None).unwrap();
         block["claims"]["n"] = json!([null, 1e30, "\u{fffd}"]);
         block["passport"] =
             principal::passport_sign(&strict, "a2a_delegation", &block["claims"]).unwrap();
@@ -1516,7 +1759,7 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 4, "an altered one ran");
 
         // A good signature serves until its agent is revoked.
-        let signed = a2a_principal_metadata(&strict, "hi", "peer", None).unwrap();
+        let signed = a2a_principal_metadata(&strict, "hi", "peer", None, None).unwrap();
         for (text, revoked, refused) in [
             ("hi", "", None),
             ("do more", "", Some("text_digest_mismatch")),
@@ -1535,6 +1778,39 @@ mod tests {
             assert_eq!(events, [reply], "{why}");
         }
         assert_eq!(seen.lock().unwrap().len(), 6, "a refused message ran");
+
+        // Messages of one agent for one person in one context share a session; nobody else gets into it.
+        let by = |person: &str, context: Option<&str>| {
+            let block = principal::build_metadata(&app, person, "p", context, "hi", None);
+            json!({"parts": [{"text": "hi"}], "contextId": context, "metadata": {"mios_principal": block}})
+        };
+        let mut unsigned = by("ann", Some("c"));
+        unsigned["metadata"]["mios_principal"]["passport"].take();
+        let mut moved = by("ann", Some("c"));
+        moved["contextId"] = " \u{e9} ".into();
+        for (message, want) in [
+            (
+                by("ann", Some("c")),
+                "a2a:914725844f0ede75fba9455f:2e7d2c03a9507ae265ecf5b5356885a5",
+            ),
+            (
+                by("", Some("c")),
+                "a2a:5463364126ae095affa31a21:2e7d2c03a9507ae265ecf5b5356885a5",
+            ),
+            (
+                moved,
+                "a2a:914725844f0ede75fba9455f:4a99557e4033c3539de2eb65472017ca",
+            ),
+            (unsigned, "a2a:unverified:ID"),
+            (
+                json!({"parts": [{"text": "hi"}], "contextId": "c"}),
+                "a2a:unverified:ID",
+            ),
+        ] {
+            let task = a2a_make_task(&message);
+            let want = want.replace("ID", task["id"].as_str().unwrap());
+            assert_eq!(session_of(&app, &task, &message), want, "{message}");
+        }
 
         // A revoked id stops the key it names, however it is written, and no other.
         let keys = dir.path().join("keys.json");
@@ -1601,7 +1877,7 @@ mod tests {
         });
         let off = App::for_test("", &[("MIOS_PASSPORT_ENABLE", "No")]);
         assert_eq!(
-            a2a_principal_metadata(&off, "hi", "p", None),
+            a2a_principal_metadata(&off, "hi", "p", None, None),
             None,
             "passports are off"
         );
@@ -1609,7 +1885,7 @@ mod tests {
             ctx::set(crate::context::grounding::ClientEnv(
                 json!({"user_name": " ann "}),
             ));
-            a2a_principal_metadata(&app, "hi", "p", Some("c")).unwrap()
+            a2a_principal_metadata(&app, "hi", "p", Some("c"), None).unwrap()
         })
         .await;
         assert_eq!(from_us["claims"]["principal"], "ann");

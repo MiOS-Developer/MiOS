@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn messages_tasks_and_errors_are_those_of_the_python() {
-        let go = request_frame("go", None);
+        let go = request_frame("go", None, None);
         let mixed = json!([frame_part(&result_frame("r", true)), frame_part(&go)]);
         // The parts, whether frames are on, the text, the request frame.
         let rows = json!([
