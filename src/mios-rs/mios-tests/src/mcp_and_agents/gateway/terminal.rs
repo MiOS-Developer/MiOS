@@ -410,6 +410,24 @@ pub const CASES: &[Case] = &[
             shell(&one, &a, "printf PLANTED-REUSE")?.refused("unknown or expired")?;
             assert_eq!(one.send("DELETE", "", json!({}))?.status, 200);
             assert_eq!(shell(&two, &b, "printf SURVIVOR")?.output()?, "SURVIVOR");
+            // A client of an older protocol may send the routing headers too, but they must say what it calls.
+            let mut routed = two;
+            for (header, value, sound) in [
+                ("Mcp-Method", "tools/call", true),
+                ("Mcp-Name", RUN, true),
+                ("Mcp-Name", "mios_tmux_session_open", false),
+                ("Mcp-Method", "tools/list", false),
+            ] {
+                routed.headers.push((header.into(), value.into()));
+                let given = shell(&routed, &b, "printf ROUTED")?;
+                match sound {
+                    true => assert_eq!(given.output()?, "ROUTED"),
+                    false => given.refused("routing headers do not match")?,
+                };
+                if !sound {
+                    routed.headers.pop();
+                }
+            }
             // The newest protocol has no session of its own, so the terminal's name is all that keeps it private.
             let call = |name: &str, args: Value| -> Res<Given> {
                 let params = json!({"name": name, "arguments": args});

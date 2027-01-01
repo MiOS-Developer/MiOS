@@ -34,6 +34,10 @@ const CLIENTS: &str = "/usr/lib/mios/agent-cli";
 const HEAD_TITLE: &str = "MiOS Head · Orchestrator";
 const REFILL_WAKE: &str =
     "MiOS: cheapest roadmap /goal <current_task_id> <objective>. Honor pauses.";
+/// Added to a typed head wake while finished or reported work waits for it.
+const REVIEW: &str = " Review/refill via --worker-next.";
+const LEASE_WAKE: &str = "Renew the same bound head via mios_agent_register; no new identity.";
+const RENEWAL: &str = "head-lease-renewal";
 const QUEUE_PROMPT: &str = "› ask codex to do anything";
 const NO_SLOTS: &str = "Native slot lookup unavailable.";
 const NO_REGISTRY: &str = "Task registry unavailable. Keep existing claims.";
@@ -43,6 +47,9 @@ const CLIENT_BUSY: [&str; 8] = [
     "press esc", "allow once", "allow always", "thinking", "waiting for response", "running tool",
     "approve", "deny",
 ];
+/// A client's survey: its input line is not a prompt.
+#[rustfmt::skip]
+const SURVEY: [&str; 3] = ["submit feedback", "review submission data", "how's the cli experience"];
 #[rustfmt::skip]
 const NO_QUEUE: [&str; 7] = [
     "compacting context", "enter to submit", "esc to cancel", "would you like",
@@ -86,6 +93,10 @@ struct Slot {
     cwd: String,
     /// The task it was launched for; a later handoff is in `Worker::current`.
     task: String,
+    /// A head's workspace generation.
+    generation: String,
+    /// The expiry of a head's registration once that is near or past.
+    expiry: Option<Json>,
 }
 #[derive(Clone, Default)]
 struct Worker {
@@ -117,6 +128,29 @@ struct Typed {
     first: i64,
     reason: String,
     flagged: bool,
+    /// The sorted receipts it counts for; none is known from an old journal.
+    ids: Option<Vec<String>>,
+    draft: Option<TypedDraft>,
+}
+/// A line of ours that was typed but not seen in time to submit it. An old journal names no process or text.
+#[derive(Clone)]
+struct TypedDraft {
+    pane: String,
+    task: String,
+    at: i64,
+    ids: Vec<String>,
+    pid: Option<i64>,
+    hash: Option<String>,
+}
+/// Our own line left in a head's input: whose it is, the chat and its start, and when it was typed.
+#[derive(Clone)]
+struct Draft {
+    owner: String,
+    client: (String, u64),
+    at: i64,
+}
+fn rotates(ids: &[String]) -> bool {
+    ids.iter().any(|id| id.starts_with("rotation:"))
 }
 /// Pane, what is wrong there, and what makes this occurrence new.
 type Alert = (String, String, String);
@@ -143,8 +177,17 @@ trait Host {
     fn client(&self, pid: i64, kind: &str) -> Res<Option<PathBuf>> {
         installed_client(pid, kind)
     }
-    fn registry(&self, cwd: &str) -> Res<Json> {
-        fleet::fleet_registry_state(&fleet::fleet_registry(&obj! { "head_worktree" => cwd })?)
+    fn registry(&self, cwd: &str, issues: &mut Vec<String>) -> Res<Json> {
+        let root = fleet::fleet_registry(&obj! { "head_worktree" => cwd })?;
+        fleet::registry_state(&root, Path::new(cwd), Some(issues))
+    }
+    /// What every head's identity here starts with.
+    fn base(&self) -> Res<String> {
+        let data = config()?;
+        let policy = need(&data, "mcp.tmux.workspace.head")?;
+        let (_, vars) = argv::head_brief_args("", policy, &["context".into()])?;
+        let base = vars.into_iter().find(|var| var.0 == "MIOS_HEAD_RELAY_ID");
+        Ok(base.ok_or("no head relay identity")?.1)
     }
 }
 struct Machine;
@@ -175,8 +218,9 @@ pub(super) struct Service {
     idle_exit: i64,
     seen: HashSet<String>,
     last: HashMap<String, i64>,
-    /// Our own line left in a head's input, by head: pane, process and chat.
-    drafts: HashMap<String, (String, i64, String)>,
+    drafts: HashMap<String, Draft>,
+    /// The latest review sample, by head.
+    reviews: HashMap<String, Json>,
     typed: HashMap<String, Typed>,
     layout: HashMap<String, String>,
 }
@@ -387,15 +431,31 @@ fn chat(home: &Path, pid: i64, cwd: &str) -> Res<Option<String>> {
     Ok(found)
 }
 
+/// An interactive client proves itself by the MiOS tools it was seen to use, in this process and generation.
+fn interactive_witness(r: &Json) -> bool {
+    let int = |key: &str| r.int(key);
+    let (Some(cli), Some(start)) = (int("cli_pid"), int("cli_start")) else {
+        return false;
+    };
+    r.s("execution") == "interactive"
+        && int("interactive_mcp_observed_ns") > Some(0)
+        && r.s("interactive_mcp_evidence") == "context_receive_send_observed"
+        && r.get("interactive_mcp_cli") == Some(&arr![cli, start, r.get("generation")])
+}
 fn activity(r: &Json) -> &'static str {
     let goal = r.s("native_goal");
     if flag(r, "paused") || goal == "paused" {
         return "parked";
     }
-    if !flag(r, "mcp_verified") || flag(r, "blocker") {
+    let interactive = r.s("execution") == "interactive";
+    let proved = match interactive {
+        true => interactive_witness(r),
+        false => flag(r, "mcp_verified"),
+    };
+    if !proved || flag(r, "blocker") {
         return "error";
     }
-    if r.s("headless_status") == "running" {
+    if !interactive && r.s("headless_status") == "running" {
         return "running";
     }
     match goal {
@@ -415,18 +475,27 @@ fn distorted(sizes: &[(i64, i64)]) -> bool {
     let (widths, heights) = sizes.iter().copied().unzip();
     sizes.len() > 1 && (uneven(widths) || uneven(heights))
 }
+/// The client that runs a head's registered server, and its folder.
+fn runtime(entry: &Json) -> Option<(i64, String)> {
+    let (cli, start) = process_identity(entry.int("runtime_pid")?).ok()?;
+    let cwd = fs::read_link(format!("/proc/{cli}/cwd")).ok()?;
+    let same = entry.int("runtime_start") == i64::try_from(start).ok();
+    same.then(|| (cli, cwd.to_string_lossy().into_owned()))
+}
 fn verified_adapter(r: &Json, state: &Json, key: &str) -> bool {
     let row = agent(state, r.s("worker_id"));
-    r.s("execution") == "headless"
+    let headless = r.s("execution") == "headless"
         && r.is_true("mcp_verified")
         && r.has("cli_pid")
-        && r.get("verified_reviewer_pid") == r.get("cli_pid")
-        && row.s("parent_agent_id") == key
-        && live(row)
+        && r.get("verified_reviewer_pid") == r.get("cli_pid");
+    (headless || interactive_witness(r)) && row.s("parent_agent_id") == key && live(row)
 }
 fn bind(r: &Json, state: &Json, key: &str, slot: Slot) -> Worker {
     let (cli, task) = (r.get("cli_pid"), r.s("current_task_id"));
-    let handoff = r.get("handoff_capable_pid") == cli;
+    let handoff = match r.s("execution") {
+        "interactive" => interactive_witness(r),
+        _ => r.get("handoff_capable_pid") == cli,
+    };
     let launch = Some(r.s("launch_id").to_owned()).filter(|id| handoff && !id.is_empty());
     let moved = handoff && !task.is_empty() && task != slot.task && verified_adapter(r, state, key);
     let changed = r.get("handoff_at").and_then(Json::number);
@@ -655,7 +724,8 @@ fn compact_checks(checks: &[(String, String)]) -> String {
     }
     out.join(". ") + "."
 }
-/// (receipt tag when finished work can rotate, shortlist text). Only registry numbers enter a prompt.
+/// (receipt tag when finished or reported work waits for a review, shortlist text). Only registry
+/// numbers enter a prompt.
 fn roadmap_hint(snapshot: &Json) -> (String, String) {
     let numbers: Vec<String> = snapshot
         .list("candidates")
@@ -664,17 +734,34 @@ fn roadmap_hint(snapshot: &Json) -> (String, String) {
         .take(24)
         .map(|n| n.to_string())
         .collect();
-    if numbers.is_empty() {
-        return Default::default();
-    }
-    let hint = format!(
-        " Roadmap shortlist {}. Recheck --worker-next, review and release before --worker-refill and MCP /goal.",
-        numbers.join(",")
-    );
-    if snapshot.list("completed").is_empty() {
+    let hint = match numbers.len() {
+        0 => String::new(),
+        _ => format!(
+            " Roadmap shortlist {}. Recheck --worker-next, review and release before --worker-refill and MCP /goal.",
+            numbers.join(", ")
+        ),
+    };
+    // An acknowledged report still needs its review, also when no task is ready.
+    let reports: Vec<Json> = snapshot
+        .list("waiting")
+        .iter()
+        .map(|row| {
+            Json::List(
+                ["worker_id", "from_task_id", "report_id"]
+                    .map(|key| row.get(key).to_json())
+                    .to_vec(),
+            )
+        })
+        .collect();
+    if reports.is_empty() && (numbers.is_empty() || snapshot.list("completed").is_empty()) {
         return (String::new(), hint);
     }
-    let payload = arr![snapshot.get("head"), snapshot.get("completed"), numbers];
+    let payload = arr![
+        snapshot.get("head"),
+        snapshot.get("completed"),
+        reports,
+        numbers
+    ];
     (
         format!("rotation:{}", sha(payload.dumps(false, true))),
         hint,
@@ -732,7 +819,7 @@ fn recovery_prompt(
     };
     format!(
         "MiOS MCP: {inbox} mail, {checks} checks.{rotation}{scope} Run /usr/libexec/mios/mios-mcp-server --worker-recovery. \
-         Send eligible batches via mios_agent_plan. Review outputs, refill cheapest roadmap tasks, coordinate disjoint ownership. \
+         Review --worker-next --brief and claim blockers. Use confirmed mios_agent_plan refill for a reviewed report and owned successor. Verify native goal readback. \
          Only reply with new resolutions. Verify edits. Honor pauses and current scope."
     )
 }
@@ -777,6 +864,41 @@ fn wake_screen(screen: &str, draft: bool) -> bool {
     };
     footer && !shows(&text, &NO_WAKE)
 }
+/// The head's input holds our line and nothing else, also while the client compacts its context.
+fn exact_feeder(screen: &str) -> bool {
+    let lines: Vec<&str> = filled(screen).into_iter().map(str::trim_start).collect();
+    let typed: Vec<&&str> = tail(&lines, 4)
+        .iter()
+        .filter(|line| line.starts_with('›'))
+        .collect();
+    let bare = screen
+        .replace("Compacting context", "")
+        .replace("Making room to continue", "");
+    matches!(typed[..], [line] if line.strip_prefix("› ") == Some(REFILL_WAKE))
+        && wake_screen(&bare, true)
+}
+/// Tab would queue our line. Enter could steer the running turn instead.
+fn queue_hint(screen: &str) -> bool {
+    let last = filled(screen).last().map(|line| line.trim().to_lowercase());
+    wake_screen(screen, true) && last.is_some_and(|line| line.starts_with("tab to queue message"))
+}
+/// The workspace's tmux namespace. An older projection has only the keybindings name; two that
+/// differ are refused, so a wake never goes to another desktop.
+fn workspace_socket(data: &Json) -> Res<&str> {
+    static EMPTY: Json = Json::Dict(Vec::new());
+    let table = |row: Option<&'_ Json>| -> bool { matches!(row, None | Some(Json::Dict(_))) };
+    let (terminal, legacy) = (data.get("terminal"), data.get("keybindings"));
+    let desktop = terminal.and_then(|row| row.get("desktop"));
+    if ![terminal, legacy, desktop].into_iter().all(table) {
+        return fail("invalid workspace socket settings");
+    }
+    let old = legacy.unwrap_or(&EMPTY).get("socket_name");
+    let name = desktop.unwrap_or(&EMPTY).get("namespace").or(old);
+    match name.and_then(Json::as_str) {
+        Some(text) if matches("[A-Za-z0-9_-]+", text) && (old.is_none() || old == name) => Ok(text),
+        _ => fail("invalid or conflicting workspace socket"),
+    }
+}
 /// This client is the root-owned one MiOS installed.
 fn installed_client(pid: i64, kind: &str) -> Res<Option<PathBuf>> {
     let exe = Path::new(&format!("/proc/{pid}/exe")).canonicalize()?;
@@ -818,11 +940,10 @@ impl Service {
         if deliverable <= evidence {
             return fail("invalid workspace dispatch intervals");
         }
-        let socket = need(data, "keybindings")?.s("socket_name");
+        let socket = workspace_socket(data)?;
         let relative = Path::new(need(data, "mcp.agents")?.s("state_directory"));
         let named = |part| matches!(part, Component::Normal(_));
-        if !matches("[A-Za-z0-9_-]+", socket)
-            || !relative.components().any(named)
+        if !relative.components().any(named)
             || !relative
                 .components()
                 .all(|part| named(part) || part == Component::CurDir)
@@ -878,6 +999,7 @@ impl Service {
             seen: HashSet::new(),
             last: HashMap::new(),
             drafts: HashMap::new(),
+            reviews: HashMap::new(),
             typed: HashMap::new(),
             layout: HashMap::new(),
         })
@@ -1239,6 +1361,7 @@ impl Service {
             pid: cli,
             cwd,
             task,
+            ..Slot::default()
         };
         Ok(Some(bind(&r, state, key, slot)))
     }
@@ -1265,14 +1388,39 @@ impl Service {
         }
         let key = generation_head_id(base, ctx.s("generation"));
         let entry = agent(state, &key);
-        if !live(entry) {
+        let until = entry
+            .get("expires")
+            .and_then(Json::number)
+            .filter(|at| *at > 0.0);
+        let (Some(until), false) = (until, flag(entry, "closed")) else {
             return Ok(None);
-        }
-        let mcp = entry.int("runtime_pid").ok_or("incomplete head entry")?;
-        let (cli, start) = process_identity(mcp)?;
+        };
         let shell = pid.parse().map_err(|_| "unexpected pane process")?;
-        if entry.int("runtime_start") != i64::try_from(start).ok() || !descendant(mcp, shell) {
+        // A head whose process is gone must not hide the others.
+        let Some((cli, cwd)) =
+            runtime(entry).filter(|_| descendant(entry.int("runtime_pid").unwrap_or(0), shell))
+        else {
             return Ok(None);
+        };
+        // Early enough for the bounded retries before the registration ends.
+        let margin = self
+            .period
+            .max(self.head_every + self.attempts * self.retry) as f64;
+        let head = Slot {
+            pane: pane.into(),
+            kind: kind.into(),
+            pid: cli,
+            cwd,
+            task: "head".into(),
+            generation: ctx.s("generation").into(),
+            expiry: entry
+                .get("expires")
+                .filter(|_| until <= now() + margin)
+                .cloned(),
+        };
+        if until <= now() {
+            // Only its own renewal is left to ask for: no roster, no mail, no work.
+            return Ok(Some((key, Vec::new(), head)));
         }
         let header = "@mios-pane-header-agent-nerd";
         if !dry
@@ -1304,15 +1452,6 @@ impl Service {
         if !team.is_empty() && !dry && self.retile(&ui, &team).is_err() {
             self.say(&format!("workspace resize deferred {pane}"));
         }
-        let head = Slot {
-            pane: pane.into(),
-            kind: kind.into(),
-            pid: cli,
-            cwd: fs::read_link(format!("/proc/{cli}/cwd"))?
-                .to_string_lossy()
-                .into_owned(),
-            task: "head".into(),
-        };
         Ok(Some((key, team, head)))
     }
 
@@ -1504,7 +1643,7 @@ impl Service {
             let to_worker = || messages.iter().filter(|m| m.s("to") == id);
             let task = registry.get(w.task()).unwrap_or(&NONE);
             let Some(launch) = &w.launch else { continue };
-            if w.slot.kind != "headless-waiting"
+            if w.slot.kind != "headless-waiting" && self.wake.s(&w.slot.kind) != "type"
                 || to_worker().any(|m| m.s("status") == "queued")
                 || flag(agent(state, id), "paused")
                 || flag(agent(state, key), "paused")
@@ -1513,19 +1652,23 @@ impl Service {
             {
                 continue;
             }
-            if w.activity == "done" {
-                completed.push([id, w.task(), launch]);
-            }
             let sent = to_worker().filter(|m| m.s("from") == key).map(created);
             let sent = sent.max().unwrap_or(0);
-            let reports = messages.iter().filter(|m| {
-                m.s("from") == id && m.s("to") == key && is_report(m) && created(m) >= sent
-            });
+            let reports = messages
+                .iter()
+                .filter(|m| m.s("from") == id && m.s("to") == key && is_report(m));
+            let report = reports.clone().max_by_key(|m| created(m));
+            if w.activity == "done"
+                || task.s("status") == "completed"
+                    && report.is_some_and(|m| m.s("status") == "received")
+            {
+                completed.push([id, w.task(), launch]);
+            }
             // The first unanswered report keeps its place: new evidence must not send
             // a waiting worker to the back of the line.
-            let open = reports.filter(|m| created(m) as f64 > w.changed);
-            let first = open.clone().map(created).min();
-            let (Some(first), Some(report)) = (first, open.max_by_key(|m| created(m))) else {
+            let open = |m: &&Json| created(m) >= sent && created(m) as f64 > w.changed;
+            let first = reports.filter(open).map(created).min();
+            let (Some(first), Some(report)) = (first, report) else {
                 continue;
             };
             let row = obj! {
@@ -1555,7 +1698,8 @@ impl Service {
             "candidates" => candidates.collect::<Vec<_>>(),
         }
     }
-    /// Refreshes during compaction and backpressure too. Queues nothing and prompts nobody.
+    /// The current sample; it is taken again once per head interval, during compaction and
+    /// backpressure too. Queues nothing and prompts nobody.
     fn refresh_review(
         &mut self,
         key: &str,
@@ -1565,15 +1709,32 @@ impl Service {
         now: i64,
     ) -> Option<Json> {
         let tag = format!("sample:{key}");
-        let sampled = self.last.get(&tag);
-        if team.is_empty() || sampled.is_some_and(|at| now - at < self.head_every) {
+        if team.is_empty() {
             return None;
+        }
+        let held = self.reviews.get(key);
+        if self
+            .last
+            .get(&tag)
+            .is_some_and(|at| now - at < self.head_every)
+        {
+            return held.filter(|row| row.int("expires") > Some(now)).cloned();
         }
         self.last.insert(tag, now);
         let refresh = || -> Res<Json> {
-            let rows = self.host.registry(&head.cwd)?;
+            let mut issues = Vec::new();
+            let rows = self.host.registry(&head.cwd, &mut issues)?;
             let registry = Registry::new(&rows)?;
-            let snapshot = self.review_snapshot(key, team, state, &registry, now);
+            let mut snapshot = self.review_snapshot(key, team, state, &registry, now);
+            if !issues.is_empty() {
+                let text = issues.join(" ");
+                snapshot.put("claim_blockers", issues);
+                snapshot.put("registry", format!("{}/tasks.jsonl", head.cwd));
+                if held.and_then(|row| row.get("claim_blockers")) != snapshot.get("claim_blockers")
+                {
+                    self.say(&format!("workspace refill claims held {key} {text}"));
+                }
+            }
             let _ = self.sync_titles(&head.pane, key, team, &registry, state.list("messages"));
             let mut out = tempfile::NamedTempFile::new_in(&self.state)?;
             out.write_all(snapshot.compact(false, true).as_bytes())?;
@@ -1581,11 +1742,21 @@ impl Service {
                 .map_err(|error| error.error)?;
             Ok(snapshot)
         };
-        let done = refresh();
-        if done.is_err() {
-            self.say("workspace refill sample unavailable");
+        match refresh() {
+            Ok(snapshot) => {
+                self.reviews.insert(key.into(), snapshot.clone());
+                Some(snapshot)
+            }
+            Err(error) => {
+                self.reviews.remove(key);
+                let code = match &error {
+                    Fail::Blocked(code) => code,
+                    other => kind_of(other),
+                };
+                self.say(&format!("workspace refill sample unavailable {key} {code}"));
+                None
+            }
         }
-        done.ok()
     }
 
     /// The waiting workers nobody contacted lately. Backpressure belongs to the recipient, never the
@@ -1609,107 +1780,268 @@ impl Service {
         });
         waiting.map(|w| w.id.as_str()).collect()
     }
-    /// A client can leave a queued notice unread for an entire turn; then the wake is typed.
-    fn wake_stalled(&mut self, key: &str, team: &Team, head: &Slot, state: &Json, now: i64) {
-        let elapsed = self.since(&format!("wake:{key}"), now);
-        let draft = self.drafts.remove(key);
-        let usable = match &draft {
-            Some(held) => held.0 == head.pane && held.1 == head.pid && elapsed < self.evidence,
-            None => elapsed >= self.busy_every,
-        };
-        if !usable || head.kind != "codex" || flag(agent(state, key), "paused") {
-            return;
-        }
-        let waiting = self.wake_candidates(key, team, state, now).len();
-        if waiting > 0
-            && self
-                .type_refill(key, head, state, now, waiting, draft)
-                .is_err()
+    /// This is still the pane, client and registration that HEAD was read from.
+    /// `shown`: its workspace must also be on a screen.
+    fn head_witness(&self, key: &str, head: &Slot, state: &Json, shown: bool) -> Res<bool> {
+        let entry = agent(state, key);
+        if flag(entry, "closed")
+            || flag(entry, "paused")
+            || agent(&read(&self.state.join("state.json"))?, key) != entry
         {
-            self.say(&format!("workspace wake deferred {}", head.pane));
+            return Ok(false);
         }
+        let pane = head.pane.as_str();
+        let socket = self.show(pane, "#{socket_path}")?.concat();
+        let ui = self.host.binding(&socket, pane)?;
+        let ctx = self.host.workspace("launch-context", &ui, obj! {})?;
+        if !flag(&ctx, "managed")
+            || ctx.s("head") != pane
+            || ctx.s("window") != ui.s("window")
+            || ctx.s("generation") != head.generation
+            || shown && !flag(&ctx, "visible")
+            || generation_head_id(&self.host.base()?, ctx.s("generation")) != key
+            || runtime(entry) != Some((head.pid, head.cwd.clone()))
+        {
+            return Ok(false);
+        }
+        let format =
+            "#{pane_dead}|#{pane_in_mode}|#{@mios-agent-role}|#{@mios-agent-kind}|#{pane_pid}";
+        let mut fields = self.show(pane, format)?;
+        let shell = fields.pop().and_then(|pid| pid.parse().ok());
+        Ok(fields == ["0", "0", "head", &head.kind]
+            && shell.is_some_and(|shell| descendant(entry.int("runtime_pid").unwrap_or(0), shell)))
     }
-    fn type_refill(
+    /// Asks the head's own client to renew its registration. A sent line proves nothing: it is sent
+    /// again, a bounded number of times, only while the old expiry stands.
+    fn wake_renewal(
         &mut self,
         key: &str,
         head: &Slot,
         state: &Json,
         now: i64,
-        waiting: usize,
-        draft: Option<(String, i64, String)>,
+        dry: bool,
+    ) -> Res<()> {
+        let pane = head.pane.as_str();
+        if dry {
+            self.say(&format!("would renew owned head {pane}"));
+            return Ok(());
+        }
+        let tag = format!(
+            "lease-renew:{}",
+            sha(arr![key, head.expiry].dumps(false, true))
+        );
+        if !self.head_witness(key, head, state, false)? {
+            return Ok(());
+        }
+        let method = self.wake.s(&head.kind);
+        if method == "type" {
+            return self
+                .deliver_typed(key, head, pane, &[tag], LEASE_WAKE, (now, false))
+                .map(drop);
+        }
+        let tries = (0..self.attempts).map(|n| format!("{tag}:{n}"));
+        let Some(attempt) = tries.into_iter().find(|id| !self.seen.contains(id)) else {
+            return Ok(());
+        };
+        if method != "queue" || self.since(key, now) < self.head_every.max(self.retry) {
+            return Ok(());
+        }
+        let Some(thread) = self.host.chat(head.pid, &head.cwd)? else {
+            return Ok(());
+        };
+        let free = |this: &Service| -> Res<bool> {
+            Ok(this.idle(&this.tm(&["capture-pane", "-ept", pane])?)
+                && !this.queue_busy(&thread, None))
+        };
+        if !self.wake_owner(pane, pane, true)?.0.is_empty() || !free(self)? {
+            return Ok(());
+        }
+        let Some(exe) = self.host.client(head.pid, &head.kind)? else {
+            return Ok(());
+        };
+        if !self.head_witness(key, head, state, false)?
+            || self.host.chat(head.pid, &head.cwd)?.as_ref() != Some(&thread)
+            || !free(self)?
+        {
+            return Ok(());
+        }
+        let event = obj! {
+            "at" => now, "recipient" => key, "task" => head.task, "pane" => pane, "receipts" => arr![attempt],
+            "health" => false, "template" => RENEWAL, "method" => "queue",
+        };
+        self.last.insert(key.into(), now);
+        // Taken before the client answers: a timeout is no leave to repeat it.
+        self.seen.insert(attempt);
+        self.send(exe, &thread, LEASE_WAKE, head, event).map(drop)
+    }
+    /// Hands MESSAGE to the client's queue, with a journal row before and after.
+    fn send(
+        &self,
+        exe: PathBuf,
+        thread: &str,
+        message: &str,
+        slot: &Slot,
+        event: Json,
+    ) -> Res<bool> {
+        self.record(event.clone().with(&obj! { "status" => "attempt" }))?;
+        let mut cmd = Command::new(exe);
+        cmd.args(["queue", "--thread", thread, "--message", message])
+            .current_dir(&slot.cwd);
+        let sent = capture(cmd, None, Duration::from_secs(10))?.code == 0;
+        let status = if sent { "queued" } else { "failed" };
+        self.record(event.with(&obj! { "status" => status }))?;
+        Ok(sent)
+    }
+    /// A client can leave a queued notice unread for an entire turn; then the wake is typed. Only a
+    /// line this process typed is ever submitted, never one found after a restart.
+    fn wake_stalled(&mut self, key: &str, team: &Team, head: &Slot, state: &Json, now: i64) {
+        let (entry, tag) = (agent(state, key), format!("wake:{key}"));
+        if head.kind != "codex" || flag(entry, "closed") {
+            self.drafts.remove(key);
+            return;
+        }
+        if head.generation.is_empty() {
+            return;
+        }
+        let Slot {
+            pane,
+            pid,
+            cwd,
+            generation,
+            ..
+        } = head;
+        let runtime = ["runtime_pid", "runtime_start"]
+            .map(|key| entry.get(key).to_json())
+            .to_vec();
+        let owner = arr![generation, pane, pid, cwd, runtime].dumps(false, true);
+        let draft = self.drafts.get(key).cloned();
+        match &draft {
+            Some(held)
+                if held.owner != owner
+                    || Some(&held.at) != self.last.get(&tag)
+                    || now < held.at =>
+            {
+                self.drafts.remove(key);
+                return;
+            }
+            None if self.since(&tag, now) < self.busy_every => return,
+            _ => {}
+        }
+        let waiting = self.wake_candidates(key, team, state, now);
+        if flag(entry, "paused") || waiting.is_empty() && draft.is_none() {
+            return;
+        }
+        if self
+            .type_refill((key, team, head), state, now, &waiting, draft, owner)
+            .is_err()
+        {
+            self.say(&format!("workspace wake deferred {pane}"));
+        }
+    }
+    fn type_refill(
+        &mut self,
+        (key, team, head): (&str, &Team, &Slot),
+        state: &Json,
+        now: i64,
+        waiting: &[&str],
+        draft: Option<Draft>,
+        owner: String,
     ) -> Res<()> {
         let Slot { pane, pid, cwd, .. } = head;
         let Some(thread) = self.host.chat(*pid, cwd)? else {
             return Ok(());
         };
-        if !self.queue_busy(&thread, Some(now - self.busy_every))
+        let client = (thread, process_identity(*pid)?.1);
+        if draft.as_ref().is_some_and(|held| held.client != client)
             || self.host.client(*pid, "codex")?.is_none()
         {
+            self.drafts.remove(key);
             return Ok(());
         }
-        let witnessed = |this: &Service| -> Res<bool> {
+        let witnessed = |this: &mut Service| -> Res<bool> {
+            if waiting.is_empty()
+                || !live(agent(state, key))
+                || !this.queue_busy(&client.0, Some(now - this.busy_every))
+                || !this.head_witness(key, head, state, true)?
+            {
+                return Ok(false);
+            }
             let format = "#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{@mios-agent-role}|#{@mios-workspace-head}|#{pane_pid}|#{pane_width}";
             let fields = this.show(pane, format)?;
-            let number = |at: usize| {
-                let text: &String = fields.get(at).ok_or("unexpected pane row")?;
-                text.parse::<i64>().map_err(|_| "unexpected pane row")
-            };
+            if this.host.chat(*pid, cwd)?.as_ref() != Some(&client.0)
+                || process_identity(*pid)?.1 != client.1
+            {
+                this.drafts.remove(key);
+                return Ok(false);
+            }
+            let number = |at: usize| fields[at].parse::<i64>().map_err(|_| "unexpected pane row");
             Ok(fields.len() == 7
                 && fields[..5] == [pane, "0", "0", "head", pane]
                 && number(6)? > REFILL_WAKE.len() as i64 + 4
                 && descendant(*pid, number(5)?)
-                && this.host.chat(*pid, cwd)?.as_ref() == Some(&thread)
-                && agent(&read(&this.state.join("state.json"))?, key) == agent(state, key))
+                && this
+                    .wake_candidates(key, team, &read(&this.state.join("state.json"))?, now)
+                    .iter()
+                    .any(|id| waiting.contains(id)))
         };
         let look = |this: &Service| this.tm(&["capture-pane", "-pt", pane]);
-        if !witnessed(self)? || draft.as_ref().is_some_and(|held| held.2 != thread) {
-            return Ok(());
-        }
         let event = |status: &str| {
             obj! {
                 "at" => now, "recipient" => key, "pane" => pane, "template" => "stall-review",
-                "workers" => waiting, "receipts" => arr![], "health" => false, "status" => status,
+                "workers" => waiting.len(), "receipts" => arr![], "health" => false, "status" => status,
             }
         };
-        if draft.is_none() {
+        let fresh = draft.is_none();
+        if fresh {
+            if !witnessed(self)? || !wake_screen(&look(self)?, false) {
+                return Ok(());
+            }
+            self.record(event("wake-attempt"))?;
+            self.last.insert(format!("wake:{key}"), now);
             if !wake_screen(&look(self)?, false) {
                 return Ok(());
             }
-            self.last.insert(format!("wake:{key}"), now);
-            self.record(event("wake-attempt"))?;
             self.tm(&["send-keys", "-t", pane, "-l", REFILL_WAKE])?;
+            let held = Draft {
+                owner,
+                client: client.clone(),
+                at: now,
+            };
+            self.drafts.insert(key.into(), held);
         }
-        for _ in 0..if draft.is_some() { 1 } else { 8 } {
-            if draft.is_none() {
+        let typed_at = draft.map_or(now, |held| held.at);
+        for _ in 0..if fresh { 8 } else { 1 } {
+            if fresh {
                 sleep(ECHO);
             }
             let screen = look(self)?;
-            if draft.is_none() && wake_screen(&screen, false) {
+            if fresh && wake_screen(&screen, false) {
                 continue;
             }
-            if wake_screen(&screen, true) {
-                if witnessed(self)? && wake_screen(&look(self)?, true) {
-                    // During a busy turn Enter can steer that turn; Tab queues our line.
-                    let last = screen.trim_end().lines().last().unwrap_or_default();
-                    let tab = last
-                        .trim()
-                        .to_lowercase()
-                        .starts_with("tab to queue message");
-                    self.tm(&["send-keys", "-t", pane, if tab { "Tab" } else { "Enter" }])?;
-                    return self.record(event("wake-submitted"));
-                }
-            } else {
-                let bare = screen
-                    .replace("Compacting context", "")
-                    .replace("Making room to continue", "");
-                if !screen.contains("Compacting context") || !wake_screen(&bare, true) {
-                    return Ok(());
-                }
+            if !exact_feeder(&screen) {
+                self.drafts.remove(key);
+                return Ok(());
             }
-            // Our line can outlive a redraw. It is remembered only in memory, for this exact
-            // head, chat and attempt, and never reconstructed after a restart.
-            self.drafts.insert(key.into(), (pane.clone(), *pid, thread));
-            return Ok(());
+            // No retry extends this: neither a pause, a redraw nor missing workers.
+            if now - typed_at >= self.evidence {
+                self.drafts.remove(key);
+                return self.record(event("feeder-draft-blocked"));
+            }
+            if !queue_hint(&screen) || !witnessed(self)? {
+                return Ok(());
+            }
+            let last = look(self)?;
+            if !exact_feeder(&last) {
+                self.drafts.remove(key);
+                return Ok(());
+            }
+            if !queue_hint(&last) {
+                return Ok(());
+            }
+            // Forgotten first: a key that failed may still have arrived, and is never sent twice.
+            self.drafts.remove(key);
+            self.tm(&["send-keys", "-t", pane, "Tab"])?;
+            return self.record(event("wake-submitted"));
         }
         Ok(())
     }
@@ -1734,13 +2066,55 @@ impl Service {
     }
     /// The pane as (all text, typed text): a client's dimmed suggestion is on screen but was not typed.
     fn wake_capture(&self, pane: &str) -> Res<(String, String)> {
-        let raw = self.tm(&["capture-pane", "-ept", pane])?;
+        let raw = self.idle_frame(pane, self.tm(&["capture-pane", "-ept", pane])?)?;
         let (full, typed, _) = decode(&raw, true);
         Ok((full, typed))
     }
+    /// One client colours its placeholder instead of dimming it. It is taken out only in that
+    /// client's exact frame, with the cursor on the empty input.
+    fn idle_frame(&self, pane: &str, frame: String) -> Res<String> {
+        const PROMPT: &str = "\x1b[94m>\x1b[39m \x1b[90m";
+        const HINT: &str = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)";
+        if !frame.contains(PROMPT) {
+            return Ok(frame);
+        }
+        let format = "#{@mios-agent-kind}|#{cursor_x}|#{cursor_flag}|#{cursor_y}|#{pane_width}|#{pane_height}";
+        let fields = self.show(pane, format)?;
+        let sizes: Vec<usize> = fields
+            .iter()
+            .skip(3)
+            .filter_map(|n| n.parse().ok())
+            .collect();
+        let (true, &[y, width, height]) = (
+            fields.starts_with(&["agy", "2", "1"].map(String::from)),
+            &sizes[..],
+        ) else {
+            return Ok(frame);
+        };
+        // A narrow pane shows the hint cut short: the prompt and one last cell stay free.
+        let shortest = "Auto mode: edits & safe commands".len() + 6;
+        let hint = match width {
+            w if w >= shortest && w < HINT.len() + 3 => format!("{}...", &HINT[..w - 6]),
+            _ => HINT.into(),
+        };
+        let mut lines: Vec<&str> = frame.split('\n').collect();
+        let plain = |at: usize| decode(lines[at], false).0;
+        let rule = "─".repeat(width);
+        let empty = y >= 1
+            && y + 3 == height
+            && y + 2 < lines.len()
+            && lines[y] == format!("{PROMPT}{hint}\x1b[39m")
+            && plain(y - 1) == rule
+            && plain(y + 1) == rule
+            && plain(y + 2).starts_with("? for shortcuts");
+        if empty {
+            lines[y] = "> ";
+        }
+        Ok(lines.join("\n"))
+    }
     /// Why nothing may be typed: a running turn or open question, or no single empty input line.
     fn wake_blocker(&self, (screen, typed): &(String, String)) -> &'static str {
-        if self.is_busy(screen) {
+        if self.is_busy(screen) || shows(&flat(screen), &SURVEY) {
             return "busy";
         }
         let empty = |line: &&&str| is_hint(line) || self.is_empty_prompt(line);
@@ -1765,6 +2139,38 @@ impl Service {
         let lines = tail(&lines, 8);
         lines.iter().filter(ours).count() == 1
             && !lines.iter().any(|line| self.is_empty_prompt(line))
+    }
+    /// Submits our own line, seen twice in a pane that is idle and still ours. SHOWN is what was just seen.
+    fn submit(
+        &self,
+        pane: &str,
+        head: &str,
+        is_head: bool,
+        text: &str,
+        shown: Option<(String, String)>,
+    ) -> Res<bool> {
+        let mut shown = shown;
+        for _ in 0..2 {
+            if !self.wake_owner(pane, head, is_head)?.0.is_empty() {
+                return Ok(false);
+            }
+            let (screen, typed) = match shown.take() {
+                Some(shown) => shown,
+                None => self.wake_capture(pane)?,
+            };
+            // The transcript can hold an earlier wake; only the last one is our line.
+            let bare = typed
+                .rsplit_once(text)
+                .map(|(before, after)| format!("{before}{after}"));
+            let Some(bare) = bare.filter(|_| self.wake_typed(&typed, text)) else {
+                return Ok(false);
+            };
+            if !self.wake_blocker(&(screen, bare)).is_empty() {
+                return Ok(false);
+            }
+        }
+        self.tm(&["send-keys", "-t", pane, "Enter"])?;
+        Ok(true)
     }
     /// Types the fixed wake into an idle pane of this head: (status, reason).
     fn typed_wake(
@@ -1800,13 +2206,10 @@ impl Service {
             sleep(ECHO);
             let shown = self.wake_capture(pane)?;
             if self.wake_typed(&shown.1, text) {
-                if !self.wake_owner(pane, head, is_head)?.0.is_empty()
-                    || !self.wake_typed(&self.wake_capture(pane)?.1, text)
-                {
-                    break;
+                if self.submit(pane, head, is_head, text, Some(shown))? {
+                    return Ok(("wake-submitted", ""));
                 }
-                self.tm(&["send-keys", "-t", pane, "Enter"])?;
-                return Ok(("wake-submitted", ""));
+                break;
             }
             if !self.wake_blocker(&shown).is_empty() {
                 break;
@@ -1845,13 +2248,12 @@ impl Service {
             Ok(!is_head && this.wake_owner(pane, head, false)?.0.is_empty())
         };
         if ids.is_empty() {
-            if let Some(entry) = self
-                .typed
-                .get(dest)
-                .filter(|e| !dry && (e.count > 0 || e.flagged))
-            {
-                self.record(event.with(&obj! { "status" => "wake-cleared" }))?;
-                if entry.flagged && markable(self)? {
+            if let Some(entry) = self.typed.get(dest).filter(|_| !dry) {
+                if entry.count > 0 || entry.flagged {
+                    self.record(event.with(&obj! { "status" => "wake-cleared" }))?;
+                }
+                // Also when newer mail started the count again: the mark is older than that.
+                if markable(self)? {
                     self.tm(&["set-option", "-pqu", "-t", pane, mark])?;
                 }
             }
@@ -1862,10 +2264,64 @@ impl Service {
             self.say(&format!("would wake {pane} {} {method}", ids.len()));
             return Ok(false);
         }
-        let entry = self.typed.entry(dest.into()).or_insert_with(|| Typed {
-            first: now,
-            ..Typed::default()
+        let hash = sha(text);
+        let mut marks = ids.to_vec();
+        marks.sort_unstable();
+        let ours =
+            |held: &TypedDraft| held.pid == Some(slot.pid) && held.hash.as_ref() == Some(&hash);
+        let entry = self.typed.entry(dest.into()).or_default();
+        // New mail joins a line that still waits. A review's digest may change under the same wake.
+        let same = entry.draft.as_ref().is_some_and(|held| {
+            let known = entry.ids.as_deref().unwrap_or_default();
+            known.iter().all(|id| marks.contains(id))
+                || is_head
+                    && ours(held)
+                    && text == format!("{}{REVIEW}", self.wake_text)
+                    && rotates(&held.ids)
+                    && rotates(&marks)
         });
+        if same {
+            entry.ids = Some(marks.clone());
+        } else if entry.ids.as_ref() != Some(&marks) {
+            *entry = Typed {
+                first: now,
+                ids: Some(marks.clone()),
+                ..Typed::default()
+            };
+        }
+        if let Some(held) = entry.draft.clone() {
+            let bound =
+                held.pane == pane && held.task == slot.task && now - held.at < self.deliverable;
+            // An old journal proves only a head's wake for one review.
+            let old = is_head
+                && held.pid.is_none()
+                && held.hash.is_none()
+                && matches!(&held.ids[..], [id] if rotates(&held.ids) && ids.contains(id));
+            if bound && !(types && (ours(&held) || old)) {
+                return Ok(false);
+            }
+            if bound {
+                let count = entry.count;
+                if self.submit(pane, head, is_head, text, None)? {
+                    if let Some(entry) = self.typed.get_mut(dest) {
+                        (entry.draft, entry.at, entry.reason) = (None, now, String::new());
+                    }
+                    self.last.insert(dest.into(), now);
+                    self.record(event.with(&obj! {
+                        "status" => "wake-submitted", "attempts" => count, "delayed" => true,
+                    }))?;
+                    return Ok(true);
+                }
+                // Nothing is typed while an unsubmitted line may still be there.
+                if !self.wake_owner(pane, head, is_head)?.0.is_empty()
+                    || !self.wake_blocker(&self.wake_capture(pane)?).is_empty()
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        let entry = self.typed.entry(dest.into()).or_default();
+        entry.draft = None;
         let spent = entry.count >= self.attempts;
         let rested = now - entry.at >= self.retry;
         let reason = if !types {
@@ -1913,6 +2369,18 @@ impl Service {
             if !skipped {
                 (entry.count, entry.at) = (count + 1, now);
             }
+            if status == "wake-unverified" {
+                event.put("draft_pid", slot.pid);
+                event.put("draft_text_hash", &hash);
+                entry.draft = Some(TypedDraft {
+                    pane: pane.into(),
+                    task: slot.task.clone(),
+                    at: now,
+                    ids: marks,
+                    pid: Some(slot.pid),
+                    hash: Some(hash),
+                });
+            }
         }
         if !skipped || known != reason {
             self.record(event)?;
@@ -1950,16 +2418,19 @@ impl Service {
         if panes.iter().any(|row| row.len() != 9) {
             return fail("unexpected pane row");
         }
-        let data = config()?;
-        let policy = need(&data, "mcp.tmux.workspace.head")?;
-        let (_, vars) = argv::head_brief_args("", policy, &["context".into()])?;
-        let base = vars.into_iter().find(|var| var.0 == "MIOS_HEAD_RELAY_ID");
-        let base = base.ok_or("no head relay identity")?.1;
+        let base = self.host.base()?;
         for row in &panes {
             let Some((key, team, head)) = self.recipient(row, &panes, state, &base, dry)? else {
                 continue;
             };
-            if !flag(agent(state, &key), "paused") {
+            let entry = agent(state, &key);
+            if flag(entry, "paused") {
+                continue;
+            }
+            if head.expiry.is_some() && self.wake_renewal(&key, &head, state, now, dry).is_err() {
+                self.say(&format!("workspace head renewal deferred {}", head.pane));
+            }
+            if live(entry) {
                 self.serve(&key, &team, &head, state, now, dry);
             }
         }
@@ -2000,6 +2471,10 @@ impl Service {
         let ids = std::iter::once(key).chain(team.iter().map(|w| w.id.as_str()));
         for (dest, slot) in ids.zip(slots()) {
             let is_head = dest == key;
+            // An empty inbox would clear the count of its renewal wakes.
+            if is_head && slot.expiry.is_some() {
+                continue;
+            }
             let sources = if is_head {
                 let workers = team.iter().map(|w| w.id.as_str());
                 workers.chain(operators.iter().copied()).collect()
@@ -2022,6 +2497,14 @@ impl Service {
             };
             if self.wake.s(&slot.kind) != "queue" {
                 let mut text = self.wake_text.clone();
+                let review = snapshot
+                    .as_ref()
+                    .filter(|_| is_head)
+                    .map(|row| roadmap_hint(row).0);
+                let review = review.filter(|tag| !tag.is_empty());
+                if review.is_some() {
+                    text += REVIEW;
+                }
                 if !lost.is_empty() {
                     let mut panes: Vec<&str> = lost.iter().map(|row| row.1.as_str()).collect();
                     panes.sort_unstable();
@@ -2030,6 +2513,7 @@ impl Service {
                 let mut tags: Vec<String> = lost.into_iter().map(|row| row.0).collect();
                 tags.sort_unstable();
                 ids.extend(tags.iter().cloned());
+                ids.extend(review);
                 match self.deliver_typed(dest, slot, &head.pane, &ids, &text, (now, dry)) {
                     Ok(true) => self.seen.extend(tags),
                     Ok(false) => {}
@@ -2139,7 +2623,7 @@ impl Service {
             let (mut claims, mut review) = ((String::new(), String::new()), obj! {});
             if !team.is_empty() {
                 claims = (NO_REGISTRY.into(), NO_REGISTRY.into());
-                if let Ok(rows) = self.host.registry(&slot.cwd) {
+                if let Ok(rows) = self.host.registry(&slot.cwd, &mut Vec::new()) {
                     let registry = Registry::new(&rows)?;
                     claims = task_progress(team, &registry);
                     review = claim_review(team, &registry);
@@ -2203,14 +2687,8 @@ impl Service {
         if is_head && self.queue_busy(&thread, None) {
             return Ok(());
         }
-        self.record(event.clone().with(&obj! { "status" => "attempt" }))?;
         self.last.insert(dest.into(), now);
-        let mut cmd = Command::new(exe);
-        cmd.args(["queue", "--thread", &thread, "--message", &message])
-            .current_dir(&slot.cwd);
-        let sent = capture(cmd, None, Duration::from_secs(10))?.code == 0;
-        let status = if sent { "queued" } else { "failed" };
-        self.record(event.with(&obj! { "status" => status }))?;
+        let sent = self.send(exe, &thread, &message, slot, event)?;
         if sent {
             self.seen.extend(ids);
             if due {
@@ -2227,35 +2705,82 @@ impl Service {
             file => file?,
         };
         for line in BufReader::new(file).lines() {
-            let e = strict_json(&line?)?;
-            let (status, at) = (e.s("status"), e.int("at").unwrap_or_default());
-            // An answered tool prompt has no recipient.
-            let Some(to) = e.get("recipient").and_then(Json::as_str) else {
+            // A line cut short by a crash proves no delivery. An answered tool prompt has no recipient.
+            let Ok(e) = strict_json(&line?) else { continue };
+            let (status, to) = (e.s("status"), e.s("recipient"));
+            let Some(at) = e
+                .get("at")
+                .and_then(Json::number)
+                .filter(|_| !to.is_empty())
+            else {
                 continue;
             };
-            let first = || Typed {
-                first: at,
-                ..Typed::default()
+            let at = at as i64;
+            let ids = match e.get("receipts") {
+                Some(Json::List(rows)) => rows
+                    .iter()
+                    .map(|id| id.as_str().map(str::to_owned))
+                    .collect(),
+                _ => None::<Vec<String>>,
             };
             match status {
                 "wake-attempt" => {
                     self.last.insert(format!("wake:{to}"), at);
                 }
-                "wake-submitted" | "wake-unverified" if e.s("method") == "type" => {
-                    let entry = self.typed.entry(to.into()).or_insert_with(first);
-                    (entry.count, entry.at) = (entry.count + 1, at);
-                }
-                "undeliverable" => {
-                    self.typed.entry(to.into()).or_insert_with(first).flagged = true;
+                "wake-submitted" | "wake-unverified" | "undeliverable"
+                    if e.s("method") == "type" || status == "undeliverable" =>
+                {
+                    let mut marks = ids;
+                    if let Some(marks) = &mut marks {
+                        marks.sort_unstable();
+                    }
+                    let entry = self.typed.entry(to.into()).or_insert_with(|| Typed {
+                        first: at,
+                        ids: marks.clone(),
+                        ..Typed::default()
+                    });
+                    if marks.is_some() && entry.ids != marks {
+                        *entry = Typed {
+                            first: at,
+                            ids: marks.clone(),
+                            ..Typed::default()
+                        };
+                    }
+                    if status == "undeliverable" {
+                        entry.flagged = true;
+                        continue;
+                    }
+                    entry.at = at;
+                    entry.count += i64::from(!(status == "wake-submitted" && e.is_true("delayed")));
+                    if status == "wake-submitted" {
+                        entry.draft = None;
+                        continue;
+                    }
+                    entry.reason = e.s("reason").into();
+                    if let Some(ids) = marks.filter(|_| entry.reason == "input-changed") {
+                        entry.draft = Some(TypedDraft {
+                            pane: e.s("pane").into(),
+                            task: e.s("task").into(),
+                            at,
+                            ids,
+                            pid: e.int("draft_pid"),
+                            hash: e
+                                .get("draft_text_hash")
+                                .and_then(Json::as_str)
+                                .map(str::to_owned),
+                        });
+                    }
                 }
                 "wake-cleared" => {
                     self.typed.remove(to);
                 }
-                "queued" => {
-                    let ids = e.list("receipts").iter().filter_map(Json::as_str);
-                    self.seen.extend(ids.map(str::to_owned));
+                "queued" | "attempt" | "failed"
+                    if status == "queued" || e.s("template") == RENEWAL =>
+                {
+                    let Some(ids) = ids else { continue };
+                    self.seen.extend(ids);
                     self.last.insert(to.into(), at);
-                    if flag(&e, "health") {
+                    if e.is_true("health") {
                         self.last.insert(format!("health:{to}"), at);
                     }
                 }
@@ -2320,7 +2845,9 @@ impl Service {
             // Read on every pass: the desktop's server comes and goes.
             let socket = env("TMUX_TMPDIR").unwrap_or_else(|| "/tmp".into());
             let socket = format!("{socket}/tmux-{uid}/{}", self.socket);
-            let served = fs::metadata(socket).is_ok_and(|node| node.file_type().is_socket());
+            // Not through a link, and never another user's server.
+            let served = fs::symlink_metadata(socket)
+                .is_ok_and(|node| node.file_type().is_socket() && node.uid() == uid);
             let done = match served {
                 true => read(&state).and_then(|state| self.dispatch(&state, check)),
                 false if check => read(&state).map(drop),
@@ -2496,6 +3023,7 @@ mod tests {
                 pid: 1,
                 cwd: "/nonexistent".into(),
                 task: task.into(),
+                ..Slot::default()
             },
             activity: "waiting",
             ..Worker::default()
@@ -2504,7 +3032,7 @@ mod tests {
 
     const RELAY: &str = r##"[{"agents": {"h": {}, "w": {}, "x": {}, "y": {}, "z": {}}, "messages": [{"from": "h", "to": "w", "created": 10, "status": "received", "message_id": "m10"}, {"from": "w", "to": "h", "created": 20, "status": "received", "message_id": "m20"}, {"from": "h", "to": "x", "created": 1000, "status": "received", "message_id": "m1000"}, {"from": "x", "to": "h", "created": 1004, "status": "received", "message_id": "m1004"}, {"from": "x", "to": "h", "created": 1003, "status": "queued", "message_id": "m1003"}, {"from": "h", "to": "y", "created": 30, "status": "queued", "message_id": "m30", "message": "/goal t4 [Ship it] now"}, {"from": "y", "to": "h", "created": 40, "status": "received", "message_id": "startup-1"}, {"from": "h", "to": "z", "created": 990, "status": "received", "message_id": "m990"}]}, [[{"id": "t5"}, {"id": "t6"}, {"id": "t7"}, {"id": "gone"}], {"t1": {"id": "t1", "number": 1, "status": "done", "owner": "w", "verification_evidence": "ok"}, "t2": {"id": "t2", "number": 2, "status": "pending", "owner": "x"}, "t3": {"id": "t3", "number": 3, "status": "done", "owner": "x"}, "t4": {"id": "t4", "number": 4, "status": "pending", "owner": "y", "title": "Task title"}, "t5": {"id": "t5", "number": 5, "status": "pending", "owner": null, "priority": "P1", "size": "S", "title": "private"}, "t6": {"id": "t6", "number": 6, "status": "pending", "owner": "x"}, "t7": {"id": "t7", "number": "n", "status": "pending"}}]]"##;
     const SNAPSHOT: &str = r##"{"head": "h", "sampled": 1200, "expires": 1500, "waiting": [{"pane": "%3", "worker_id": "w", "launch_id": "L1", "from_task_id": "t1", "report_id": "m20", "acknowledged": true, "waiting_since": 20, "checkout": "current"}, {"pane": "%10", "worker_id": "x", "launch_id": "L2", "from_task_id": "t3", "report_id": "m1004", "acknowledged": true, "waiting_since": 1003, "checkout": null}], "completed": [["w", "t1", "L1"]], "checks": [["%3", "refill-review"], ["%3", "15m-verify-delivery"], ["%10", "refill-review"], ["%2", "15m-receipt-pending"], ["%2", "15m-no-report"]], "claims": {"x": {"pane": "%10", "launch": "t2", "claims": [{"id": "t6", "number": 6, "status": "pending", "eligible": true}]}}, "candidates": [{"id": "t5", "number": 5, "priority": "P1", "size": "S", "workstream": null}, {"id": "t7", "number": "n", "priority": null, "size": null, "workstream": null}]}"##;
-    const HINT: &str = r##"["rotation:e65f7064ccc9de6786130a251d531628d93a090caa46d78403e6b436a6bcea6f", " Roadmap shortlist 5. Recheck --worker-next, review and release before --worker-refill and MCP /goal."]"##;
+    const HINT: &str = r##"["rotation:ccc192f2b651b10ca749389279730365ccf392d70a7fac4f90e4608dfa934349", " Roadmap shortlist 5. Recheck --worker-next, review and release before --worker-refill and MCP /goal."]"##;
     fn team() -> Vec<Worker> {
         let headless = "headless-waiting";
         let (mut w, mut x) = (
@@ -2559,6 +3087,30 @@ mod tests {
             assert_ne!(data, DATA, "{from}");
             let refused = Service::new(&strict_json(&data).unwrap(), Path::new("/x"));
             assert_eq!(refused.err().unwrap().to_string(), error, "{from} -> {to}");
+        }
+
+        let named = |name: &str| {
+            json(&format!(
+                r#"{{"terminal": {{"desktop": {{"namespace": {name}}}}}}}"#
+            ))
+        };
+        let legacy = json(r#"{"keybindings": {"socket_name": "owned-1"}}"#);
+        let current = named(r#""owned-1""#);
+        for data in [&current, &legacy, &current.clone().with(&legacy)] {
+            assert_eq!(workspace_socket(data).unwrap(), "owned-1");
+        }
+        for data in [r#""""#, r#""../foreign""#, r#""other""#, "null", "3"] {
+            assert!(
+                workspace_socket(&legacy.clone().with(&named(data))).is_err(),
+                "{data}"
+            );
+        }
+        for data in [
+            r#"{}"#,
+            r#"{"keybindings": {"socket_name": "../bad"}}"#,
+            r#"{"keybindings": {"socket_name": "s"}, "terminal": null}"#,
+        ] {
+            assert!(workspace_socket(&json(data)).is_err(), "{data}");
         }
 
         let bit = |held: bool| if held { '1' } else { '0' };
@@ -2651,6 +3203,18 @@ mod tests {
             assert_eq!(activity(&row), status, "{goal}");
         }
 
+        let seen = r#"{"execution": "interactive", "cli_pid": 7, "cli_start": 8, "generation": "g", "headless_status": "running",
+            "interactive_mcp_observed_ns": 1, "interactive_mcp_evidence": "context_receive_send_observed", "interactive_mcp_cli": [7, 8, "g"]}"#;
+        for (from, to, status) in [
+            ("", "", "waiting"),
+            ("\"cli_start\": 8", "\"cli_start\": 9", "error"),
+            ("ns\": 1", "ns\": 0", "error"),
+            ("send_observed", "observed", "error"),
+            ("[7, 8, \"g\"]", "[7, 8, \"old\"]", "error"),
+        ] {
+            assert_eq!(activity(&json(&seen.replacen(from, to, 1))), status, "{to}");
+        }
+
         #[rustfmt::skip]
         let captions = [
             ("Recovery review of #12  Fix the Portal login", Some(Json::Int(3)), "Review"),
@@ -2697,7 +3261,7 @@ mod tests {
         let rotation = rotation_review(&snapshot, &team, &ready);
         assert_eq!(rotation, " Review %3 now. Verify output and claims before release. Refill eligible slots alongside blocker work.");
         assert_eq!(rotation_review(&snapshot, &team, &["x"]), "");
-        assert_eq!(recovery_prompt(&team, &ready, 2, 3, &rotation), "MiOS MCP: 2 mail, 3 checks. Review %3 now. Verify output and claims before release. Refill eligible slots alongside blocker work. Blocked %10. Run /usr/libexec/mios/mios-mcp-server --worker-recovery. Send eligible batches via mios_agent_plan. Review outputs, refill cheapest roadmap tasks, coordinate disjoint ownership. Only reply with new resolutions. Verify edits. Honor pauses and current scope.");
+        assert_eq!(recovery_prompt(&team, &ready, 2, 3, &rotation), "MiOS MCP: 2 mail, 3 checks. Review %3 now. Verify output and claims before release. Refill eligible slots alongside blocker work. Blocked %10. Run /usr/libexec/mios/mios-mcp-server --worker-recovery. Review --worker-next --brief and claim blockers. Use confirmed mios_agent_plan refill for a reviewed report and owned successor. Verify native goal readback. Only reply with new resolutions. Verify edits. Honor pauses and current scope.");
         let checks = [
             "%1 refill-review",
             "%2 refill-review",
@@ -2753,6 +3317,8 @@ mod tests {
         only_proved_panes_are_named_and_repaired();
         a_client_queue_gets_one_notice();
         a_stalled_head_gets_one_line_it_owns();
+        an_expiring_head_is_asked_to_renew();
+        a_late_line_is_submitted_once();
         a_typed_wake_is_submitted_only_when_the_line_is_ours();
     }
 
@@ -2761,7 +3327,7 @@ mod tests {
         static DATA: std::sync::OnceLock<Json> = std::sync::OnceLock::new();
         DATA.get_or_init(|| {
             let data: toml::Table = fs::read_to_string(VENDOR).unwrap().parse().unwrap();
-            let kept = ["keybindings", "mcp", "agent_cli"];
+            let kept = ["keybindings", "terminal", "mcp", "agent_cli"];
             Json::Dict(kept.map(|key| (key.into(), from_toml(&data[key]))).to_vec())
         })
     }
@@ -2786,6 +3352,7 @@ mod tests {
         looks: Cell<usize>,
         client: PathBuf,
         registry: RefCell<Option<Json>>,
+        issues: Cell<Option<String>>,
         samples: Cell<usize>,
     }
     impl Fake {
@@ -2815,7 +3382,9 @@ mod tests {
                 let line = format!("resize {} {} {observer}", ui.s("window"), ui.s("pane"));
                 self.sent.borrow_mut().push(line);
             }
-            Ok(obj! { "managed" => true, "head" => "%1", "window" => "@1", "generation" => "g1" })
+            Ok(
+                obj! { "managed" => true, "head" => "%1", "window" => "@1", "generation" => "g1", "visible" => true },
+            )
         }
         fn chat(&self, _: i64, _: &str) -> Res<Option<String>> {
             let chats = self.chats.borrow();
@@ -2825,7 +3394,11 @@ mod tests {
         fn client(&self, _: i64, _: &str) -> Res<Option<PathBuf>> {
             Ok(Some(self.client.clone()))
         }
-        fn registry(&self, _: &str) -> Res<Json> {
+        fn base(&self) -> Res<String> {
+            Ok("head".into())
+        }
+        fn registry(&self, _: &str, issues: &mut Vec<String>) -> Res<Json> {
+            issues.extend(self.issues.take());
             self.samples.set(self.samples.get() + 1);
             let held = self.registry.borrow().clone();
             held.ok_or_else(|| Fail::Blocked("fleet_registry_mismatch".into()))
@@ -2855,6 +3428,7 @@ mod tests {
             looks: Default::default(),
             client: at("client").into(),
             registry: Default::default(),
+            issues: Default::default(),
             samples: Default::default(),
         });
         service.host = Box::new(fake.clone());
@@ -3257,7 +3831,7 @@ mod tests {
             "mios_agent_plan",
             "+6",
             "Honor pauses",
-            "cheapest roadmap",
+            "Review --worker-next",
             "Only reply with new resolutions",
         ] {
             assert!(shown.contains(part), "{part}: {shown}");
@@ -3509,9 +4083,8 @@ mod tests {
         let taken = service
             .refresh_review("h", &team, &head, &state, 10)
             .unwrap();
-        assert!(service
-            .refresh_review("h", &team, &head, &state, 11)
-            .is_none());
+        let held = service.refresh_review("h", &team, &head, &state, 11);
+        assert_eq!(held.as_ref(), Some(&taken));
         assert_eq!(fake.samples.get(), 1);
         let files = fs::read_dir(&service.state).unwrap();
         let files: Vec<PathBuf> = files.map(|entry| entry.unwrap().path()).collect();
@@ -3530,6 +4103,46 @@ mod tests {
         let again = service.review_snapshot("h", &team, &state, &Registry::new(&rows).unwrap(), 10);
         assert_eq!(taken, again);
         assert_eq!(taken.list("waiting").len(), 1);
+        // A blocked claim store is named in the next one; without a store the sample is dropped.
+        fake.issues.set(Some("peer_roster_stale".into()));
+        let again = service
+            .refresh_review("h", &team, &head, &state, 1000)
+            .unwrap();
+        assert_eq!(
+            again.list("claim_blockers"),
+            ["peer_roster_stale".to_json()]
+        );
+        assert_eq!(again.s("registry"), "/nonexistent/tasks.jsonl");
+        *fake.registry.borrow_mut() = None;
+        for now in [2000, 2001] {
+            assert!(service
+                .refresh_review("h", &team, &head, &state, now)
+                .is_none());
+        }
+
+        // A client that is woken by typing is reviewed too, and so is a finished task whose report was read.
+        let rows = registry("completed");
+        for (kind, status, waits, done) in [
+            ("agy", "received", 1, 1),
+            ("agy", "queued", 1, 0),
+            ("codex", "received", 0, 0),
+        ] {
+            let mut team = team.clone();
+            team[0].slot.kind = kind.into();
+            let state = relay(&["h", "w"], mail(&[("w", "h", 9, status, "r")]));
+            let shown =
+                service.review_snapshot("h", &team, &state, &Registry::new(&rows).unwrap(), 10);
+            let found = (shown.list("waiting").len(), shown.list("completed").len());
+            assert_eq!(found, (waits, done), "{kind} {status}");
+            // A report alone asks for a review, also without a shortlist.
+            let bare = shown.with(&obj! { "candidates" => arr![] });
+            let (tag, hint) = roadmap_hint(&bare);
+            assert_eq!(
+                (tag.is_empty(), &*hint),
+                (waits == 0, ""),
+                "{kind} {status}"
+            );
+        }
 
         // Finished work without mail asks once per shortlist; only a number may be named.
         let mut team = [waiting("w", "%3", "old")];
@@ -3902,79 +4515,380 @@ mod tests {
         );
         assert_eq!((service.seen.len(), journal(&service, "wh").len()), (1, 0));
     }
+    /// A head with a running child as its server; the child ends with the pipe that this returns.
+    fn headed(kind: &str) -> (Slot, Json, std::process::Child) {
+        let (pid, cwd) = own();
+        let server = Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let child = i64::from(server.id());
+        let mut head = worker("h", "%1", kind, "head").slot;
+        (head.pid, head.cwd, head.generation) = (pid, cwd, "g1".into());
+        let entry = obj! {
+            "expires" => 100_000_000_000_i64, "runtime_pid" => child, "runtime_start" => process_identity(child).unwrap().1,
+        };
+        (head, entry, server)
+    }
+    /// What tmux says of that head's pane.
+    fn of_head(format: &str, kind: &str) -> String {
+        let pid = own().0;
+        let fields = format.split('|').map(|field| match field {
+            "#{pane_dead}" | "#{pane_in_mode}" => "0".into(),
+            "#{pane_pid}" => pid.to_string(),
+            "#{@mios-agent-role}" => "head".into(),
+            "#{@mios-agent-kind}" => kind.into(),
+            "#{pane_id}" | "#{@mios-workspace-head}" => "%1".into(),
+            "#{pane_width}" => "120".into(),
+            _ => String::new(),
+        });
+        fields.collect::<Vec<String>>().join("|")
+    }
     fn a_stalled_head_gets_one_line_it_owns() {
         let (_dir, fake, mut service) = faked();
-        fs::write(service.queues.join("queue_1.sqlite"), unpack(OLD)).unwrap();
+        let queue = service.queues.join("queue_1.sqlite");
+        fs::write(&queue, unpack(OLD)).unwrap();
         *fake.chats.borrow_mut() = vec![Some("h")];
-        let (pid, _) = own();
         let empty = "› Ask Codex to do anything\nPursuing goal";
-        let own_line = empty.replace("Ask Codex to do anything", REFILL_WAKE);
-        let footer = "Model · /work · MiOS AI\nworkspace\ntab to queue message   Pursuing";
+        let bare = empty.replace("Ask Codex to do anything", REFILL_WAKE);
+        let hinted = bare.replace(
+            "Pursuing",
+            "Model · /work · MiOS AI\nworkspace\ntab to queue message   Pursuing",
+        );
         // The screen once something was typed.
-        let shows = |after: String| {
+        let shows = |after: &str| {
+            let after = after.to_owned();
             fake.answers(move |fake, args| match args[0] {
-                "display-message" => format!("%1|0|0|head|%1|{pid}|100"),
+                "display-message" => of_head(args[3], "codex"),
                 "capture-pane" if fake.sent.borrow().is_empty() => empty.into(),
                 "capture-pane" => after.clone(),
                 _ => String::new(),
             });
         };
-        let mut head = worker("h", "%1", "codex", "head").slot;
-        head.pid = pid;
+        let (mut head, entry, mut server) = headed("codex");
+        let key = "head-g1";
+        let with = |extra: Json, mail: Vec<Json>| {
+            obj! { "agents" => obj! { key => entry.clone().with(&extra), "w" => obj! {} }, "messages" => mail }
+        };
         let idle = waiting("w", "%3", "orig");
         let busy = worker("busy", "%4", "headless", "another");
-        let tick = |service: &mut Service, team: &[Worker], state: &Json| {
+        let evidence = service.evidence;
+        let tick = |service: &mut Service, team: &[Worker], head: &Slot, state: &Json, now: i64| {
             let file = service.state.join("state.json");
             fs::write(file, state.dumps(false, true)).unwrap();
-            service.wake_stalled("h", team, &head, state, 10_000);
+            service.wake_stalled(key, team, head, state, now);
         };
-        let typed = format!("send-keys -t %1 -l {REFILL_WAKE}");
-        let key = |name: &str| vec![typed.clone(), format!("send-keys -t %1 {name}")];
+        let line = format!("send-keys -t %1 -l {REFILL_WAKE}");
+        let sent = |tab: bool| [&line[..], "send-keys -t %1 Tab"][..1 + usize::from(tab)].to_vec();
 
-        shows(own_line.clone());
-        let mut paused = relay(&["h", "w"], vec![]);
-        put(&mut paused, "h", "paused", true);
-        let unread = relay(&["h", "w"], mail(&[("h", "w", 0, "queued", "")]));
-        for state in [&paused, &unread] {
-            tick(&mut service, std::slice::from_ref(&idle), state);
-            assert!(fake.sent().is_empty());
+        shows(&bare);
+        let paused = with(obj! { "paused" => true }, vec![]);
+        let expired = with(obj! { "expires" => 1 }, vec![]);
+        let unread = with(obj! {}, mail(&[(key, "w", 0, "queued", "")]));
+        for state in [&paused, &expired, &unread] {
+            tick(
+                &mut service,
+                std::slice::from_ref(&idle),
+                &head,
+                state,
+                10_000,
+            );
+            assert!(fake.sent().is_empty() && service.last.is_empty());
         }
-        // A busy colleague holds nobody back, and one line per interval is enough.
+        // A busy colleague holds nobody back. Without the hint that Tab queues it, the line is not
+        // submitted, and after the evidence time it is given up, not typed again.
         let both = [idle.clone(), busy];
-        let recent = relay(&["h", "w"], mail(&[("h", "busy", 9999, "received", "")]));
-        tick(&mut service, &both, &recent);
-        tick(&mut service, &both, &recent);
-        assert_eq!(fake.sent(), key("Enter"));
-        let state = relay(&["h", "w"], vec![]);
-        service.last.clear();
-        shows(own_line.replace("Pursuing", footer));
-        tick(&mut service, &both, &state);
-        assert_eq!(fake.sent(), key("Tab"));
-
-        // A redraw keeps our line; one the operator edited is no longer ours.
-        let team = [idle];
-        for edited in ["pauses.", "pauses. edited"] {
-            service.last.clear();
-            shows(format!(
-                "Compacting context\nMaking room to continue.\n{own_line}"
-            ));
-            tick(&mut service, &team, &state);
-            assert_eq!(*fake.sent.borrow(), std::slice::from_ref(&typed));
-            assert!(service.drafts.contains_key("h"));
-            shows(own_line.replace("pauses.", edited));
-            tick(&mut service, &team, &state);
-            shows(own_line.clone());
-            tick(&mut service, &team, &state);
-            let keys = if edited == "pauses." { 2 } else { 1 };
-            assert_eq!(fake.sent().len(), keys, "{edited}");
-            assert!(!service.drafts.contains_key("h"));
+        let state = with(obj! {}, mail(&[(key, "busy", 9999, "received", "")]));
+        for now in [10_000, 10_000, 10_000 + evidence - 1, 10_000 + evidence] {
+            assert_eq!(
+                service.drafts.contains_key(key),
+                now > 10_000 || !fake.sent.borrow().is_empty()
+            );
+            tick(&mut service, &both, &head, &state, now);
+            assert_eq!(*fake.sent.borrow(), sent(false));
         }
-        // Another chat in the pane: the line is not submitted.
+        assert!(!service.drafts.contains_key(key));
+        assert_eq!(
+            journal(&service, key),
+            ["wake-attempt", "feeder-draft-blocked"]
+        );
+        fake.sent();
         service.last.clear();
-        fake.looks.set(0);
-        *fake.chats.borrow_mut() = vec![Some("h"), Some("h"), Some("changed")];
-        tick(&mut service, &team, &state);
-        assert_eq!(fake.sent(), [typed]);
+        shows(&hinted);
+        tick(&mut service, &both, &head, &state, 10_000);
+        assert_eq!(fake.sent(), sent(true));
+        assert_eq!(journal(&service, key).last().unwrap(), "wake-submitted");
+
+        // A redraw, a pause, mail on its way and a missing queue keep our line; an edited one is no longer ours.
+        let team = [idle];
+        let state = with(obj! {}, vec![]);
+        let compacting = format!("Compacting context\nMaking room to continue.\n{hinted}");
+        for edited in [
+            "pauses.",
+            "pauses. edited",
+            "pauses. ",
+            "pauses.\nextra line",
+        ] {
+            service.last.clear();
+            shows(&compacting);
+            for state in [&state, &paused, &unread, &state] {
+                tick(&mut service, &team, &head, state, 10_000);
+            }
+            fs::remove_file(&queue).unwrap();
+            shows(&hinted);
+            tick(&mut service, &team, &head, &state, 10_000);
+            fs::write(&queue, unpack(OLD)).unwrap();
+            assert_eq!(*fake.sent.borrow(), sent(false), "{edited}");
+            assert!(service.drafts.contains_key(key), "{edited}");
+            for shown in [hinted.replace("pauses.", edited), hinted.clone()] {
+                shows(&shown);
+                tick(&mut service, &team, &head, &state, 10_000);
+            }
+            assert_eq!(fake.sent(), sent(edited == "pauses."), "{edited}");
+            assert!(!service.drafts.contains_key(key));
+        }
+        // After a restart, in another generation, process or chat the line is not submitted.
+        for change in ["restart", "generation", "start", "chat"] {
+            service.last.clear();
+            shows(&compacting);
+            tick(&mut service, &team, &head, &state, 10_000);
+            assert!(service.drafts.contains_key(key), "{change}");
+            shows(&hinted);
+            match change {
+                "restart" => service.last.clear(),
+                "generation" => head.generation = "g2".into(),
+                "start" => service.drafts.get_mut(key).unwrap().client.1 += 1,
+                _ => *fake.chats.borrow_mut() = vec![Some("changed")],
+            }
+            tick(&mut service, &team, &head, &state, 10_000);
+            assert!(!service.drafts.contains_key(key), "{change}");
+            assert_eq!(fake.sent(), sent(false), "{change}");
+            head.generation = "g1".into();
+            *fake.chats.borrow_mut() = vec![Some("h")];
+        }
+        server.kill().unwrap();
+        server.wait().unwrap();
+        service.last.clear();
+        tick(&mut service, &team, &head, &state, 10_000);
+        assert!(fake.sent().is_empty(), "the server is gone");
+    }
+
+    /// A head whose registration ends is asked to renew it, a bounded number of times, and gets no work.
+    fn an_expiring_head_is_asked_to_renew() {
+        for (kind, visible, asked) in [
+            ("codex", "› Ask Codex to do anything", true),
+            ("agy", "> ", true),
+            ("codex", "esc to interrupt", false),
+        ] {
+            let (dir, fake, mut service) = faked();
+            let (_, entry, mut server) = headed(kind);
+            let end = now() as i64;
+            fake.answers(move |fake, args| match (args[0], &*fake.draft.borrow()) {
+                ("list-panes", _) => format!("%1|head|{kind}|{}|0|%1|||", own().0),
+                ("display-message", _) => of_head(args[3], kind),
+                ("show-options", _) => "set".into(),
+                (_, Some(draft)) => format!("> {draft}"),
+                _ => visible.into(),
+            });
+            let state = |until: i64, paused: bool| {
+                let entry = entry
+                    .clone()
+                    .with(&obj! { "expires" => until, "paused" => paused });
+                obj! { "agents" => obj! { "head-g1" => entry }, "messages" => mail(&[]) }
+            };
+            let pass = |service: &mut Service, until, paused| {
+                let state = state(until, paused);
+                fs::write(service.state.join("state.json"), state.dumps(false, true)).unwrap();
+                service.dispatch(&state, false).unwrap();
+                fake.draft.take();
+                // The next pass comes a retry later.
+                service.last.values_mut().for_each(|at| *at = 0);
+                if let Some(typed) = service.typed.get_mut("head-g1") {
+                    typed.at = 0;
+                }
+                let sent = fs::read_to_string(dir.path().join("sent")).unwrap_or_default();
+                sent.matches(LEASE_WAKE).count()
+                    + fake
+                        .sent()
+                        .iter()
+                        .filter(|key| key.ends_with(LEASE_WAKE))
+                        .count()
+            };
+            assert_eq!(
+                pass(&mut service, end + 1_000_000, false),
+                0,
+                "{kind}: far away"
+            );
+            assert_eq!(pass(&mut service, end - 5, true), 0, "{kind}: paused");
+            let tries = service.attempts as usize;
+            let mut total = 0;
+            for _ in 0..tries + 2 {
+                let count = pass(&mut service, end - 5, false);
+                total = if kind == "codex" {
+                    count
+                } else {
+                    total + count
+                };
+            }
+            assert_eq!(total, if asked { tries } else { 0 }, "{kind} {visible}");
+            // A new process reads from the journal that it has asked enough.
+            let seen = std::mem::take(&mut service.seen);
+            service.replay().unwrap();
+            assert_eq!(service.seen, seen);
+            server.kill().unwrap();
+            server.wait().unwrap();
+            assert_eq!(
+                pass(&mut service, end - 6, false),
+                if kind == "codex" { total } else { 0 },
+                "the server is gone"
+            );
+        }
+    }
+
+    /// A line that was typed but seen too late is submitted later, once, and never typed again.
+    fn a_late_line_is_submitted_once() {
+        let text = policy().s("wake_text").to_owned();
+        let review = format!("{text}{REVIEW}");
+        let (rot, other) = ("rotation:1", "rotation:2");
+        let start = 1_000_000;
+        // How the line was left; the text and receipts later, seconds later, the screen then; keys, held.
+        let now_shown = "│ > {} │";
+        #[rustfmt::skip]
+        let cases = [
+            ("ours", &text, vec!["m1"], 5, now_shown, vec!["Enter"], false),
+            ("joined by new mail", &text, vec!["m0", "m1"], 5, now_shown, vec!["Enter"], false),
+            ("not drawn yet", &text, vec!["m1"], 5, "Thinking...", vec![], true),
+            ("a survey is open", &text, vec!["m1"], 5, "│ > {} │\nHow's the CLI experience?", vec![], true),
+            ("another text", &review, vec!["m1"], 5, now_shown, vec![], true),
+            ("other mail", &text, vec!["m2"], 5, now_shown, vec![], false),
+            ("edited", &text, vec!["m1"], 5, "│ > {} x │", vec![], true),
+            ("too old", &text, vec!["m1"], 1_000_000, now_shown, vec![], false),
+            ("emptied", &text, vec!["m1"], 1000, "│ > │", vec!["-l"], true),
+        ];
+        for (what, later, ids, wait, screen, keys, held) in cases {
+            let (_dir, fake, mut service) = faked();
+            let slot = worker("w", "%2", "agy", "t").slot;
+            service.deliverable = 2000;
+            let shows = |screen: &str| {
+                let (screen, text) = (screen.to_owned(), text.clone());
+                fake.answers(move |_, args| match args[0] {
+                    "display-message" => "%2|0|0|worker|%1|%1|200".into(),
+                    _ => screen.replace("{}", &text),
+                });
+            };
+            shows("│ > │");
+            let give = |service: &mut Service, ids: &[&str], text: &str, now: i64| {
+                let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+                service
+                    .deliver_typed("w", &slot, "%1", &ids, text, (now, false))
+                    .unwrap()
+            };
+            assert!(!give(&mut service, &["m1"], &text, start), "{what}");
+            fake.sent();
+            // The same after a restart that has only the journal.
+            let kept = (
+                std::mem::take(&mut service.typed),
+                std::mem::take(&mut service.last),
+            )
+                .0;
+            service.replay().unwrap();
+            let of = |typed: &HashMap<String, Typed>| {
+                let (row, draft) = (&typed["w"], typed["w"].draft.clone().unwrap());
+                (
+                    row.count,
+                    row.at,
+                    row.ids.clone(),
+                    draft.pid,
+                    draft.hash,
+                    draft.pane,
+                    draft.task,
+                )
+            };
+            assert_eq!(of(&kept), of(&service.typed));
+            shows(screen);
+            give(&mut service, &ids, later, start + wait);
+            let sent = fake.sent();
+            let sent = sent.iter().filter(|line| line.starts_with("send-keys"));
+            let sent: Vec<&str> = sent.map(|line| line.split(' ').nth(3).unwrap()).collect();
+            assert_eq!(sent, keys, "{what}");
+            assert_eq!(service.typed["w"].draft.is_some(), held, "{what}");
+        }
+
+        // A head's review wake outlives a changed review, also from a journal without process and text.
+        for (pid, hash, first, to, submitted) in [
+            (Some(1), Some(sha(&review)), rot, other, true),
+            (None, None, rot, rot, true),
+            (None, None, rot, other, false),
+            (Some(2), Some(sha(&review)), rot, other, false),
+            (Some(1), Some(sha(&review)), "m1", other, false),
+        ] {
+            let (_dir, fake, mut service) = faked();
+            let line = format!("│ > {review} │");
+            fake.answers(move |_, args| match args[0] {
+                "display-message" => "%1|0|0|head|%1||200".into(),
+                _ => line.clone(),
+            });
+            let ids = vec![first.to_owned()];
+            let draft = TypedDraft {
+                pane: "%1".into(),
+                task: "head".into(),
+                at: start,
+                ids: ids.clone(),
+                pid,
+                hash,
+            };
+            service.typed.insert(
+                "h".into(),
+                Typed {
+                    count: 1,
+                    at: start,
+                    first: start,
+                    ids: Some(ids),
+                    draft: Some(draft),
+                    ..Typed::default()
+                },
+            );
+            let slot = worker("h", "%1", "agy", "head").slot;
+            let done = service
+                .deliver_typed("h", &slot, "%1", &[to.into()], &review, (start + 5, false))
+                .unwrap();
+            assert_eq!(done, submitted, "{pid:?} {first} {to}");
+            assert_eq!(fake.sent().len(), usize::from(submitted));
+        }
+
+        // One client colours its placeholder; it counts as empty only in that client's exact frame.
+        let (_dir, fake, service) = faked();
+        let rule = "─".repeat(80);
+        let hint = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)";
+        let frame = |hint: &str, rule: &str| {
+            format!(
+                "out\n{rule}\n\x1b[94m>\x1b[39m \x1b[90m{hint}\x1b[39m\n{rule}\n? for shortcuts"
+            )
+        };
+        let (short, narrow) = ("─".repeat(50), format!("{}...", &hint[..44]));
+        for (meta, shown, reason) in [
+            ("agy|2|1|2|80|5", frame(hint, &rule), ""),
+            ("agy|2|1|2|50|5", frame(&narrow, &short), ""),
+            ("agy|3|1|2|80|5", frame(hint, &rule), "busy"),
+            ("agy|2|0|2|80|5", frame(hint, &rule), "busy"),
+            ("agy|2|1|2|80|6", frame(hint, &rule), "busy"),
+            ("claude|2|1|2|80|5", frame(hint, &rule), "busy"),
+            ("agy|2|1|2|80|5", frame("do it", &rule), "input-not-empty"),
+            ("agy|2|1|2|80|5", frame(hint, &short), "busy"),
+        ] {
+            fake.answers(move |_, args| {
+                if args[0] == "display-message" {
+                    meta.into()
+                } else {
+                    shown.clone()
+                }
+            });
+            assert_eq!(
+                service.wake_blocker(&service.wake_capture("%1").unwrap()),
+                reason,
+                "{meta}"
+            );
+        }
     }
 
     fn a_typed_wake_is_submitted_only_when_the_line_is_ours() {
@@ -4410,7 +5324,7 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         assert!(!desk.service.head_alive());
 
         let toml = dir.join("mios.toml");
-        let own = "keybindings.socket_name = \"s\"\n[mcp.agents]\nstate_directory = \"a/relay\"\n[mcp.tmux.workspace.dispatch]\nidle_exit_s = 1\npoll_s = 1\n";
+        let own = "keybindings.socket_name = \"s\"\nterminal.desktop.namespace = \"s\"\n[mcp.agents]\nstate_directory = \"a/relay\"\n[mcp.tmux.workspace.dispatch]\nidle_exit_s = 1\npoll_s = 1\n";
         fs::write(&toml, own).unwrap();
         // Where `tmux -L s` looks for this server.
         let place = dir.join(format!("tmux-{}", uid()));
@@ -4420,15 +5334,16 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         let log = state.join("workspace-delivery.log");
         // Journal, is another instance running; exit status, what the log says.
         for (journal, held, status, said) in [
+            // A line cut short by a crash is no receipt; text that is not UTF-8 is not a journal.
             (
-                "",
+                &b"{\"at\""[..],
                 false,
                 0,
                 "workspace delivery stopped: no live head pane",
             ),
-            ("", true, 0, ""),
+            (&b""[..], true, 0, ""),
             (
-                "{\"at\"",
+                &b"\xff\n"[..],
                 false,
                 1,
                 "mios-workspace-dispatch: delivery journal unreadable: ",

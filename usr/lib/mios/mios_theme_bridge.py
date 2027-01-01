@@ -89,7 +89,7 @@ def resolve(merged):
     resolved["workspace_count"] = merged["desktop"]["hyprland"]["workspace_count"]
     resolved["launcher"] = merged["desktop"]["hyprland"]["launcher"]
     resolved["terminal_command"] = next(a["desktop_command"] for a in actions if a["id"] == "terminal")
-    resolved["agent_poll_ms"] = int(merged["terminal"]["monitor"]["agent_poll_s"] * 1000)
+    resolved["agent_poll_ms"] = int(merged["terminal"]["desktop"]["views"]["agents"]["poll_s"] * 1000)
     resolved["radius_px"] = merged["desktop"]["hyprland"]["config"]["decoration"]["rounding"]
     return resolved
 
