@@ -627,9 +627,18 @@ pub const CASES: &[Case] = &[
                     "refreshToplevels",
                 ],
             )?;
+            // A refresh keeps nothing that a deleted request or window still owns.
+            has(
+                text("src/quickshell/patches/hyprland-refresh-use-after-free.patch"),
+                &[
+                    "-\t\t\tdelete requestSocket;",
+                    "-\tthis->bLastIpcObject = object;",
+                ],
+            )?;
             for name in [
                 "hyprland-toplevel-update-group",
                 "hyprland-event-socket-reconnect",
+                "hyprland-refresh-use-after-free",
             ] {
                 let counted = run("git")
                     .args(["apply", "--numstat", &format!("{PATCHES}/{name}.patch")])
@@ -643,6 +652,7 @@ pub const CASES: &[Case] = &[
                     r#"python3 -I "$check_tool" "$BUILD_DIR/src""#,
                     r#"git -C "$BUILD_DIR" apply --verbose "$patch_file""#,
                     r#"git -C "$BUILD_DIR" apply --verbose "$reconnect_patch""#,
+                    r#"git -C "$BUILD_DIR" apply --verbose "$refresh_patch""#,
                 ],
             )
         },
