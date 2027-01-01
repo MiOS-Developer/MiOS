@@ -9,6 +9,7 @@ expression: "std::fs::read_to_string(u).unwrap()"
 [Unit]
 After=mios-webtools-firstboot.service
 Description='MiOS' web-tools crawl4ai slim engine (Chrome-CDP primary + camoufox fallback)
+Requires=mios-webtools-firstboot.service
 StartLimitBurst=5
 StartLimitIntervalSec=900
 
