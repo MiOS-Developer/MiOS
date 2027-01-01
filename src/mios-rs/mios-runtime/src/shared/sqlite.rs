@@ -454,7 +454,10 @@ mod tests {
                     "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; CREATE TABLE t(a);",
                 )
                 .unwrap();
-                std::thread::sleep(Duration::from_millis(400));
+                let go = beside(Path::new(path), ".go");
+                while !go.exists() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 return db.execute_batch("INSERT INTO t VALUES(5);").unwrap();
             }
             loop {
@@ -507,7 +510,13 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(said(at(&path).read(ALL)), "database is locked");
         let db = Sqlite { path: &path, ..db };
+        let go = beside(&path, ".go");
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            fs::write(go, "").unwrap();
+        });
         assert_eq!(first(&db.read(ALL).unwrap()), ["5"]);
+        later.join().unwrap();
         writer.wait().unwrap();
     }
 

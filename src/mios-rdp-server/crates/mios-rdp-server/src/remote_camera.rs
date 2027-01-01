@@ -1022,6 +1022,9 @@ fn nonblocking(input: &impl std::os::fd::AsRawFd) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
+#[path = "obs_camera.rs"]
+mod obs_camera;
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -1862,14 +1865,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let mut obs_verified = false;
-        if let Some(script) = std::env::var_os("MIOS_RDP_CAMERA_OBS_FIXTURE") {
-            let (w,h) = dimensions();
-            let mut obs = Command::new("python3").arg(script).args(["--consume",node["name"].as_str().unwrap(),"--format","BGRA","--width",&w.to_string(),"--height",&h.to_string()]).spawn().unwrap();
+        if std::env::var("MIOS_RDP_CAMERA_TEST_OBS").as_deref() == Ok("1") {
+            let mut obs = obs_camera::reader(node["name"].as_str().unwrap(), "BGRA", dimensions())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
             let deadline = Instant::now() + Duration::from_secs(15);
             loop {
                 wire.pump();
                 if let Some(status) = obs.try_wait().unwrap() {
-                    assert!(status.success(),"Installed OBS camera consumer failed: {status}");
+                    let mut out = Vec::new();
+                    std::io::Read::read_to_end(&mut obs.stdout.take().unwrap(), &mut out).unwrap();
+                    assert!(status.success() && obs_camera::read(&out), "Installed OBS camera consumer failed: {status}");
                     obs_verified = true;
                     break;
                 }

@@ -1512,6 +1512,8 @@ def g():
         let root = dir.path().to_str().unwrap();
         let gate = dir.path().join("src/mios-rs/target/release/mios-gate");
         fs::create_dir_all(gate.parent().unwrap()).unwrap();
+        fs::create_dir_all(dir.path().join("usr/share/mios")).unwrap();
+        fs::write(dir.path().join("usr/share/mios/mios.toml"), "").unwrap();
         let answer = |script: &str| {
             // Written by a child: a test thread that forks now would hold it open for writing.
             let args = ["-c", "printf '#!/bin/sh\\n%s\\n' \"$1\" >\"$0\""];

@@ -1,4 +1,3 @@
-ghcr.io/mios-dev/mios-micro:latest
 localhost/mios-coderun-sandbox:latest
 localhost/mios-crawl4ai-slim:latest
 localhost/mios-firecrawl:v1.0.0

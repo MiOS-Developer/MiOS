@@ -22,6 +22,7 @@ from mios_dci import DCI_ENABLED, critic_then_maybe_flow
 from mios_dispatch import dispatch_mios_verb
 from mios_verity import polish_response
 from mios_knowledge import _store_knowledge
+from mios_pipe.dbwrite import session_literal
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -674,7 +675,7 @@ async def _respond_os_control(
     if session_id:
         _db_fire(_db_post(
             _db_create("tool_call", _row, now_fields=("ts",)).rstrip(";")
-            + f", session = {session_id};"))
+            + f", session = {session_literal(session_id)};"))
     else:
         _db_fire(_db_post(_db_create("tool_call", _row, now_fields=("ts",))))
     envelope = {

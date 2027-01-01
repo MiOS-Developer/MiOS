@@ -20,15 +20,15 @@ const USER: &str = "mios-rdp-test";
 const CLIENT: &[&str] = &["/sec:tls", "/gfx:AVC420", "/size:1100x2080", "-clipboard"];
 const HELPER: &str = "/run/mios-rdp-priv.sock";
 
-fn var(name: &str) -> String {
+pub fn var(name: &str) -> String {
     std::env::var(name)
         .unwrap_or_else(|_| panic!("{name} is not set: run this from the desktop session"))
 }
-fn wait(seconds: f64) {
+pub fn wait(seconds: f64) {
     thread::sleep(Duration::from_secs_f64(seconds));
 }
 /// Waits for a program to end, and ends it when the time is up.
-fn ends(child: &mut Child, seconds: f64, signal: &str) {
+pub fn ends(child: &mut Child, seconds: f64, signal: &str) {
     let limit = Instant::now() + Duration::from_secs_f64(seconds);
     while Instant::now() < limit {
         if child.try_wait().unwrap().is_some() {
@@ -88,7 +88,7 @@ fn surroundings() -> Vec<String> {
     found
 }
 /// Runs a check and then compares its surroundings.
-fn unchanged<T>(check: impl FnOnce() -> T) -> T {
+pub fn unchanged<T>(check: impl FnOnce() -> T) -> T {
     let before = surroundings();
     assert!(!test_output(), "an earlier test output is still there");
     let result = check();
@@ -103,14 +103,14 @@ fn unchanged<T>(check: impl FnOnce() -> T) -> T {
 }
 
 /// A private server on this machine, with a certificate and a user of its own, and the programs that use it.
-struct Session {
+pub struct Session {
     dir: tempfile::TempDir,
-    server: Option<Child>,
-    others: Vec<Child>,
+    pub server: Option<Child>,
+    pub others: Vec<Child>,
     display: String,
 }
 impl Session {
-    fn new(more: Value) -> Session {
+    pub fn new(more: Value) -> Session {
         let program =
             std::env::var("MIOS_RDP_BIN").expect("MIOS_RDP_BIN: the server's test-auth build");
         let mut session = Session {
@@ -181,14 +181,14 @@ impl Session {
     fn at(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
-    fn text(&self, name: &str) -> String {
+    pub fn text(&self, name: &str) -> String {
         fs::read_to_string(self.at(name)).unwrap()
     }
-    fn log(&self) -> String {
+    pub fn log(&self) -> String {
         self.text("server.log")
     }
     /// A screen for the RDP client that is a file here.
-    fn screen(&mut self) {
+    pub fn screen(&mut self) {
         let free = |n: &u32| !Path::new(&format!("/tmp/.X{n}-lock")).exists();
         self.display = format!(":{}", (90..99).find(free).expect("no free X display"));
         fs::create_dir(self.at("screen")).unwrap();
@@ -210,31 +210,33 @@ impl Session {
         wait(1.0);
     }
     fn client(&self, password: &str) -> Child {
+        self.client_with(password, |client| _ = client.args(CLIENT))
+    }
+    pub fn client_with(&self, password: &str, more: impl FnOnce(&mut Command)) -> Child {
         let mut client = Command::new("xfreerdp");
         client.args([
             format!("/v:127.0.0.1:{PORT}"),
             format!("/u:{USER}"),
             format!("/p:{password}"),
         ]);
-        client
-            .arg("/cert:ignore")
-            .args(CLIENT)
-            .env("DISPLAY", &self.display);
+        client.arg("/cert:ignore").env("DISPLAY", &self.display);
         client
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE");
         client
             .stdout(File::create(self.at("client.log")).unwrap())
             .stderr(Stdio::null());
+        more(&mut client);
         client.spawn().unwrap()
     }
+    pub fn stats(&self) -> Value {
+        from_str(&fs::read_to_string(self.at("stats.json")).unwrap_or_default()).unwrap_or_default()
+    }
     /// Whether a client is on the output within 15 seconds.
-    fn attached(&self) -> bool {
+    pub fn attached(&self) -> bool {
         let start = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64();
         for _ in 0..60 {
-            let stats: Value =
-                from_str(&fs::read_to_string(self.at("stats.json")).unwrap_or_default())
-                    .unwrap_or_default();
+            let stats = self.stats();
             if stats["attached"] == true && stats["time"].as_f64() > Some(start) {
                 return true;
             }

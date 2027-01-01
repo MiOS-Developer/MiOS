@@ -13,6 +13,8 @@ chrono.workspace = true
 ed25519-dalek = { version = "2.1", features = ["pem"] }
 flate2 = "1"
 hmac = "0.12"
+# `url` already brings it in.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 image = { version = "0.25", default-features = false, features = ["ico", "png", "pnm"] }
 libc.workspace = true
 # No TLS here: `support::http` sends https through curl, so the static musl binary carries no C crypto.

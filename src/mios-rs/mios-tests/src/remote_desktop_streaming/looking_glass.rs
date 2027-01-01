@@ -1,5 +1,6 @@
 // AI-hint: Tests of Looking Glass, device forwarding and the RDP server set-up on Linux and Windows.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, src/mios-rs/mios-tests/src/remote_desktop_streaming.rs, usr/libexec/mios/mios-rdp, usr/lib/mios/selinux-rdp.sh, usr/share/mios/windows/mios-looking-glass-idd.ps1
+use super::stage::miosd_in;
 use crate::support::*;
 use regex::Regex;
 use std::{
@@ -120,6 +121,7 @@ fn mios_rdp(settings: &toml::Table, args: &[&str]) -> Any<(Done, String)> {
         .args(args)
         .path_first(&dir.path().join("bin"))
         .env("MIOS_TOML_GET", getter)
+        .env("MIOS_MIOSD_BIN", miosd_in(&dir.path().join("bin")))
         .env("MIOS_NATIVE_BIN_DIR", "")
         .env("MIOS_VENDOR_TOML", &file)
         .env("MIOS_HOST_TOML", "/dev/null")

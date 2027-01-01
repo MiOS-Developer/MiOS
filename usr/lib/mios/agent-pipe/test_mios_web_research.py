@@ -836,8 +836,9 @@ def test_pictures_and_crawled_pages_stay_outside():
         "http://10.0.0.6/b": (200, {}, b"own")}
 
     def answer(request):
-        asked.append(str(request.url))
-        status, headers, body = routes[str(request.url)]
+        url = str(request.url.copy_with(userinfo=b""))
+        asked.append(url)
+        status, headers, body = routes[url]
         return httpx.Response(status, headers=headers, content=body)
 
     async def get(url):
@@ -847,6 +848,7 @@ def test_pictures_and_crawled_pages_stay_outside():
             except PermissionError:
                 return None
     assert asyncio.run(get("https://1.1.1.1/pic")) is None and asked == ["https://1.1.1.1/pic"], asked
+    assert asyncio.run(get("https://a%20b@1.1.1.1/pic")) is None and len(asked) == 1, asked     # a login part is no way to count as inside
     assert asyncio.run(get("https://1.1.1.1/ok")) == b"end"
     assert asyncio.run(get("http://10.0.0.5/a")) == b"own"      # the person's own picture server
     assert [P.on_this_machine(u) for u in ("http://127.0.0.1:8700/v1", "http://localhost/", "http://169.254.169.254/", "http://100.64.0.9/", "https://1.1.1.1/")] \

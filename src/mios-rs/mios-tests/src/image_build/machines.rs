@@ -25,7 +25,7 @@ fn between<'a>(whole: &'a str, from: &str, to: &str) -> &'a str {
     rest.1.split_once(to).unwrap_or_else(|| panic!("no {to}")).0
 }
 /// Fails unless the texts first appear in this order.
-fn in_order(whole: &str, wanted: &[&str]) -> Check {
+pub(super) fn in_order(whole: &str, wanted: &[&str]) -> Check {
     let mut end = 0;
     for text in wanted {
         let at = whole.find(text).ok_or_else(|| format!("missing: {text}"))?;
@@ -510,7 +510,7 @@ const CASES: &[Case] = &[
             job,
             &[
                 "uses: actions/cache/restore@",
-                "podman build",
+                "mios-build-driver --compose",
                 "steps.bake_cache.outputs.host }}:${{",
             ],
         )
@@ -754,6 +754,55 @@ case "$*" in *inspect*) echo "id|sha256:1|today|$REVISION" ;; *) echo localhost/
         has(between(text(PS5), only_if, "\n    fi\n"), &[omit])?;
         in_order(text(PS5), &[only_if, omit, "DRACUT_NO_XATTR=1 dracut"])
     }),
+    (
+        "the PS5 kernel must have what the cluster counts with",
+        || {
+            let source = text(PS5);
+            let function = |name: &str| {
+                let body = between(source, &format!("\n{name}() {{"), "\n}\n");
+                format!("{name}() {{{body}\n}}\n")
+            };
+            let script = [
+                "die() { echo \"$*\" >&2; exit 1; }\n",
+                &function("kernel_has_module"),
+                &function("kernel_require_cluster_netfilter"),
+                "kernel_require_cluster_netfilter 1.2",
+            ]
+            .concat();
+            // nfacct and netlink in the kernel's settings | module files | built in | why it is refused
+            let table = "
+                m|m|xt_nfacct.ko.xz nfnetlink_acct.ko.zst||
+                y|y||xt_nfacct nfnetlink_acct|
+                -|m|nfnetlink_acct.ko||lacks CONFIG_NETFILTER_XT_MATCH_NFACCT
+                m|m|xt_nfacct.ko||nfnetlink_acct but its module is not packaged";
+            for [nfacct, netlink, modules, builtin, why] in rows(table) {
+                let dir = tempdir()?;
+                let at = |name: &str| dir.path().join("1.2").join(name);
+                let line = |name: &str, value: &str| match value {
+                    "-" => format!("# CONFIG_NETFILTER_{name} is not set\n"),
+                    _ => format!("CONFIG_NETFILTER_{name}={value}\n"),
+                };
+                let config = line("XT_MATCH_NFACCT", nfacct) + &line("NETLINK_ACCT", netlink);
+                write(&at("config"), &config);
+                fs::create_dir(at("kernel"))?;
+                for module in modules.split_whitespace() {
+                    write(&at("kernel").join(module), "");
+                }
+                let builtin = builtin.split_whitespace();
+                let builtin = builtin.map(|name| format!("kernel/net/netfilter/{name}.ko\n"));
+                write(&at("modules.builtin"), &builtin.collect::<String>());
+                let run = run("bash").args(["-euo", "pipefail", "-c", &script]);
+                let run = run.env("MIOS_PS5_MODULES", dir.path());
+                if why.is_empty() {
+                    run.ok()?;
+                } else {
+                    run.refused(why)?;
+                }
+            }
+            let called = "kernel_require_cluster_netfilter \"$kver\"";
+            in_order(source, &[called, "DRACUT_NO_XATTR=1 dracut"])
+        },
+    ),
     ("the PS5 stages only its console's Wi-Fi firmware", || {
         // phase | on the loader partition | staged before | what is odd | staged after, or why it is refused
         let table = "
@@ -838,6 +887,121 @@ case "$*" in *inspect*) echo "id|sha256:1|today|$REVISION" ;; *) echo localhost/
             assert_eq!(unit_values(unit, section, key), [value]);
         }
         lacks(unit, &["RequiresMountsFor", "ExecStart=", "modprobe"])
+    }),
+    (
+        "the PS5 image keeps only the kernel arguments it names",
+        || {
+            let own = between(text(PS5), "kernel_arguments() {", "\n}\n");
+            let script = format!("set -euo pipefail\ndie() {{ echo \"$*\" >&2; exit 1; }}\nkernel_arguments() {{{own}\n}}\nkernel_arguments \"$@\"");
+            let run_in = |dir: &Path, keep: &str, kargs: &str| {
+                run("bash")
+                    .args(["-c", &script, "mios-ps5"])
+                    .args([dir])
+                    .args([keep, kargs])
+            };
+            let dir = tempdir()?;
+            let names = || {
+                let mut names: Vec<_> = fs::read_dir(dir.path())
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name())
+                    .collect();
+                names.sort();
+                names
+            };
+            for name in ["05-blade.toml", "20-pc.toml", "10-mios-ps5.toml", "README"] {
+                write(&dir.path().join(name), "old");
+            }
+            // Settings that are no list change nothing.
+            for (keep, kargs) in [("x", "[]"), ("{}", "[]"), ("[]", "x")] {
+                run_in(dir.path(), keep, kargs).refused("is no list")?;
+                assert_eq!(names().len(), 4, "{keep} {kargs}");
+            }
+            for kargs in [&["console=tty0", "x=\"a b\"", "y=\\\u{e9}"][..], &[]] {
+                let asked = serde_json::to_string(kargs)?;
+                run_in(dir.path(), r#"["05-blade.toml"]"#, &asked).ok()?;
+                assert_eq!(names(), ["05-blade.toml", "10-mios-ps5.toml", "README"]);
+                let file: toml::Table =
+                    fs::read_to_string(dir.path().join("10-mios-ps5.toml"))?.parse()?;
+                assert_eq!(serde_json::to_string(&file["kargs"])?, asked);
+                assert_eq!(
+                    serde_json::to_string(&file["match-architectures"])?,
+                    r#"["x86_64"]"#
+                );
+            }
+            Ok(())
+        },
+    ),
+    (
+        "mios-ps5 reads the image it follows and the tailnet's state",
+        || {
+            let dir = tempdir()?;
+            for program in ["bootc", "tailscale"] {
+                stand_in(dir.path(), program, "#!/bin/sh\nprintf %s \"$SAID\"\n");
+            }
+            for [said, image, state] in rows(
+                r#"
+            {"spec":{"image":{"image":"r/x:1","transport":"oci"}}}|oci:r/x:1|
+            {"spec":{"image":{"image":"r/x:1"}}}|registry:r/x:1|
+            {"spec":{"image":null},"BackendState":"Running"}||Running
+            no JSON||"#,
+            ) {
+                for (from, value) in [
+                    ("    ref=\"$(bootc", image),
+                    ("    state=\"$(tailscale status", state),
+                ] {
+                    let own = between(text(PS5), from, "|| true)\"\n");
+                    let script = format!(
+                        "set -euo pipefail\n{from}{own}|| true)\"\necho \"${{ref-$state}}\""
+                    );
+                    let seen = run("bash")
+                        .args(["-c", &script])
+                        .env("SAID", said)
+                        .path_first(dir.path());
+                    assert_eq!(seen.ok()?, format!("{value}\n"), "{said}");
+                }
+            }
+            Ok(())
+        },
+    ),
+    ("a PS5 root image is served whole to the installer", || {
+        if !installed("curl") {
+            return skip("needs curl");
+        }
+        let dir = tempdir()?;
+        let image = vec![b'x'; 3_000_000];
+        write(&dir.path().join("shared/more/a"), "a");
+        write(&dir.path().join("secret"), "secret");
+        fs::write(dir.path().join("shared/root image.zst"), &image)?;
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let script = r#"
+            bash tools/lib/miosd.sh mios-build-step serve-folder 127.0.0.1 "$1" "$2/shared" 2>"$2/log" & server=$!
+            ask() { curl -s --path-as-is -m 20 -w '%{http_code}|%{size_download}|%header{content-length}\n' "$@"; }
+            at="http://127.0.0.1:$1"
+            for _ in $(seq 100); do curl -s -o /dev/null "$at/" && break; sleep 0.1; done
+            ask -o "$2/got" "$at/root%20image.zst?x"
+            ask -I -o /dev/null "$at/root%20image.zst"
+            ask "$at/"
+            for path in none ../secret %2e%2e/secret more/../../secret; do ask "$at/$path"; done
+            ask -X DELETE "$at/more/a"
+            kill "$server"; cat "$2/log""#;
+        let seen = run("bash")
+            .args(["-c", script, "serve", &port.to_string()])
+            .args([dir.path()])
+            .ok()?;
+        has(
+            &seen,
+            &[
+                "200|3000000|3000000\n200|0|3000000\n",
+                "more\nroot image.zst\n200|",
+                "127.0.0.1 GET /root%20image.zst?x 200\n",
+                "\n501|0|",
+            ],
+        )?;
+        assert_eq!(seen.matches("\n404|0|").count(), 4, "{seen}");
+        assert!(fs::read(dir.path().join("got"))? == image);
+        Ok(())
     }),
     ("the PS5 image check finds each missing part", || {
         let reads_stage1 = installed("cpio");

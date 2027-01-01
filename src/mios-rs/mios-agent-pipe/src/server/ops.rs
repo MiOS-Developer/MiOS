@@ -652,9 +652,8 @@ fn directory(
 
 // Manifest retrieval
 
-/// `[agents.orchestration]`
 fn orchestration(app: &App) -> Value {
-    toml_section(app, "agents")["orchestration"].take()
+    toml_section(app, "orchestration")
 }
 
 /// `value` as "vector" or "manifest".
@@ -1284,7 +1283,7 @@ mod tests {
     #[tokio::test]
     async fn every_route_answers_or_refuses_as_in_python() {
         // Load shedding.
-        let tree_search = "[agents.orchestration]\nmanifest_retrieval_enable = true\n";
+        let tree_search = "[orchestration]\nmanifest_retrieval_enable = true\n";
         let app = App::for_test(tree_search, &[]);
         let layer = axum::middleware::from_fn_with_state(app.clone(), psi_shed_load_mw);
         let _: axum::Router = axum::Router::new().layer(layer);
@@ -1391,7 +1390,7 @@ mod tests {
         let model = axum::Router::new().route("/v1/chat/completions", model);
         let model = format!("http://{}", listen(model).await);
         let planned = |tree_search: &str| {
-            let toml = "[agents.orchestration]
+            let toml = "[orchestration]
                 retrieval_strategy_by_query_class = { tree = 'Manifest ', other = 'vector', ' ' = 'x' }
                 retrieval_query_class_descriptions = { tree = 'Grows', other = '' }
                 manifest_select_max_tokens = 'x'

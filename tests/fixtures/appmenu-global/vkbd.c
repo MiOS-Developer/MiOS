@@ -1,4 +1,4 @@
-/* Test fixture for tests/test-appmenu-global.py: REAL key presses on the seat of an owned nested Wayland compositor
+/* Test fixture for src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs: REAL key presses on the seat of an owned nested Wayland compositor
    through zwp_virtual_keyboard_v1 (the keys go to whatever surface has keyboard focus there -- the app-menu bar while
    a dropdown is open). Never point it at the live session.
      vkbd <key>...   keys: up down left right enter escape space home end tab

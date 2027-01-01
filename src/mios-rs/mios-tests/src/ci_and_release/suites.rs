@@ -1216,6 +1216,7 @@ impl Portal {
             self.requested
         );
         stand_in(&root, "usr/libexec/mios/mios-portal-build", &config);
+        let miosd = stand_in(dir.path(), "miosd", "#!/bin/sh\necho mios-portal-tree\n");
         let (verb, code) = self.fails;
         let sudo = format!("#!/bin/bash\nprintf '%s\\x1f' \"$@\" >>'{0}'; printf '\\x1e' >>'{0}'\n[ \"$1 $2\" != 'podman {verb}' ] || exit {code}\n", log.display());
         stand_in(&dir.path().join("bin"), "sudo", &sudo);
@@ -1233,6 +1234,7 @@ impl Portal {
             .dir(&root)
             .path_first(&dir.path().join("bin"))
             .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("MIOS_MIOSD_BIN", miosd)
             .done()?;
         let calls = fs::read_to_string(&log).unwrap_or_default();
         let words = |call: &str| call.split_terminator('\x1f').map(String::from).collect();
@@ -1262,6 +1264,7 @@ fn after<'a>(call: &'a [String], option: &str) -> Vec<&'a str> {
 const BUILD: &str = ". tools/lib/ci-runtime.sh; mios_ci_build_portal \"$1\" \"$2\"";
 const VERIFY: &str = ". tools/lib/ci-runtime.sh; mios_ci_verify_portal \"$1\" \"$3\"";
 const STORAGE: &str = ". tools/lib/ci-runtime.sh; mios_ci_prepare_storage \"$1\"";
+const MIOSD: &str = "/miosd:/usr/bin/miosd:ro";
 const OVERRIDE: &str = "CONTAINERS_CONF_OVERRIDE=/var/lib/mios-build/containers.conf";
 
 /// What would stop a nested build in the container the helper started.
@@ -1359,6 +1362,12 @@ const PORTAL_CASES: &[Case] = &[
             assert_eq!(after(run, option), [value], "{option}");
         }
         assert!(ran.call("podman rm").is_some() && ran.call("chown").is_some());
+        // The staging tool is a link to miosd, so the container gets that program.
+        assert!(after(run, "-v").iter().any(|mount| mount.ends_with(MIOSD)));
+        has(
+            exec.last().unwrap(),
+            &["./tools/lib/miosd.sh mios-portal-tree stage-run "],
+        )?;
         // The nested settings stay inside that one command; the host's files are not touched.
         assert!(exec.contains(&OVERRIDE.to_owned()) && !run.contains(&OVERRIDE.to_owned()));
         assert!(!run
@@ -1477,9 +1486,10 @@ const PORTAL_CASES: &[Case] = &[
         );
         let mounts = after(run, "-v");
         assert!(
-            mounts.len() == 2
+            mounts.len() == 3
                 && mounts[0].ends_with(":/ctx:ro")
-                && mounts[1].ends_with(":/run/mios-portal:ro"),
+                && mounts[1].ends_with(":/run/mios-portal:ro")
+                && mounts[2].ends_with(MIOSD),
             "{mounts:?}"
         );
         for word in [
@@ -1504,6 +1514,48 @@ const PORTAL_CASES: &[Case] = &[
         ] {
             broken.run(VERIFY)?.refused_before_start(why)?;
         }
+        Ok(())
+    }),
+    ("the Portal's tools come from a miosd that has them", || {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("source tree");
+        let built = "src/mios-rs/target/$(uname -m)-unknown-linux-musl/release/miosd";
+        let cargo = format!("#!/bin/bash\necho \"cargo $*\" >>\"$LOG\"\n[ -z \"$BROKEN\" ] || exit 9\nmkdir -p \"{0}\"; rmdir \"{0}\"\nprintf '#!/bin/sh\\necho mios-portal-tree\\n' >\"{0}\"; chmod +x \"{0}\"\n", built);
+        stand_in(dir.path(), "bin/cargo", &cargo);
+        stand_in(dir.path(), "bin/rustup", "#!/bin/sh\nexit 0\n");
+        let old = stand_in(dir.path(), "old/miosd", "#!/bin/sh\necho mios-toml-get\n");
+        let new = stand_in(
+            dir.path(),
+            "new/miosd",
+            "#!/bin/sh\necho mios-portal-tree\n",
+        );
+        fs::create_dir(&root)?;
+        let log = dir.path().join("log");
+        let ask = |given: &Path, broken: &str| {
+            // An installed miosd would answer before the build.
+            let script = text(RUNTIME).replace(" /usr/bin/miosd; do", "; do");
+            bash(&format!(
+                "set -euo pipefail\n{script}\nmios_ci_miosd \"$1\""
+            ))
+            .args(["ci".as_ref(), root.as_os_str()])
+            .path_first(&dir.path().join("bin"))
+            .env("MIOS_MIOSD_BIN", given)
+            .env("LOG", &log)
+            .env("BROKEN", broken)
+        };
+        let real = |path: &Path| fs::canonicalize(path).map(|p| format!("{}\n", p.display()));
+        assert_eq!(ask(&new, "").ok()?, real(&new)?);
+        assert!(!log.exists());
+        ask(&old, "1").refused("it did not build")?;
+        let made = ask(&old, "").ok()?;
+        assert!(
+            made.ends_with("-musl/release/miosd\n") && made.contains("source tree"),
+            "{made}"
+        );
+        let asked = fs::read_to_string(&log)?;
+        has(&asked, &["build --locked --release", "-p miosd"])?;
+        // What it built is used again.
+        assert_eq!(ask(&old, "1").ok()?, made);
         Ok(())
     }),
     ("every job that downloads the Portal verifies it", || {
