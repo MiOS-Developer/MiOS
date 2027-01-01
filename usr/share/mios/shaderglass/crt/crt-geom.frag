@@ -794,6 +794,31 @@ vec4 miosCRTGeomFragment()
     return vec4(mul_res, 1.0);
 }
 
+// One preset geometry setup for client pixels, glass silhouette and halo.
+void miosCRTGeometry(vec2 miosInputUV) {
+    crtGeom_aspect = crtGeom_registers.invert_aspect > 0.5 ? vec2(0.75, 1.0) : vec2(1.0, 0.75);
+    crtGeom_overscan = vec2(1.01);
+
+    crtGeom_vTexCoord = miosInputUV * vec2(1.00001);
+
+    // Precalculate a bunch of useful values we'll need in the fragment
+    // shader.
+    crtGeom_sinangle    = sin(vec2(crtGeom_registers.x_tilt, crtGeom_registers.y_tilt));
+    crtGeom_cosangle    = cos(vec2(crtGeom_registers.x_tilt, crtGeom_registers.y_tilt));
+    crtGeom_stretch     = miosVertexmaxscale();
+
+}
+#ifdef MIOS_NATIVE_GLASS
+bool miosNativeContour=false;
+float miosCRTCoverageSDF(vec2 coord) {
+    coord=(coord-vec2(.5))*vec2(crtGeom_registers.overscan_x/100.,crtGeom_registers.overscan_y/100.)+vec2(.5);
+    coord=min(coord,vec2(1.)-coord)*crtGeom_aspect;
+    float corner=crtGeom_registers.cornersize;
+    float dist=length(vec2(corner)-min(coord,vec2(corner)));
+    // The 50%-alpha boundary is the physical side-wall contour.
+    return dist-corner+0.5/max(crtGeom_registers.cornersmooth,0.0001);
+}
+#endif
 vec4 miosCRTGeom(vec2 miosInputUV, vec2 miosViewport) {
 #ifdef MIOS_NATIVE_GLASS
     vec2 source = miosRoomSourceSize();
@@ -805,16 +830,7 @@ vec4 miosCRTGeom(vec2 miosInputUV, vec2 miosViewport) {
     vec2 height = (crtGeom_registers.ysize > 0.001) ? vec2(crtGeom_registers.ysize, 1./crtGeom_registers.ysize) : crtGeom_global.crtGeom_SourceSize.yw;
     vec2 width = (crtGeom_registers.xsize > 0.001) ? vec2(crtGeom_registers.xsize, 1./crtGeom_registers.xsize) : crtGeom_global.crtGeom_SourceSize.xz;
     crtGeom_SourceSize = vec4(width.x, height.x, width.y, height.y);
-    crtGeom_aspect = crtGeom_registers.invert_aspect > 0.5 ? vec2(0.75, 1.0) : vec2(1.0, 0.75);
-    crtGeom_overscan = vec2(1.01);
-
-    crtGeom_vTexCoord = miosInputUV * vec2(1.00001);
-
-    // Precalculate a bunch of useful values we'll need in the fragment
-    // shader.
-    crtGeom_sinangle    = sin(vec2(crtGeom_registers.x_tilt, crtGeom_registers.y_tilt));
-    crtGeom_cosangle    = cos(vec2(crtGeom_registers.x_tilt, crtGeom_registers.y_tilt));
-    crtGeom_stretch     = miosVertexmaxscale();
+    miosCRTGeometry(miosInputUV);
 
     if(crtGeom_registers.vertical_scanlines < 0.5)
     {

@@ -96,7 +96,7 @@ class ScopeUse(unittest.TestCase):
         self.assertIn("crtGeom_transform(crtGeom_vTexCoord)", renderer)
         self.assertIn("crtCoverage = crtGeom_corner(edge_coord)", renderer)
         self.assertIn("content.a = miosCRTNearest(edge_coord).a", renderer)
-        self.assertIn("coverage *= crtCoverage", renderer)
+        self.assertIn("coverage=min(coverage,crtCoverage)", renderer)
         self.assertIn('native.find("uniform vec4 uGlassMetrics;")', renderer)
         # Scope the atlas-specific mapping and unpremultiplication to room
         # materials; the canvas and compositor-window shaders retain full UVs.
@@ -108,6 +108,25 @@ class ScopeUse(unittest.TestCase):
         self.assertIn("lo + span * clamp(uv, inset, vec2(1.0) - inset)", asset)
         self.assertRegex(asset, r"#ifdef MIOS_NATIVE_GLASS\s+c.rgb = clamp\(c.rgb / max\(c.a, 0.0001\), 0.0, 1.0\);\s+#endif")
         self.assertRegex(asset, r"#ifdef MIOS_NATIVE_GLASS\s+vec2 source = miosRoomSourceSize\(\);\s+#else\s+vec2 source = vec2\(textureSize\(tex, 0\)\);")
+
+    def test_crt_contour_is_shared_by_the_pane_walls_material_and_halo(self):
+        renderer = added(H3D, "src/Render/GLScene.cpp")
+        contour = added(H3D, "src/Render/CRTContour.hpp")
+        native_test = added(H3D, "tests/mios-bsp-regression.cpp")
+        asset = (ROOT / "usr/share/mios/shaderglass/crt/crt-geom.frag").read_text()
+        self.assertIn("slab.back.nativeGlass = slab.front.nativeGlass", renderer)
+        self.assertIn("m_nativeContour.load(body)", renderer)
+        self.assertIn("m_nativeContour.clip(q)", renderer)
+        self.assertIn("m_nativeContour.inverse(q)", renderer)
+        self.assertIn("CRTContour::legacyInverse(q,M[0]/std::max(M[1],1.f),m_rq.crtRadius)", renderer)
+        self.assertIn("hgMaterial(edge_coord)", renderer)
+        self.assertIn("miosCRTCoverageSDF(uv)", renderer)
+        self.assertIn("miosCRTGeometry(coord)", renderer)
+        self.assertIn("glUniform1i(m_nativeGlass, feedback.nativeGlass ? 1 : 0)", renderer)
+        self.assertIn("screenToSource(p)-target", contour)
+        self.assertIn("miosCRTGeometry(miosInputUV)", asset)
+        self.assertIn("crtContourRegression()", native_test)
+        self.assertIn("dot(err,err)<1e-10", native_test)
 
     def test_header_names_the_cause(self):
         head = (ROOT / H3D).read_text().split("\ndiff --git", 1)[0]
