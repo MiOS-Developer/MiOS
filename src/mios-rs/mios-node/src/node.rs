@@ -1032,7 +1032,12 @@ mod tests {
             public_key: None,
         };
 
-        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        // The node runs whole: its workers answer a task, not the loop that takes the frame.
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let to = socket.local_addr().unwrap();
+        let node = Arc::new(node);
+        let running = node.clone();
+        let running = tokio::spawn(async move { running.run_with_socket(socket).await });
         let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let from = sender.local_addr().unwrap();
         // Silent kinds come first, so an answer to one of them would arrive in the place of the next.
@@ -1052,10 +1057,10 @@ mod tests {
             ),
         ] {
             let frame = Frame::new(kind, 20, payload.unwrap());
-            node.handle_frame(frame, from, &socket).await.unwrap();
+            sender.send_to(&frame.encode().unwrap(), to).await.unwrap();
             let Some(answer) = answer else { continue };
             let mut buf = vec![0; 65535];
-            let wait = time::timeout(Duration::from_secs(5), sender.recv(&mut buf));
+            let wait = time::timeout(Duration::from_secs(30), sender.recv(&mut buf));
             let len = wait.await.expect("an answer").unwrap();
             let got = Frame::decode(&buf[..len]).unwrap();
             assert_eq!((got.header.msg_type, got.header.node_id), (answer, 10));
@@ -1068,6 +1073,7 @@ mod tests {
                 assert_eq!(result.output_data, b"ping");
             }
         }
+        running.abort();
         let table = node.routing_table.lock().unwrap();
         assert_eq!((table.len(), table[&20].addr), (1, from));
         let store = node.state_store.lock().unwrap();

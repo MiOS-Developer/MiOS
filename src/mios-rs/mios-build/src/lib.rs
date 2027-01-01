@@ -487,7 +487,7 @@ pub mod images {
                 plan[0].args[at + 1],
                 "id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH"
             );
-            assert!(at < plan[0].args.iter().position(|a| a == "-f").unwrap());
+            assert!(at > plan[0].args.iter().position(|a| a == "--compose").unwrap());
             assert_eq!(
                 plan[0].credential_env.as_deref(),
                 Some("MIOS_USER_PASSWORD_HASH")
@@ -550,7 +550,7 @@ pub mod images {
                 .position(|a| a == RPM_SIGNING_FILE_MARKER)
                 .unwrap();
             assert_eq!(plan[0].args[at - 1], "--secret");
-            assert!(at < plan[0].args.iter().position(|a| a == "-f").unwrap());
+            assert!(at > plan[0].args.iter().position(|a| a == "--compose").unwrap());
             assert_eq!(
                 plan[0]
                     .args

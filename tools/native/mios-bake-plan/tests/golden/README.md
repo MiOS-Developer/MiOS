@@ -17,3 +17,7 @@ to report drift.
 `04-extra.list` was refreshed by hand on 2026-12-21 when `[build.bake].core`
 pinned `guacamole` and `guacd` to `1.6.0` (previously `latest`); no other line
 changed.
+
+`04-extra.list` and `firstboot.list` were refreshed on 2027-01-01: since commit
+`4ab473f33` the image build bakes `mios-micro`, so it is no longer pulled on first
+boot. No other line changed.

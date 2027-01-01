@@ -2486,7 +2486,6 @@ windows_shared = [
   "mios-browser",
   "mios-comment-lex",
   "mios-drift-runner",
-  "mios-diff-accrue",
   "mios-edge-status",
   "mios-hardcode-lint",
   "mios-render-quadlets",
@@ -2630,7 +2629,7 @@ compat_dirs = []
 
 [build.native.categories.services]
 # Service-facing programs; systemd Type= independently defines their lifecycle.
-binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec", "mios-diff-accrue"]
+binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec"]
 install_dir = "/usr/libexec/mios"
 expose_bin = false
 compat_dirs = []
@@ -34817,7 +34816,7 @@ ExecStartPost = '/usr/libexec/mios/mios-gpu-passthrough'
 comment = "# AI-hint: Systemd unit to execute /usr/libexec/mios/ceph-bootstrap.sh script to initialize the Ceph cluster (first boot only).\n# AI-related: /usr/libexec/mios/ceph-bootstrap.sh, podman.socket, network-online.target, multi-user.target"
 Description = "'MiOS' Ceph Cluster Bootstrap"
 Documentation = 'https://docs.ceph.com/en/latest/cephadm/'
-comment_1 = "# The script checks [storage.cephfs].enable and writes the sentinel only after success."
+comment_1 = "# ceph-bootstrap.sh gates Hyper-V and bare metal through [storage.cephfs].enable."
 ConditionPathExists = '!/var/lib/ceph/.bootstrapped'
 After = 'network-online.target podman.socket'
 Wants = 'network-online.target podman.socket'
@@ -35473,6 +35472,7 @@ comment = '# AI-hint: Sets the WorkingDirectory to / for the mios-gateway-agent 
 WorkingDirectory = '/'
 
 [units."mios-gamemode-end.service".Unit]
+comment = "# AI-hint: Runs the GameMode helper when a game ends: removes the offload overlay and starts the paused services again.\n# AI-related: usr/libexec/mios/mios-gamemode, src/mios-rs/mios-runtime/src/port/mios_gamemode_helper.rs"
 Description = 'MiOS GameMode end (remove offload overlay and restore previously healthy paused services)'
 
 [units."mios-gamemode-end.service".Service]
@@ -35480,7 +35480,11 @@ Type = 'oneshot'
 ExecStart = '/usr/libexec/mios/mios-gamemode-helper end'
 TimeoutStartSec = '60s'
 
+[units."mios-gamemode-end.service".Install]
+comment_1 = '# Started by mios-gamemode, never at boot.'
+
 [units."mios-gamemode-start.service".Unit]
+comment = "# AI-hint: Runs the GameMode helper when a game starts: pauses heavy services, drops caches and offloads the local model lane to the mesh.\n# AI-related: usr/libexec/mios/mios-gamemode, src/mios-rs/mios-runtime/src/port/mios_gamemode_helper.rs"
 Description = 'MiOS GameMode start (quiesce heavy services, drop caches, write verified mesh offload overlay)'
 After = 'network-online.target'
 
@@ -35488,6 +35492,9 @@ After = 'network-online.target'
 Type = 'oneshot'
 ExecStart = '/usr/libexec/mios/mios-gamemode-helper start'
 TimeoutStartSec = '60s'
+
+[units."mios-gamemode-start.service".Install]
+comment_1 = '# Started by mios-gamemode, never at boot.'
 
 [units."mios-git-root-init.service".Unit]
 comment = "# AI-hint: Activate the verified local image Git seed and preserve root worktrees while wiring the configured local Forge remote.\n# AI-doc: usr/share/doc/mios/manual/system.md"
@@ -37185,7 +37192,7 @@ WantedBy = 'initrd-root-fs.target'
 comment = "# AI-hint: Systemd unit to initialize and verify Looking Glass B6 IVSHMEM device node and permissions on boot.\n# AI-related: /usr/libexec/mios/vfio/setup-looking-glass.py, libvirtd.service, mios-kvmfr-load.service"
 Description = 'MiOS VFIO & Looking Glass B6 IVSHMEM Setup'
 ConditionVirtualization = '!container'
-After = 'systemd-modules-load.service mios-kvmfr-load.service'
+After = 'systemd-modules-load.service mios-hw-modules-load.service mios-kvmfr-load.service'
 Before = 'libvirtd.service'
 
 [units."mios-vfio-setup.service".Service]
@@ -40152,6 +40159,7 @@ order = [
   "crond.service",
   "atd.service",
   "mios-role.service",
+  "mios-inputd-broker.service",
   "mios-luks-enroll.service",
   "mios-gpu-detect.service",
   "mios-gpu-roles.service",
@@ -40487,9 +40495,10 @@ preset_comment = '''
 enable = true
 scope = "system"
 preset_comment = '''
-# Dedicated system identity owns approved physical controller event nodes.
+# Dedicated system identity owns physical controller nodes; user inputd receives broker-passed FDs.
 '''
 [units."mios-inputd-broker.service".Unit]
+comment = "# AI-hint: Minimal device-access identity for physical controller input. mios-inputd-broker validates the calling\n# session service and passes only an approved gamepad or same-device sibling event descriptor over local IPC.\n# AI-related: tools/native/mios-inputd/src/broker.rs, usr/lib/udev/rules.d/70-mios-input.rules,\n#             usr/lib/udev/rules.d/72-mios-input-hidraw.rules, usr/lib/systemd/user/mios-inputd.service"
 Description = "MiOS physical controller input broker"
 After = "systemd-udevd.service"
 Requires = "systemd-udevd.service"

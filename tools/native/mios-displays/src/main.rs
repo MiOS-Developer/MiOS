@@ -1721,25 +1721,19 @@ mod save_tests {
         }
         let status = build.status().expect("build workspace mios-gen");
         assert!(status.success(), "cargo build -p mios-gen failed: {status}");
-        [
-            target_dir.join(profile).join("mios-gen"),
-            target_dir
-                .join("x86_64-unknown-linux-musl")
-                .join(profile)
-                .join("mios-gen"),
-            target_dir
-                .join("aarch64-unknown-linux-musl")
-                .join(profile)
-                .join("mios-gen"),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| {
-            panic!(
-                "workspace mios-gen binary missing under {}",
-                target_dir.display()
-            )
-        })
+        // Cargo builds into a folder of its own for a named target.
+        let targets = std::fs::read_dir(&target_dir).expect("target folder");
+        let targets = targets.flatten().map(|entry| entry.path().join(profile));
+        std::iter::once(target_dir.join(profile))
+            .chain(targets)
+            .map(|folder| folder.join("mios-gen"))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| {
+                panic!(
+                    "workspace mios-gen binary missing under {}",
+                    target_dir.display()
+                )
+            })
     }
 
     /// The real projection over a temp host tier, using the workspace mios-gen.
