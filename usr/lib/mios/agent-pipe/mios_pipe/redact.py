@@ -38,15 +38,16 @@ def redact(text: str) -> tuple[str, bool]:
             text = new_text
             redacted = True
 
+    # Before e-mail addresses: the end of a password and its host look like one, which would leave the rest readable.
+    text, count = URI_PASSWORD_PATTERN.subn(r"\1[REDACTED_SECRET]\3", text)
+    if count > 0:
+        redacted = True
+
     text, count = EMAIL_PATTERN.subn("[REDACTED_EMAIL]", text)
     if count > 0:
         redacted = True
 
     text, count = MIOS_SECRET_PATTERN.subn(r"\1=[REDACTED_SECRET]", text)
-    if count > 0:
-        redacted = True
-
-    text, count = URI_PASSWORD_PATTERN.subn(r"\1[REDACTED_SECRET]\3", text)
     if count > 0:
         redacted = True
 

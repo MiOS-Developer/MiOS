@@ -76,10 +76,14 @@ pub const CASES: &[Case] = &[
     ("the advisory audit scans every lock file and refuses settings it cannot read", || {
         let good = "[ci.rust_audit]\ntool_version = \"1.2.3\"\nargs = [\"--deny\", \"warnings\"]\n\
                     lockfiles = [\"a.lock\", \"b.lock\"]\n";
-        let audit = |settings: &str| {
+        const WORKSPACE: [&str; 3] = ["Cargo.toml", "Cargo.lock", "deny.toml"];
+        let audit = |settings: &str, files: &[&str]| {
             let dir = checkout(settings, &["tools/mios-rust-audit.sh"]);
             write(&dir.path().join("a.lock"), "");
             write(&dir.path().join("b.lock"), "");
+            for file in files {
+                write(&dir.path().join("tools/native").join(file), "");
+            }
             let cargo = "#!/bin/sh\necho \"$*\" >>log\n[ \"$*\" != 'audit --version' ] || echo cargo-audit 1.2.3\n";
             stand_in(&dir.path().join("bin"), "cargo", cargo);
             let done = script(dir.path(), "tools/mios-rust-audit.sh").done();
@@ -87,15 +91,21 @@ pub const CASES: &[Case] = &[
             let root = format!("{}/", dir.path().display());
             done.map(|done| (done.code, log.replace(&root, "")))
         };
-        let calls = "audit --version\naudit --deny warnings --file a.lock\naudit --deny warnings --file b.lock\n";
-        assert_eq!(audit(good)?, (0, calls.into()));
+        let calls = "metadata --manifest-path tools/native/Cargo.toml --locked --no-deps --format-version 1\n\
+                     deny --version\ndeny --manifest-path tools/native/Cargo.toml check\naudit --version\naudit --deny warnings --file a.lock\naudit --deny warnings --file b.lock\n";
+        assert_eq!(audit(good, &WORKSPACE)?, (0, calls.into()));
+        // The workspace of the native tools has one lock file and its policy.
+        let stray = ["Cargo.toml", "Cargo.lock", "deny.toml", "one/Cargo.lock"];
+        for files in [&WORKSPACE[1..], &WORKSPACE[..2], &["Cargo.toml", "deny.toml"], &stray] {
+            assert_eq!(audit(good, files)?, (1, String::new()), "{files:?}");
+        }
         for (from, to) in [
             ("tool_version", "version"),
             ("args", "words"),
             ("\"a.lock\", \"b.lock\"", ""),
             ("[ci", "[[ci"),
         ] {
-            let (code, log) = audit(&good.replace(from, to))?;
+            let (code, log) = audit(&good.replace(from, to), &WORKSPACE)?;
             assert_ne!(code, 0, "{to}");
             lacks(&log, &["--file"])?;
         }
@@ -193,10 +203,13 @@ pub const CASES: &[Case] = &[
         let phase = setting(&["desktop", "portal", "gecko", "phase_script"]).as_str().unwrap();
         let phases = setting(&["build", "phases", "list"]).as_array().unwrap();
         let portal = phases.iter().find(|p| p["script"].as_str() == Some(phase)).unwrap();
-        let portal = format!("\"{}\", \"cleanup\", \"ssot-lint\"", portal["name"].as_str().unwrap());
+        let portal = format!("\"{}\"", portal["name"].as_str().unwrap());
+        // The floor profile's own list comes first after its heading.
+        let (before, floor) = shipped.split_once("\n[profiles.core]\n").unwrap();
+        let without = format!("{before}\n[profiles.core]\n{}", floor.replacen(&portal, "\"cleanup\"", 1));
         for (settings, wanted) in [
-            (shipped.to_owned(), Ok("skip")),
-            (shipped.replace("\"cleanup\", \"ssot-lint\"", &portal), Ok("required")),
+            (shipped.to_owned(), Ok("required")),
+            (without, Ok("skip")),
             (shipped.replace("\nfloor            = true\n", "\n"), Err("no floor profile")),
             (shipped.replace("\nphase_script = ", "\nscript = "), Err("Portal phase")),
         ] {
