@@ -76,28 +76,23 @@ pub fn quantize(rgb: [u8; 3], depth: Depth) -> Color {
             .min_by_key(|(c, _)| distance(*c))
             .map_or(Color::Reset, |(_, c)| *c),
         Depth::Indexed => {
-            let levels = [0, 95, 135, 175, 215, 255];
-            let mut best = (i32::MAX, 16u8);
-            for r in 0..6 {
-                for g in 0..6 {
-                    for b in 0..6 {
-                        let candidate = (
-                            distance([levels[r], levels[g], levels[b]]),
-                            (16 + 36 * r + 6 * g + b) as u8,
-                        );
-                        if candidate.0 < best.0 {
-                            best = candidate;
-                        }
-                    }
-                }
-            }
-            for i in 0..24 {
-                let level = 8 + 10 * i;
-                let candidate = (distance([level; 3]), 232 + i);
-                if candidate.0 < best.0 {
-                    best = candidate;
-                }
-            }
+            // Each channel picks its cube level alone, and the nearest grey is
+            // the one nearest the mean. A tie takes the lower number.
+            const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+            let [r, g, b] = rgb.map(|value| {
+                [47, 115, 155, 195, 235]
+                    .iter()
+                    .filter(|&&top| value > top)
+                    .count()
+            });
+            let cube = (
+                distance([LEVELS[r], LEVELS[g], LEVELS[b]]),
+                (16 + 36 * r + 6 * g + b) as u8,
+            );
+            let sum: i32 = rgb.iter().map(|&value| i32::from(value)).sum();
+            let step = (sum - 10).div_euclid(30).clamp(0, 23) as u8;
+            let grey = (distance([8 + 10 * step; 3]), 232 + step);
+            let best = if grey.0 < cube.0 { grey } else { cube };
             Color::Indexed(best.1)
         }
     }

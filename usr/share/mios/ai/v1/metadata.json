@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5691,
-  "total_metadata_entries": 4272,
-  "total_hints": 4267,
+  "total_files_scanned": 5692,
+  "total_metadata_entries": 4273,
+  "total_hints": 4268,
   "total_functions_indexed": 2161,
-  "total_related_links": 9911,
+  "total_related_links": 9915,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5697,6 +5697,19 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/mios-agent-pipe/src/observability/run_history.rs",
+      "hint": "The ordered history of one task graph run, kept as event rows in PostgreSQL.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/observability/run_history.py",
+        "src/mios-rs/mios-agent-pipe/src/routing/dag_exec.rs",
+        "src/mios-rs/mios-agent-pipe/src/dbwrite.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/mios-agent-pipe/src/observability/session_events.rs",
       "hint": "Writes event rows tied to a session, and strips terminal control and text-direction characters from tool output.",
       "related": [
@@ -5826,9 +5839,10 @@
     },
     {
       "path": "src/mios-rs/mios-agent-pipe/src/reputation.rs",
-      "hint": "The peer reliability tracker under the name mios_reputation gives it. The scores a council gives its own peers (ReputationEngine, session_eval) are only in the Python yet.",
+      "hint": "Scores the council's members by their share in each turn and keeps the scores in PostgreSQL over a restart.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_reputation.py",
+        "usr/lib/mios/agent-pipe/server.py",
         "src/mios-rs/mios-agent-pipe/src/identity/reputation.rs"
       ],
       "functions": [],

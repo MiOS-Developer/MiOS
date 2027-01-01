@@ -30891,7 +30891,6 @@ branding               = { images = "all" }
 "windows.xbox"         = { images = ["mios-xbox", "mios-xbox-arm"] }
 
 [spec.coverage.not_applicable.mios-xbox]
-"theme.surface_gate"              = "a check of this repository's own files; no image renders it"
 "colors.canvas"                   = "semantic light/dark canvas role consumed by Linux portal, GTK, and Qt theme renderers"
 "colors.ink"                      = "semantic dark-ink role consumed by Linux portal, GTK, and Qt pastel controls"
 "colors.primary_surface"          = "semantic seafoam surface role consumed by Linux portal, GTK, and Qt theme renderers"
