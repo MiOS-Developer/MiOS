@@ -137,7 +137,7 @@ mios_ci_miosd() {
 # The Portal's server is agent-pipe, a tool of mios-agent-relay.
 mios_ci_relay() {
     mios_ci_program "${1:?usage: mios_ci_relay ROOT}" tools/native mios-agent-relay mios-agent-pipe \
-        "${MIOS_NATIVE_BIN_DIR:+$MIOS_NATIVE_BIN_DIR/mios-agent-relay}" /usr/libexec/mios/mios-agent-relay
+        "${MIOS_NATIVE_BIN_DIR:-/nonexistent}/mios-agent-relay" /usr/libexec/mios/mios-agent-relay
 }
 
 # Runs COMMAND under the heavy lock while agent-pipe, the program RELAY, serves the Portal at URL, and

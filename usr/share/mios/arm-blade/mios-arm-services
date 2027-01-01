@@ -12,6 +12,7 @@ ENV_FILE="${MIOS_ARM_ENV_FILE:-/etc/mios/arm-blade.env}"
 DROPIN_SRC="${MIOS_ARM_SSHD_DROPIN_SRC:-/usr/share/mios/arm-blade/01-mios-arm-blade.conf}"
 DROPIN_DST="${MIOS_ARM_SSHD_DROPIN_DST:-/etc/ssh/sshd_config.d/01-mios-arm-blade.conf}"
 
+# shellcheck source=/dev/null
 [ -r "$ENV_FILE" ] && . "$ENV_FILE"
 
 if [ -z "${MIOS_PORTS_AGENT_PIPE:-}" ] && command -v mios-toml-get >/dev/null 2>&1; then
