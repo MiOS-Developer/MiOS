@@ -1,6 +1,6 @@
 // AI-hint: The data side of usr/libexec/mios/mios-rdp: checks [remote.rdp] and [remote.gnome], picks the addresses the native server may listen on and checks a running listener, writes bridge.json and native.json, and lists a Windows host's sessions.
 // AI-related: usr/libexec/mios/mios-rdp, src/mios-rdp-server/crates/mios-rdp-server/src/config.rs, src/mios-rs/mios-tests/src/remote_desktop_streaming/rdp_server.rs, usr/share/mios/mios.toml [remote.rdp] [remote.gnome] [windows.remote]
-use crate::support::{Json, float_repr, repr, run_command};
+use crate::support::{float_repr, repr, run_command, Json};
 use regex::Regex;
 use std::{
     collections::BTreeSet,
@@ -38,7 +38,7 @@ impl Display for Shown<'_> {
         }
     }
 }
-fn quoted(value: &Json) -> String {
+pub(crate) fn quoted(value: &Json) -> String {
     let list = |items: Vec<String>| items.join(", ");
     match value {
         Json::Null => "None".into(),
@@ -58,7 +58,7 @@ fn quoted(value: &Json) -> String {
 fn text_repr(text: &str) -> String {
     repr(text).unwrap_or_else(|_| format!("{text:?}"))
 }
-fn shown(value: &Json) -> String {
+pub(crate) fn shown(value: &Json) -> String {
     Shown(value).to_string()
 }
 fn text(value: impl Into<String>) -> Json {
