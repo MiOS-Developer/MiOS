@@ -2115,7 +2115,6 @@ automation/lib/MiOS.Win.psm1			1	9	e31d05bb956a	STAY	ai-header		0				0
 automation/lib/agreements-banner.ps1			3	31	54af63944b55	STAY	midsize-why		0				0
 automation/lib/agreements-banner.ps1			1	5	57ac2deabb14	STAY	local-scoped		0				0
 automation/lib/agreements-banner.ps1			1	3	7d0ded2725c5	STAY	local-scoped		0				0
-automation/lib/agreements-banner.ps1	1	24	24	164	8aef9c3bb4a6	STAY	ai-header		0	usr/share/doc/mios/manual/lib.md	mios-src:8aef9c3bb4a6	164	1
 automation/lib/agreements-banner.ps1			2	21	96fb6a641467	STAY	local-scoped		0				0
 automation/lib/agreements-banner.ps1			1	7	b4882e4615a3	STAY	local-scoped		0				0
 automation/lib/agreements-banner.ps1			1	5	bd0d3a9ab88f	STAY	local-scoped		0				0
@@ -2137,7 +2136,6 @@ automation/lib/common.sh			1	10	b34e1f7cb62c	STAY	inline-scoped		0				0
 automation/lib/common.sh			1	7	d2fa2d3030aa	STAY	inline-scoped		0				0
 automation/lib/common.sh			1	5	d57ae561beb8	STAY	inline-scoped		0				0
 automation/lib/generate-packages.sh			3	14	97b1b5fe7975	STAY	ai-header		0				0
-automation/lib/generate-packages.sh	1	4	4	78	ae74b5e69761	STAY	ai-header		0	usr/share/doc/mios/manual/lib.md	mios-src:ae74b5e69761	78	1
 automation/lib/globals.ps1			1	3	01046723712c	DROP	generated-artifact		0				0
 automation/lib/globals.ps1			12	73	02015f661455	DROP	generated-artifact		0				0
 automation/lib/globals.ps1			1	1	0275a665598f	DROP	generated-artifact		0				0
@@ -2576,24 +2574,17 @@ automation/support/audit-hermes-skills.py	1	4	4	38	161b30da3816	STAY	ai-header		
 automation/support/audit-hermes-skills.py	3	27	24	125	65a0b7c0f706	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/support.md	mios-src:65a0b7c0f706	125	1
 automation/support/audit-hermes-skills.py			3	20	ecf60df51940	STAY	ai-header		0				0
 automation/support/bringup-pgvector.sh			3	23	690b06946844	STAY	ai-header		0				0
-automation/support/bringup-pgvector.sh	1	3	3	35	716ea37dcfdf	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:716ea37dcfdf	35	1
 automation/support/day0-extras.sh			3	23	70ff790b2a4f	STAY	ai-header		0				0
 automation/support/day0-extras.sh	1	4	4	44	dcbf79267239	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:dcbf79267239	44	1
-automation/support/day0-restart.sh	1	3	3	30	69ef8dad8df0	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:69ef8dad8df0	30	1
 automation/support/day0-restart.sh			3	26	d97bd12d6972	STAY	ai-header		0				0
-automation/support/deploy-agent-pipe.sh	1	3	3	41	4261f116cf36	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:4261f116cf36	41	1
 automation/support/deploy-agent-pipe.sh			3	25	ff0923921895	STAY	ai-header		0				0
-automation/support/deploy-firstboot-fixes.sh	1	3	3	34	5d5f073823c7	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:5d5f073823c7	34	1
 automation/support/deploy-firstboot-fixes.sh			3	21	a159323cd07d	STAY	ai-header		0				0
-automation/support/deploy-tooling-live.sh	1	3	3	45	43c741136d3d	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:43c741136d3d	45	1
 automation/support/deploy-tooling-live.sh			3	25	57c97225d7b3	STAY	ai-header		0				0
 automation/support/detach-knowledge-from-model.sh			3	21	929be7671c22	STAY	ai-header		0				0
 automation/support/detach-knowledge-from-model.sh	1	3	3	32	e6c6ffba7626	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:e6c6ffba7626	32	1
-automation/support/force-revectorize.sh	1	3	3	32	12971b9b3441	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:12971b9b3441	32	1
 automation/support/force-revectorize.sh			3	22	f257a18d2b23	STAY	ai-header		0				0
 automation/support/gtk-cleanup.sh			2	28	2f100bc9fe15	STAY	ai-header		0				0
 automation/support/heal-all-services.sh			3	22	99d99695b77d	STAY	ai-header		0				0
-automation/support/heal-all-services.sh	1	3	3	38	e129a2b2a65f	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:e129a2b2a65f	38	1
 automation/support/hermes-background-review-tools-patch.py	4	25	21	180	195f18162af7	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/support.md	mios-src:195f18162af7	180	1
 automation/support/hermes-background-review-tools-patch.py			3	28	a3a36eb427b0	STAY	ai-header		0				0
 automation/support/hermes-brand-patch.py			1	11	1d2eb984d90e	STAY	local-scoped		0				0
@@ -2605,32 +2596,22 @@ automation/support/hermes-dashboard-shell-patch.py	4	19	15	89	89f7c843cfc6	MIGRA
 automation/support/hermes-dashboard-strip-externals.py	1	3	3	37	b93c52820ca1	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:b93c52820ca1	37	1
 automation/support/hermes-dashboard-strip-externals.py			3	21	d8789c2af0b4	STAY	ai-header		0				0
 automation/support/hermes-dashboard-strip-externals.py	3	21	18	119	f28ea281a9e5	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/support.md	mios-src:f28ea281a9e5	119	1
-automation/support/hermes-discord-reactions-patch.py	1	3	3	34	3e4bfc4da47c	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:3e4bfc4da47c	34	1
 automation/support/hermes-discord-reactions-patch.py			1	3	703259698189	STAY	inline-scoped		0				0
-automation/support/hermes-discord-reactions-patch.py	3	40	37	200	72d662d789d6	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/support.md	mios-src:72d662d789d6	200	1
 automation/support/hermes-discord-reactions-patch.py			3	19	737cf4df2352	STAY	ai-header		0				0
 automation/support/hermes-mcp-v2-compat-patch.py			4	33	9931670e5e4d	STAY	midsize-why		0				0
 automation/support/hermes-mcp-v2-compat-patch.py			4	53	fdcee244032b	STAY	ai-header		0				0
 automation/support/mios-vendor-openui.sh			3	22	4fb853737b61	STAY	ai-header		0				0
 automation/support/mios-vendor-openui.sh	1	3	3	29	50c4c4b13d0c	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:50c4c4b13d0c	29	1
 automation/support/probe-owui-knowledge-api2.sh			3	27	12fc478f5255	STAY	ai-header		0				0
-automation/support/probe-owui-knowledge-api2.sh	1	3	3	40	323b78c0ef24	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:323b78c0ef24	40	1
-automation/support/reattach-knowledge.sh	1	3	3	35	0a7e2280316b	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:0a7e2280316b	35	1
 automation/support/reattach-knowledge.sh			3	24	6f13c1aef3ef	STAY	ai-header		0				0
-automation/support/reindex-knowledge.sh	1	3	3	34	1004d965c7de	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:1004d965c7de	34	1
 automation/support/reindex-knowledge.sh			3	21	8fc57b48bc06	STAY	ai-header		0				0
 automation/support/service-health.sh			3	21	6f154330d4be	STAY	ai-header		0				0
-automation/support/service-health.sh	1	3	3	47	7a5e4dc6270a	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:7a5e4dc6270a	47	1
-automation/support/service-state-compact.sh	1	3	3	40	724378ef261b	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:724378ef261b	40	1
 automation/support/service-state-compact.sh			3	24	78865b7377fe	STAY	ai-header		0				0
 automation/support/smoke-mcp-server.sh			3	24	14d5176ada28	STAY	ai-header		0				0
 automation/support/smoke-mcp-server.sh	1	3	3	35	5820bb8a4fd3	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:5820bb8a4fd3	35	1
 automation/support/verify-starter-chips.sh			3	21	1258fa32c495	STAY	ai-header		0				0
-automation/support/verify-starter-chips.sh	1	3	3	34	81d42134d423	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:81d42134d423	34	1
-automation/support/verify-ttyd-userdropin.sh	1	3	3	29	09379c93eca8	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:09379c93eca8	29	1
 automation/support/verify-ttyd-userdropin.sh			3	20	5a1089751dc6	STAY	ai-header		0				0
 automation/support/wait-hermes-settle.sh			3	24	9da64305ab28	STAY	ai-header		0				0
-automation/support/wait-hermes-settle.sh	1	3	3	29	af277b078720	STAY	ai-header		0	usr/share/doc/mios/manual/support.md	mios-src:af277b078720	29	1
 automation/support/wait-live-program-trust.sh			1	3	00ea37c144e0	STAY	inline-scoped		0				0
 automation/support/wait-live-program-trust.sh			5	34	3c5203e4d72e	STAY	ai-header		0				0
 automation/test_generate-sbom.sh			2	9	582e4bf3b7ec	STAY	ai-header		0				0
@@ -4041,7 +4022,6 @@ powershell/profile.ps1			1	5	648daf2642c0	STAY	local-scoped		0				0
 powershell/profile.ps1			1	5	772c53e0ddfb	DROP	banner		0				0
 powershell/profile.ps1	1	10	10	81	7b1412fc5797	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/powershell.md	mios-src:7b1412fc5797	81	1
 powershell/profile.ps1			1	9	7caa4c05de16	STAY	local-scoped		0				0
-powershell/profile.ps1	638	644	7	81	8a5aefeb3a43	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/powershell.md	mios-src:8a5aefeb3a43	81	1
 powershell/profile.ps1	350	364	15	106	8f7a3eee484f	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/powershell.md	mios-src:8f7a3eee484f	106	1
 powershell/profile.ps1	545	551	7	68	932815e2e5de	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/powershell.md	mios-src:932815e2e5de	68	1
 powershell/profile.ps1	374	380	7	46	9836fb8614e9	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/powershell.md	mios-src:9836fb8614e9	46	1
@@ -10246,7 +10226,6 @@ tests/drift-gate-negatives.sh			3	30	626db7bdb938	STAY	midsize-why		0				0
 tests/drift-gate-negatives.sh			2	25	62a119ebc837	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			2	21	62cbcefb6a60	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	12	62db15c84b7c	STAY	local-scoped		0				0
-tests/drift-gate-negatives.sh	2956	2961	6	67	631badca875f	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/tests.md	mios-src:631badca875f	67	1
 tests/drift-gate-negatives.sh			1	7	6388fac5bddf	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	3	6433d2f0c171	STAY	inline-scoped		0				0
 tests/drift-gate-negatives.sh			1	12	6465c7605a83	STAY	local-scoped		0				0
@@ -10277,7 +10256,6 @@ tests/drift-gate-negatives.sh			1	8	6e49d54d9072	DROP	banner		0				0
 tests/drift-gate-negatives.sh			2	15	6fb9ebebbcda	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			3	31	6fd20bbc8316	STAY	midsize-why		0				0
 tests/drift-gate-negatives.sh			2	22	70e2636947b3	STAY	local-scoped		0				0
-tests/drift-gate-negatives.sh	414	419	6	60	7140d10222ad	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/tests.md	mios-src:7140d10222ad	60	1
 tests/drift-gate-negatives.sh			2	23	7187bee102bb	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	7	719754943f85	STAY	local-scoped		0				0
 tests/drift-gate-negatives.sh			1	12	71aab8fd264e	STAY	inline-scoped		0				0
@@ -34609,7 +34587,6 @@ usr/lib/mios/agent-pipe/mios_pipe/access/quarantine.py	3	43	40	351	05f8230994f2	
 usr/lib/mios/agent-pipe/mios_pipe/access/quarantine.py			2	20	063f344e465a	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/quarantine.py			1	5	0dd796e7ec1c	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/quarantine.py			1	4	0f4a8a87c938	STAY	inline-scoped		0				0
-usr/lib/mios/agent-pipe/mios_pipe/access/quarantine.py	126	145	20	194	360c65b513a9	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/access.md	mios-src:360c65b513a9	194	1
 usr/lib/mios/agent-pipe/mios_pipe/access/quarantine.py			4	40	894d17edc683	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/access.md	mios-src:18e6b11e275d	40	0
 usr/lib/mios/agent-pipe/mios_pipe/access/quarantine.py			1	5	9563614dcd03	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/quarantine.py			1	12	de7c30009552	STAY	local-scoped		0				0
@@ -36238,7 +36215,6 @@ usr/lib/mios/agent-pipe/mios_pipe/routing/lanes.py			2	16	604faeb04637	STAY	ai-h
 usr/lib/mios/agent-pipe/mios_pipe/routing/lanes.py	77	86	10	63	6c01efb48734	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/routing.md	mios-src:6c01efb48734	63	1
 usr/lib/mios/agent-pipe/mios_pipe/routing/lanes.py			1	9	6f66667b0f0e	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/lanes.py			2	23	84f5c3d5f16a	STAY	local-scoped		0				0
-usr/lib/mios/agent-pipe/mios_pipe/routing/lanes.py	44	55	12	99	97fdd80013b3	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/routing.md	mios-src:97fdd80013b3	99	1
 usr/lib/mios/agent-pipe/mios_pipe/routing/lanes.py			3	44	9f2ec2925d79	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/lanes.py			1	5	b13c68e06aac	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/routing/lanes.py			1	9	b8d54ec94281	STAY	inline-scoped		0				0

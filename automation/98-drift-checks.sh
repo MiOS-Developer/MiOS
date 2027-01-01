@@ -3509,7 +3509,7 @@ check_pipeline_numbering() {
 check_alias_derivation_parity() {
     echo "[98-drift-checks] mios_toml.get_aliases and names.generated.txt emit the same alias set for every SSOT path"
     _need_python || return 0
-    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/drift-checks.py" alias-derivation-parity 2>&1)" || { _violations_from "check_alias_derivation_parity: " "$out"; return; }
+    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py alias-derivation-parity 2>&1)" || { _violations_from "check_alias_derivation_parity: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
@@ -4222,6 +4222,7 @@ main() {
     _run_check check_deploy_formats
     _run_check check_verify_images
     _run_check check_temp_fixture_cleanup
+    _run_check check_failure_path_cleanup
     _run_check check_rust_quality
     _run_check check_registrations
     _run_check check_tracked_readable
@@ -4841,6 +4842,14 @@ check_temp_fixture_cleanup() {
     echo "[98-drift-checks]   every temp-dir fixture is removed by the test that made it"
 }
 
+# --- a test that fails removes its temporary directories too ---
+check_failure_path_cleanup() {
+    echo "[98-drift-checks] a test that fails removes its temporary directories too"
+    _need_python || return 0
+    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py failure-path-cleanup 2>&1)" || { _violations_from "check_failure_path_cleanup: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
+}
+
 # --- every [variants] entry declares its required fields and names a table, edition, archetype, artifact and doc that exist ---
 check_variant_registry() {
     echo "[98-drift-checks] every [variants] entry declares its required fields and names a table, edition, archetype, artifact and doc that exist"
@@ -5261,7 +5270,9 @@ check_cat_ssot() {
         _violations_from "check_cat_ssot: " "${out//    \[cat-ssot\] /}"; return; }
     echo "[98-drift-checks]   ${out#*\] }"
 }
-check_no_blocking_in_async() { _run_py_check check_no_blocking_in_async "tools/drift-checks.py no-blocking-in-async"; }
+check_no_blocking_in_async() {
+    _run_py_check check_no_blocking_in_async "tools/drift-checks.py no-blocking-in-async"
+}
 
 check_header_integrity() {
     echo "[98-drift-checks] no AI-hint tagger has absorbed a shebang or a MIOS_* build directive from line 1"

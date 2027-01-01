@@ -76,7 +76,7 @@ fn the_gate_runs_every_drift_check() -> Check {
         let body = gate.split_once(&format!("\n{function}() {{\n"));
         let body = body.and_then(|(_, rest)| rest.split_once("\n}\n"));
         let (body, _) = body.ok_or_else(|| format!("{function} is not defined"))?;
-        has(body, &[&format!("{DRIFT} {name}")])?;
+        has(&body.replace('"', ""), &[&format!("{DRIFT} {name}")])?;
     }
     Ok(())
 }

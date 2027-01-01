@@ -744,7 +744,7 @@ mod tests {
                 row("a clean document without a name", &[("[\"README.md\"]", "[\"\"]")], &[], clean_must),
                 row("exemptions that are no list", &[("exemptions = []", "exemptions = \"x\"")], &[], exempt_must),
                 row("a clean document that is not there", &[("\"README.md\"", "\"missing.md\"")], &[], "[docs].port_clean names a missing file: missing.md"),
-                row("a clean document that is a dead link", &[("\"README.md\"", "\"usr/libexec/mios/alias\"")], &[("usr/libexec/mios/alias", "link:/nonexistent")], "[docs].port_clean names a missing file: usr/libexec/mios/alias"),
+                row("a clean document that is a dead link", &[("\"README.md\"", "\"usr/libexec/mios/alias\"")], &[("usr/libexec/mios/alias", "link:/no-such-file")], "[docs].port_clean names a missing file: usr/libexec/mios/alias"),
                 row("an SSOT that does not parse", &[], &[(support::SSOT, "not = [valid")], "cannot run: check_doc_port_scheme: cannot read required SSOT: ROOT/usr/share/mios/mios.toml..."),
                 row("no SSOT", &[], &[(support::SSOT, "gone:")], "cannot run: check_doc_port_scheme: cannot read required SSOT: ROOT/usr/share/mios/mios.toml: No such file..."),
                 row("no [docs]", &[], &[(support::SSOT, "")], "cannot run: check_doc_port_scheme: [docs] is missing or malformed"),
