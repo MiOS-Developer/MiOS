@@ -471,7 +471,7 @@
          // uniforms: targetPrimariesXYZ; condition: SH_FEAT_TONEMAP || SH_FEAT_SDR_MOD
 --- a/src/render/shaders/glsl/surface.frag
 +++ b/src/render/shaders/glsl/surface.frag
-@@ -18,6 +18,56 @@
+@@ -18,6 +18,59 @@
  #endif
 
  uniform float alpha;
@@ -489,11 +489,13 @@
 +#undef MIOS_NATIVE_FLAT
 +#include "cm_helpers.glsl"
 +
-+// Preserve original alpha coverage. Curve only client color inside its crop; retain original coverage.
++// As in Hypr3D, anchor the lattice to cropped client texels. Keep curvature
++// aspect in drawn pixels and use screen derivatives for the projected footprint.
 +vec4 miosFlatShade(vec4 original) {
 +    vec2 uv = clamp((v_texcoord - miosFlatCrop.xy) / miosFlatCrop.zw, 0.0, 1.0);
++    vec2 raster = max(vec2(1.0), round(abs(miosFlatCrop.zw) * vec2(textureSize(tex, 0))));
 +    if (miosFlatPreset == 1 && miosFlatExact != 0) {
-+        vec3 corrected = miosCRTGeom(uv, fullSize).rgb;
++        vec3 corrected = miosCRTGeom(uv, raster).rgb;
 +        return vec4(corrected * original.a, original.a);
 +    }
 +    // Shared room preset constants (geometry, scanline and mask depth).
@@ -509,10 +511,11 @@
 +        float r2 = dot(c_aspect, c_aspect) / (aspect * aspect);
 +        vec2 curved = cc * (1.0 + r2 / (curveRadius * curveRadius)) * 0.5 + 0.5;
 +        bool outside = any(lessThan(curved, vec2(0.0))) || any(greaterThan(curved, vec2(1.0)));
-+        vec4 sampleColor = miosCRTNearest(curved);
++        uv = curved;
++        vec4 sampleColor = miosCRTNearest(uv);
 +        encoded = outside ? vec3(0.0) : sampleColor.rgb / (miosFlatOpaque != 0 ? 1.0 : max(sampleColor.a, 1e-6));
 +    }
-+    vec2 pixel = uv * fullSize;
++    vec2 pixel = uv * raster;
 +    vec2 footprint = abs(dFdx(pixel)) + abs(dFdy(pixel));
 +    float row = miosSVGScan(pixel.y, footprint.y);
 +    float bright;
@@ -528,7 +531,7 @@
 
  #if USE_DISCARD
  uniform bool  discardOpaque;
-@@ -33,7 +83,6 @@
+@@ -33,7 +86,6 @@
  uniform float radius;
  uniform float roundingPower;
  uniform vec2  topLeft;
@@ -536,7 +539,7 @@
  #include "rounding.glsl"
  #else
  const float radius        = 0.0;
-@@ -85,6 +134,15 @@
+@@ -85,6 +137,15 @@
  #endif
  #endif
 
@@ -552,7 +555,7 @@
  #if USE_DISCARD && !USE_BLUR
      if (discardOpaque && pixColor.a * alpha == 1.0)
          discard;
-@@ -122,9 +180,38 @@
+@@ -122,9 +183,38 @@
  #if USE_MIRROR
  #if USE_CM
      pixColor    = pixColors[0];

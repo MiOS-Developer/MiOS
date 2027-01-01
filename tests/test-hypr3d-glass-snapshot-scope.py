@@ -110,6 +110,14 @@ class ScopeUse(unittest.TestCase):
         self.assertRegex(asset, r"#ifdef MIOS_NATIVE_GLASS\s+vec2 source = miosRoomSourceSize\(\);\s+#else")
         self.assertIn("miosViewport = max(vec2(1.0), round(miosViewport))", asset)
         self.assertIn("vec2 source = miosViewport;", asset)
+        # The flat adapter passes the same cropped raster for exact and fallback
+        # presets. Projected derivatives, not a fixed output size, filter the grid.
+        flat = (ROOT / "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch").read_text()
+        self.assertIn("round(abs(miosFlatCrop.zw) * vec2(textureSize(tex, 0)))", flat)
+        self.assertIn("miosCRTGeom(uv, raster)", flat)
+        self.assertIn("uv = curved;", flat)
+        self.assertIn("vec2 pixel = uv * raster;", flat)
+        self.assertIn("abs(dFdx(pixel)) + abs(dFdy(pixel))", flat)
 
     def test_crt_contour_is_shared_by_the_pane_walls_material_and_halo(self):
         renderer = added(H3D, "src/Render/GLScene.cpp")
