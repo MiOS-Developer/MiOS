@@ -96,7 +96,7 @@ pub const CASES: &[Case] = &[
         // Each of these is made on top of the one before it.
         for run in [
             "stills edge-quality frame-rate retina-spawn transform crt hud-cursor",
-            "room-input input-transitions dock-capture glass-snapshot-scope",
+            "pip-theatre glass-snapshot-scope",
         ] {
             let run: Vec<&str> = run.split(' ').collect();
             for pair in run.windows(2) {
@@ -344,7 +344,7 @@ pub const CASES: &[Case] = &[
             .dir(dir.path())
             .args(["apply", "--include", header]);
         let git = git.args(["--include", test]);
-        git.args([repo().join(path("dock-capture"))]).ok()?;
+        git.args([repo().join(path("glass-snapshot-scope"))]).ok()?;
         let shipped = std::fs::read_to_string(dir.path().join(header))?;
         // As shipped, then with each of two rules broken: the lease and the orbit's output.
         for (rule, broken, why) in [
@@ -373,7 +373,7 @@ pub const CASES: &[Case] = &[
         Ok(())
     }),
     ("the dock capture glow is drawn by the room", || {
-        let main = lines("dock-capture", "src/main.cpp", '+');
+        let main = lines("glass-snapshot-scope", "src/main.cpp", '+');
         has(
             &main,
             &[
@@ -399,11 +399,15 @@ pub const CASES: &[Case] = &[
         // A plain "off" is accepted before the style is checked.
         assert!(main.find("if (!active)").unwrap() < main.find("field(\"width_px\")").unwrap());
         has(
-            &lines("dock-capture", "src/HyprlandCompat/WindowsCompat.cpp", '+'),
+            &lines(
+                "glass-snapshot-scope",
+                "src/HyprlandCompat/WindowsCompat.cpp",
+                '+',
+            ),
             &["LS->m_namespace==\"mios-dock-capture-glow\""],
         )?;
 
-        let scene = lines("dock-capture", "src/Render/GLScene.cpp", '+');
+        let scene = lines("glass-snapshot-scope", "src/Render/GLScene.cpp", '+');
         has(
             &scene,
             &[
@@ -433,7 +437,7 @@ pub const CASES: &[Case] = &[
 
         // The build runs the shader's own source and the rules above.
         has(
-            &lines("dock-capture", "CMakeLists.txt", '+'),
+            &lines("glass-snapshot-scope", "CMakeLists.txt", '+'),
             &[
                 "add_test(NAME mios-dock-capture-feedback",
                 "TIMEOUT 5",
@@ -441,7 +445,7 @@ pub const CASES: &[Case] = &[
             ],
         )?;
         has(
-            &lines("dock-capture", "tests/mios-bsp-regression.cpp", '+'),
+            &lines("glass-snapshot-scope", "tests/mios-bsp-regression.cpp", '+'),
             &[
                 "materialText.find(marker)",
                 "compileShader(GL_FRAGMENT_SHADER,materialShader.c_str())",

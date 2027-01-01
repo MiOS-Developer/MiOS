@@ -65,6 +65,11 @@ impl Image {
         for lib in ["common.sh", "packages.sh", "upstream-latest.sh"] {
             image.write(&format!("automation/lib/{lib}"), PACKAGES);
         }
+        // The hardware phase's own step for Xbox controllers, which packages.sh keeps for two phases.
+        let packages = image.moved("automation/lib/packages.sh");
+        let step = &packages[packages.find("mios_install_xbox_modules() {").unwrap()..];
+        let step = &step[..step.find("\n}\n").unwrap() + 3];
+        image.write("automation/lib/packages.sh", &format!("{PACKAGES}{step}"));
         image.write("tmp/mios-kver", "6.1.0");
         image.write("usr/lib/mios/paths.sh", "");
         image.copy("usr/lib/mios/log.sh");

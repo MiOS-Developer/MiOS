@@ -8,8 +8,8 @@
 // read, nor are their sensors. A missing or unreadable source (permission denied, no such GPU) only hides its item:
 // nothing is logged, nothing throws. Tests point MIOS_SYSMON_ROOT at a fixture tree (a prefix for /proc and /sys) and
 // MIOS_TOML_GET at a fixture resolver; IPC target "sysmon" (state) reports what the shell currently shows.
-// AI-related: usr/share/mios/quickshell/SysmonItems.qml, usr/share/mios/quickshell/SysmonDetails.qml,
-// usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/mios.toml [desktop.topbar.sysmon], tests/test-island-sysmon.py
+// AI-related: usr/share/mios/quickshell/SysmonDetails.qml, usr/share/mios/quickshell/PanelWindow.qml,
+// usr/share/mios/mios.toml [desktop.topbar.sysmon], src/mios-rs/mios-tests/src/dock_and_shell_qml/islands.rs
 pragma Singleton
 import QtQuick
 import QtQml.Models

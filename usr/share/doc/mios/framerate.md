@@ -59,7 +59,7 @@ Unlocked skips the motion request. Explicit background ceilings still apply. Web
 For verification, compare the wallpaper process's DRM engine-time deltas with an inactive interval at the
 same output settings. Deduplicate descriptors by device and DRM client ID. Report the compositor and overall
 GPU separately. `hyprctl mios-pacing status` shows frame callbacks and the compositor's render meter.
-Neither measures physical scanout. `MIOS_WALLPAPER_SOFTWARE_TEST=1 python3 tests/test-wallpaper-per-output.py`
+Neither measures physical scanout. `MIOS_WALLPAPER_SOFTWARE_TEST=1 MIOS_CASE=wallpaper cargo test --manifest-path src/mios-rs/Cargo.toml -p mios-tests hyprland_and_3d`
 checks stills, motion and the identity of surviving wallpaper windows using Qt, Xvfb and software rendering.
 
 ## Power profiles

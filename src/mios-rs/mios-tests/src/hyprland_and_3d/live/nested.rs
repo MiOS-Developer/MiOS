@@ -245,10 +245,10 @@ fn identity(path: impl AsRef<Path>) -> String {
     file.map_or("absent".into(), |f| format!("{} {}", f.ino(), f.dev()))
 }
 
-/// A joystick of our own. It has no south button, so the desktop does not take it for a gamepad and never acts on it.
-struct Pad {
+/// An input device of our own, whose events every reader gets. Dropping it removes the device.
+pub(super) struct Pad {
     device: fs::File,
-    node: String,
+    pub(super) node: String,
 }
 extern "C" {
     pub(super) fn ioctl(fd: i32, request: c_ulong, ...) -> i32;
@@ -258,28 +258,36 @@ pub(super) fn uinput() -> Fallible<fs::File> {
     device.map_err(|e| skip(format!("needs /dev/uinput: {e}")).unwrap_err())
 }
 impl Pad {
+    /// A joystick. It has no south button, so the desktop does not take it for a gamepad and never acts on it.
     fn new(name: &str) -> Fallible<Pad> {
+        let axes = [0, 1].map(|axis| (axis, [255, 0, 0, 0]));
+        Pad::with(name, [6, 0x1234, 0x5678], &[TRIGGER, 0x121], &axes)
+    }
+    /// A device with this bus, vendor and product, these keys, and axes: code, then greatest, least, fuzz and flat.
+    pub(super) fn with(
+        name: &str,
+        [bus, vendor, product]: [u16; 3],
+        keys: &[u16],
+        axes: &[(u16, [i32; 4])],
+    ) -> Fallible<Pad> {
         let mut device = uinput()?;
-        let ask = |device: &fs::File, request: c_ulong, value: c_ulong| {
+        let ask = |device: &fs::File, request: c_ulong, value: u16| {
             // SAFETY: these uinput requests take one integer.
-            let done = unsafe { ioctl(device.as_raw_fd(), request, value) };
+            let done = unsafe { ioctl(device.as_raw_fd(), request, c_ulong::from(value)) };
             let why = std::io::Error::last_os_error();
             (done >= 0).then_some(()).ok_or(why)
         };
-        // Keys and axes: two buttons, x and y.
         let (kind, key, axis) = (0x4004_5564, 0x4004_5565, 0x4004_5567);
-        for (request, value) in [(kind, 1), (kind, 3), (axis, 0), (axis, 1)] {
+        for (request, value) in [(kind, 1), (kind, 3)] {
             ask(&device, request, value)?;
         }
-        ask(&device, key, TRIGGER.into())?;
-        ask(&device, key, 0x121)?;
-        // struct uinput_user_dev: the name, the ids, then 64 axes each of greatest, least, fuzz and flat.
-        let mut about = name.as_bytes().to_vec();
-        about.resize(80, 0);
-        about.extend([6, 0x1234, 0x5678, 1, 0, 0].map(u16::to_ne_bytes).concat());
-        about.extend([255, 255].map(i32::to_ne_bytes).concat());
-        about.resize(80 + 12 + 4 * 64 * 4, 0);
-        device.write_all(&about)?;
+        for code in keys {
+            ask(&device, key, *code)?;
+        }
+        for (code, _) in axes {
+            ask(&device, axis, *code)?;
+        }
+        device.write_all(&user_dev(name, [bus, vendor, product, 1], axes))?;
         ask(&device, 0x5501, 0)?;
         let all = Path::new("/sys/class/input");
         let named = |event: &String| {
@@ -287,18 +295,41 @@ impl Pad {
             event.starts_with("event") && own.is_ok_and(|own| own.trim() == name)
         };
         let node = wait(5.0, || names(all).into_iter().find(named));
-        let node = format!("/dev/input/{}", node.ok_or("no joystick appeared")?);
+        let node = format!("/dev/input/{}", node.ok_or("the device did not appear")?);
         let readable = || fs::File::open(&node).is_ok();
         until(5.0, &format!("{node} is readable"), readable)?;
         Ok(Pad { device, node })
     }
+    /// Changes one key (kind 1) or axis (kind 3).
+    pub(super) fn send(&self, kind: u16, code: u16, value: i32) -> Check {
+        // struct input_event: an ignored time, then type, code and value; an empty one ends the report.
+        let [low, high] = [value as u16, (value >> 16) as u16];
+        for (kind, code, low, high) in [(kind, code, low, high), (0, 0, 0, 0)] {
+            let event = [0, 0, 0, 0, 0, 0, 0, 0, kind, code, low, high].map(u16::to_ne_bytes);
+            (&self.device).write_all(&event.concat())?;
+        }
+        Ok(())
+    }
     fn press(&self) {
-        // struct input_event: an ignored time, then type, code and value.
-        for (kind, code, value) in [(1, TRIGGER, 1), (0, 0, 0), (1, TRIGGER, 0), (0, 0, 0)] {
-            let event = [0, 0, 0, 0, 0, 0, 0, 0, kind, code, value, 0].map(u16::to_ne_bytes);
-            (&self.device).write_all(&event.concat()).ok();
+        for value in [1, 0] {
+            self.send(1, TRIGGER, value).ok();
         }
     }
+}
+/// struct uinput_user_dev: the name, the ids, then 64 axes each of greatest, least, fuzz and flat.
+fn user_dev(name: &str, ids: [u16; 4], axes: &[(u16, [i32; 4])]) -> Vec<u8> {
+    let mut limits = [[0; 64]; 4];
+    for (axis, values) in axes {
+        for (limit, value) in limits.iter_mut().zip(values) {
+            limit[usize::from(*axis)] = *value;
+        }
+    }
+    let mut about = name.as_bytes().to_vec();
+    about.resize(80, 0);
+    about.extend(ids.map(u16::to_ne_bytes).concat());
+    about.extend([0; 4]);
+    about.extend(limits.as_flattened().iter().flat_map(|n| n.to_ne_bytes()));
+    about
 }
 
 /// Fullscreen counts as captured, and `escape` is what reaches the desktop from there.
@@ -795,6 +826,16 @@ pub const CASES: &[Case] = &[
             ppm.extend((0..128 * 128).flat_map(|n| [paint(n), 0, 0]));
             assert_eq!(colours(&Picture::read(&ppm)?), count);
         }
+
+        // The kernel reads a new device's ids at 80 and its limits from 92 on, 64 axes for each kind of limit.
+        let about = user_dev("pad", [3, 0x45e, 7, 1], &[(2, [1023, -5, 0, 128])]);
+        assert_eq!((about.len(), &about[..4]), (1116, &b"pad\0"[..]));
+        assert_eq!(about[80..92], [3, 0, 0x5e, 4, 7, 0, 1, 0, 0, 0, 0, 0]);
+        let limit = |kind: usize| about[92 + (64 * kind + 2) * 4..].first_chunk().copied();
+        let limits = [0, 1, 2, 3].map(|kind| limit(kind).map(i32::from_ne_bytes));
+        assert_eq!(limits, [1023, -5, 0, 128].map(Some));
+        let set = about[92..].iter().filter(|byte| **byte != 0).count();
+        assert_eq!(set, 2 + 4 + 1, "every other limit is 0");
         Ok(())
     }),
     ("a nested session's settings decide its keys", || {

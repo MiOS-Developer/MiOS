@@ -1,5 +1,5 @@
 // AI-hint: Cell-budgeted golden-ratio HUD geometry and exact compact status labels.
-// AI-related: ui.rs, config.rs, usr/share/mios/mios.toml [mcp.tmux.workspace]
+// AI-related: ui.rs, config.rs, usr/share/mios/mios.toml [terminal.desktop.layout.workspace]
 use crate::{capabilities::Renderer, game::Game, render::Colors, sprite::SpriteStyle};
 use ratatui::{buffer::Buffer, layout::Rect};
 
