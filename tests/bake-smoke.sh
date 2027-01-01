@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # AI-hint: Runtime smoke harness: podman glue that runs the static mios-gate image-equivalence check inside a built MiOS image for its recorded or requested profile, plus the two runtime-only probes the gate cannot make (python entries compile, man pages render) (task_3465).
 # AI-doc: usr/share/doc/mios/manual/tests.md
-# AI-related: automation/88-finalize.sh, automation/99-postcheck.sh, src/mios-rs/mios-gate/src/image_equivalence.rs, tests/test_image_equivalence_wiring.py
+# AI-related: automation/88-finalize.sh, automation/99-postcheck.sh, src/mios-rs/mios-gate/src/image_equivalence.rs, src/mios-rs/mios-tests/src/image_build/core_image.rs
 set -euo pipefail
 
 IMAGE_REF="${1:-localhost/mios:latest}"

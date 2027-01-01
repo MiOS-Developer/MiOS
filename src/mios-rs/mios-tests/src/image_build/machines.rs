@@ -25,7 +25,7 @@ fn between<'a>(whole: &'a str, from: &str, to: &str) -> &'a str {
     rest.1.split_once(to).unwrap_or_else(|| panic!("no {to}")).0
 }
 /// Fails unless the texts first appear in this order.
-fn in_order(whole: &str, wanted: &[&str]) -> Check {
+pub(super) fn in_order(whole: &str, wanted: &[&str]) -> Check {
     let mut end = 0;
     for text in wanted {
         let at = whole.find(text).ok_or_else(|| format!("missing: {text}"))?;
@@ -510,7 +510,7 @@ const CASES: &[Case] = &[
             job,
             &[
                 "uses: actions/cache/restore@",
-                "podman build",
+                "mios-build-driver --compose",
                 "steps.bake_cache.outputs.host }}:${{",
             ],
         )
@@ -754,6 +754,55 @@ case "$*" in *inspect*) echo "id|sha256:1|today|$REVISION" ;; *) echo localhost/
         has(between(text(PS5), only_if, "\n    fi\n"), &[omit])?;
         in_order(text(PS5), &[only_if, omit, "DRACUT_NO_XATTR=1 dracut"])
     }),
+    (
+        "the PS5 kernel must have what the cluster counts with",
+        || {
+            let source = text(PS5);
+            let function = |name: &str| {
+                let body = between(source, &format!("\n{name}() {{"), "\n}\n");
+                format!("{name}() {{{body}\n}}\n")
+            };
+            let script = [
+                "die() { echo \"$*\" >&2; exit 1; }\n",
+                &function("kernel_has_module"),
+                &function("kernel_require_cluster_netfilter"),
+                "kernel_require_cluster_netfilter 1.2",
+            ]
+            .concat();
+            // nfacct and netlink in the kernel's settings | module files | built in | why it is refused
+            let table = "
+                m|m|xt_nfacct.ko.xz nfnetlink_acct.ko.zst||
+                y|y||xt_nfacct nfnetlink_acct|
+                -|m|nfnetlink_acct.ko||lacks CONFIG_NETFILTER_XT_MATCH_NFACCT
+                m|m|xt_nfacct.ko||nfnetlink_acct but its module is not packaged";
+            for [nfacct, netlink, modules, builtin, why] in rows(table) {
+                let dir = tempdir()?;
+                let at = |name: &str| dir.path().join("1.2").join(name);
+                let line = |name: &str, value: &str| match value {
+                    "-" => format!("# CONFIG_NETFILTER_{name} is not set\n"),
+                    _ => format!("CONFIG_NETFILTER_{name}={value}\n"),
+                };
+                let config = line("XT_MATCH_NFACCT", nfacct) + &line("NETLINK_ACCT", netlink);
+                write(&at("config"), &config);
+                fs::create_dir(at("kernel"))?;
+                for module in modules.split_whitespace() {
+                    write(&at("kernel").join(module), "");
+                }
+                let builtin = builtin.split_whitespace();
+                let builtin = builtin.map(|name| format!("kernel/net/netfilter/{name}.ko\n"));
+                write(&at("modules.builtin"), &builtin.collect::<String>());
+                let run = run("bash").args(["-euo", "pipefail", "-c", &script]);
+                let run = run.env("MIOS_PS5_MODULES", dir.path());
+                if why.is_empty() {
+                    run.ok()?;
+                } else {
+                    run.refused(why)?;
+                }
+            }
+            let called = "kernel_require_cluster_netfilter \"$kver\"";
+            in_order(source, &[called, "DRACUT_NO_XATTR=1 dracut"])
+        },
+    ),
     ("the PS5 stages only its console's Wi-Fi firmware", || {
         // phase | on the loader partition | staged before | what is odd | staged after, or why it is refused
         let table = "

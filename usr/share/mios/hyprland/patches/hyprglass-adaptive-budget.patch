@@ -37,10 +37,41 @@ index af6c955..74f922d 100644
              const float radius = frostBlurFor(resolveContext) * 12.0f / (2.0f * downscale);
  
 diff --git a/src/GlassLayerSurface.cpp b/src/GlassLayerSurface.cpp
-index 96582bc..e0f0bfe 100644
+index 96582bc..af0e657 100644
 --- a/src/GlassLayerSurface.cpp
 +++ b/src/GlassLayerSurface.cpp
-@@ -475,7 +475,14 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
+@@ -15,8 +15,30 @@
+ #include <hyprland/src/protocols/LayerShell.hpp>
+ #include <hyprland/src/render/OpenGL.hpp>
+ #include <hyprland/src/render/Renderer.hpp>
++#include <hyprland/src/state/MonitorState.hpp>
++#include <unordered_map>
+ #include <hyprutils/math/Misc.hpp>
+ 
++namespace {
++struct SDockSpecular { float gain = 1.0f; std::chrono::steady_clock::time_point expires; };
++std::unordered_map<std::string, SDockSpecular> dockSpecularStates;
++}
++float CGlassLayerSurface::dockSpecular(const std::string& output) {
++    const auto it = dockSpecularStates.find(output);
++    return it != dockSpecularStates.end() && std::chrono::steady_clock::now() < it->second.expires ? it->second.gain : 1.0f;
++}
++void CGlassLayerSurface::setDockSpecular(const std::string& output, float gain, unsigned leaseMs) {
++    // Ignore names which do not belong to this compositor instance.
++    for (const auto& monitor : State::monitorState()->monitors()) {
++        if (!monitor || monitor->m_name != output) continue;
++        const float previous = dockSpecular(output);
++        if (gain == 1.0f || leaseMs == 0) dockSpecularStates.erase(output);
++        else dockSpecularStates[output] = {gain, std::chrono::steady_clock::now() + std::chrono::milliseconds(leaseMs)};
++        if (previous != gain) g_pHyprRenderer->damageMonitor(monitor);
++        break;
++    }
++}
++
+ CGlassLayerSurface::CGlassLayerSurface(PHLLS layerSurface, WP<Desktop::View::CPopup> popup)
+     : m_layerSurface(layerSurface), m_popup(popup), m_target(popup.expired() ? ETarget::SURFACE : ETarget::POPUP) {
+ }
+@@ -475,7 +497,14 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
      // but no window moved behind us, we reuse the cached blurred background.
      // This skips the most expensive GPU work (blit + 6 blur passes).
      const uint64_t currentGeneration = g_pGlobalState->getSceneGeneration(monitor);
@@ -56,7 +87,7 @@ index 96582bc..e0f0bfe 100644
  
      // X-ray never samples the live frame: it holds the windows it hides.
      const CBox sampleBox     = regionSampleBox.value_or(*layerBox);
-@@ -507,7 +514,7 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
+@@ -507,7 +536,7 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
          const SResolveContext resolveContext  = {preset, isDark, g_pGlobalState->config, g_pGlobalState->customPresets};
  
          float blurStrength   = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
@@ -65,8 +96,44 @@ index 96582bc..e0f0bfe 100644
  
          GlassRenderer::sampleBackground(ctx, m_sampleFramebuffer, xray ? snapshot : source, sampleBox, m_sampleMap, downscale);
          // only here: a deferred or cached frame keeps compositing the old texture
+@@ -861,6 +890,14 @@ void CGlassLayerSurface::compositeAndRestore(Render::CRenderContext& ctx, PHLMON
+         m_gainMap.uvOffset = Vector2D(-maskInfo.sampleUVOffset.x / maskInfo.sampleUVScale.x, -maskInfo.sampleUVOffset.y / maskInfo.sampleUVScale.y);
+     }
+ 
++    // A shell-provided state, not layer dimensions, controls the dock-only lift.
++    // Neither popups nor remote-effect namespaces inherit it.
++    GlassRenderer::SMiosGlassOptions options;
++    const auto layer = m_layerSurface.lock();
++    if (layer && monitor && m_target == ETarget::SURFACE &&
++        layer->m_namespace == "mios-dock" && preset == "mios-hud")
++        options.specularGain = dockSpecular(monitor->m_name);
++
+     // The glass shader composites both the glass effect and the surface content
+     // in a single pass: glass behind, surface on top, using the temp FBO alpha.
+     GlassRenderer::applyGlassEffect(ctx,
+@@ -868,5 +905,5 @@ void CGlassLayerSurface::compositeAndRestore(Render::CRenderContext& ctx, PHLMON
+                                      box, alpha,
+                                      std::array<float, 4>{cornerRadius, cornerRadius, cornerRadius, cornerRadius},
+                                      roundingPower, m_sampleMap, resolveContext,
+-                                     &maskInfo, 0.0f, nullptr, m_gainAlpha, &m_gainMap);
++                                     &maskInfo, 0.0f, nullptr, m_gainAlpha, &m_gainMap, &options);
+ }
+diff --git a/src/GlassLayerSurface.hpp b/src/GlassLayerSurface.hpp
+index a8b40e0..49a4dd0 100644
+--- a/src/GlassLayerSurface.hpp
++++ b/src/GlassLayerSurface.hpp
+@@ -24,6 +24,9 @@ class CGlassLayerSurface {
+     ~CGlassLayerSurface();
+ 
+     [[nodiscard]] ETarget target() const { return m_target; }
++    // Explicit, leased shell state. Only the matching dock surface consumes this.
++    static void setDockSpecular(const std::string& output, float gain, unsigned leaseMs);
++    static float dockSpecular(const std::string& output);
+ 
+     // POPUP: the popup, nullptr once it is gone. CPopup is shared-owned, so locking it is safe.
+     [[nodiscard]] SP<Desktop::View::CPopup> popup() const;
 diff --git a/src/GlassRenderer.cpp b/src/GlassRenderer.cpp
-index cabdf20..5e9fbac 100644
+index cabdf20..178d31d 100644
 --- a/src/GlassRenderer.cpp
 +++ b/src/GlassRenderer.cpp
 @@ -117,7 +117,7 @@ CBox SSampleMap::toSample(const CBox& framebufferBox) const {
@@ -132,8 +199,19 @@ index cabdf20..5e9fbac 100644
      if (!sourceFramebuffer)
          return;
  
+@@ -672,7 +699,9 @@ void applyGlassEffect(Render::CRenderContext& ctx,
+     glUniform1f(uniforms.noiseStrength,       resolvePresetFloat(resolveContext, &SPresetValues::noiseStrength, &SOverridableConfig::noiseStrength));
+     glUniform1f(uniforms.chromaticAberration, resolvePresetFloat(resolveContext, &SPresetValues::chromaticAberration, &SOverridableConfig::chromaticAberration));
+     glUniform1f(uniforms.fresnelStrength,     resolvePresetFloat(resolveContext, &SPresetValues::fresnelStrength, &SOverridableConfig::fresnelStrength));
+-    glUniform1f(uniforms.specularStrength,    resolvePresetFloat(resolveContext, &SPresetValues::specularStrength, &SOverridableConfig::specularStrength));
++    const float baseSpecular = resolvePresetFloat(resolveContext, &SPresetValues::specularStrength, &SOverridableConfig::specularStrength);
++    const float specularGain = mios && std::isfinite(mios->specularGain) ? std::clamp(mios->specularGain, 1.0f, 1.25f) : 1.0f;
++    glUniform1f(uniforms.specularStrength, specularGain == 1.0f ? baseSpecular : std::clamp(baseSpecular * specularGain, 0.0f, 1.0f));
+     glUniform1f(uniforms.specularAngle,       resolvePresetFloat(resolveContext, &SPresetValues::specularAngle, &SOverridableConfig::specularAngle));
+     glUniform1f(uniforms.glassOpacity,        resolvePresetFloat(resolveContext, &SPresetValues::glassOpacity, &SOverridableConfig::glassOpacity, GlobalDefaults::GLASS_OPACITY) * alpha);
+     glUniform1f(uniforms.edgeThickness,       edgeThicknessValue);
 diff --git a/src/GlassRenderer.hpp b/src/GlassRenderer.hpp
-index a27dd1a..89deb4c 100644
+index a27dd1a..0f14045 100644
 --- a/src/GlassRenderer.hpp
 +++ b/src/GlassRenderer.hpp
 @@ -24,7 +24,19 @@ inline constexpr int SAMPLE_PADDING_PX = 60;
@@ -188,6 +266,14 @@ index a27dd1a..89deb4c 100644
  
  // Draws the window's own committed surfaces over the sampled background, so the
  // blur that follows works on a mix of the desktop and the window's own content.
+@@ -238,6 +255,7 @@ inline constexpr float ADAPTIVE_SPREAD_MAX = 2000.0f;
+ // drawn for hyprbars through mios_hyprglass_draw_shape_v1). Every other caller passes nullptr.
+ struct SMiosGlassOptions {
+     bool                 edgePass  = false; // only the edge light, over the window's content (no backdrop read)
++    float                specularGain = 1.0f; // scoped native dock state; neutral for every other caller
+     float                edgeGain  = 1.0f;
+     float                bezelPx   = 0.0f;  // > 0: the edge light's falloff width (device px) instead of edge_thickness x min side
+     int                  shapeMode = 0;     // 1 = controls tab silhouette
 diff --git a/src/GlassSubsurfaceState.cpp b/src/GlassSubsurfaceState.cpp
 index 1c1fc63..cc3919e 100644
 --- a/src/GlassSubsurfaceState.cpp
@@ -251,10 +337,26 @@ index 6eab282..6be1bc4 100644
          // the caller's padded copy of the backdrop: the same blit sampleBackground() does, from its framebuffer
          constexpr int PAD = GlassRenderer::SAMPLE_PADDING_PX;
 diff --git a/src/PluginConfig.cpp b/src/PluginConfig.cpp
-index bd3edb4..c14a497 100644
+index bd3edb4..5e9512b 100644
 --- a/src/PluginConfig.cpp
 +++ b/src/PluginConfig.cpp
-@@ -75,6 +75,7 @@ void registerConfig(HANDLE handle) {
+@@ -1,6 +1,7 @@
+ #include "PluginConfig.hpp"
+ #include "BuiltInPresets.hpp"
+ #include "Globals.hpp"
++#include "GlassLayerSurface.hpp"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -33,6 +34,7 @@ static void addConfigValue(HANDLE handle, const char* name, Default defaultValue
+ static int handleLuaPreset(lua_State* L);
+ static int handleLuaLayer(lua_State* L);
+ static int handleLuaConfig(lua_State* L);
++static int handleLuaDockOpen(lua_State* L);
+ 
+ std::optional<ELayerMaskMode> parseLayerMaskMode(std::string_view value) {
+     if (value == "auto")   return ELayerMaskMode::AUTO;
+@@ -75,6 +77,7 @@ void registerConfig(HANDLE handle) {
      addConfigValue<Config::Values::Float>(handle, ConfigKeys::FADE_GAMMA, Config::FLOAT{1.0});
      addConfigValue<Config::Values::Float>(handle, ConfigKeys::EDGE_PASS, Config::FLOAT{1.0});
      addConfigValue<Config::Values::Float>(handle, ConfigKeys::EDGE_PASS_WIDTH, Config::FLOAT{28.0});
@@ -262,7 +364,15 @@ index bd3edb4..c14a497 100644
      addConfigValue<Config::Values::Bool>(handle, ConfigKeys::BLUR_FOLD, true);
      addConfigValue<Config::Values::String>(handle, ConfigKeys::DEFAULT_THEME, Config::STRING{"dark"});
      addConfigValue<Config::Values::String>(handle, ConfigKeys::DEFAULT_PRESET, Config::STRING{"default"});
-@@ -364,6 +365,7 @@ void initConfigPointers(HANDLE handle, SPluginConfig& config) {
+@@ -263,6 +266,7 @@ void registerConfig(HANDLE handle) {
+     HyprlandAPI::addLuaFunction(handle, "hyprglass", "preset", handleLuaPreset);
+     HyprlandAPI::addLuaFunction(handle, "hyprglass", "layer", handleLuaLayer);
+     HyprlandAPI::addLuaFunction(handle, "hyprglass", "config", handleLuaConfig);
++    HyprlandAPI::addLuaFunction(handle, "hyprglass", "dock_open", handleLuaDockOpen);
+ }
+ 
+ // ── Config pointer initialization ────────────────────────────────────────────
+@@ -364,6 +368,7 @@ void initConfigPointers(HANDLE handle, SPluginConfig& config) {
      config.fadeGamma         = getStaticPtr<Config::FLOAT>(handle, ConfigKeys::FADE_GAMMA);
      config.edgePass          = getStaticPtr<Config::FLOAT>(handle, ConfigKeys::EDGE_PASS);
      config.edgePassWidth     = getStaticPtr<Config::FLOAT>(handle, ConfigKeys::EDGE_PASS_WIDTH);
@@ -270,6 +380,53 @@ index bd3edb4..c14a497 100644
      config.blurFold          = getStaticPtr<Config::BOOL>(handle, ConfigKeys::BLUR_FOLD);
      config.xpMode            = getBoolPtr(handle, "render:xp_mode");
      config.animationsEnabled = getBoolPtr(handle, "animations:enabled");
+@@ -1046,6 +1051,46 @@ static void readSurfaceGlassSettings(lua_State* L, int tableIdx, const std::stri
+     lua_pop(L, 1);
+ }
+ 
++// Session-local dock state on the existing shell feedback IPC. Validate the
++// complete payload before applying anything; default is the unchanged preset.
++static int handleLuaDockOpen(lua_State* L) {
++    auto reject = [&]() { lua_pushboolean(L, 0); return 1; };
++    if (!lua_istable(L, 1)) return reject();
++    lua_getfield(L, 1, "gain");
++    const double gain = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : 0.0;
++    lua_pop(L, 1);
++    lua_getfield(L, 1, "lease_ms");
++    const double lease = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : 0.0;
++    lua_pop(L, 1);
++    if (!std::isfinite(gain) || gain < 1.0 || gain > 1.25 || !std::isfinite(lease) ||
++        lease < 100 || lease > 10000 || std::floor(lease) != lease) return reject();
++    std::vector<std::pair<std::string, bool>> outputs;
++    lua_getfield(L, 1, "outputs");
++    if (!lua_istable(L, -1) || lua_rawlen(L, -1) > 32) { lua_pop(L, 1); return reject(); }
++    const auto n = lua_rawlen(L, -1);
++    for (size_t i = 1; i <= n; ++i) {
++        lua_rawgeti(L, -1, static_cast<lua_Integer>(i));
++        if (!lua_istable(L, -1)) { lua_pop(L, 2); return reject(); }
++        lua_getfield(L, -1, "output");
++        size_t len = 0;
++        const char* text = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &len) : nullptr;
++        std::string output = text && len <= 128 ? std::string(text, len) : std::string{};
++        lua_pop(L, 1);
++        lua_getfield(L, -1, "open");
++        const bool valid = !output.empty() && std::none_of(output.begin(), output.end(), [](unsigned char c) { return c < 32 || c == 127; }) && lua_isboolean(L, -1) &&
++            std::none_of(outputs.begin(), outputs.end(), [&](const auto& p) { return p.first == output; });
++        const bool open = lua_toboolean(L, -1);
++        lua_pop(L, 2);
++        if (!valid) { lua_pop(L, 1); return reject(); }
++        outputs.emplace_back(std::move(output), open);
++    }
++    lua_pop(L, 1);
++    for (const auto& [output, open] : outputs)
++        CGlassLayerSurface::setDockSpecular(output, open ? static_cast<float>(gain) : 1.0f, static_cast<unsigned>(lease));
++    lua_pushboolean(L, 1);
++    return 1;
++}
++
+ static int handleLuaLayer(lua_State* L) {
+     s_hyprglassCalledThisReload = true;
+ 
 diff --git a/src/PluginConfig.hpp b/src/PluginConfig.hpp
 index 47b3482..e048f73 100644
 --- a/src/PluginConfig.hpp

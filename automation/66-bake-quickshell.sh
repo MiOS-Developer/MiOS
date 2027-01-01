@@ -139,6 +139,17 @@ for attempt in 1 2 3; do
         mios_log "Quickshell ${PIN_REF}: carried the Hyprland event-socket reconnect fix"
     fi
 
+    # A window-list refresh frees memory Qt still uses: a QML garbage collection during the update group frees the
+    # observers of HyprlandToplevel.lastIpcObject, and the request socket is deleted inside its own readyRead. The Dock
+    # then dies in Qt::endPropertyUpdateGroup(). Upstream v0.3.2 and master still do both; carry the fix until it does not.
+    refresh_patch="${SCRIPT_DIR}/../src/quickshell/patches/hyprland-refresh-use-after-free.patch"
+    [[ -f "$refresh_patch" ]] || refresh_patch="/src/quickshell/patches/hyprland-refresh-use-after-free.patch"
+    if grep -q 'delete requestSocket;' "$BUILD_DIR/src/wayland/hyprland/ipc/connection.cpp" 2>/dev/null; then
+        git -C "$BUILD_DIR" apply --verbose "$refresh_patch" \
+            || { mios_err "Quickshell ${PIN_REF}: the carried window-list refresh fix no longer applies"; exit 1; }
+        mios_log "Quickshell ${PIN_REF}: carried the window-list refresh fix"
+    fi
+
     # Hermetic pkgconfig for GBM if gbm.pc is absent from host
     if ! pkg-config --exists gbm 2>/dev/null && [[ -e /usr/lib64/libgbm.so.1 ]]; then
         mkdir -p "$BUILD_DIR/pkgconfig"

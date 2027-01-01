@@ -24,12 +24,11 @@ const PANE_IS_A_BAR: &str = "hud_max_height_frac=1.0\nhud_settle_ms=0";
 
 /// `each!(seen; "what" => holds, ..)` is [`ensure`] for one or more things at once.
 macro_rules! each {
-    ($seen:expr; $($what:literal => $holds:expr),+) => {
-        [$(($what, $holds)),+]
-            .into_iter()
-            .try_for_each(|(what, holds)| ensure(holds, what, &$seen))
+    ($seen:expr; $($what:expr => $holds:expr),+) => {
+        Ok(()) $(.and_then(|()| ensure($holds, $what, &$seen)))+
     };
 }
+pub(super) use each;
 fn overlap(a: Place, b: Place) -> bool {
     let along = |i: usize| a[i] < b[i] + b[i + 2] - 1.0 && b[i] < a[i] + a[i + 2] - 1.0;
     along(0) && along(1)
@@ -204,7 +203,7 @@ fn stand_in_for(
 fn window(session: &mut Session, class: &str, title: &str) -> Fallible<String> {
     stand_in_for(session, (class, title), SLEEP, None)
 }
-fn screen(session: &Session, address: &str, mode: &str, action: &str) -> Check {
+pub(super) fn screen(session: &Session, address: &str, mode: &str, action: &str) -> Check {
     let call = format!("fullscreen({{W,mode='{mode}',action='{action}'}})");
     session.act(address, &call)
 }
@@ -227,13 +226,7 @@ fn clear(session: &Session) -> Check {
     until(10.0, "every stand-in window closes", closed)
 }
 fn layers(session: &Session, names: &[&str]) -> Vec<Place> {
-    let all = session.json("layers");
-    let outputs = all.as_object().into_iter().flat_map(|all| all.values());
-    let levels = outputs.filter_map(|one| one["levels"].as_object());
-    let layers = levels.flat_map(|l| l.values()).filter_map(Value::as_array);
-    let named = |l: &&Value| names.contains(&l["namespace"].as_str().unwrap_or_default());
-    let place = |l: &Value| ["x", "y", "w", "h"].map(|key| l[key].as_f64().unwrap());
-    layers.flatten().filter(named).map(place).collect()
+    shell::layers(&session.json("layers"), names)
 }
 fn work_area(session: &Session) -> Place {
     let (one, (width, height)) = (session.monitor(), session.size());

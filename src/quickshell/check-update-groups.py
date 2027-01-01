@@ -6,7 +6,8 @@
 # nothing (operator 2026-10-17 "stuck in full screen-tiling"). Quickshell 0.2.1 (e.g. dacfa9d) has two such returns
 # in HyprlandToplevel::updateFromObject(); upstream fixed them in 1bd5b083 (2026-03-17).
 # AI-related: automation/66-bake-quickshell.sh, src/quickshell/patches/hyprland-toplevel-update-group.patch,
-# usr/share/mios/quickshell/EdgeReveal.qml (runtime probe), tests/test-shell-reserve.py
+# usr/share/mios/quickshell/EdgeReveal.qml (runtime probe),
+# src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/reserve.rs
 """Usage: check-update-groups.py SRC_DIR -- exit 0 when every update group is closed on all paths, 1 otherwise."""
 import os
 import re

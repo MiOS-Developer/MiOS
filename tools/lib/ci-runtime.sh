@@ -108,9 +108,29 @@ mios_ci_container_name() {
     printf 'podman-MiOS-DEV-%s-%s-%s\n' "$1" "$(date -u +%Y%m%dT%H%M%SZ)" "$$"
 }
 
+# The Portal's staging tools are compiled into miosd. Prints a static miosd that has them: the given
+# one, this checkout's, or the installed one. Without any, it is built here.
+mios_ci_miosd() {
+    local root="${1:?usage: mios_ci_miosd ROOT}" target bin built
+    target="$(uname -m)-unknown-linux-musl"
+    built="$root/src/mios-rs/target/$target/release/miosd"
+    for bin in "${MIOS_MIOSD_BIN:-}" "$built" /usr/bin/miosd; do
+        [[ -x "$bin" ]] && grep -qxF mios-portal-tree <("$bin" run 2>/dev/null) || continue
+        readlink -f -- "$bin"
+        return
+    done
+    (
+        cd "$root"
+        rustup target add "$target"
+        cargo build --locked --release --manifest-path src/mios-rs/Cargo.toml \
+            --target "$target" --target-dir src/mios-rs/target -p miosd
+    ) >&2 || { echo "The Portal staging tools need miosd, and it did not build" >&2; return 1; }
+    readlink -f -- "$built"
+}
+
 mios_ci_verify_portal() (
     set -euo pipefail
-    local root run image config
+    local root run image config miosd
     root="$(cd "${1:-.}" && pwd)"
     run="$(cd "${2:?usage: mios_ci_verify_portal ROOT RUN_DIR}" && pwd)"
     image="$(python3 "$root/tools/ci-suites.py" --fedora-image)"
@@ -133,11 +153,13 @@ PY
 )"
     eval "$config"
     mios_ci_require_cpus "$root" "$PV_CPUS"
-    # Both mounts are read-only; the complete original verify-run still checks
+    miosd="$(mios_ci_miosd "$root")"
+    # Every mount is read-only; the complete original verify-run still checks
     # the package digest, source-derived branding, overlay, and smoke receipts.
     sudo podman run --rm --name "$(mios_ci_container_name portal-verify)" --user 0:0 \
         --cpus "$PV_CPUS" --memory "$PV_MEMORY" --memory-swap "$PV_MEMORY" \
-        -v "$root:/ctx:ro" -v "$run:/run/mios-portal:ro" --workdir /ctx \
+        -v "$root:/ctx:ro" -v "$run:/run/mios-portal:ro" \
+        -v "$miosd:/usr/bin/miosd:ro" --workdir /ctx \
         -e MIOS_PORTAL_VERIFY_PACKAGES="$PV_PACKAGES" \
         -e MIOS_THEME_ROOT=/ctx -e MIOS_TOML_ROOT=/ctx \
         -e MIOS_VENDOR_TOML=/ctx/usr/share/mios/mios.toml \
@@ -156,7 +178,7 @@ PY
 # only stage-run's verified deliverable; no Gecko source/compiler enters that bake.
 mios_ci_build_portal() (
     set -euo pipefail
-    local root state image overlay ts config bootstrap_packages icon_source workspace
+    local root state image overlay ts config bootstrap_packages icon_source workspace miosd
     root="$(cd "${1:-.}" && pwd)"
     # The source context uses the same internal path as the OCI build. A host
     # /home path cannot be a mount target before ostree tmpfiles creates /var/home.
@@ -169,6 +191,7 @@ mios_ci_build_portal() (
         MIOS_USER_TOML=/nonexistent "$root/usr/libexec/mios/mios-portal-build" config)"
     eval "$config"
     mios_ci_require_cpus "$root" "${PB_CPUS:-}"
+    miosd="$(mios_ci_miosd "$root")"
     mkdir -p "$state"
     state="$(cd "$state" && pwd)"
     # Buildah context-overlay upper/work stays on the runner filesystem.
@@ -225,6 +248,7 @@ PY
         --memory-swap "$PB_SCOPE_MEM" --cpus "$PB_CPUS" \
         -v "$root:$workspace:rw" -v "$state:/var/lib/mios-build:rw" \
         -v "$state/tmp:/var/tmp:rw" -v "$icon_source:$PB_ICON_SRC:ro" \
+        -v "$miosd:/usr/bin/miosd:ro" \
         --workdir "$workspace" --entrypoint /sbin/init "$image"
     trap 'sudo podman rm --force "$builder_name" >/dev/null' EXIT
     ts="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -342,7 +366,7 @@ async def main():
 
 raise SystemExit(asyncio.run(main()))
 MIOS_PORTAL_RUNTIME
-            ./usr/libexec/mios/mios-portal-tree stage-run \
+            ./tools/lib/miosd.sh mios-portal-tree stage-run \
                 --run "/var/lib/mios-build/artifacts/mios-portal/$MIOS_PORTAL_BUILD_TS" \
                 --out "$PWD/.staged-portal"
         '
