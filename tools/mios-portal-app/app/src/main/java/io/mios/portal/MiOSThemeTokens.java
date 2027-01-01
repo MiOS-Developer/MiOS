@@ -7,7 +7,7 @@ import android.util.TypedValue;
 
 /**
  * Runtime view of ALL SSOT-generated MiOS theme, layout, and desktop-matched hyprglass tokens
- * produced by {@code tools/render-android-portal-themes.py} from {@code usr/share/mios/mios.toml}.
+ * produced by {@code mios-gen render-android-portal-themes.py} from {@code usr/share/mios/mios.toml}.
  */
 public final class MiOSThemeTokens {
 

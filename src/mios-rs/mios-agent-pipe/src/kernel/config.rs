@@ -484,8 +484,16 @@ fn placed(app: &App, error: MiosConfigError, value: &Value) -> MiosConfigError {
         let Ok(source) = std::fs::read_to_string(path) else {
             break;
         };
-        let layer = parse_toml(&source).unwrap_or_default();
-        if section(&layer, &error.section).get(&error.key) == Some(value) {
+        let layer = section(&parse_toml(&source).unwrap_or_default(), &error.section);
+        // `toml_section` gives a date as its text; a nan equals nothing, itself included.
+        let date = |found: &Value| {
+            let text = literal(found).filter(|text| text.parse::<toml::value::Datetime>().is_ok());
+            text.is_some_and(|text| *value == python_text(text))
+        };
+        if layer
+            .get(&error.key)
+            .is_some_and(|found| found == value || date(found))
+        {
             let source = source.replace("\r\n", "\n");
             return error.found_in(&path.to_string_lossy(), &source);
         }
@@ -2279,6 +2287,7 @@ mod tests {
         let cases = [
             ("agent_pipe = 9700", &[][..], 9700),
             ("agent_pipe = 8700\nstack_id = 1", &[], 18700),
+            ("agent_pipe = 9701\nstack_id = -1", &[], 9701),
             ("agent_pipe = 9702", &[(ports, "${MIOS_PORTS_AGENT_PIPE}")], 9702),
             ("agent_pipe = 9702", &[(ports, "${X}"), (legacy, "9100")], 9100),
             ("agent_pipe = 9702", &[(ports, "8650"), (legacy, "9100")], 8650),
@@ -2308,17 +2317,31 @@ mod tests {
         let env: Vec<_> = env.iter().map(|(key, path)| (*key, &**path)).collect();
         let word = "[ports]\r\nagent_pipe = 1\r\nmcp = 'x'  # n\r\n";
         let high = "[ports]\nagent_pipe = 70000\nmcp = 1\n";
+        let date = "[ports]\nagent_pipe = 2024-01-02\nmcp = 1\n";
         let mcp = "mcp = 'x' is not a valid int";
         let port = "ports.agent_pipe is missing or not a valid TCP port";
         for (host_text, own_text, wrong, place) in [
             (word, "", mcp, Some((&host, "[ports].mcp\n  = span: bytes 29..32, line 3\n   3 | mcp = 'x'  # n\n     |       ^^^\n"))),
             (word, "ports = { mcp = 'x' }", mcp, Some((&own, "[ports].mcp\n  help"))),
             ("[ports]\nmcp = 'y'", "[ports\nmcp = 'x'", mcp, None),
+            (word, "#\u{fffd}", mcp, None),
             (high, "", port, Some((&host, "[ports].agent_pipe\n  = span: bytes 21..26, line 2\n   2 | agent_pipe = 70000\n     |              ^^^^^\n"))),
+            (date, "", port, Some((&host, "[ports].agent_pipe\n  = span: bytes 21..31, line 2\n   2 | agent_pipe = 2024-01-02\n     |              ^^^^^^^^^^\n"))),
+            (high, "a folder", port, Some((&host, "[ports].agent_pipe\n  = span: bytes 21..26"))),
         ] {
             std::fs::write(&host, host_text).unwrap();
-            std::fs::write(&own, own_text).unwrap();
-            let used = if wrong == mcp { "[ports]\nagent_pipe = 1\nmcp = 'x'" } else { high };
+            // U+FFFD stands for a byte that is not UTF-8.
+            let own_bytes: Vec<u8> = match own_text.strip_suffix('\u{fffd}') {
+                Some(text) => [text.as_bytes(), b"\xff"].concat(),
+                None => own_text.into(),
+            };
+            if own_text == "a folder" {
+                std::fs::remove_file(&own).unwrap();
+                std::fs::create_dir(&own).unwrap();
+            } else {
+                std::fs::write(&own, own_bytes).unwrap();
+            }
+            let used = if wrong == mcp { "[ports]\nagent_pipe = 1\nmcp = 'x'" } else { host_text };
             let said = App::for_test(used, &env).part::<Config>().check().unwrap_err();
             let (path, line) = place.map_or(("mios.toml".into(), "[ports].mcp\n  help"), |(path, line)| (at(path), line));
             assert!(said.starts_with(&format!("error: {wrong}\n  --> {path} {line}")), "{host_text} {own_text}: {said}");

@@ -223,7 +223,7 @@ if ($LASTEXITCODE -ne 0) {
     & wsl.exe -d $Distro -u root -- /usr/bin/miosd terminal-runtime-check --root / --uid $runtimeUid --gid $runtimeGid --repair
     if ($LASTEXITCODE -ne 0) { throw 'MiOS terminal runtime repair rejected; existing sessions preserved' }
 }
-if ($config['terminal']['start_directory'] -isnot [string] -or -not $config['terminal']['start_directory'].StartsWith('/')) { throw '[terminal].start_directory must be an absolute MiOS path' }
+if ($config['terminal']['desktop']['start_directory'] -isnot [string] -or -not $config['terminal']['desktop']['start_directory'].StartsWith('/')) { throw '[terminal.desktop].start_directory must be an absolute MiOS path' }
 # The terminal verbs' logind hand-off ([terminal.windows].login_*): recorded in the binding on every run, so a
 # reinstall or -RuntimeOnly regenerates the entry with it.
 $loginHandoff = $config['terminal']['windows']['login_handoff']
@@ -390,7 +390,7 @@ if ($RuntimeOnly -and $binding) {
     $binding.distro = $Distro
     $binding.linuxUser = $LinuxUser
     if ($binding.engine) { $binding.engine = Resolve-MiosNativeEngine $Scope $binding.engine }
-    $binding | Add-Member -NotePropertyName terminalDirectory -NotePropertyValue $config['terminal']['start_directory'] -Force
+    $binding | Add-Member -NotePropertyName terminalDirectory -NotePropertyValue $config['terminal']['desktop']['start_directory'] -Force
     $binding | Add-Member -NotePropertyName loginHandoff -NotePropertyValue $loginHandoff -Force
     $binding | Add-Member -NotePropertyName loginHelper -NotePropertyValue $loginHelper -Force
     Save-MiosJson (Join-Path $env:LOCALAPPDATA 'MiOS\native-binding.json') ($binding | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable)
@@ -588,7 +588,7 @@ $nativeDirectory = Join-Path $SourceRoot "tools\native\target\$($windowsBuild['t
     & $nativeManager native-runtime-check --root $SourceRoot --platform windows --bin-dir $BinDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Installed Windows native catalog failed SSOT artifact verification' }
 }
-Save-MiosJson (Join-Path $BinDirectory 'native-binding.json') @{distro=$Distro; linuxUser=$LinuxUser; windowsHub=$hub; engine=$engine;terminalDirectory=$config['terminal']['start_directory']; loginHandoff=$loginHandoff; loginHelper=$loginHelper; scope=$Scope; profilePath=$ProfilePath}
+Save-MiosJson (Join-Path $BinDirectory 'native-binding.json') @{distro=$Distro; linuxUser=$LinuxUser; windowsHub=$hub; engine=$engine;terminalDirectory=$config['terminal']['desktop']['start_directory']; loginHandoff=$loginHandoff; loginHelper=$loginHelper; scope=$Scope; profilePath=$ProfilePath}
 if (Test-MiosMachineAction $Scope 'OS-control broker task (mios-oscontrol-server.ps1 -Install)') {
     & (Join-Path $BinDirectory 'mios-oscontrol-server.ps1') -Install
 }

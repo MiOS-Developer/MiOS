@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # MIOS_APPLY_CLASS=universal
-# AI-hint: Generates Quadlets (.pod, .container, .network) from the mios.toml SSOT with miosd, then projects [units.*] onto usr/lib/systemd/system per unit family with mios-unit-gen or tools/mios-unit-ref.py ([migration]); --units-only skips the Quadlets.
+# AI-hint: Generates Quadlets (.pod, .container, .network) from the mios.toml SSOT with miosd, then projects [units.*] onto usr/lib/systemd/system with mios-unit-gen; --units-only skips the Quadlets.
 # AI-doc: usr/share/doc/mios/manual/automation.md
 set -euo pipefail
 # shellcheck source=/dev/null
@@ -50,7 +50,7 @@ generate_quadlets() {
 }
 
 # Unit generation was its own phase (33b); it is folded in here so the phase count stays at the
-# [legibility].max_automation_phases ceiling. MIOS_ROOT, MIOS_UNIT_REF, MIOS_UNIT_DEST and
+# [legibility].max_automation_phases ceiling. MIOS_ROOT, MIOS_UNIT_DEST and
 # MIOS_UNIT_GEN_BIN keep their meaning.
 generate_units() {
     UNIT_ROOT="${MIOS_ROOT:-$ROOT}"
@@ -59,43 +59,23 @@ generate_units() {
           && -w /usr/lib/systemd/system ]]; then
         UNIT_ROOT="/"
     fi
-    REF="${MIOS_UNIT_REF:-${SCRIPT_DIR}/../tools/mios-unit-ref.py}"
     DEST="${MIOS_UNIT_DEST:-${UNIT_ROOT}/usr/lib/systemd/system}"
-
-    declare -A HOW=()
-    while read -r fam how; do HOW[$fam]="$how"; done < <(python3 "$REF" plan --root "$UNIT_ROOT")
-    py_fams=""; rust_fams=""
-    for fam in "${!HOW[@]}"; do
-        if [[ "${HOW[$fam]}" == python ]]; then py_fams+="${py_fams:+,}$fam"; else rust_fams+="${rust_fams:+,}$fam"; fi
+    _bin=""
+    for _c in "${MIOS_UNIT_GEN_BIN:-}" /usr/bin/mios-unit-gen /usr/libexec/mios/mios-unit-gen; do
+        if [[ -n "$_c" && -x "$_c" ]]; then _bin="$_c"; break; fi
     done
-    mios_log "unit generation: rust=[${rust_fams}] python=[${py_fams}]"
-
-    if [[ -n "$rust_fams" ]]; then
-        _bin=""
-        for _c in "${MIOS_UNIT_GEN_BIN:-}" /usr/bin/mios-unit-gen /usr/libexec/mios/mios-unit-gen; do
-            if [[ -n "$_c" && -x "$_c" ]]; then _bin="$_c"; break; fi
-        done
-        [[ -n "$_bin" ]] || { mios_err "compiled mios-unit-gen not found for families [${rust_fams}]; set [migration].use_rust_unit_gen=false (or the family key) to use the Python reference"; exit 1; }
-        scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' EXIT
-        mkdir -p "$scratch/usr/share/mios"
-        cp "$UNIT_ROOT/usr/share/mios/mios.toml" "$scratch/usr/share/mios/mios.toml"
-        # env -i: exported MIOS_* values must not bake into the generated units.
-        env -i PATH=/usr/bin:/bin MIOS_ROOT="$scratch" "$_bin" --write >/dev/null
-        while IFS= read -r -d '' f; do
-            rel="${f#"$scratch/usr/lib/systemd/system/"}"
-            unit="${rel%%/*}"; unit="${unit%.d}"; fam="${unit##*.}"
-            [[ -n "${HOW[$fam]:-}" ]] || fam=other
-            [[ "${HOW[$fam]}" == rust ]] || continue
-            if ! cmp -s "$f" "$DEST/$rel"; then
-                mkdir -p "$(dirname "$DEST/$rel")"; cp "$f" "$DEST/$rel.mios-unit-gen.tmp"; mv "$DEST/$rel.mios-unit-gen.tmp" "$DEST/$rel"
-            fi
-        done < <(find "$scratch/usr/lib/systemd/system" -type f -print0)
-    fi
-
-    if [[ -n "$py_fams" ]]; then
-        python3 "$REF" render --root "$UNIT_ROOT" --out "$DEST" --families "$py_fams" \
-            || { mios_err "Python reference refused a unit in [${py_fams}]; keep that family on the compiled generator"; exit 1; }
-    fi
+    [[ -n "$_bin" ]] || { mios_err "compiled mios-unit-gen not found; build the native programs first (automation/55-native-build.sh)"; exit 1; }
+    scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' EXIT
+    mkdir -p "$scratch/usr/share/mios"
+    cp "$UNIT_ROOT/usr/share/mios/mios.toml" "$scratch/usr/share/mios/mios.toml"
+    # env -i: exported MIOS_* values must not bake into the generated units.
+    env -i PATH=/usr/bin:/bin MIOS_ROOT="$scratch" "$_bin" --write >/dev/null
+    while IFS= read -r -d '' f; do
+        rel="${f#"$scratch/usr/lib/systemd/system/"}"
+        if ! cmp -s "$f" "$DEST/$rel"; then
+            mkdir -p "$(dirname "$DEST/$rel")"; cp "$f" "$DEST/$rel.mios-unit-gen.tmp"; mv "$DEST/$rel.mios-unit-gen.tmp" "$DEST/$rel"
+        fi
+    done < <(find "$scratch/usr/lib/systemd/system" -type f -print0)
     mios_ok "units projected into ${DEST}"
 }
 

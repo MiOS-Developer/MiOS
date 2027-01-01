@@ -91,7 +91,6 @@ fn bake() -> Check {
             .env("MIOS_VENDOR_TOML", build.path().join(TOML))
             .env("MIOS_VENDOR_TOML_D", "/dev/null")
             .env("MIOS_HOST_TOML", "/dev/null")
-            .env("MIOS_UNIT_REF", repo().join("tools/mios-unit-ref.py"))
             .env("MIOS_MIOSD_BIN", &miosd)
             .env("MIOS_GEN_BIN", tool("mios-gen"))
             .env("MIOS_UNIT_GEN_BIN", tool("mios-unit-gen"))

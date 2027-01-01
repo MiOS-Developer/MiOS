@@ -1,15 +1,14 @@
-// AI-hint: Tests of the Python check programs still run by the gate, of the residual-placeholder check, the monitor's collectors and two promises of the hand-written docs.
-// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, tools/drift-checks.py, tools/check-docs.py, tools/check-runtime.py, tools/check-testhygiene.py, usr/libexec/mios/mios-mon.py, automation/98-drift-checks.sh
+// AI-hint: Tests of the Python check programs still run by the gate, of the residual-placeholder check and two promises of the hand-written docs.
+// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, tools/drift-checks.py, automation/98-drift-checks.sh
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{fs, os::unix::fs::symlink, path::Path};
 
 const DRIFT: &str = "tools/drift-checks.py";
-const HYGIENE: &str = "tools/check-testhygiene.py";
 
-fn check(program: &str, name: &str, root: &Path) -> Run {
+fn check(name: &str, root: &Path) -> Run {
     run("python3")
-        .args([program, name])
+        .args([DRIFT, name])
         .env("MIOS_DRIFT_ROOT", root)
         .limit(300)
 }
@@ -27,8 +26,7 @@ fn checkout(files: &[(&str, &str)]) -> tempfile::TempDir {
 
 /// What `code` prints as JSON, with FILE loaded as the module `m`.
 fn module(file: &str, code: &str) -> Result<Value, Box<dyn std::error::Error>> {
-    // Without pip the monitor cannot start an install of its missing display packages.
-    let load = "import importlib.util as u, json, os, sys\nsys.modules['pip'] = None\n\
+    let load = "import importlib.util as u, json, os, sys\n\
                 s = u.spec_from_file_location('m', sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)\n";
     let program = run("python3").args(["-c", &format!("{load}{code}"), file]);
     Ok(serde_json::from_str(
@@ -37,17 +35,10 @@ fn module(file: &str, code: &str) -> Result<Value, Box<dyn std::error::Error>> {
 }
 
 fn an_unknown_check_is_a_usage_error() -> Check {
-    for program in [
-        DRIFT,
-        HYGIENE,
-        "tools/check-docs.py",
-        "tools/check-runtime.py",
-    ] {
-        for args in [&[program][..], &[program, "no-such-check"]] {
-            let done = run("python3").args(args).done()?;
-            assert_eq!(done.code, 2, "{args:?}");
-            has(&done.err, &["usage: "])?;
-        }
+    for args in [&[DRIFT][..], &[DRIFT, "no-such-check"]] {
+        let done = run("python3").args(args).done()?;
+        assert_eq!(done.code, 2, "{args:?}");
+        has(&done.err, &["usage: "])?;
     }
     Ok(())
 }
@@ -57,7 +48,7 @@ fn every_drift_check_reports_on_the_shipped_tree() -> Check {
     let names = module(DRIFT, "print(json.dumps(list(m.SUBCOMMANDS)))")?;
     assert!(!names.as_array().unwrap().is_empty());
     for name in names.as_array().unwrap() {
-        let done = check(DRIFT, name.as_str().unwrap(), repo()).done()?;
+        let done = check(name.as_str().unwrap(), repo()).done()?;
         let said = done.out + &done.err;
         lacks(&said, &["Traceback"])?;
         assert!(
@@ -94,7 +85,7 @@ fn a_broken_configured_resolver_is_refused() -> Check {
     let bin = tempfile::tempdir()?;
     let at = bin.path().join("mios-resolver");
     let refused = |why| {
-        check(DRIFT, name, repo())
+        check(name, repo())
             .env("MIOS_NATIVE_BIN_DIR", bin.path())
             .refused(why)
     };
@@ -139,19 +130,19 @@ fn a_dropped_or_broken_subject_is_never_a_pass() -> Check {
         (clean, &one, "rm -r tests; touch tests", "cannot be listed"),
     ] {
         let dir = checkout(files);
-        check(DRIFT, name, dir.path()).ok()?;
+        check(name, dir.path()).ok()?;
         run("sh")
             .args(["-c", break_it])
             .env("F", files[0].0)
             .dir(dir.path())
             .ok()?;
-        let done = check(DRIFT, name, dir.path()).done()?;
+        let done = check(name, dir.path()).done()?;
         assert_eq!(done.code, 1, "{name}: {break_it}");
         has(&done.err, &[why])?;
     }
     // A checkout that never had the file, and a folder that is no checkout, have nothing to check.
-    check(DRIFT, "surface-parity", checkout(&[]).path()).ok()?;
-    check(DRIFT, "surface-parity", tempfile::tempdir()?.path()).ok()?;
+    check("surface-parity", checkout(&[]).path()).ok()?;
+    check("surface-parity", tempfile::tempdir()?.path()).ok()?;
     Ok(())
 }
 
@@ -174,9 +165,9 @@ fn untracked_tests_are_scanned_but_not_caches() -> Check {
     ];
     skipped.iter().for_each(|folder| plant(folder));
     fs::create_dir(dir.path().join("tests/nested/.git"))?;
-    check(DRIFT, "test-hermeticity", dir.path()).ok()?;
+    check("test-hermeticity", dir.path()).ok()?;
     plant("active");
-    let done = check(DRIFT, "test-hermeticity", dir.path()).done()?;
+    let done = check("test-hermeticity", dir.path()).done()?;
     assert_eq!(
         (done.code, done.err.lines().count()),
         (1, 1),
@@ -184,40 +175,6 @@ fn untracked_tests_are_scanned_but_not_caches() -> Check {
         done.err
     );
     has(&done.err, &["tests/active/test_live.py:2 "])
-}
-
-/// The two comment lexers, compared over a tree of one shell script.
-fn the_comment_lexers_must_agree() -> Check {
-    let dir = checkout(&[("tools/a.sh", "#!/bin/sh\n# One comment.\ntrue\n")]);
-    let lex = |lexer: &Path| {
-        check("tools/check-docs.py", "comment-lex", dir.path()).env("MIOS_COMMENT_LEX_BIN", lexer)
-    };
-    has(&lex(Path::new("")).ok()?, &["SKIPPED: mios-comment-lex"])?;
-    lex(Path::new(""))
-        .env("MIOS_DRIFT_REQUIRE_TOOLS", "1")
-        .refused("were never compared")?;
-    let bin = tempfile::tempdir()?;
-    lex(&stand_in(bin.path(), "nothing", "#!/bin/sh\necho []\n"))
-        .refused("1 files lex differently")?;
-    lex(&stand_in(bin.path(), "broken", "#!/bin/sh\nexit 3\n"))
-        .refused("native lexer execution failed")?;
-    if native("mios-comment-lex").done()?.code == 127 {
-        return skip("mios-comment-lex is not built");
-    }
-    let find = format!(
-        "#!/bin/sh\nexec '{}/tools/lib/native.sh' mios-comment-lex \"$@\"\n",
-        repo().display()
-    );
-    let built = stand_in(bin.path(), "built", &find);
-    has(
-        &lex(&built).ok()?,
-        &["Tested 1 non-python source files", "SUCCESS"],
-    )?;
-    let empty = checkout(&[]);
-    lex(&built)
-        .env("MIOS_DRIFT_ROOT", empty.path())
-        .refused("no source file was compared")?;
-    Ok(())
 }
 
 /// Each old setting path with its older names, all without their MIOS_ prefix.
@@ -299,7 +256,7 @@ fn a_malformed_alias_table_is_refused() -> Check {
          return m.ca_table_errors(SimpleNamespace(COMPAT_ALIAS=rules, COMPAT_ALIAS_EXACT=exact))\n\
          print(json.dumps([{tables}]))"
     );
-    let got = module("tools/check-runtime.py", &code)?;
+    let got = module(DRIFT, &code)?;
     for ((rule, want), got) in rules.iter().zip(got.as_array().unwrap()) {
         let errors = got.as_array().unwrap();
         assert_eq!(
@@ -350,7 +307,7 @@ fn every_temporary_directory_must_be_removed() -> Check {
             .iter()
             .map(|(path, body)| (&**path, &**body))
             .collect();
-        let done = check(HYGIENE, "temp-fixture-cleanup", checkout(&files).path()).done()?;
+        let done = check("temp-fixture-cleanup", checkout(&files).path()).done()?;
         let why = " makes a temporary directory nothing removes";
         let found = done.out.lines().filter(|line| !line.is_empty());
         let mut got: Vec<_> = found.map(|line| line.split(why).next().unwrap()).collect();
@@ -402,96 +359,6 @@ fn a_unit_may_not_keep_a_placeholder() -> Check {
             let run = gate(dir.path(), deployed);
             if why.is_empty() { run.ok()? } else { run.refused(why)? };
         }
-    }
-    Ok(())
-}
-
-/// The monitor's collectors: a name, Python run in its module, and the JSON it prints. D is an empty folder and the
-/// whole PATH, `program` puts a shell script in it, `config` replaces the settings.
-const MONITOR: &[(&str, &str, &str)] = &[
-    (
-        "ports follow the layers and the stack offset",
-        r#"
-import mios_toml
-layers = '[ports]\nstack_id = 1\nllm_light = 1\nadguard_dns = 53\n[ports.categories.ai]\nbase = 32000\nstride = 10\nmembers = ["llm_light"]', '[ports.categories.ai]\nbase = 33000', '[ports.categories.ai]\nbase = 34000'
-config(mios_toml.load_merged(layers=[save(str(i), text) for i, text in enumerate(layers)]))
-m.listening_tcp_ports = lambda: {44000}
-show([s for s in m.get_services() if s[0] != 'wsl-engine'])"#,
-        r#"[["llm_light", 44000, true], ["adguard_dns", 53, false], ["podman-machine", 0, false]]"#,
-    ),
-    (
-        "nothing is healthy without ports or a Windows host",
-        "m.IS_WINDOWS = True; config({}); show(m.get_services())",
-        r#"[["wsl-engine", 0, false], ["podman-machine", 0, false]]"#,
-    ),
-    (
-        "only a successful WSL listing counts",
-        r#"
-def listed(body): program('wsl.exe', body); return sorted(m.running_wsl_distros())
-show([listed(r"printf 'M\000i\000O\000S\000\n\000'"), listed('echo MiOS'), listed('echo ERROR: listing failed; exit 1')])"#,
-        r#"[["MiOS"], ["MiOS"], []]"#,
-    ),
-    // Each layer is read, then removed, from the strongest down.
-    (
-        "on Windows user beats host beats vendor, and fragments beat their file",
-        r#"
-names = 'usr/share/mios/mios.toml', 'usr/lib/mios/mios.d/10-theme.toml', 'etc/mios/mios.toml', 'etc/mios/mios.d/10-theme.toml', 'user/mios.toml', 'user/mios.d/10-theme.toml'
-files = [save(name, f"[colors]\nbg = '#{i:06x}'") for i, name in enumerate(names)]
-m.IS_WINDOWS = True; m.__file__ = D + '/usr/libexec/mios/mios-mon.py'
-m.layer_paths = lambda: [files[0], '/etc/mios/mios.toml', files[4]]
-def strongest(file): bg = m.monitor_config()['colors']['bg']; os.remove(file); return int(bg[1:])
-show([strongest(file) for file in reversed(files)])"#,
-        "[5, 4, 3, 2, 1, 0]",
-    ),
-    (
-        "the engine is online only after a good host answer",
-        r#"
-def online(body): program('podman', body); return m.engine_online(force=True)
-good = """echo '{"host":{"arch":"amd64"}}'"""
-show([m.engine_online(force=True)] + [online(b) for b in (good, good + '; exit 1', 'echo {}', 'echo []', 'echo invalid', 'exec /bin/sleep 9')])"#,
-        "[false, true, false, false, false, false, false]",
-    ),
-    (
-        "a disabled or invalid port is not even tried",
-        r#"
-tried = []
-def closed(*a, **k): tried.append(a); raise OSError('closed')
-m.socket.create_connection = closed
-opened = lambda *ports: [any(m.check_port('127.0.0.1', p) for p in ports), len(tried)]
-show(opened(None, 0, -1, True, '42', 65536) + opened(44000))"#,
-        "[false, 0, false, 2]",
-    ),
-    // The function is only defined where the display packages are installed, so it is read from the source.
-    (
-        "colours and transparency follow the settings on every platform",
-        r#"
-import ast
-node = [n for n in ast.walk(ast.parse(open(m.__file__).read())) if getattr(n, 'name', '') == 'load_ssot_colors']
-exec(compile(ast.Module(node, []), 'm', 'exec'), m.__dict__)
-def clear(windows, **theme):
-    m.IS_WINDOWS = windows; config({'colors': {'bg': '#102030', 'surface': '#203040'}, 'theme': theme})
-    colours, clear = m.load_ssot_colors(); return clear, colours['bg'], colours['surface']
-got = [clear(True, acrylic=True, opacity=75), clear(False, acrylic=True, opacity=75), clear(False, acrylic=False, opacity=75), clear(False, acrylic=True, opacity=100), clear(False)]
-show([[g[0] for g in got], sorted({g[1:] for g in got})])"#,
-        r##"[[true, true, false, false, false], [["#102030", "#203040"]]]"##,
-    ),
-];
-fn the_monitor_reports_what_is_there() -> Check {
-    const HELP: &str = "D = os.environ['PATH'] = os.environ['D']
-def save(name, text):
-    path = f'{D}/{name}'; os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, 'w') as f: f.write(text)
-    return path
-def program(name, body): os.chmod(save(name, '#!/bin/sh\\n' + body), 0o755)
-def config(data): m.monitor_config = lambda: data
-def show(value): print(json.dumps(value))
-";
-    for (name, code, want) in MONITOR {
-        let dir = tempfile::tempdir()?;
-        let folder = dir.path().display();
-        let code = format!("os.environ['D'] = '{folder}'\n{HELP}{code}");
-        let got = module("usr/libexec/mios/mios-mon.py", &code)?;
-        assert_eq!(got, serde_json::from_str::<Value>(want)?, "{name}");
     }
     Ok(())
 }
@@ -573,10 +440,6 @@ pub const CASES: &[Case] = &[
         untracked_tests_are_scanned_but_not_caches,
     ),
     (
-        "the comment lexers must agree",
-        the_comment_lexers_must_agree,
-    ),
-    (
         "the alias table gives every old name",
         every_step_of_the_alias_table_is_used,
     ),
@@ -591,10 +454,6 @@ pub const CASES: &[Case] = &[
     (
         "a unit may not keep a placeholder",
         a_unit_may_not_keep_a_placeholder,
-    ),
-    (
-        "the monitor reports what is there",
-        the_monitor_reports_what_is_there,
     ),
     (
         "docs: MiOS-Cat is called MiOS-Field",

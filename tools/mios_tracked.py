@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Lists tracked files or walks filesystem trees under one explicit enumeration contract (git-index vs filesystem-walk with canonical skip rules).
-# AI-related: tools/drift-checks.py, tools/check-testhygiene.py, tools/check-docs.py, tools/ci-suites.py
+# AI-related: tools/drift-checks.py, tools/ci-suites.py
 # AI-functions: tracked, walk_tree
 """One enumeration contract for "the files in this tree" (task_2434):
 `tracked()` reads `git ls-files` (tracked surface/ratchets; raises on error or

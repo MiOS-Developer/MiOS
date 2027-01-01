@@ -855,11 +855,11 @@ if [ "${MIOS_THEME_PROJECTED:-}" != 1 ] && [ -x /usr/libexec/mios/mios-unit-gen 
     [ -z "${MIOS_OMP_THEME:-}" ] || _mios_projection="${MIOS_OMP_THEME%/*}"
     if /usr/libexec/mios/mios-gen render-tmux-theme --root / --runtime "$_mios_projection"; then
         export MIOS_OMP_THEME="$_mios_projection/mios.omp.json"
-        # Refresh only the MiOS human server ([terminal].socket_root/tmux-UID/[keybindings].socket_name), and
+        # Refresh only the MiOS human server ([terminal.desktop] socket_root/tmux-UID/namespace), and
         # only when its loaded conf digest differs from this render: foreign tmux servers never get MiOS keys,
         # and an unchanged conf is never re-sourced on every new pane.
         if [ -n "${TMUX:-}" ] && [ -x /usr/bin/mios-toml-get ]; then
-            _mios_human="$(/usr/bin/mios-toml-get terminal socket_root 2>/dev/null)/tmux-$(id -u)/$(/usr/bin/mios-toml-get keybindings socket_name 2>/dev/null)"
+            _mios_human="$(/usr/bin/mios-toml-get terminal.desktop socket_root 2>/dev/null)/tmux-$(id -u)/$(/usr/bin/mios-toml-get terminal.desktop namespace 2>/dev/null)"
             _mios_digest="$(sed -n 's/^set -g @mios-conf-digest //p' "$_mios_projection/tmux.conf" 2>/dev/null)"
             if [ "${TMUX%%,*}" = "$_mios_human" ] && [ -n "$_mios_digest" ] \
                 && [ "$(tmux show-options -gqv @mios-conf-digest 2>/dev/null)" != "$_mios_digest" ]; then

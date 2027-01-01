@@ -2,6 +2,7 @@
 // AI-related: tools/native/mios-mon/src/sys/mod.rs, tools/native/mios-mon/src/feed.rs, tools/native/mios-mon/src/chooser.rs, usr/libexec/mios/mios-mcp-server
 use rustix::{
     event::{poll, PollFd, PollFlags, Timespec},
+    fs::OFlags,
     process::{getuid, kill_process, pidfd_open, Pid, PidfdFlags, Signal},
 };
 use std::{
@@ -9,8 +10,9 @@ use std::{
     fs::{self, File, Metadata},
     io::{self, Read, Write},
     net::Shutdown,
+    os::fd::AsFd,
     os::unix::{
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
         net::UnixStream,
         process::{CommandExt, ExitStatusExt},
     },
@@ -118,6 +120,67 @@ pub fn private(meta: &Metadata) -> bool {
 pub fn file_id(meta: &Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
+/// What this user's own FILE holds: a regular one of mode 0600 with at most MAX bytes, never behind a link.
+pub fn manifest(path: &Path, max: u64) -> Option<Vec<u8>> {
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let flags = flags.bits() as i32;
+    let file = File::options().read(true).custom_flags(flags).open(path);
+    let file = file.ok()?;
+    let meta = file.metadata().ok()?;
+    let (mut text, sound) = (Vec::new(), owned(&meta) && meta.mode() & 0o7777 == 0o600);
+    file.take(max + 1).read_to_end(&mut text).ok()?;
+    (meta.is_file() && sound && text.len() as u64 <= max).then_some(text)
+}
+/// When this user's own process PID began, in ticks since boot; None when it is not alive.
+pub fn process_start(pid: u64) -> Option<u64> {
+    let folder = format!("/proc/{pid}");
+    let stat = fs::read_to_string(format!("{folder}/stat")).ok()?;
+    let mut fields = stat.rsplit_once(") ")?.1.split(' ');
+    let alive = fields.next()? != "Z" && owned(&fs::metadata(folder).ok()?);
+    alive.then(|| fields.nth(18)?.parse().ok())?
+}
+/// Whether somebody looks at the terminal desktop whose panel this process is. None when anything about the answer
+/// of its tmux BINARY is not about exactly this process, or it takes longer than LIMIT.
+pub fn attached(halt: &Halt, binary: &str, limit: Duration) -> Option<bool> {
+    let ambient = std::env::var("TMUX").ok()?;
+    let mut ambient = ambient.rsplitn(3, ',').skip(1);
+    let (server, socket) = (ambient.next()?, ambient.next()?);
+    let pane = std::env::var("TMUX_PANE").ok()?;
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !number(server) || !pane.strip_prefix('%').is_some_and(number) {
+        return None;
+    }
+    let path = Path::new(socket);
+    let node = fs::symlink_metadata(path).ok()?;
+    let folder = fs::symlink_metadata(path.parent()?).ok()?;
+    let terminal = File::from(io::stdin().as_fd().try_clone_to_owned().ok()?);
+    let terminal = terminal.metadata().ok()?;
+    if fs::canonicalize(path).ok()? != path
+        || !node.file_type().is_socket()
+        || !owned(&node)
+        || !private(&folder)
+        || !terminal.file_type().is_char_device()
+    {
+        return None;
+    }
+    let format = "#{socket_path}|#{pid}|#{pane_id}|#{pane_pid}|#{pane_tty}|#{session_attached}|#{@mios-desktop-panel}";
+    let mut ask = Command::new(binary);
+    ask.args(["-S", socket, "display-message", "-p", "-t", &pane, format]);
+    let (0, answer) = halt.output(&mut ask, "", limit)? else {
+        return None;
+    };
+    let fields: Vec<_> = answer.trim_end_matches('\n').split('|').collect();
+    let [socket_path, pid, pane_id, pane_pid, tty, clients, "1"] = fields[..] else {
+        return None;
+    };
+    let own = std::process::id().to_string();
+    let tty = fs::metadata(tty).ok()?;
+    let same = [socket_path, pid, pane_id, pane_pid] == [socket, server, &pane, &own]
+        && file_id(&tty) == file_id(&terminal)
+        && tty.rdev() == terminal.rdev();
+    let clients = clients.parse::<u32>().ok()?;
+    same.then_some(clients > 0)
+}
 /// Options that create a file only this user can open.
 pub fn private_file() -> fs::OpenOptions {
     let mut options = File::options();
@@ -160,16 +223,9 @@ pub fn hold_interrupt(args: &[String]) {
 pub fn in_guest(_: &Halt, program: &str) -> io::Result<Command> {
     Ok(Command::new(program))
 }
-/// The command that prints the --monitor-request document; a server that is a script runs under PYTHON.
-pub fn monitor_request(python: &str) -> io::Result<Command> {
-    let mut magic = [0; 4];
-    let native = File::open(SERVER)
-        .and_then(|mut f| f.read_exact(&mut magic))
-        .is_ok_and(|()| magic == *b"\x7fELF");
-    let mut command = Command::new(if native { SERVER } else { python });
-    if !native {
-        command.arg(SERVER);
-    }
+/// The command that prints the --monitor-request document.
+pub fn monitor_request() -> io::Result<Command> {
+    let mut command = Command::new(SERVER);
     command.arg("--monitor-request");
     Ok(command)
 }
@@ -324,6 +380,7 @@ pub fn network_up() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn host_facts_are_plausible() {
@@ -339,6 +396,36 @@ mod tests {
             assert_eq!(ticks(bad), None, "{bad}");
         }
         assert_eq!(ticks("cpu0 1 2 3 4 5 6 7 8 9 9"), Some((27.0, 36.0)));
+    }
+
+    #[test]
+    fn only_own_private_files_and_live_processes_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for (name, mode) in [("own", 0o600), ("open", 0o640), ("odd", 0o400)] {
+            private_file()
+                .create(true)
+                .open(at(name))
+                .unwrap()
+                .write_all(b"text")
+                .unwrap();
+            fs::set_permissions(at(name), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        std::os::unix::fs::symlink("own", at("link")).unwrap();
+        for (name, max, sound) in [
+            ("own", 4, true),
+            ("own", 3, false),
+            ("open", 4, false),
+            ("odd", 4, false),
+            ("link", 4, false),
+            ("none", 4, false),
+            (".", 4, false),
+        ] {
+            let found = manifest(&at(name), max);
+            assert_eq!(found, sound.then(|| b"text".to_vec()), "{name} {max}");
+        }
+        assert!(process_start(std::process::id().into()).is_some_and(|start| start > 0));
+        assert_eq!(process_start(u64::from(u32::MAX)), None);
     }
 
     #[test]

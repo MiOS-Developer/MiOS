@@ -1,5 +1,5 @@
 // AI-hint: Tests of commit hooks, verification snapshots and the hygiene of Python writers and temporary directories.
-// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, .githooks/pre-commit, tools/mios-verify-snapshot, tools/check-testhygiene.py, usr/libexec/mios/mios-git-pre-commit
+// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, .githooks/pre-commit, tools/mios-verify-snapshot, tools/drift-checks.py, usr/libexec/mios/mios-git-pre-commit
 use crate::support::*;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
@@ -104,7 +104,7 @@ fn failure_path_cleanup() -> Check {
     let dir = tempfile::tempdir()?;
     let gate = |name: &str| {
         run("python3")
-            .args(["tools/check-testhygiene.py", name])
+            .args(["tools/drift-checks.py", name])
             .env("MIOS_DRIFT_ROOT", dir.path())
     };
     for name in ["temp-fixture-cleanup", "failure-path-cleanup"] {

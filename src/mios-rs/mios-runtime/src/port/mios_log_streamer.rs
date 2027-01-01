@@ -257,17 +257,16 @@ fn pause(seconds: f64) {
     }
 }
 
-/// `path` without links, as far as it exists.
+/// The absolute `path`, without links as far as it exists.
 fn real(path: &Path) -> PathBuf {
-    let parent = || {
-        Some(
-            fs::canonicalize(path.parent()?)
-                .ok()?
-                .join(path.file_name()?),
-        )
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let known = |part: &Path| {
+        let rest = path.strip_prefix(part).ok()?;
+        Some(fs::canonicalize(part).ok()?.join(rest))
     };
-    let found = fs::canonicalize(path).ok().or_else(parent);
-    found.unwrap_or_else(|| path.to_owned())
+    path.ancestors()
+        .find_map(known)
+        .unwrap_or_else(|| path.clone())
 }
 
 /// Where a run that is not the live journal's may keep a cursor: never in the live one's file.
@@ -1137,9 +1136,17 @@ mod tests {
         );
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(dir.path(), &link).unwrap();
-        let (linked, live) = (link.join("x").display().to_string(), dir.path().join("x"));
-        assert_eq!(private(Some(&linked), &live), None);
-        assert!(private(Some(&linked), &cursor).is_some());
+        // Also where neither the file nor its folder is there yet, and by a path from the current folder.
+        let here = std::env::current_dir().unwrap();
+        for (given, live) in [
+            (link.join("x"), dir.path().join("x")),
+            (link.join("none/x"), dir.path().join("none/x")),
+            ("none".into(), here.join("none")),
+        ] {
+            let given = given.display().to_string();
+            assert_eq!(private(Some(&given), &live), None, "{given}");
+            assert!(private(Some(&given), &cursor).is_some(), "{given}");
+        }
 
         let streamer = streamer(&["--cursor-file", named]);
         assert_eq!(streamer.saved_cursor().unwrap(), None);

@@ -121,7 +121,10 @@ fn connect(view: &toml::Value, folder: &str, writable: bool) -> Outcome<Shared> 
     for (name, link) in shared(view, folder)? {
         let reached = || -> Outcome<(Shared, bool)> {
             let mut client = dial(&link, &format!("{folder}/key"))?;
-            let row = client.query_one("SELECT pg_is_in_recovery()", &[])?;
+            let row = client.query_one(
+                "SELECT current_setting('transaction_read_only') = 'on'",
+                &[],
+            )?;
             Ok((client, row.try_get(0)?))
         };
         match reached() {

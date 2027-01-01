@@ -10,12 +10,12 @@ import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LINT = os.path.join(ROOT, "tools", "check-no-blocking-in-async.py")
+LINT = os.path.join(ROOT, "tools", "drift-checks.py")
 SERVER = os.path.join(ROOT, "usr/lib/mios/agent-pipe/server.py")
 
 
 def _lint(*files):
-    return subprocess.run([sys.executable, LINT, *files], capture_output=True, text=True,
+    return subprocess.run([sys.executable, LINT, "no-blocking-in-async", *files], capture_output=True, text=True,
                           env={**os.environ, "MIOS_DRIFT_ROOT": ROOT})
 
 

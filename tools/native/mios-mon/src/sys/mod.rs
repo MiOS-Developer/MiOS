@@ -51,14 +51,21 @@ macro_rules! children {
                 ended.then(|| (status.code().unwrap_or(-1), text))
             }
             /// Gives ACCEPT each line COMMAND prints, without its newline, until the output or the view ends, a
-            /// line is longer than MAX bytes or ACCEPT returns false. The program is then stopped.
+            /// line is longer than MAX bytes or ACCEPT returns false. The program is then stopped. With MESSAGES the
+            /// lines hold what it prints to stderr too, except on Windows.
             pub fn follow(
                 &self,
                 command: &mut Command,
+                messages: bool,
                 max: usize,
                 mut accept: impl FnMut(&[u8]) -> bool,
             ) -> io::Result<()> {
-                let mut child = super::piped(command.stdin(Stdio::null()))?;
+                let start = if messages {
+                    super::merged
+                } else {
+                    super::piped
+                };
+                let mut child = start(command.stdin(Stdio::null()))?;
                 let mut line = Vec::new();
                 let whole = self.read(&mut child, b"", None, |chunk| {
                     chunk.split_inclusive(|b| *b == b'\n').all(|part| {
@@ -88,6 +95,19 @@ use children;
 fn piped(command: &mut Command) -> io::Result<std::process::Child> {
     command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
 }
+#[cfg(unix)]
+fn merged(command: &mut Command) -> io::Result<std::process::Child> {
+    let (out, both) = io::pipe()?;
+    let child = command.stdout(both.try_clone()?).stderr(both).spawn();
+    // The output ends only once COMMAND has let go of the pipe too.
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = child?;
+    child.stdout = Some(std::os::fd::OwnedFd::from(out).into());
+    Ok(child)
+}
+/// A child's output is read there with calls that an anonymous pipe refuses.
+#[cfg(windows)]
+use piped as merged;
 
 #[cfg(test)]
 mod tests {
@@ -121,13 +141,27 @@ mod tests {
                 let text = "0123456789abcde\n".repeat(20_000);
                 let echoed = halt.output(&mut Command::new("cat"), &text, Duration::from_secs(20));
                 assert!(echoed == Some((0, text)));
-                for (script, max, last, lines) in [
-                    ("printf 'a\\n\\nb'", 9, "", &["a", "", "b"][..]),
-                    ("printf 'a\\nlonger\\nb\\n'; exec sleep 20", 4, "", &["a"]),
-                    ("printf 'a\\nb\\nc\\n'; exec sleep 20", 9, "b", &["a", "b"]),
+                for (script, messages, max, last, lines) in [
+                    ("printf 'a\\n\\nb'", false, 9, "", &["a", "", "b"][..]),
+                    (
+                        "printf 'a\\nlonger\\nb\\n'; exec sleep 20",
+                        true,
+                        4,
+                        "",
+                        &["a"],
+                    ),
+                    (
+                        "printf 'a\\nb\\nc\\n'; exec sleep 20",
+                        false,
+                        9,
+                        "b",
+                        &["a", "b"],
+                    ),
+                    ("echo a >&2; echo b", false, 9, "", &["b"]),
+                    ("echo a >&2; echo b", true, 9, "", &["a", "b"]),
                 ] {
                     let mut got = Vec::new();
-                    halt.follow(&mut sh(script), max, |line| {
+                    halt.follow(&mut sh(script), messages, max, |line| {
                         got.push(String::from_utf8(line.to_vec()).unwrap());
                         line != last.as_bytes() || last.is_empty()
                     })

@@ -262,7 +262,8 @@ pub const FAULTS: &[Fault] = &[
     Fault {
         check: "check_pipe_extraction_parity",
         base: Files(&[
-            "tools/pipe-parity-check.py",
+            "tools/drift-checks.py",
+            "tools/mios_tracked.py",
             "usr/lib/mios/agent-pipe/mios_pipe/observability/session_events.py",
         ]),
         setup: &[],

@@ -29,6 +29,10 @@ SETTINGS = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_settings.py"
 STATUS = "usr/lib/mios/agent-pipe/mios_pipe/portal_status.py"
 
 
+def env_str(name, default=""):
+    return os.environ.get(name, default)
+
+
 def response(content=None, status_code=200, **kwargs):
     return SimpleNamespace(content=content, status_code=status_code)
 
@@ -40,7 +44,7 @@ def handlers(path, names, **injected):
     for node in definitions:
         node.decorator_list = []
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
-    scope = dict(JSONResponse=response, Response=response, log=Mock(), os=os, sys=sys, uuid=uuid, json=json, **injected)
+    scope = dict(JSONResponse=response, Response=response, log=Mock(), os=os, sys=sys, uuid=uuid, json=json, env_str=env_str, **injected)
     exec(compile(ast.fix_missing_locations(ast.Module(body=[future, *definitions], type_ignores=[])), str(ROOT / path), "exec"), scope)
     return scope
 
@@ -58,14 +62,14 @@ class HttpErrorSafety(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(MARKER, json.dumps(result.content))
 
     async def test_cephfs_health(self):
-        import subprocess
-        scope = handlers(PIPE, ["cephfs_health"])
-        with patch.dict(os.environ, {"MIOS_STORAGE_CEPHFS_ENABLE": "true"}), patch.object(subprocess, "run", side_effect=RuntimeError(MARKER)):
+        ceph = AsyncMock(side_effect=RuntimeError(MARKER))
+        scope = handlers(PIPE, ["cephfs_health"], _ceph_json=ceph)
+        with patch.dict(os.environ, {"MIOS_STORAGE_CEPHFS_ENABLE": "true"}):
             result = await scope["cephfs_health"]()
-        self.assertEqual(result["health"]["status"], "UNAVAILABLE")
-        self.assertNotIn(MARKER, json.dumps(result))
-        scope["log"].warning.assert_called_once()
-        with patch.dict(os.environ, {"MIOS_STORAGE_CEPHFS_ENABLE": "true"}), patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout='{"status":"OK"}')):
+            self.assertEqual(result["health"]["status"], "UNAVAILABLE")
+            self.assertNotIn(MARKER, json.dumps(result))
+            scope["log"].warning.assert_called_once()
+            ceph.side_effect, ceph.return_value = None, {"status": "OK"}
             self.assertEqual((await scope["cephfs_health"]())["health"]["status"], "OK")
 
     async def test_lora_failure_and_success(self):
@@ -73,7 +77,7 @@ class HttpErrorSafety(unittest.IsolatedAsyncioTestCase):
         vllm_lane = lambda section: {"heavy_engine": "vllm"} if section == "ai" else {}
         scope = handlers(PIPE, ["lora_load"], _TOOL_BACKEND_HEAVY="unused", _toml_section=vllm_lane,
                          _get_client=AsyncMock(return_value=client))
-        request = SimpleNamespace(json=AsyncMock(return_value={"lora_name": "adapter", "lora_path": "/adapter"}))
+        request = SimpleNamespace(lora_name="adapter", lora_path="/adapter")
         with patch.dict(os.environ, {"MIOS_CONVERGE_INFERENCE_HEAVY_ENGINE_MODE": "single"}):
             self.assert_redacted(await scope["lora_load"](request), 500)
             client.post = AsyncMock(return_value=SimpleNamespace(content=b"ok", status_code=201, headers={}))
@@ -167,7 +171,7 @@ class HttpErrorSafety(unittest.IsolatedAsyncioTestCase):
     async def test_crawl_failure_fallback_and_success(self):
         good = dict(ok=True, markdown="page", url="https://example.invalid", title="Title", internal_links=1, external_links=2)
         scope = handlers(CRAWL, ["crawl"], _crawl_cdp=AsyncMock(side_effect=RuntimeError(MARKER)), _crawl_camoufox=AsyncMock(side_effect=RuntimeError(MARKER)), _md_ok=lambda value: True, CAMOUFOX_ON=True)
-        request = SimpleNamespace(url="https://example.invalid", force_camoufox=False)
+        request = SimpleNamespace(url="https://example.invalid", force_camoufox=False, private_hosts=[])
         result = await scope["crawl"](request)
         self.assertFalse(result["success"])
         self.assertNotIn(MARKER, json.dumps(result))
@@ -311,7 +315,7 @@ class PortalSessionTests(unittest.TestCase):
                  (isinstance(node, ast.Assign) and any(
                      name in assignments for target in node.targets for name in names(target)))]
         applied = login if login is not None else ((config or {}).get("password") or "test-password", "mios")
-        scope = {"os": os, "hashlib": hashlib, "hmac": hmac, "base64": base64,
+        scope = {"os": os, "env_str": env_str, "hashlib": hashlib, "hmac": hmac, "base64": base64,
                  "time": time, "Optional": __import__("typing").Optional,
                  "_portal_login": lambda: applied,
                  "mios_credentials": SimpleNamespace(session_key=lambda _password: None),     # test_mios_devices.py

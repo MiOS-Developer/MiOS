@@ -213,8 +213,9 @@ pub fn tracked_modes(root: &Path) -> Result<BTreeMap<String, String>, String> {
 }
 
 /// The programs that tools are links to, each with its source and how that names a tool.
-const PROGRAMS: [(&str, &str, &str); 3] = [
+const PROGRAMS: [(&str, &str, &str); 4] = [
     ("bin/miosd", "src/mios-rs/mios-runtime/src/port", ROW),
+    ("bin/miosd", "tools/native/mios-mon/src", r#""NAME"\s*=>"#),
     ("bin/mios-install", "tools/native/mios-install/src", ROW),
     (
         "mios-agent-relay",
@@ -237,14 +238,16 @@ pub fn linked_to_program(root: &Path, path: &Path) -> bool {
 /// The source of the tool a link stands for: the first module of its program that names it.
 pub fn ported_source(root: &Path, path: &Path) -> Option<String> {
     let target = std::fs::read_link(path).ok()?;
-    let (_, sources, row) = PROGRAMS.iter().find(|p| target.ends_with(p.0))?;
     let name = regex::escape(path.file_name()?.to_str()?);
-    let row = regex::Regex::new(&row.replace("NAME", &name)).ok()?;
-    let modules = walk(&root.join(sources), Walk::default());
-    let mut sources = modules
-        .iter()
-        .filter_map(|m| std::fs::read_to_string(m).ok());
-    sources.find(|source| row.is_match(source))
+    let mut programs = PROGRAMS.iter().filter(|p| target.ends_with(p.0));
+    programs.find_map(|(_, sources, row)| {
+        let row = regex::Regex::new(&row.replace("NAME", &name)).ok()?;
+        let modules = walk(&root.join(sources), Walk::default());
+        let mut sources = modules
+            .iter()
+            .filter_map(|m| std::fs::read_to_string(m).ok());
+        sources.find(|source| row.is_match(source))
+    })
 }
 
 /// Whether `path` is a file that can be started.
@@ -661,13 +664,18 @@ mod tests {
             Link("bin/built", "../../bin/mios-install"),
             Link("bin/front", "mios-agent-relay"),
             Link("bin/other", "../../bin/mios-install"),
+            Write(
+                "tools/native/mios-mon/src/e.rs",
+                "\"view\" | \"view.py\" => run,",
+            ),
+            Link("bin/view.py", "../../bin/miosd"),
             Link("bin/known", "../../bin/miosd"),
             Link("bin/named", "../../bin/miosd"),
             Link("bin/unknown", "../../bin/miosd"),
         ];
         let tools: Ask = |root| {
             let names = [
-                "own", "known", "named", "built", "front", "unknown", "other", "absent",
+                "own", "known", "named", "built", "front", "view.py", "unknown", "other", "absent",
             ];
             let there = names.map(|n| tool_present(root, &root.join("bin").join(n)));
             format!("{there:?}")
@@ -835,14 +843,14 @@ mod tests {
                 TOOLS,
                 &[],
                 tools,
-                "[true, true, true, true, true, false, false, false]",
+                "[true, true, true, true, true, true, false, false, false]",
             ),
             (
                 "a dangling link to another program does not count",
                 TOOLS,
                 &[Link("bin/known", "../../bin/other")],
                 tools,
-                "[true, false, true, true, true, false, false, false]",
+                "[true, false, true, true, true, true, false, false, false]",
             ),
             (
                 "TOML",

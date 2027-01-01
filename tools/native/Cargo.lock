@@ -3168,7 +3168,6 @@ version = "0.3.0"
 dependencies = [
  "crossterm 0.28.1",
  "mios-inputd",
- "mios-mon",
  "mios-resolver",
  "ratatui 0.29.0",
  "rustix 0.38.44",
@@ -3463,6 +3462,7 @@ dependencies = [
  "icu_normalizer",
  "image",
  "libc",
+ "mios-oscap-gate",
  "mios-resolver",
  "postgres",
  "regex",
