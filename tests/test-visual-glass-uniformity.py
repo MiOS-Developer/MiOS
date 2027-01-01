@@ -128,6 +128,15 @@ class TestVisualGlassUniformity(unittest.TestCase):
         self.assertEqual(check_displays_uniformity((ROOT / "usr/share/mios/displays/Displays.qml").read_text()), [])
         self.assertEqual(check_rofi_concentric((ROOT / "usr/share/mios/rofi/config.rasi").read_text(), self.ssot), [])
 
+    def test_displays_app_imports_only_from_its_own_folder(self):
+        # Quickshell refuses a script outside the folder it starts from, and the whole app then fails to open.
+        folder = ROOT / "usr/share/mios/displays"
+        imports = re.findall(r'^import "([^"]+)"', (folder / "Displays.qml").read_text(encoding="utf-8"), re.M)
+        self.assertIn("Brightness.js", imports)
+        for name in imports:
+            self.assertNotIn("..", name)
+            self.assertTrue((folder / name).exists(), name)
+
     def test_negative_controls_catch_regressions(self):
         self.assertTrue(check_hyprland_rounding("decoration {\n    rounding = 12\n}", self.ssot))
         self.assertTrue(check_glass_preservation("Item { }", self.ssot))

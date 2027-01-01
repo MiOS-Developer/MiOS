@@ -33,8 +33,9 @@ USAGE:
     mios-displays suggest                    Recommended mode/refresh/scale per output, computed from
                                              what each output reports (native size, highest refresh,
                                              EDID physical size vs [desktop.displays.setup].reference_dpi)
-    mios-displays link [OUTPUT]              Color depth each advertised HDMI timing can really carry, from
-                                             the EDID and the link (read only, calculated, not measured)
+    mios-displays link [OUTPUT]              The resolution, refresh and color depth combinations each output
+                                             can carry together, from the EDID, the connector and the link
+                                             (read only, calculated, not measured)
     mios-displays gui [--setup]              Open the Displays app ([desktop.displays].ui); --setup opens
                                              the guided first-logon mode with the recommendation preselected
     mios-displays firstrun                   Once per user (marker [desktop.displays.setup].marker under
@@ -233,6 +234,57 @@ fn edid_of(name: &str) -> Result<Vec<u8>, String> {
     Err(format!("{name}: no EDID"))
 }
 
+/// The DisplayPort link in use on connector `name` and the display's best one. The registers need root.
+fn dp_link_of(name: &str) -> Result<(link::Link, Option<link::Link>), String> {
+    use std::os::unix::fs::FileExt;
+    let entries = fs::read_dir("/sys/class/drm").map_err(|e| e.to_string())?;
+    let connector = entries
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|f| f.to_str())
+                .and_then(|f| f.split_once('-'))
+                .is_some_and(|(_, n)| n == name)
+        })
+        .ok_or_else(|| format!("{name}: no connector"))?;
+    let aux = fs::read_dir(&connector)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("drm_dp_aux"))
+        .ok_or_else(|| format!("{name}: no DisplayPort channel"))?;
+    let node = Path::new("/dev").join(aux.file_name());
+    let file = fs::File::open(&node).map_err(|e| format!("{}: {e}", node.display()))?;
+    let read = |at: u64| {
+        let mut b = [0u8; 16];
+        file.read_exact_at(&mut b, at).map(|()| b)
+    };
+    let caps = read(0).map_err(|e| format!("{name}: {e}"))?;
+    let status = read(0x100).map_err(|e| format!("{name}: {e}"))?;
+    let extended = read(0x2200).unwrap_or_default();
+    let (now, max) = link::dp_links(&caps, &status, &extended);
+    Ok((now.ok_or_else(|| format!("{name}: no trained link"))?, max))
+}
+
+/// The link report of one output. A link that cannot be read is an error, never a guess.
+fn link_of(m: &Monitor) -> Result<Value, String> {
+    let sink = link::Sink::from_edid(&edid_of(&m.name)?)?;
+    let trained = if m.name.starts_with("HDMI-") {
+        None
+    } else if m.name.starts_with("DP-") || m.name.starts_with("eDP-") {
+        Some(dp_link_of(&m.name)?)
+    } else {
+        return Err("this connector type is not modelled".into());
+    };
+    let modes = m.modes();
+    let listed = |t: &link::Timing| {
+        modes.iter().any(|o| {
+            (o.width, o.height) == (t.width, t.height) && (o.refresh - t.hz()).abs() < 0.05
+        })
+    };
+    Ok(link::report(&sink, trained, listed))
+}
+
 fn cmd_link(mut args: Vec<String>) -> Result<Value, String> {
     let only = (!args.is_empty()).then(|| args.remove(0));
     no_extra(&args)?;
@@ -244,21 +296,10 @@ fn cmd_link(mut args: Vec<String>) -> Result<Value, String> {
         .iter()
         .filter(|m| only.as_ref().is_none_or(|o| *o == m.name))
         .map(|m| {
-            if !m.name.starts_with("HDMI-") {
-                return json!({"name": m.name, "error": "only HDMI links are modelled"});
+            match link_of(m) {
+                Ok(link) => json!({"name": m.name, "framebuffer_bpc": m.bitdepth, "refresh_hz": m.refresh, "link": link}),
+                Err(e) => json!({"name": m.name, "error": e}),
             }
-            let sink = match edid_of(&m.name).and_then(|e| link::Sink::from_edid(&e)) {
-                Ok(s) => s,
-                Err(e) => return json!({"name": m.name, "error": e}),
-            };
-            let modes = m.modes();
-            let listed = |t: &link::Timing| {
-                modes.iter().any(|o| {
-                    (o.width, o.height) == (t.width, t.height) && (o.refresh - t.hz()).abs() < 0.05
-                })
-            };
-            json!({"name": m.name, "framebuffer_bpc": m.bitdepth, "refresh_hz": m.refresh,
-                "link": link::report(&sink, listed)})
         })
         .collect();
     Ok(json!({"ok": true, "outputs": outputs}))
@@ -636,9 +677,14 @@ fn cmd_list() -> Result<Value, String> {
         json!({"remaining": p.get("deadline").and_then(Value::as_u64).map(|d| d.saturating_sub(now())),
                "token": p.get("token")})
     });
+    let options: serde_json::Map<String, Value> = ms
+        .iter()
+        .filter_map(|m| Some((m.name.clone(), link_of(m).ok()?["options"].take())))
+        .collect();
     Ok(json!({
         "ok": true,
         "monitors": monitors_json(&ms),
+        "link_options": options,
         "saved": serde_json::to_value(at(&data, "desktop.hyprland.monitors").cloned()
             .unwrap_or(toml::Value::Table(Default::default()))).map_err(|e| e.to_string())?,
         "settings": serde_json::to_value(&s).map_err(|e| e.to_string())?,

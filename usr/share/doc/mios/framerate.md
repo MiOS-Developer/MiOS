@@ -98,9 +98,18 @@ monitor value is written into the source.
 - **Kept apart:** real and generated frame rate, GPU time, pacing and latency. Also mastering peak, panel peak, sustained
   brightness and reference white.
 
-`mios-displays link [OUTPUT]` is the first check. It reads the EDID of an HDMI display and gives, for each advertised timing,
-the depth that fits the link. The source counts as HDMI 2.1 only when the kernel lists a mode that HDMI 2.0 cannot carry. The
-result is calculated, so `measured_wire_depth` is null. Compression is not assumed, and DisplayPort is not modelled yet.
+`mios-displays link [OUTPUT]` is the first check. For each output it reads the EDID, the connector and the link, and lists in
+`options` the resolution, refresh and depth combinations that hold together at full chroma. `best` marks the real trade-offs:
+no other option is at least as good in all three. The Displays app offers those as Best combinations. A lower resolution can free
+bandwidth for more refresh or depth, so nothing is ranked by one maximum alone.
+
+- **HDMI:** the source counts as HDMI 2.1 only when the kernel lists a mode that HDMI 2.0 cannot carry. A 4K mode at 120 Hz is no
+  proof, because the kernel also lists it for 4:2:0 color on HDMI 2.0. Cables do not report their rating, so `cable.detected` is false.
+- **DisplayPort and USB-C:** the link in use is read from the display's registers. It has trained through the source, the cable
+  and the display, so it limits all three. Reading it needs root; without it the output reports an error and no options.
+
+The result is calculated, so `measured_wire_depth` is null. Compression is not assumed. The driver picks the depth it sends, and
+the compositor's own buffer can be shallower than the link allows.
 
 On the reference machine this explains the missing 240 Hz mode: the display's 2560x1440 timing at 239.97 Hz needs
 1056.75 MHz, and the HDMI 2.0 output stops at 600 MHz. At 143.99 Hz (593.75 MHz) only 8 bits fit in full chroma. The display's own

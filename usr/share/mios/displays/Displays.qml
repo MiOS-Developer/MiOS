@@ -7,7 +7,7 @@ import QtQuick.Controls as Controls
 import Quickshell as QS
 import Quickshell.Io
 import "." as MiOS
-import "../quickshell/Brightness.js" as Brightness
+import "Brightness.js" as Brightness
 
 QS.ShellRoot {
     id: root
@@ -18,6 +18,8 @@ QS.ShellRoot {
     property var monitors: []
     property var saved: ({})
     property var settings: ({})
+    // Per output: the resolution, refresh and depth combinations its link carries at full chroma (mios-displays link).
+    property var linkOptions: ({})
     // Unapplied edits keyed by output: {mode, scale, transform, position, disabled}.
     property var edits: ({})
     property string selected: ""
@@ -69,6 +71,13 @@ QS.ShellRoot {
         backend.action = action
         if (action !== "list") console.info("mios-displays " + args.join(" "))
         backend.exec(["mios-displays"].concat(args))
+    }
+    // The best trade-offs the link carries, each tied to the mode that selects it. Other modes are still below.
+    function tradeOffs(m) {
+        return (linkOptions[m.name] || []).filter(o => o.best).map(o => ({
+            value: (m.modes || []).find(md => sizeOf(md) === o.width + "x" + o.height && Math.abs(Number(rateOf(md)) - o.refresh_hz) < 0.05),
+            label: o.width + " × " + o.height + "  ·  " + Math.round(o.refresh_hz) + " Hz  ·  up to " + o.bpc + "-bit"
+        })).filter(o => o.value)
     }
     function refresh() { run(["list"], "list") }
 
@@ -135,6 +144,7 @@ QS.ShellRoot {
                     root.monitors = r.monitors || []
                     root.saved = r.saved || {}
                     root.settings = r.settings || {}
+                    root.linkOptions = r.link_options || {}
                     if (!root.selectedMonitor && root.monitors.length)
                         root.selected = (root.monitors.find(m => m.focused) || root.monitors[0]).name
                     const p = Object.keys(root.saved).find(k => root.saved[k].primary === true)
@@ -439,6 +449,15 @@ QS.ShellRoot {
                         options: [{ value: false, label: "On" }, { value: true, label: "Off" }]
                         current: !!root.value(parent.m.name, "disabled")
                         onChosen: v => root.edit(parent.m.name, "disabled", v)
+                    }
+
+                    Label { text: "Best combinations"; color: theme.subtle; visible: bestCombinations.visible }
+                    Chooser {
+                        id: bestCombinations
+                        visible: options.length > 0
+                        options: root.tradeOffs(parent.m)
+                        current: parent.mode
+                        onChosen: v => root.edit(parent.m.name, "mode", v)
                     }
 
                     Label { text: "Resolution"; color: theme.subtle }
