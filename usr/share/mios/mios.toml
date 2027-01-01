@@ -4747,6 +4747,12 @@ servers                 = 3
 # (two eligible machines run ONE for a new cluster), so a restart never demotes a live voter
 # and costs the cluster its quorum. "" turns the exception off.
 etcd_member_dir         = "/var/lib/rancher/k3s/server/db/etcd/member"
+# The pod and Service ranges k3s runs with (its cluster-cidr / service-cidr; these are k3s's
+# defaults). The firewalld zone mios-pods (usr/lib/firewalld/zones/mios-pods.xml) takes them as
+# its sources, and the policy mios-pods-out lets that zone start connections out through
+# [network].firewalld_default_zone, opening nothing inbound; a gate holds both files to these.
+cluster_cidr            = "10.42.0.0/16"
+service_cidr            = "10.43.0.0/16"
 
 [k3s.cluster.storage]
 
@@ -16659,7 +16665,7 @@ patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patc
            "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch",
            "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch",
            "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch"]
-release_tag = "mios12"
+release_tag = "mios13"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -21413,6 +21419,13 @@ actions_max         = 6          # action buttons per card (the "default" action
 do_not_disturb      = false      # true = only critical notifications show (runtime: quickshell ipc ... call notifications dnd true|false)
 no_anim             = true       # the blob's layer box moves with it: mios-shell asks Hyprland for a no_anim layer rule on
                                  # "mios-notifications" (else the compositor animates each box change and stretches the blob)
+# One event per ingress, not per output. Personal theme overrides stay on the device.
+event_sounds = true
+event_volume_db = -10
+notification_volume_db = -4
+event_theme = "mios-prompt-local"
+event_muted_apps = []
+event_cues = { notification = "message-new-instant", question = "dialog-question", warning = "dialog-warning", error = "dialog-error", failure = "suspend-error", logout = "service-logout", success = "complete" }
 
 # Global display scale policy -- ONE policy for every output, local and remote, on any GPU (Intel,
 # AMD, NVIDIA, virtual). Displays are discovered at runtime; nothing here names an output.
@@ -27371,7 +27384,7 @@ scaffold = true
 dest_dir = "usr/share/doc/mios/adr"
 # name_prefix on a SEQUENTIAL type is an ordinal seed, not a literal: it supplies
 # the zero-pad width and the first number ever allocated. name_ordinal_next tells
-# the scaffolder to allocate max(existing ordinal)+1 by scanning dest_dir.
+# the scaffolder to allocate the lowest unused positive ordinal in dest_dir.
 name_prefix = "0001-"
 name_ordinal_next = true
 name_suffix = ".md"

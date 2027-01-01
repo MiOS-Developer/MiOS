@@ -100,7 +100,8 @@ class TestHermesConfig(unittest.TestCase):
             self.skipTest("PyYAML is not installed")
         with tempfile.TemporaryDirectory() as home:
             Path(home, "config.yaml").write_text("mcp_servers:\n  mios:\n    command: x\n    enabled: false\n")
-            env = {**os.environ, "MIOS_VENDOR_TOML": str(_SHARE / "mios.toml"),
+            # Test the checkout's branding, never the running machine's config_kv rows.
+            env = {**os.environ, "MIOS_DB_AUTHORITATIVE": "0", "MIOS_VENDOR_TOML": str(_SHARE / "mios.toml"),
                    "MIOS_HOST_TOML": os.devnull, "MIOS_USER_TOML": os.devnull}
             run = subprocess.run([sys.executable, str(_TOOL), "--share", str(_SHARE), home],
                                  capture_output=True, text=True, env=env)
@@ -265,7 +266,12 @@ class TestFirstbootKeepsMcpOn(unittest.TestCase):
     def test_no_transform_switches_mcp_servers_off(self) -> None:
         src = (_HERE / "mios-hermes-firstboot").read_text()
         self.assertNotIn('v["enabled"] = False', src)
-        self.assertEqual(src.count('v.pop("enabled", None)'), 2)
+        self.assertIn('v.pop("enabled", None)', src)
+        self.assertIn('/usr/libexec/mios/mios-toml-get hermes-config', src)
+        rust = (_ROOT / "tools/native/mios-toml-get/src/main.rs").read_text()
+        render = rust.split("fn render_hermes_thin_client(", 1)[1].split("fn run_hermes_config(", 1)[0]
+        self.assertRegex(render, r'section == "mcp_servers" && trimmed.starts_with\("enabled:"\) \{\s*continue;')
+        self.assertNotIn("enabled: false", render)
         sync = (_HERE / "mios-hermes-soul-sync").read_text()
         self.assertIn("mios-hermes-surface.py", sync)
 

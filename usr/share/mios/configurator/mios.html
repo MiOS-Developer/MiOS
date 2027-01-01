@@ -2742,6 +2742,8 @@ server_storage = ["nvme", "ssd"]
 unlisted_storage = "ssd"
 servers = 3
 etcd_member_dir = "/var/lib/rancher/k3s/server/db/etcd/member"
+cluster_cidr = "10.42.0.0/16"
+service_cidr = "10.43.0.0/16"
 [k3s.tailscale_operator]
 enabled = false
 repo = "https://pkgs.tailscale.com/helmcharts"
@@ -6981,7 +6983,7 @@ hide_hyprbars = true
 remote = "same"
 [desktop.hyprland.compositor]
 patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch", "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch", "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch", "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch", "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch"]
-release_tag = "mios12"
+release_tag = "mios13"
 [desktop.hyprland.hyprglass]
 layer_blur_fallback = false
 enabled = true
@@ -7632,6 +7634,19 @@ body_max_lines = 6
 actions_max = 6
 do_not_disturb = false
 no_anim = true
+event_sounds = true
+event_volume_db = -10
+notification_volume_db = -4
+event_theme = "mios-prompt-local"
+event_muted_apps = []
+[desktop.notifications.event_cues]
+notification = "message-new-instant"
+question = "dialog-question"
+warning = "dialog-warning"
+error = "dialog-error"
+failure = "suspend-error"
+logout = "service-logout"
+success = "complete"
 [desktop.scaling]
 enabled = true
 apply_to = ["local"]

@@ -386,7 +386,7 @@ def check_seed_rows_secret_free(script: str, toml: str = _TOML) -> list[str]:
         data = tomllib.load(fh)
     rows = {(scope, key): json.loads(value) for scope, key, value in module.config_kv_rows(data)}
     errors = []
-    for dotted in sorted(mios_toml.secret_projection(data)[0]):
+    for dotted in sorted(mios_toml.secret_projection(data)[0] | set(data["security"]["secret_keys"]["paths"])):
         scope, key, *rest = dotted.split(".")
         value = rows.get((scope, key))
         for part in rest:
@@ -411,9 +411,10 @@ class TestSeedNoSecret(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("seed_db_config_paths", _SEED_DB)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        # The seeder cannot import mios_toml (the DB round-trip gate withholds it): its lexical
-        # projection must still name exactly the resolver's paths.
-        self.assertEqual(module.secret_paths(data), set(paths))
+        # The DB gate withholds mios_toml; cover both env names and explicit SSOT paths.
+        self.assertEqual(module.secret_paths(data), paths | set(data["security"]["secret_keys"]["paths"]))
+        data["autounattend"]["accounts"] = [{"password": "sentinel", "name": n} for n in ("a", "b")]
+        self.assertEqual(module.without_secrets(data)["autounattend"]["accounts"], [{"name": "a"}, {"name": "b"}])
 
     def test_negative_filter_dropped(self) -> None:
         with tempfile.TemporaryDirectory() as d:

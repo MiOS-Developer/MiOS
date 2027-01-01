@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AI-hint: The k3s pod and Service ranges ([k3s.cluster].cluster_cidr / service_cidr) as one firewalld zone. Pods may reach the host's kubelet (10250/tcp) and DNS (53); forward lets pod traffic cross the host. Outbound reach comes from the mios-pods-out policy. -->
+<!-- AI-related: usr/share/mios/mios.toml, usr/lib/firewalld/policies/mios-pods-out.xml, tests/test-k3s-pods-firewall.py -->
+<zone>
+  <short>MiOS K3s pods</short>
+  <description>The pod and Service ranges of mios.toml [k3s.cluster] (cluster_cidr, service_cidr). Of the host, only the kubelet and DNS are open to them.</description>
+  <port port="10250" protocol="tcp"/>
+  <port port="53" protocol="udp"/>
+  <port port="53" protocol="tcp"/>
+  <source address="10.42.0.0/16"/>
+  <source address="10.43.0.0/16"/>
+  <forward/>
+</zone>

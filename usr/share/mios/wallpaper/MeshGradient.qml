@@ -23,6 +23,7 @@ Item {
     property real dpr: 1
     property real intro: 1                         // 0..1 login spill
     property bool hdrEnabled: false
+    property bool hdrLinear: false
     property real hdrReferenceNits: 0
     property real hdrPeakNits: 0
     property real hdrExposure: 1.0
@@ -134,7 +135,7 @@ Item {
         property real u_dark: ocean.dark
         property real u_intro: ocean.intro
         property vector2d u_ref: ocean.refGrid
-        property real u_hdr: 1
+        property real u_hdr: ocean.hdrLinear ? 2 : 1
         property real u_reference_nits: ocean.hdrReferenceNits
         property real u_peak_nits: ocean.hdrPeakNits
         property real u_exposure: ocean.hdrExposure
