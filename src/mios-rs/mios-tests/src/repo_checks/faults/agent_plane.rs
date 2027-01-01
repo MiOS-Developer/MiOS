@@ -8,6 +8,7 @@ const VENDOR_CONFIG: &str = "usr/share/mios/ai/v1/config.json";
 const LOCAL: &str = r#""base_url":"http://localhost:"#;
 const CATALOG: &str = "usr/share/mios/ai/v1/tools.generated.json";
 const SURFACE: &str = "usr/share/mios/ai/v1/surface.generated.json";
+const SERVER: &str = "src/mios-rs/mios-agent-pipe/src/server/run.rs";
 const BOUNDARIES: &str = "usr/share/mios/pipe-boundaries.manifest.json";
 const UNTESTED: &str = "usr/lib/mios/agent-pipe/mios_pipe/identity/untested.py";
 const UNNAMED: &str = "mios_pipe/identity/untested.py is named by no unit test";
@@ -286,11 +287,12 @@ pub const FAULTS: &[Fault] = &[
         rows: &[
             (
                 "a route the record lacks",
-                &[Append(
-                    "usr/lib/mios/agent-pipe/server.py",
-                    "\n\n@app.get(\"/probe\")\ndef probe_route():\n    return {}\n",
+                &[Swap(
+                    "src/mios-rs/mios-agent-pipe/src/routing/audio.rs",
+                    "        .route(\"/v1/audio/speech\", post(speech))\n",
+                    "        .route(\"/v1/audio/speech\", post(speech).get(speech))\n",
                 )],
-                &["routes: ADDED 'GET /probe -> probe_route'"],
+                &["routes: ADDED 'GET /v1/audio/speech -> routing::audio'"],
             ),
             (
                 "a recorded route the server lost",
@@ -299,7 +301,26 @@ pub const FAULTS: &[Fault] = &[
                     "\"routes\": [\n",
                     "\"routes\": [\n    \"GET /gone -> gone\",\n",
                 )],
-                &["routes: REMOVED 'GET /gone -> gone' (in golden, gone from server.py)"],
+                &["routes: REMOVED 'GET /gone -> gone' (in the record, gone from the Rust server)"],
+            ),
+            (
+                "a router the server no longer mounts",
+                &[Swap(SERVER, "    (\"audio\", audio::router),\n", "")],
+                &["routes: REMOVED 'POST /v1/audio/speech -> routing::audio'"],
+            ),
+            (
+                "a route whose method cannot be read",
+                &[Swap(
+                    "src/mios-rs/mios-agent-pipe/src/routing/audio.rs",
+                    "post(speech)",
+                    "SPEECH",
+                )],
+                &["the served routes are unknown: routing::audio: no method in \"SPEECH\""],
+            ),
+            (
+                "no Rust server",
+                &[Gone(SERVER)],
+                &["the served routes are unknown: src/mios-rs/mios-agent-pipe/src/server/run.rs is missing"],
             ),
         ],
     },

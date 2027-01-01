@@ -365,7 +365,7 @@ fn fold(text: &str) -> String {
 }
 
 /// `round(value, digits)`
-fn round(value: f64, digits: i64) -> f64 {
+pub(super) fn round(value: f64, digits: i64) -> f64 {
     match usize::try_from(digits) {
         Ok(digits) => format!("{value:.*}", digits.min(330))
             .parse()

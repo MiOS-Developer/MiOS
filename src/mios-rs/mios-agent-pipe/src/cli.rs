@@ -10,6 +10,7 @@ use crate::{
     observability::audit,
     opencode_gateway,
     routing::{portal_assets, portal_edge, toolcatalogue},
+    scheduler::stress,
     server,
     transport::grammar_check,
 };
@@ -41,6 +42,7 @@ const TOOLS: &[Tool] = &[
     }),
     ("mios-chain-verify", audit::main),
     ("mios-audio-stream", audio_stream::main),
+    ("mios-stresstest", stress::main),
     ("mios-tool-catalogue", |args| {
         toolcatalogue::main(&tool().0, args)
     }),
@@ -106,6 +108,7 @@ mod tests {
             (&["mios-agent-relay", "run", "mios-mcp-server"], None),
             (&["/usr/libexec/mios/mios-tool-catalogue"], Some(2)),
             (&["mios-agent-relay", "run", "mios-audio-stream"], Some(2)),
+            (&["usr/libexec/mios/mios-stresstest", "--nope"], Some(2)),
             (
                 &["mios-agent-relay", "run", "mios-chain-verify", "--table=x"],
                 Some(2),

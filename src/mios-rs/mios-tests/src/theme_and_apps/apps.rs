@@ -626,6 +626,28 @@ fn glyphs() -> Check {
     let edited = render().args(["--check"]);
     edited.refused("mios-app-mic-symbolic.svg")?;
     assert_eq!(t.get(&icon("mic")), "<svg/>");
+    // The microphone icon of both servers comes from the catalog: an edit of either copy, or a new drawing, is told.
+    let copies = [
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glyphs_generated.py",
+        "src/mios-rs/mios-agent-pipe/src/routing/portal_glyphs_generated.rs",
+    ];
+    render().ok()?;
+    for copy in copies {
+        let rendered = t.get(copy);
+        assert_eq!(rendered, text(copy), "{copy}");
+        t.put(copy, &rendered.replace("viewBox", "viewbox"));
+        render().args(["--check"]).refused(copy)?;
+        t.put(copy, &rendered);
+    }
+    let mut redrawn: Value = serde_json::from_str(text(catalog))?;
+    redrawn["glyphs"]["mic"] = json!(["M1 1L2 2"]);
+    t.put(catalog, &redrawn.to_string());
+    let said = render().args(["--check"]).refused("drift")?;
+    has(&said, &copies)?;
+    render().ok()?;
+    for copy in copies {
+        has(&t.get(copy), &["M1 1L2 2"])?;
+    }
     // It refuses markup and malformed paths, and a key given twice.
     for bad in [
         "M2 2\"/><script>",

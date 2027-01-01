@@ -359,6 +359,16 @@ Render a self-contained SKILL.md (operator brief L6 'closed-loop self-
 
 <!-- mios-src:1a8135098bf2 from usr/lib/mios/agent-pipe/mios_skills.py:546-550 -->
 
+### The record of served routes
+
+`mios-gen server-routes` reads the routes agent-pipe serves from its Rust source: the routers that
+`ROUTERS` in `src/mios-rs/mios-agent-pipe/src/server/run.rs` names, and every router one of these merges.
+It writes them to `usr/share/mios/ai/v1/surface.generated.json`, one line per method and path with the
+module that answers. `mios-gen sync` runs it, and the gate's `check_surface_parity` fails when a route
+was added, dropped or moved without the record. A route whose path or method it cannot read is an error.
+
+The sections on `mios_surface.py` that follow are about the program that did this for the Python server.
+
 ### Static public-surface projection + diff for the agent-pipe...
 
 Static public-surface projection + diff for the agent-pipe server monolith.
