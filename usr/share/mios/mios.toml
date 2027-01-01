@@ -6991,12 +6991,9 @@ oversize = [
 # added here -- split it. An entry that falls to the ceiling or below, or whose file is gone,
 # fails the gate until it is deleted from this table.
 [debt.module_ceiling_grandfathered]
-"usr/lib/mios/mios_agent_tui.py" = 807
 "usr/lib/mios/mios_credentials.py" = 2360
-"usr/lib/mios/mios_mcp_federation.py" = 994
 "usr/lib/mios/mios_toml.py" = 1696
 "usr/libexec/mios/mios-ipkvm-manager" = 923
-"usr/libexec/mios/mios-mon.py" = 3050
 "usr/libexec/mios/mios-portal-probe" = 922
 "usr/libexec/mios/mios-shadow-test" = 1055
 "usr/libexec/mios/mios-socket-swap" = 964
@@ -8433,7 +8430,6 @@ global_sessions = true
 # Compact: Agents above chat; reserve the right workspace only when it fits.
 # The shipped btop configuration shows the proc box, which needs 16 usable rows.
 enabled = true
-tui_python = "python3"         # shared Fedora Textual/Rich packages
 head_agent = ""                # empty opens the client chooser; NAME bypasses it
 worker_panes = 4
 # The balanced grid fits the live roster to the viewport up to max_slots.
@@ -15495,9 +15491,6 @@ pkgs = [
     "btop",                # required by the global Windows/WSL monitor entry
     "tmux",                # human terminal and peer workspaces
     "oh-my-posh",          # MiOS themed prompt
-    "python3-rich",        # MiOS TUI dashboard (mios-mon.py)
-    "python3-textual",     # MiOS TUI dashboard full monitor
-    "python3-psutil",      # MiOS system resource telemetry
     "bash-completion",     # tab-complete in interactive shells
 ]
 
@@ -15521,7 +15514,6 @@ pkgs = [
     "nodejs", "npm",
     "python3.11", "python3.11-devel",   # agent-pipe venv interpreter (/usr/lib/mios/agents/.venv)
     "ruby", "ruby-devel",
-    "python3-rich", "python3-textual", "python3-psutil",
     "dbus-daemon", "dbus-tools", "gnome-keyring", "libsecret",   # agent CLI credential keyring
     "procps-ng", "util-linux", "shadow-utils", "authselect",
     "sudo", "zsh",
@@ -15574,9 +15566,6 @@ pkgs = [
     "fapolicyd",
     "usbguard",
     "python3.13",
-    "python3-rich",
-    "python3-textual",
-    "python3-psutil",
     "python3-pillow", # bounded local PNG/ICO normalization for authenticated dock icons
     # The manual reader itself: without it the rendered pages are
     # unreachable on the running system.
@@ -15587,7 +15576,7 @@ pkgs = [
 [packages.mcp]
 enable = true
 requires_sections = ["agent_cli"]
-pkgs = ["tmux", "bash", "coreutils", "python3.13", "python3-pip", "fontconfig", "oh-my-posh", "btop", "fastfetch", "python3-rich", "python3-textual", "python3-psutil"]
+pkgs = ["tmux", "bash", "coreutils", "python3.13", "python3-pip", "fontconfig", "oh-my-posh", "btop", "fastfetch"]
 verify_probes = ["tmux", "bash", "python3", "oh-my-posh", "btop", "fastfetch"]
 
 [packages.agent_cli]
@@ -17810,7 +17799,7 @@ pkgs = [
     "python3-openai",
     "python3-httpx",    # mios_mcp imports it directly; never lean on python3-openai pulling it in
     "python3", "python3-pip", "python3-devel",
-    "python3-requests", "python3-rich", "python3-textual", "python3-psutil",
+    "python3-requests",
     "python3-jsonschema", "python3-pyyaml", "python3-cryptography",
     "python3-psycopg3", "python3-psycopg2", # system Python database projections and graph traversal
     "python3-zstandard",                   # system backup's declared compression lane
@@ -20402,7 +20391,7 @@ linux       = "mini"
 windows     = "mini"
 
 # Global tmux session selector (miosd sessions): the default entry of every interactive
-# login (desktop terminal, Linux VT, SSH, ttyd) lists [keybindings].socket_name sessions on
+# login (desktop terminal, Linux VT, SSH, ttyd) lists [terminal.desktop].namespace sessions on
 # this node and on tailnet MiOS nodes, and starts new bare Tmux-OS sessions.
 [terminal.console_login]
 # Root-owned, private per-VT leases prevent delayed logout from reclaiming a new session.
@@ -20411,7 +20400,7 @@ state_directory = "/run/mios-console-sessions"
 [terminal.sessions]
 # Native shared selector entry; hosts may install a compatible session runtime separately.
 program = "/usr/bin/miosd"
-selector         = true        # false = attach [keybindings].terminal_session directly (previous behaviour)
+selector         = true        # false = attach [terminal.desktop].session directly (previous behaviour)
 new_session_name = "tmux-os"   # bare sessions: tmux-os, tmux-os-2, tmux-os-3, ...
 node_os          = ["linux"]   # tailnet peers with these OS values are queried as MiOS nodes
 node_host_glob   = "*"         # tailnet HostName filter for nodes
@@ -20474,7 +20463,7 @@ worker = "${MIOS_TERMINAL_SESSIONS_PROGRAM}"   # the installed miosd; readers re
 pam_service = "mios-remote-login"
 greeter_pam_service = "mios-remote-greeter"
 pam_environment = "/usr/share/mios/pam/remote-login.conf"
-session_command = ["/usr/libexec/mios/mios-terminal", "--default"]   # after real-PAM login: the [terminal].default_action app (the MiOS AI workspace), not the selector; --picker opens the selector, --shell a plain shell
+session_command = ["/usr/libexec/mios/mios-terminal", "--default"]   # after real-PAM login: the [terminal.desktop].default_action app (the MiOS AI workspace), not the selector; --picker opens the selector, --shell a plain shell
 command_timeout_ms = 2000
 startup_timeout_ms = 10000
 auth_timeout_seconds = 300
@@ -20766,6 +20755,9 @@ remote_compact = false # Use viewport geometry on SSH; true explicitly forces co
 resource_min_columns = 60
 resource_min_rows = 16
 resource_command = "exec btop --config /etc/btop/btop.conf --themes-dir /etc/btop/themes"
+# Golden ratio: the head's share (38.2%) of EVERY head/monitor split -- this
+# workspace and the Windows Terminal monitor ([terminal.desktop.layout.monitor]). The monitor
+# takes the rest: on the RIGHT in landscape, on TOP in portrait.
 head_percent = 38
 desktop_min_columns = 160
 desktop_min_rows = 39
@@ -29652,7 +29644,7 @@ ratchet_headroom_lines_pct = 1
 # drain goal: 54941 (floor before the step-16 re-baseline)
 max_shell_lines   = 65759  # bash is glue only (Law 14). Re-baselined from approved merges.
 # drain goal: 27878 (floor before the step-16 re-baseline)
-max_ps_lines      = 34333  # no new PowerShell-as-program (Law 14)
+max_ps_lines      = 33177  # no new PowerShell-as-program (Law 14)
 max_automation_phases = 77  # exactly the NN-*.sh count: mios-gate phase-ratchet fails slack as well as growth
 max_libexec_verbs     = 338  # verbs only; 8 verbs folded into subdirs (task_1008); retired flight-control.sh, mios-dashboard.sh, mios-dup-report (task_3454)
 # Tree shape (task_3531): top-level entries, directories holding tracked files (ancestors included) and
@@ -30307,7 +30299,6 @@ unit = [
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
     "tests/test-deliberate.py",
-    "tests/test-mios-mon-shared-probe.py",
     # Verified fixture suites: no real service, device, provider or image mutation.
     "tests/test-mios-agy-handoff.py",
     "tools/mios-owui-migration/test_plan.py",
@@ -30321,7 +30312,6 @@ unit = [
     "tests/test-task-failover.py",
     "tests/test-pipewire-aec.py",
     "tests/test-workspace-supervision.py",
-    "tests/test-workspace-peer.py",
     "tests/test-agent-pipe-lane-hint-render.py",
     "tests/test-mios-tmux-native-float-chrome.py",
     "tests/test-livepatch-mok.py",
@@ -30406,16 +30396,13 @@ unit = [
     "tests/test-remote-own-desktop.py",
     "tests/test-blender-mcp-live.py",
     "tests/test-blender-mcp-real.py",
-    "tests/test-mcp-federation.py",
     "tests/test-tmuxos-launcher-live.py",
     "tests/test-ui-margin-unify-live.py",
     "tests/test-drift-gate.py",
     # Claimed by the suite-coverage sweep (PR 818, rechecked on main 2026-12-21): each
     # passed an isolated run (env -i, scratch HOME, 120 s limit) before it was listed.
-    "tests/test-monitor-build-activity.py",
     "tests/test-named-palette.py",
     "tests/test-task-145-wbrand-linux-desktop-palette.py",
-    "tests/test-task-1727-mon-typed-excepts.py",
     "tests/test-task-1748-introduce-pydantic-wire-schema.py",
     "tests/test-task-1749-typed-exception-hierarchy-operator.py",
     "tests/test-task-1755-port-mios-argval-enum.py",
@@ -30501,7 +30488,6 @@ tier = "unit"
 "tests/portal-home/settings.test.ts" = "node/TypeScript suite: no tier has a node runner"
 "tests/portal-home/viewport.test.ts" = "node/TypeScript suite: no tier has a node runner"
 "tests/test_adversarial_gateway_stress.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"tests/test_adversarial_m2_monitor_tui.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "tests/test_adversarial_m3_challenger.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "tests/test_getmios_failure_diagnostics.ps1" = "PowerShell script outside the pester runner: no tier invokes it"
 "tests/test_getmios_web_entry.ps1" = "PowerShell script outside the pester runner: no tier invokes it"
@@ -31497,7 +31483,7 @@ scope = [
   "usr/libexec/mios/ux/audio_feedback.py",
   "usr/libexec/mios/ux/diff_auditor.py", "usr/libexec/mios/ux/focus_audio.py",
   "usr/libexec/mios/ux/gnome_extension.py",
-  "usr/lib/mios/mios_mcp_federation.py", "usr/libexec/mios/mcp/sandbox.py",
+  "usr/libexec/mios/mcp/sandbox.py",
   "usr/lib/mios/mios_oscontrol_client.py", "usr/lib/mios/mios_callers.py",
   "usr/lib/mios/ipc/varlink_activator.py",
   "usr/libexec/mios/telemetry/log_archiver.py",
@@ -31512,8 +31498,7 @@ binary = "mios-probe"
 description = "Host readiness, hardware capabilities, and preflight probing"
 replaces = []
 scope = [
-  "usr/libexec/mios/mios-mon.py", "usr/libexec/mios/*.sh",
-  "usr/lib/mios/mios_agent_tui.py",
+  "usr/libexec/mios/*.sh",
   "tools/system-profiler.sh", "tools/run-all-profilers.sh",
   "tools/profile-compare.sh", "tools/fetch-image-facts.sh",
   "tools/vfio-verify.sh", "tools/find-ovmf-firmware.sh",
@@ -40832,8 +40817,6 @@ files = [
   "usr/lib/mios/gateway-agent/session.py",
   "usr/lib/mios/gateway-agent/skill_catalog.py",
   "usr/lib/mios/gateway-agent/tool_registry.py",
-  "usr/lib/mios/mios_agent_tui.py",
-  "usr/lib/mios/mios_mcp_federation.py",
 ]
 
 [[scripts.register]]
@@ -40846,7 +40829,6 @@ files = [
   "usr/lib/mios/ipc/varlink_activator.py",
   "usr/lib/mios/log.sh",
   "usr/lib/mios/mios_access.py",
-  "usr/lib/mios/mios_build_activity.py",
   "usr/lib/mios/mios_callers.py",
   "usr/lib/mios/mios_credentials.py",
   "usr/lib/mios/mios_db_config.py",

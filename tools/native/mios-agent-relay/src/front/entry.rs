@@ -1,7 +1,7 @@
 // AI-hint: The mios-mcp-server command line: workspace commands, worker registry commands, agent launch and serving.
 // AI-related: usr/libexec/mios/mios-mcp-server
 use super::{
-    agents, argv, boot, catalog, clients, common::*, desk, dispatch, http, install, ledger, names,
+    agents, agy, argv, boot, catalog, clients, common::*, desk, dispatch, http, install, ledger, names,
     proto, release, server, trust,
 };
 use crate::obj;
@@ -70,7 +70,7 @@ fn run(args: &[String]) -> Res<i32> {
             }
         }
         ["--workspace", ref rest @ ..] => open_workspace(rest),
-        _ if given("--project-agent-clients") => clients::project_agent_clients(None).map(|()| 0),
+        _ if given("--project-agent-clients") => clients::project_agent_clients(None, false).map(|()| 0),
         ["--agent-cli", ..] => agents::agent_cli_main(&args[1..]),
         ["--worker-repair", old] => registry("", dispatch::repair_dispatch(old)),
         ["--worker-recovery"] => registry("worker_next", dispatch::worker_next(false, true)),
@@ -85,7 +85,7 @@ fn run(args: &[String]) -> Res<i32> {
             match items {
                 Ok(items) => registry(
                     "handoff",
-                    dispatch::handoff(&items, words[0] == "--worker-refill"),
+                    dispatch::handoff(&items, words[0] == "--worker-refill", None),
                 ),
                 refused => registry("main", refused),
             }
@@ -350,6 +350,7 @@ fn launch(name: &str, mut user_args: Vec<String>) -> Res<i32> {
         cloud,
         held,
         role: &role,
+        head_pane: false,
     };
     let Some(ui) = ui else {
         return start.run(None);
@@ -359,18 +360,10 @@ fn launch(name: &str, mut user_args: Vec<String>) -> Res<i32> {
     std::env::set_var("MIOS_TMUX_UI_PANE", pane);
     let marks = "#{@mios-agent-role}|#{@mios-worker-launch-id}|#{@mios-workspace-head}";
     let marks = tmux(socket, &["display-message", "-p", "-t", pane, marks])?;
+    let (marks, seat) = marks.trim().rsplit_once('|').unwrap_or((&marks, ""));
     let launch_id = env("MIOS_WORKER_LAUNCH_ID");
-    let (marks, workspace_head) = marks.trim().rsplit_once('|').unwrap_or((marks.trim(), ""));
     if !owns_tags(marks, wrapper_pane == pane, launch_id.as_deref()) {
         return start.run(None);
-    }
-    // A CLI started by hand in the workspace's own head pane is the head again.
-    if workspace_head == pane
-        && role.is_empty()
-        && launch_id.is_none()
-        && !argv::is_headless_invocation(name, &start.user_args)
-    {
-        start.role = "head";
     }
     // Ctrl-C must not end this process before the tags are cleared.
     let interrupted = Arc::new(AtomicBool::new(false));
@@ -379,6 +372,7 @@ fn launch(name: &str, mut user_args: Vec<String>) -> Res<i32> {
         socket,
         &["set-option", "-p", "-t", pane, "@mios-agent-kind", name],
     )?;
+    start.head_pane = seat == pane;
     let result = start.run(Some((&ui, &interrupted)));
     for tag in names::PANE_TAGS {
         let _ = tmux(socket, &["set-option", "-pqu", "-t", pane, tag]);
@@ -407,6 +401,8 @@ struct Start<'a> {
     cloud: bool,
     held: bool,
     role: &'a str,
+    /// It owns the tags of the pane its workspace names as the head's.
+    head_pane: bool,
 }
 impl Start<'_> {
     /// TAGGED is the pane context whose tags this launch owns, with its Ctrl-C flag.
@@ -420,6 +416,7 @@ impl Start<'_> {
             cloud,
             held,
             role,
+            head_pane,
         } = self;
         let launch_id = env("MIOS_WORKER_LAUNCH_ID");
         if !inspection
@@ -431,11 +428,15 @@ impl Start<'_> {
             let folder = trust::verify_deploy_folder(&std::env::current_dir()?.to_string_lossy())?;
             trust::verify_deploy_folder_trust(name, &folder)?;
         }
-        let is_head = role == "head";
+        // Started by hand in the head's own pane, a client takes the head's place again.
+        let is_head = role == "head"
+            || head_pane
+                && role.is_empty()
+                && launch_id.is_none()
+                && !argv::is_headless_invocation(name, &user_args);
         let mut head = obj! {};
         let mut head_args = Vec::new();
         if !inspection {
-            clients::project_agent_clients(None)?;
             if is_head {
                 let data = config()?;
                 let workspace = need(&data, "mcp.tmux.workspace")?;
@@ -445,11 +446,11 @@ impl Start<'_> {
                     set_all(vars);
                     head_args = brief;
                 }
-                if let Err(error) = enter_head_worktree(name, &data) {
-                    return fail(format!(
+                enter_head_worktree(name, &data).map_err(|error| {
+                    Fail::Other(format!(
                         "Cannot establish verified MiOS head checkout from origin/main: {error}"
-                    ));
-                }
+                    ))
+                })?;
                 if let Some((ui, _)) = tagged {
                     let tag = [
                         "set-option",
@@ -459,11 +460,13 @@ impl Start<'_> {
                         "@mios-agent-role",
                         "head",
                     ];
-                    let _ = tmux(ui.s("socket"), &tag);
+                    tmux(ui.s("socket"), &tag)?;
                 }
             }
+            clients::project_agent_clients(None, name == "agy" && is_head && head_pane)?;
         }
         let program = program(name, cfg, row, cloud)?;
+        let waits_for_brief = name == "agy" && is_head && user_args.is_empty();
         let final_args = if cloud {
             argv::interactive_cloud_args(name, &user_args, &head_args)
         } else if inspection {
@@ -479,8 +482,17 @@ impl Start<'_> {
         if tagged.is_some_and(|(_, interrupted)| interrupted.load(Ordering::Relaxed)) {
             return Ok(130);
         }
-        let command = [vec![program], final_args].concat();
+        if waits_for_brief {
+            if !head_pane {
+                return fail("AGY Head needs the active managed selector pane");
+            }
+            return agy::run_head(&program, &final_args, &*config()?);
+        }
+        let mut command = [vec![program], final_args].concat();
         if !inspection && !cloud && launch_id.is_some() {
+            if name == "agy" {
+                command = agy::stage_worker(command)?;
+            }
             return boot::run_cli(command, held);
         }
         agents::run_agent_cli(command, tagged.map(|(ui, _)| ui))
@@ -578,7 +590,6 @@ fn http_port(words: &[&str], named: Option<String>, data: &Json) -> Res<u16> {
 }
 
 fn serve(words: &[&str]) -> Res<i32> {
-    catalog::agent_pipe_url()?;
     for scope in values(words, "--scope") {
         catalog::add_scope(scope);
     }
@@ -590,7 +601,7 @@ fn serve(words: &[&str]) -> Res<i32> {
     let verified = verified_workspace();
     // Declared before the application, so the delivery child is stopped last.
     let _delivery = match verified.as_deref() {
-        Some("workspace_head") => Some(desk::start_workspace_delivery()?),
+        Some("workspace_head") if !agy::preflight() => Some(desk::start_workspace_delivery()?),
         _ => None,
     };
     // Role projections still pass --tmux-only. Only a verified workspace gets the full catalog despite it.
@@ -599,7 +610,7 @@ fn serve(words: &[&str]) -> Res<i32> {
         !scopes.is_empty() && scopes.iter().all(|scope| *scope == role)
     });
     let terminal_only = words.contains(&"--tmux-only") && !own_scope;
-    if !terminal_only {
+    if !terminal_only && !agy::preflight() {
         catalog::ensure_warm();
         std::thread::Builder::new()
             .name("mcp-refresh".into())
@@ -849,10 +860,11 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
         let as_head = format!("MIOS_AGENT_ROLE=head {launch}");
         // Behind `--` a word is an operand, so this launch asks for no help.
         let operand = launch.replacen("opencode", "opencode|--|--help", 1);
-        let headless = launch.replacen("opencode", "opencode|run|x", 1);
         let (id, other) = ("a".repeat(64), "b".repeat(64));
         let foreign = format!("MIOS_WORKER_LAUNCH_ID={other} {launch}");
-        // case, command, waiter, tags before, marked with the launch id, tags during the launch, tags after
+        let headless = launch.replacen("opencode", "opencode|run|x", 1);
+        let as_worker = format!("MIOS_AGENT_ROLE=worker {headless}");
+        // case, command, waiter, tags before, marked with the launch id or as the head's pane, tags during the launch, tags after
         for row in "\
             nested-head-pane launch absent claude|head|running no claude|head|running claude|head|running
             nested-inherited-head-role head absent claude|head|running no claude|head|running claude|head|running
@@ -863,8 +875,11 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
             own-foreign-launch-id foreign absent || no opencode|| ||
             own-agent-operand operand absent || no opencode|| ||
             own-head head absent || no opencode|head| ||
-            designated-head launch absent || no opencode|head| ||
-            designated-headless headless absent || no opencode|| ||
+            head-pane-relaunched launch absent || head opencode|head| ||
+            head-pane-nested launch absent claude|head|running head claude|head|running claude|head|running
+            head-pane-worker worker absent || head opencode|| ||
+            head-pane-headless headless absent || head opencode|| ||
+            other-heads-pane launch absent || other opencode|| ||
             own-agent-state-set launch absent ||running no opencode||running ||
             own-agent-old-waiter launch old-waiter || no opencode|| ||
             own-agent-waiter launch waiter || no opencode|| opencode||
@@ -881,6 +896,7 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
                 "foreign" => &foreign,
                 "operand" => &operand,
                 "headless" => &headless,
+                "worker" => &as_worker,
                 "plain" => &plain,
                 "tasked" => &tasked,
                 _ => &launch,
@@ -916,10 +932,12 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
             for (tag, value) in names::PANE_TAGS.iter().zip(before.split('|')) {
                 mark(tag, value);
             }
-            if case.starts_with("designated-") {
-                mark("@mios-workspace-head", &pane);
+            match marked {
+                "yes" => mark("@mios-worker-launch-id", &id),
+                "head" => mark("@mios-workspace-head", &pane),
+                "other" => mark("@mios-workspace-head", "%999"),
+                _ => {}
             }
-            mark("@mios-worker-launch-id", if marked == "yes" { &id } else { "" });
             ask(&["wait-for", "-S", "go"]);
             let mut wait = Command::new("tmux");
             wait.args(["-S", &socket, "wait-for", "done"]);
@@ -973,7 +991,8 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
             codex-cloud - |--version cli/npm/bin/codex --version no
             codex openai - cli/npm/bin/codex BRIEF no
             codex - |-m|mios-ai cli/npm/bin/codex -c|model_provider=\"mios\"|-m|mios-ai|BRIEF yes
-            agy - - cli/native/agy BRIEF no
+            agy - - - - no
+            agy - |-p|go cli/native/agy -p|go no
             codex-cloud - - COMPAT cloud no
             codex - - cli/npm/bin/codex BRIEF no"
             .lines()
@@ -1001,6 +1020,7 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
             let mut shell = clean(Command::new("sh"));
             shell
                 .args(["-c", own])
+                .stderr(std::process::Stdio::piped())
                 .env("ENTRY_ARGS", format!("--launch-agent|{name}{words}"))
                 .env("OUT", at(&out))
                 .env("CODEX_HOME", at(&out))
@@ -1013,8 +1033,14 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
             let pid = child.id();
             let done = child.wait_with_output().unwrap();
             let case = format!("{name} {provider} {words}");
-            assert_eq!(done.status.code(), Some(7), "{case}");
             let seen = |file: &str| read(&format!("{out}/{file}"));
+            if program.is_empty() {
+                // Its brief is only ever pasted into the pane that is the head's.
+                let why = "mios-mcp-server: AGY Head needs the active managed selector pane\n";
+                assert_eq!((text(&done.stderr).as_str(), seen("argv")), (why, String::new()));
+                continue;
+            }
+            assert_eq!(done.status.code(), Some(7), "{case}: {}", text(&done.stderr));
             let mut want = vec![at(program)];
             if name == "codex" {
                 for tool in ledger::WORKSPACE_AUTO_TOOLS {

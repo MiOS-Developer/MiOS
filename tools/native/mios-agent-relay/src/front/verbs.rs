@@ -271,13 +271,8 @@ fn run_verb(verb: &str, row: &[&str], rest: &[&str], root: &Path) -> i32 {
 fn monitor(rest: &[&str], root: &Path) -> i32 {
     let view = Path::new("/usr/libexec/mios/mios-mon.py");
     for path in [root.join("usr/libexec/mios/mios-mon.py"), view.into()] {
-        if path.is_file() {
-            let text = path.to_string_lossy();
-            return if executable(&path) {
-                become_program(&text, rest)
-            } else {
-                become_program("python3", &[&[&*text], rest].concat())
-            };
+        if executable(&path) {
+            return become_program(&path.to_string_lossy(), rest);
         }
     }
     let dashboard = "/usr/libexec/mios/mios-dashboard";

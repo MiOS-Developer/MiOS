@@ -79,7 +79,7 @@ fn read_text(path: &Path) -> Result<String, (ErrorKind, String)> {
 }
 
 /// The head brief with the shared workspace contract filled in; None, said on stderr, when unreadable.
-fn load_head_brief(head: &Json) -> Res<Option<String>> {
+pub(super) fn load_head_brief(head: &Json) -> Res<Option<String>> {
     let path = Path::new(brief_path(head)?);
     let brief = match read_text(path) {
         Ok(text) => text.trim().to_string(),

@@ -101,7 +101,6 @@ fn installer_settings() -> Check {
     };
     let files = names("mirror_files");
     assert!(!files.is_empty() && !files.contains(&"installation/mios-mon.py"));
-    assert!(repo().join("usr/libexec/mios/mios-mon.py").is_file());
     let mut keys = names("mirror_toml_keys");
     keys.sort_unstable();
     // The installer offers the [identity] defaults before MiOS is on the machine.

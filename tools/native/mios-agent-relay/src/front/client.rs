@@ -1,5 +1,5 @@
 // AI-hint: A small MCP stdio client for the upstream tmux server and caller-owned federation members.
-// AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_mcp_federation.py
+// AI-related: usr/libexec/mios/mios-mcp-server
 use super::common::*;
 use crate::obj;
 use mios_runtime::support::Json;

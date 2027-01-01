@@ -1443,7 +1443,8 @@ fn check_secrets_never_in_env(root: &Path) -> CheckResult {
         "usr/lib/mios",
         "var/lib/mios",
     ];
-    let mut bad = Vec::new();
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut bad = Vec::<String>::new();
     for rel in DIRS {
         let dir = under(root, rel);
         if !dir.is_dir() {

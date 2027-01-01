@@ -67,6 +67,7 @@ mod sessions;
 mod shaderglass;
 #[cfg(target_os = "linux")]
 mod shell_watchdog;
+#[cfg(unix)]
 mod stateful_backup;
 #[cfg(target_os = "linux")]
 mod stream_pair;
@@ -600,6 +601,7 @@ enum Commands {
     #[cfg(target_os = "linux")]
     RenderCdi(render_cdi::RenderCdiArgs),
     /// Off-Blade backup and restore of pinned stateful services ([k3s.stateful])
+    #[cfg(unix)]
     StatefulBackup {
         #[command(subcommand)]
         action: stateful_backup::StatefulBackupCommand,
@@ -2202,6 +2204,11 @@ fn main() -> std::process::ExitCode {
     if let Some(code) = mios_mon::dispatch(&args) {
         return code.into();
     }
+    // The list of tools; the runtime names the others.
+    #[cfg(unix)]
+    if args.iter().skip(1).eq(["run"]) {
+        println!("mios-mon.py");
+    }
     // Before the async runtime starts, so a small ported daemon carries no worker threads.
     #[cfg(unix)]
     if let Some(rc) = mios_runtime::dispatch(&args) {
@@ -2608,6 +2615,7 @@ async fn run(args: Vec<String>) {
                 }
             }
         }
+        #[cfg(unix)]
         Commands::StatefulBackup { action } => {
             if let Err(error) = stateful_backup::run(action) {
                 eprintln!("[miosd] stateful-backup: {error}");
