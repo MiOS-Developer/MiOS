@@ -23,6 +23,7 @@ mod framerate;
 mod games;
 mod inputd;
 mod nested;
+mod osk;
 mod pip;
 mod room;
 mod shaderglass;
@@ -39,6 +40,7 @@ pub const CASES: &[&[Case]] = &[
     inputd::CASES,
     inputd::pad::CASES,
     nested::CASES,
+    osk::CASES,
     pip::CASES,
     room::CASES,
     shaderglass::CASES,

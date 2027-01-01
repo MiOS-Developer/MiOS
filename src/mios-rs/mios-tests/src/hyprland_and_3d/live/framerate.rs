@@ -31,7 +31,7 @@ const NO_WAIT: &str = "[desktop.framerate]\nmodeset_hold_ms = 0\nmodeset_min_int
 const FIXTURES: &str = "tests/fixtures/framerate";
 
 /// A Python with the D-Bus bindings, for the stand-in services.
-fn python() -> Fallible<&'static str> {
+pub(super) fn python() -> Fallible<&'static str> {
     needs(&["dbus-daemon"])?;
     let works = |python: &&str| {
         let mut import = Command::new(python);
