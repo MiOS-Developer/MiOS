@@ -72,7 +72,7 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_manual_generated",
-        base: Whole,
+        base: Rendered,
         setup: &[],
         rows: &[
             (

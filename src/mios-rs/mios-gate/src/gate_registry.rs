@@ -1,5 +1,5 @@
 // AI-hint: Verifies gate definitions, bounded main registrations and drift-tool references without mutating sources.
-// AI-related: automation/98-drift-checks.sh, tests/drift-gate-negatives.sh
+// AI-related: automation/98-drift-checks.sh, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs
 
 use crate::Report;
 use regex::Regex;

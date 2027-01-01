@@ -27886,8 +27886,8 @@ commands = ["just", "git", "gh"]
 commands = ["just", "git", "gh"]
 
 [testing.negative_coverage_exempt]
-# Shrink-only: exempt may never hold more than max_exempt entries; lower this as checks gain negatives.
-max_exempt = 11
+# Shrink-only: exempt may never hold more than max_exempt entries; lower this as checks gain planted faults.
+max_exempt = 7
 exempt = [
   # Authenticode verification: no-ops unless [security.powershell_signing]
   # names a cert AND a Windows PowerShell is present, neither of which holds on
@@ -27909,14 +27909,6 @@ exempt = [
   # AGY-TASKS.md (mios-task: task_2115 slice overlaps the one before it), so the
   # check is red on an unplanted copy and a plant would prove nothing.
   "check_coordination_hygiene",
-  # Negative test coverage: meta-ratchet verifying negative test coverage.
-  "check_negative_test_coverage",
-  # No hardcode: requires hardcoded version/URL static scanner.
-  "check_no_hardcode",
-  # Template conformance: requires template conformance validator.
-  "check_template_conformance",
-  # Var closure: requires variable closure scope analyzer.
-  "check_var_closure"
 ]
 
 # ----------------------------------------------------------------------------
@@ -27950,15 +27942,6 @@ bands = [
   { range = [85, 99], purpose = "finalize/validators" },
 ]
 
-[drift.negatives_effective]
-# check_negatives_are_effective: every test_ fn in tests/drift-gate-negatives.sh must call
-# its gate at least twice around a mutation (red, then green after restore). Shrink-only
-# exemptions for tests that today prove only the red direction; fix the test, then drop it here.
-single_phase = [
-  "test_check_no_silent_tool_skips",
-  "test_hardcode_lint_anchored_allowlist",
-  "test_require_tools"
-]
 [drift.doc_metrics]
 # check_doc_metric_derivation (TD-8): a doc line-count claim ("~26k", "8,961 lines",
 # "9k-ln") written next to a tracked file path must match the real `wc -l`.
@@ -28000,32 +27983,6 @@ ignore = [
   "Unit has no Listen setting",
   "has a bad unit file setting",
   "system\\.slice\\.d/",
-]
-
-# task_2343: the nineteen re-registered negative tests (tests/drift-gate-negatives.sh) paired with the
-# gate each one must turn red. tests/test-task-2343-prove-nineteen-re-registered.py neuters the gate and
-# requires its test to fail; a test that still passes is not exercising its gate.
-[drift.negative_gates]
-pairs = [
-  "test_cargo_deny=check_cargo_deny",
-  "test_unit_projection=check_unit_projection",
-  "test_port_fallbacks=check_port_fallbacks",
-  "test_globals_generated=check_globals_generated",
-  "test_node_pool=check_node_pool",
-  "test_pipeline_numbering=check_pipeline_numbering",
-  "test_ports_category_schema=check_ports_category_schema",
-  "test_powershell_parse=check_powershell_parse",
-  "test_ps_redirectors=check_ps_redirectors",
-  "test_resolved_env_lossless=check_resolved_env_lossless",
-  "test_ssot_consumer_keys=check_ssot_consumer_keys",
-  "test_unpinned_runtime_fetches=check_unpinned_runtime_fetches",
-  "test_value_aliases=check_value_aliases",
-  "test_vendored_assets_non_stub=check_vendored_assets_non_stub",
-  "test_windows_exe_provenance=check_windows_exe_provenance",
-  "test_bash_phase_ratchet=check_bash_phase_ratchet",
-  "test_metal_vs_hosted=check_metal_vs_hosted",
-  "test_no_duplicate_value_key=check_no_duplicate_value_key",
-  "test_no_hardcoded_ssot_literal=check_no_hardcoded_ssot_literal",
 ]
 
 # Task 1732 ratchet: the layered mios.toml is parsed ONLY by the shared resolver
@@ -29949,14 +29906,6 @@ max_toplevel_ps1_tests = 3
 # a new per-task file; each domain merge lowers this to the measured count, and
 # it ends at 0. check_no_new_task_tests reads it; ratchet-direction refuses a raise.
 max_task_test_files = 335
-# Shrink-only. check_negatives_registered has always CLAIMED that every
-# drift check has a negative test; it only detected orphans. This is the
-# measured gap it never enforced: write a test, lower the number.
-# 48 -> 47: four new two-sided tests, less five the tightened
-# argument-position coverage predicate correctly re-counted.
-# 44 -> 31: nine new shell negatives (wave 9), four stale counts dropped.
-# 31 -> 14: seventeen new shell negatives (HOLLOW-01 batch 3).
-max_checks_without_negative = 14
 
 [ci.rust_fmt]
 # rustfmt.toml in each cargo workspace pins this edition; mios-ci.yml rust-gate runs `cargo fmt --all --check`.
@@ -30134,9 +30083,8 @@ reject = true
 # in the drift gate): a gate rewritten away by a concurrent writer leaves its tool
 # file behind with nothing calling it. These are the files it reads.
 gate = "automation/98-drift-checks.sh"
-harness = "tests/drift-gate-negatives.sh"
 tool_globs = ["tools/check-*.py", "tools/check-*.sh"]
-consumers = ["automation/*.sh", "automation/*/*.sh", "Justfile", "tests/drift-gate-negatives.sh", "usr/share/mios/mios.toml", ".forgejo/*/*", "tools/*.py", "tools/*.sh"]
+consumers = ["automation/*.sh", "automation/*/*.sh", "Justfile", "usr/share/mios/mios.toml", ".forgejo/*/*", "tools/*.py", "tools/*.sh"]
 # Files that may exist without a caller, by basename; empty by design.
 exempt = []
 [tests.difftest]
@@ -30533,7 +30481,6 @@ unit = [
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
     "automation/98-drift-checks.sh",
-    "tests/drift-gate-negatives.sh",
 ]
 
 # Directories whose suites are discovered rather than listed, so a new sibling
@@ -31467,7 +31414,7 @@ exempt = ["ai-plane", "automation-glue", "tests"]
 [tools.classification]
 dev_dir = "tools/dev"
 dev_only = [
-  { path = "tools/dev/ascii-sweep.py",  evidence = "one-shot typography scrub; only callers are the gate scope globs and the check_tracked_readable fixture in tests/drift-gate-negatives.sh; no automation/*.sh or 98-drift-checks.sh call" },
+  { path = "tools/dev/ascii-sweep.py",  evidence = "one-shot typography scrub; only callers are the gate scope globs and the check_tracked_readable fixture of the gate's own tests; no automation/*.sh or 98-drift-checks.sh call" },
 ]
 # Already retired before this task: ported to the native mios-gen binary (standardize-docs, sync-wiki, roadmap-index) or deleted (update-agy-tasks, fix-agy, apply-unification).
 retired = ["tools/standardize-docs.py", "tools/sync-wiki.py", "tools/roadmap-index.py", "tools/update-agy-tasks.py", "tools/fix-agy.py", "tools/apply-unification.py", "tools/dev/journal-sync.py", "tools/dev/refresh-env.py"]

@@ -91,7 +91,7 @@ The dnf-vs-rpm-ostree choice moves into `lib/packages.sh` behind `case "$MIOS_SU
 
 **Phase 1 — classification + enforcement (no behavior change)**
 3. Add `# MIOS_APPLY_CLASS=` header to every `automation/[0-9][0-9]-*.sh` per the table. Pure comments.
-4. Extend `automation/98-drift-checks.sh` (clone the `MIOS_INSTALLER_ROLE` check): "every numbered stage declares exactly one MIOS_APPLY_CLASS" + a `tests/drift-gate-negatives.sh` case. Invariant lands **before** code depends on it.
+4. Extend `automation/98-drift-checks.sh` (clone the `MIOS_INSTALLER_ROLE` check): "every numbered stage declares exactly one MIOS_APPLY_CLASS" + a `src/mios-rs/mios-tests/src/repo_checks/faults/` case. Invariant lands **before** code depends on it.
 
 **Phase 2 — shared engine (behind the wrapper; bake unchanged)**
 5. Extract `lib/stage-runner.sh` from `build.sh:204-329`; `build.sh` sources + `run_stages`. Byte-diff the summary vs Phase 0.

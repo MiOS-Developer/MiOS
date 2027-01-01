@@ -1,7 +1,6 @@
-// AI-hint: Tree hygiene checks: injected test fixtures left in tracked files, negative tests never invoked or never written, and tracked files that cannot be read.
-// AI-related: usr/share/mios/mios.toml, tests/drift-gate-negatives.sh, automation/98-drift-checks.sh, src/mios-rs/mios-build/src/lib.rs
-use super::registrations::Negatives;
-use super::support::{at, ssot, text_lossy, toml_file, tracked, tracked_modes, Check, Ctx, SSOT};
+// AI-hint: Tree hygiene checks: injected test fixtures left in tracked files, and tracked files that cannot be read.
+// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, src/mios-rs/mios-build/src/lib.rs
+use super::support::{at, ssot, toml_file, tracked, tracked_modes, Check, Ctx, SSOT};
 use regex::Regex;
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, ErrorKind, Read};
@@ -9,9 +8,6 @@ use std::path::{Component, Path, PathBuf};
 
 pub const CHECKS: &[super::Named] = &[
     ("leaked-fixtures", leaked_fixtures),
-    ("negatives-registered", |ctx| {
-        negatives_registered(&ctx.root).unwrap_or_else(Check::cannot_run)
-    }),
     ("tracked-readable", |ctx| {
         tracked_readable(&ctx.root).unwrap_or_else(Check::cannot_run)
     }),
@@ -31,9 +27,8 @@ const BACKUP_SUFFIXES: [&str; 8] = [
     ".neg-bak",
     ".negtmp",
 ];
-/// Files that may name the fixtures: the harness, the gate, and indexes that quote them.
-const MARKER_ALLOWED: [&str; 8] = [
-    "tests/drift-gate-negatives.sh",
+/// Files that may name the fixtures: the gate, and indexes that quote them.
+const MARKER_ALLOWED: [&str; 7] = [
     "tools/check-testhygiene.py",
     "automation/98-drift-checks.sh",
     "usr/share/mios/reference/manual-corpus.tsv",
@@ -42,9 +37,6 @@ const MARKER_ALLOWED: [&str; 8] = [
     "specs/manifest.json",
     "root-manifest.json",
 ];
-
-const HARNESS: &str = "tests/drift-gate-negatives.sh";
-const GATE: &str = "automation/98-drift-checks.sh";
 
 /// An I/O error in the words Python uses for it, keeping its kind.
 fn os_error(e: &io::Error, path: &Path) -> io::Error {
@@ -132,97 +124,6 @@ fn ssot_or_empty(root: &Path) -> Result<toml::Value, String> {
     } else {
         Ok(toml::Value::Table(toml::Table::new()))
     }
-}
-
-fn negatives_registered(root: &Path) -> Result<Check, String> {
-    let failed = |findings| Ok(Check::of(findings, ""));
-    let read = |rel: &str| {
-        let path = root.join(rel);
-        text_lossy(&path)
-            .map(|t| unix_newlines(&t))
-            .map_err(|e| os_error(&e, &path))
-    };
-    let captures = |pattern: &str, text: &str| -> Result<Vec<String>, String> {
-        let re = Regex::new(pattern).map_err(|e| e.to_string())?;
-        Ok(re.captures_iter(text).map(|c| c[1].to_owned()).collect())
-    };
-
-    let harness = match read(HARNESS) {
-        Ok(text) => text,
-        Err(e) => return failed(vec![format!("{HARNESS} unreadable: {e}")]),
-    };
-    let Negatives {
-        defined,
-        invoked,
-        covered,
-    } = Negatives::read(&harness)?;
-    if defined.is_empty() {
-        return failed(vec![format!(
-            "{HARNESS} defines no negative test -- the subject of this check is missing"
-        )]);
-    }
-    let orphans: Vec<_> = defined.difference(&invoked).collect();
-    if !orphans.is_empty() {
-        let mut out =
-            vec!["negative test(s) defined but never invoked -- coverage that is not:".to_owned()];
-        out.extend(orphans.iter().take(15).map(|o| format!("  {o}")));
-        if orphans.len() > 15 {
-            out.push(format!("  ... and {} more", orphans.len() - 15));
-        }
-        return failed(out);
-    }
-
-    let unread = "cannot read the gate or [tests].max_checks_without_negative";
-    let gate = match read(GATE) {
-        Ok(text) => text,
-        Err(e) => return failed(vec![format!("{unread}: {e}")]),
-    };
-    if let Err(e) = read(SSOT) {
-        return failed(vec![format!("{unread}: {e}")]);
-    }
-    let ssot = ssot(root).map_err(|e| format!("{unread}: {e}"))?;
-    let Some(tests) = ssot.get("tests") else {
-        return failed(vec![format!("{unread}: 'tests'")]);
-    };
-    let Some(ceiling) = tests.get("max_checks_without_negative") else {
-        return failed(vec![format!("{unread}: 'max_checks_without_negative'")]);
-    };
-    let ceiling = ceiling
-        .as_integer()
-        .ok_or("[tests].max_checks_without_negative is not an integer")?;
-
-    let main = captures(r"(?ms)^main\(\) \{(.*?)^\}", &gate)?;
-    let Some(body) = main.first() else {
-        return failed(vec![format!(
-            "could not locate main() in {GATE} -- the dispatch list is the subject"
-        )]);
-    };
-    let dispatched = captures(
-        r"(?m)^[ \t]*(?:_run_check[ \t]+)?(check_[a-z0-9_]+)[ \t]*$",
-        body,
-    )?;
-    if dispatched.len() < 50 {
-        return failed(vec![format!(
-            "only {} dispatched checks parsed from main() -- the subject list is wrong",
-            dispatched.len()
-        )]);
-    }
-    let uncovered: BTreeSet<_> = dispatched
-        .iter()
-        .filter(|c| !covered.contains(*c))
-        .collect();
-    let count = uncovered.len();
-    if count as i64 > ceiling {
-        let mut out = vec![format!(
-            "drift checks with no negative test: {count} > ceiling {ceiling} (write one, then lower [tests].max_checks_without_negative)"
-        )];
-        out.extend(uncovered.iter().take(15).map(|c| format!("  {c}")));
-        return failed(out);
-    }
-    Ok(Check::pass(format!(
-        "{} negative test(s), all invoked; {count}/{ceiling} dispatched check(s) have none",
-        defined.len()
-    )))
 }
 
 fn tracked_readable(root: &Path) -> Result<Check, String> {
@@ -438,7 +339,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn leaks_unrun_tests_and_unreadable_files_are_named() {
+    fn leaks_and_unreadable_files_are_named() {
         const LEAKS: &str = "leaked-fixtures";
         const NONE_ALLOWED: Do = Write(SSOT, "[tests]\nmax_leaked_fixtures = 0\n");
         const LEAK: Do = Write(
@@ -463,22 +364,6 @@ mod tests {
             "a.txt:1: carries an injected test fixture: {}",
             &long_line[..90]
         );
-
-        const NEGATIVES: &str = "negatives-registered";
-        const TESTS: &str = "test_a() {\n    _neg_gate check_c10\n    bash \"x.sh\" check_c11\n    \"$GATE\" check_c12\n}\ntest_b() {\n    :\n}\n_run_test test_a\n    test_b\n";
-        let calls: String = (10..60)
-            .map(|n| format!("    {}check_c{n}\n", ["", "_run_check "][n % 2]))
-            .collect();
-        let gate = format!("main() {{\n{calls}}}\n");
-        let (gate, uncalled) = (Write(GATE, &gate), format!("{TESTS}test_c() {{\n:\n}}\n"));
-        let many_uncalled: String = (10..27).map(|n| format!("test_x{n}() {{\n")).collect();
-        let mut many_orphans =
-            vec!["negative test(s) defined but never invoked -- coverage that is not:".to_owned()];
-        many_orphans.extend((10..25).map(|n| format!("  test_x{n}")));
-        many_orphans.push("  ... and 2 more".into());
-        let mut uncovered = vec!["drift checks with no negative test: 47 > ceiling 46 (write one, then lower [tests].max_checks_without_negative)".to_owned()];
-        uncovered.extend((13..28).map(|n| format!("  check_c{n}")));
-        const AT_47: Do = Write(SSOT, "[tests]\nmax_checks_without_negative = 47\n");
 
         const READABLE: &str = "tracked-readable";
         const ALL_READ: &str = "clean: every tracked file is present and readable";
@@ -583,11 +468,11 @@ path = "main.rs"
 
         let rows: &[Row] = &[
             (
-                "the harness may name its fixtures; links to directories hold none",
+                "the gate may name its fixtures; links to directories hold none",
                 LEAKS,
                 &[&[
                     NONE_ALLOWED,
-                    Write(HARNESS, MARKER),
+                    Write("automation/98-drift-checks.sh", MARKER),
                     Write("a.txt", "one\n"),
                     Write("data/b.txt", ""),
                     Link("dir", "data"),
@@ -704,100 +589,6 @@ path = "main.rs"
                 &[&[NONE_ALLOWED]],
                 &[Remove(".git")],
                 &["cannot run: git ls-files failed in <root> (exit 128): fatal: not a git repository*"],
-            ),
-            (
-                "every test invoked, each way a check is covered",
-                NEGATIVES,
-                &[&[gate, AT_47, Write(HARNESS, TESTS)]],
-                &[],
-                &["clean: 2 negative test(s), all invoked; 47/47 dispatched check(s) have none"],
-            ),
-            (
-                "more uncovered checks than the ceiling",
-                NEGATIVES,
-                &[&[gate, Write(SSOT, "[tests]\nmax_checks_without_negative = 46\n"), Write(HARNESS, TESTS)]],
-                &[],
-                &uncovered.iter().map(String::as_str).collect::<Vec<_>>(),
-            ),
-            (
-                "a test nothing invokes",
-                NEGATIVES,
-                &[&[gate, AT_47, Write(HARNESS, &uncalled)]],
-                &[],
-                &[
-                    "negative test(s) defined but never invoked -- coverage that is not:",
-                    "  test_c",
-                ],
-            ),
-            (
-                "the first fifteen of them are shown",
-                NEGATIVES,
-                &[&[Write(HARNESS, &many_uncalled)]],
-                &[],
-                &many_orphans.iter().map(String::as_str).collect::<Vec<_>>(),
-            ),
-            (
-                "a harness without a test",
-                NEGATIVES,
-                &[&[gate, Write(SSOT, "[tests]\nmax_checks_without_negative = 99\n"), Write(HARNESS, "")]],
-                &[],
-                &["tests/drift-gate-negatives.sh defines no negative test -- the subject of this check is missing"],
-            ),
-            (
-                "no harness",
-                NEGATIVES,
-                &[&[gate, AT_47]],
-                &[],
-                &["tests/drift-gate-negatives.sh unreadable: [Errno 2] No such file or directory: '<root>/tests/drift-gate-negatives.sh'"],
-            ),
-            (
-                "no gate",
-                NEGATIVES,
-                &[&[AT_47, Write(HARNESS, TESTS)]],
-                &[],
-                &["cannot read the gate or [tests].max_checks_without_negative: [Errno 2] No such file or directory: '<root>/automation/98-drift-checks.sh'"],
-            ),
-            (
-                "no mios.toml for the ceiling",
-                NEGATIVES,
-                &[&[gate, Write(HARNESS, TESTS)]],
-                &[],
-                &["cannot read the gate or [tests].max_checks_without_negative: [Errno 2] No such file or directory: '<root>/usr/share/mios/mios.toml'"],
-            ),
-            (
-                "no [tests]",
-                NEGATIVES,
-                &[&[gate, Write(SSOT, ""), Write(HARNESS, TESTS)]],
-                &[],
-                &["cannot read the gate or [tests].max_checks_without_negative: 'tests'"],
-            ),
-            (
-                "no ceiling on uncovered checks",
-                NEGATIVES,
-                &[&[gate, Write(SSOT, "[tests]\n"), Write(HARNESS, TESTS)]],
-                &[],
-                &["cannot read the gate or [tests].max_checks_without_negative: 'max_checks_without_negative'"],
-            ),
-            (
-                "that ceiling is not a number",
-                NEGATIVES,
-                &[&[gate, Write(SSOT, "[tests]\nmax_checks_without_negative = \"9\"\n"), Write(HARNESS, TESTS)]],
-                &[],
-                &["cannot run: [tests].max_checks_without_negative is not an integer"],
-            ),
-            (
-                "a gate without main()",
-                NEGATIVES,
-                &[&[AT_47, Write(GATE, "check_a\n"), Write(HARNESS, TESTS)]],
-                &[],
-                &["could not locate main() in automation/98-drift-checks.sh -- the dispatch list is the subject"],
-            ),
-            (
-                "a gate that dispatches next to nothing",
-                NEGATIVES,
-                &[&[AT_47, Write(GATE, "main() {\n    check_a\n    # check_b\n}\n"), Write(HARNESS, TESTS)]],
-                &[],
-                &["only 1 dispatched checks parsed from main() -- the subject list is wrong"],
             ),
             (
                 "links resolve inside the image root, and a mask is no source",

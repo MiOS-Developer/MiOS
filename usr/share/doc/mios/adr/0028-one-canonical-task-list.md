@@ -180,7 +180,7 @@ Done when:
    evidence on every completed record, canonical serialization (LF only), no retired or second store, the
    frozen history rebuilds, the migrated count and identity digest hold, no archived edge is a block, overrides
    validate, and `TASKS.md` equals its render.
-2. `tests/drift-gate-negatives.sh test_task_store` plants a duplicate id, a hand-edited `TASKS.md` task line,
+2. `check_task_store`'s fault in `src/mios-rs/mios-tests/src/repo_checks/faults/` plants a duplicate id, a hand-edited `TASKS.md` task line,
    a dropped record, a retired `.devloop/tasks.jsonl`, an edited frozen slice, an archived edge back in
    `depends_on`, a count-keeping swap of task_3369, task_3399 without its alias, a rewritten provenance key and a
    CRLF line; each fails naming the plant, and a copy of the task files with no sibling checkout beside it passes.

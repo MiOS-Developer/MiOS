@@ -276,8 +276,6 @@ drift-gate: agent-pipe-check
         [ "$before" = "$(git status --porcelain)" ] || { git status --short; echo "[drift-gate] the gate changed the tree" >&2; exit 1; }
     @echo "[drift-gate] cargo test -p mios-tests"
     cd src/mios-rs && cargo test -p mios-tests
-    @echo "[drift-gate] tests/drift-gate-negatives.sh"
-    bash ./tests/drift-gate-negatives.sh
     @echo "[drift-gate] tests/test-sandbox-seccomp.sh"
     bash ./tests/test-sandbox-seccomp.sh
     @echo "[drift-gate] usr/lib/mios/test_mios_comments.py"
