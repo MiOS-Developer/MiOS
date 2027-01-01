@@ -11,7 +11,7 @@
 // Service and path are untrusted client strings: validated as D-Bus bus names / object paths here, and miosd still
 // requires that the D-Bus connection owning SERVICE belongs to the window's process (or its Flatpak scope).
 // AI-related: usr/share/mios/hyprland/plugins/mios-appmenu/appmenu.xml, usr/share/mios/hyprland/plugins/mios-appmenu/Makefile,
-// AI-related: src/mios-rs/miosd/src/appmenu.rs, usr/share/mios/mios.toml [desktop.hyprland.mios-appmenu], tests/test-appmenu-global.py
+// AI-related: src/mios-rs/miosd/src/appmenu.rs, usr/share/mios/mios.toml [desktop.hyprland.mios-appmenu], src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/event/EventBus.hpp>

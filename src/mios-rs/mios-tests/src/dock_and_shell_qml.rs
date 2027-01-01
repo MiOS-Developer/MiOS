@@ -6,7 +6,7 @@ mod app_menus;
 mod design;
 mod dock;
 mod greeter_and_install;
-mod hud;
+pub mod hud;
 mod islands;
 mod native_hdr;
 

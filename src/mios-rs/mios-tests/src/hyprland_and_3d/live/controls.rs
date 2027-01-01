@@ -203,8 +203,7 @@ fn origins(s: &Session) -> BTreeMap<String, String> {
 }
 /// This checkout's shell for private sessions.
 fn shell() -> String {
-    let path = repo().join("usr/share/mios/quickshell/Nested.qml");
-    path.canonicalize().unwrap().display().to_string()
+    shell::qml("Nested.qml")
 }
 /// Where the session's shell believes each minimized window came from.
 fn believed(s: &Session) -> BTreeMap<String, String> {
