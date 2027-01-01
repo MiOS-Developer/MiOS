@@ -403,7 +403,7 @@ index 5f8f065..f438ab4 100644
      // serially by every glassed item and popup on that monitor in a frame — a copy
 diff --git a/src/MiosBackdrop.cpp b/src/MiosBackdrop.cpp
 new file mode 100644
-index 0000000..ee79860
+index 0000000..1ae9b56
 --- /dev/null
 +++ b/src/MiosBackdrop.cpp
 @@ -0,0 +1,218 @@
@@ -419,7 +419,7 @@ index 0000000..ee79860
 +#include <cmath>
 +#include <format>
 +#include <hyprland/src/helpers/Color.hpp>
-+#include <hyprland/src/helpers/Monitor.hpp>
++#include <hyprland/src/output/Monitor.hpp>
 +#include <hyprland/src/plugins/PluginAPI.hpp>
 +#include <hyprland/src/render/OpenGL.hpp>
 +#include <hyprland/src/render/gl/GLFramebuffer.hpp>
