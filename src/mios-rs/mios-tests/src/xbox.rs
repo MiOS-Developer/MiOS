@@ -330,7 +330,7 @@ const ORDER: &str = r#"
     Set-PortalShell ~ StartupToGamingHome -Value 0
     Get-DesktopHive ~ HKEY_USERS ~ return 'HKCU:'
     Get-DesktopHive ~ IsSystem ~ return 'HKCU:'
-    shell-body ~ CurrentVersion\Run ~ while ($true)
+    shell-body ~ CurrentVersion\Run ~ while ($healthy)
     shell-body ~ $fails -ge 3 ~ explorer.exe
     script ~ (Test-MiOSOwnedShell ([string]$item.Shell) ([string]$cfg.home_dir)) ~ Remove-ItemProperty -LiteralPath $wk -Name Shell
     run ~ if ($GuardOnly) ~ if ($HomeOnly) ~ Assert-DeveloperMode ~ Install-Layout $cfg ~ Register-Package $cfg ~ if ($SetHome -and -not $LayoutOnly) { Set-GamingHome

@@ -357,7 +357,13 @@ url = "SITE"
 sha256 = "ZIP"
 ca_url = "SITE/ca.cer"
 ca_sha256 = "CER"
+[field.sysrescue]
+ar_source_label = "L"
+[field.repo_partition]
+label = "R"
 [field.image]
+size_mb = 64
+repo_mb = 8
 ventoy_version = "0"
 ventoy_url = "SITE/ventoy"
 ventoy_sha256 = "ZIP"
