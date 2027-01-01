@@ -648,9 +648,8 @@ pub mod cargo_manifests {
             assert!(rendered.contains("    \"crate-b\",\n"));
             assert!(rendered.contains("version = \"0.3.0\"\n"));
             assert!(rendered.contains("resolver = \"2\"\n"));
-            assert!(rendered.contains(
-                "[workspace.lints.clippy]\nunwrap_used = \"deny\"\npanic = \"deny\"\n"
-            ));
+            assert!(rendered
+                .contains("[workspace.lints.clippy]\nunwrap_used = \"deny\"\npanic = \"deny\"\n"));
         }
 
         #[test]

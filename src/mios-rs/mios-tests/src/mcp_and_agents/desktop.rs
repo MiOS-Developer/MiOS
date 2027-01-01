@@ -159,9 +159,11 @@ const CASES: &[Case] = &[
         let every: BTreeSet<String> = roles.values().flat_map(of).collect();
         let role = setting(&["blade", "type"]).as_str().unwrap();
         assert_eq!(of(&roles[role]), every, "{role} leaves a feature off");
-        let granting = |(name, caps)| of(caps).contains("agent-browser").then_some(name);
-        let granting: Vec<&String> = roles.iter().filter_map(granting).collect();
-        assert_eq!(granting, ["desktop", "hybrid"]);
+        let granting = |(name, caps): (&'static String, &toml::Value)| {
+            of(caps).contains("agent-browser").then_some(name.as_str())
+        };
+        let granting: BTreeSet<&str> = roles.iter().filter_map(granting).collect();
+        assert_eq!(granting, BTreeSet::from(["desktop", "hybrid"]));
 
         let requires = setting(&["blade", "requires"]);
         assert!(of(&requires["mios-hermes-browser-worker"]).contains("agent-browser"));

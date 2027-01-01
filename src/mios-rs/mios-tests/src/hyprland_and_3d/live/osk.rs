@@ -257,7 +257,8 @@ impl Access {
 fn reports(log: &str) -> Fallible<Vec<(String, bool)>> {
     let read = |line: &str| -> Fallible<(String, bool)> {
         let row: Value = serde_json::from_str(line).map_err(|e| format!("{e}: {line}"))?;
-        let keys: Vec<&String> = row.as_object().ok_or("no object")?.keys().collect();
+        let mut keys: Vec<&String> = row.as_object().ok_or("no object")?.keys().collect();
+        keys.sort_unstable();
         ensure(
             keys == ["address", "generation", "sensitive"],
             "only these keys",

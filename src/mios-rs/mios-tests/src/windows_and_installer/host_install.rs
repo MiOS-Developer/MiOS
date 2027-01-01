@@ -224,6 +224,15 @@ fn root_takes(tree: &Path, secret: &str) -> Got<Option<bool>> {
     let hash = run("openssl").args(["passwd", "-6", "-salt", salt, "-stdin"]);
     Ok(Some(hash.input(secret).ok()? == done.out))
 }
+/// A table as text with its keys in order. As text, because nan is not equal to itself.
+fn ordered(table: &toml::Table) -> String {
+    let value = |value: &toml::Value| match value {
+        toml::Value::Table(inner) => ordered(inner),
+        other => format!("{other:?}"),
+    };
+    let rows: BTreeMap<&String, String> = table.iter().map(|(k, v)| (k, value(v))).collect();
+    format!("{rows:?}")
+}
 /// Runs the writer over one card and says what it did wrong.
 fn records(writer: &str, card: &Card, consumer: bool) -> Check {
     let (name, files, want) = card;
@@ -279,9 +288,8 @@ fn records(writer: &str, card: &Card, consumer: bool) -> Check {
     let identity = expected.entry("identity").or_insert(empty);
     let identity = identity.as_table_mut().unwrap();
     identity.insert("default_password".into(), SECRET.into());
-    // As text, because nan is not equal to itself.
-    let got = format!("{:?}", new.parse::<toml::Table>()?);
-    is(got == format!("{expected:?}"), "other values changed")?;
+    let got = ordered(&new.parse::<toml::Table>()?);
+    is(got == ordered(&expected), "other values changed")?;
     let notes = old
         .lines()
         .filter_map(|line| line.find("# ").map(|at| &line[at..]));

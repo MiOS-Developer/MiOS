@@ -333,9 +333,9 @@ fn starts_on_wsl(unit: &Value) -> bool {
 fn wsl_guest() -> Check {
     let containers = setting(&["containers"]).as_table().unwrap();
     let off = containers.iter().filter(|c| !starts_on_wsl(&c.1["Unit"]));
-    let off: Vec<&str> = off.map(|(name, _)| name.as_str()).collect();
+    let off: BTreeSet<&str> = off.map(|(name, _)| name.as_str()).collect();
     // The WSL kernel restricts tracepoints, and Ceph needs disks of its own.
-    assert_eq!(off, ["mios-enforcer", "mios-radosgw"]);
+    assert_eq!(off, BTreeSet::from(["mios-enforcer", "mios-radosgw"]));
     // WSL has /dev/kvm: virtual machines are set up there too.
     let machines = setting(&["units", "mios-libvirtd-setup.service", "Unit"]);
     assert!(starts_on_wsl(machines));

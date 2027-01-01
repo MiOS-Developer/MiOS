@@ -278,6 +278,11 @@ pub fn the_first_turn_waits_for_the_clients_own_catalog() -> Check {
     client.stop();
     assert_eq!(ended("stale")?.0, "7");
 
+    if desk.show(&head, "#{bracket_paste_flag}")?.is_empty() {
+        skip(
+            "the first turn itself: this tmux does not tell whether a pane takes a bracketed paste",
+        )?;
+    }
     launch("given")?;
     let mut client = Client::start(&desk, "head")?;
     assert_eq!(

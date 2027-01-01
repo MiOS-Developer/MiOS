@@ -989,7 +989,7 @@ fn main(_args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::{channel, Receiver};
+    use std::sync::mpsc::{channel, Receiver, Sender};
 
     const SECRET: &str = "X-MiOS-Signin-cdcd";
     const SIGNIN: &str = "POST /api/v1/auths/signin HTTP/1.1";
@@ -1001,7 +1001,8 @@ mod tests {
         folder: tempfile::TempDir,
     }
 
-    fn stand_in(socket: TcpStream) -> Option<(Message, String)> {
+    /// Answers one connection. A plain request is kept before its answer, so the next one cannot overtake it.
+    fn stand_in(socket: TcpStream, keep: &Sender<(Message, String)>) -> Option<(Message, String)> {
         let mut from = BufReader::new(socket);
         let mut request = receive(&mut from, Left::Length(0)).ok()?;
         let say = |text: &str| send(&from, text.as_bytes());
@@ -1033,7 +1034,9 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         } else {
+            let _ = keep.send((request, latin(&body)));
             send(&from, b"Set-Cookie: token=t\r\nSet-Cookie: b=2\r\n\r\nok").unwrap();
+            return None;
         }
         Some((request, latin(&body)))
     }
@@ -1050,7 +1053,9 @@ mod tests {
         std::thread::spawn(move || {
             for socket in server.incoming() {
                 let keep = keep.clone();
-                std::thread::spawn(move || stand_in(socket.unwrap()).map(|one| keep.send(one)));
+                std::thread::spawn(move || {
+                    stand_in(socket.unwrap(), &keep).map(|one| keep.send(one))
+                });
             }
         });
         let cfg = json!({

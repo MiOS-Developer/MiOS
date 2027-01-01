@@ -917,7 +917,8 @@ fn projectors() -> Check {
     assert_eq!(scripts, files(r"^usr/libexec/mios/materialize-[^/]*\.py$"));
     let gate = text("automation/98-drift-checks.sh").replace('_', "-");
     for (name, row) in rows {
-        let keys: Vec<&str> = row.as_table().unwrap().keys().map(String::as_str).collect();
+        let mut keys: Vec<&str> = row.as_table().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
         let known = "db_tables drift_check drift_command emits rust_category script";
         assert_eq!(keys.join(" "), known, "{name}");
         setting(&["rust", "categories", value(row, "rust_category")]);

@@ -78,6 +78,10 @@ impl Desk {
             layer += &format!("{key} = {value}\n");
             config[key] = value.clone();
         }
+        // The head's brief of this checkout: the machine may have none installed.
+        let brief = repo().join("usr/share/mios/ai/head-orchestrator.md");
+        let brief = brief.canonicalize().unwrap().display().to_string();
+        layer += &format!("[mcp.tmux.workspace.head]\nprompt_file = {brief:?}\n");
         write(&folder.path().join("host.toml"), &layer);
         let native = repo().canonicalize().unwrap().join("tools/lib/native.sh");
         let run = format!(

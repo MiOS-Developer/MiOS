@@ -1137,9 +1137,13 @@ fn devcontainer_check(root: &Path, ssot: &Table) -> Res<Vec<String>> {
         .map(|path| (path, "/build/args/MIOS_IMAGE_REF"));
     let run = surfaces("devcontainer", "image_surfaces")?;
     for (path, pointer) in built.chain(run.into_iter().map(|path| (path, "/image"))) {
-        // The reasons as tools/ci-suites.py names them.
-        let body = std::fs::read_to_string(root.join(&path)).map_err(|_| "FileNotFoundError");
+        // The reason is named as the Python names it.
+        let body = std::fs::read(root.join(&path)).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => "FileNotFoundError",
+            _ => "OSError",
+        });
         let body = body.and_then(|body| {
+            let body = String::from_utf8(body).map_err(|_| "UnicodeDecodeError")?;
             serde_json::from_str::<serde_json::Value>(&body).map_err(|_| "JSONDecodeError")
         });
         let body = match body {

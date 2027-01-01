@@ -170,8 +170,10 @@ fn exports(reader: &Value) -> Vars {
     variables(all.map(|(k, v)| (k.clone(), v.as_str().unwrap().into())))
 }
 
-/// A merged tree's sections, as text.
+/// A merged tree's sections, as text with the keys in order.
 fn sections(tree: &Value) -> Vars {
+    let mut tree = tree.clone();
+    tree.sort_all_objects();
     let all = tree.as_object().unwrap().iter();
     all.map(|(k, v)| (k.clone(), v.to_string())).collect()
 }
