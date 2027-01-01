@@ -17,10 +17,7 @@ pub const TOOLS: &[crate::Tool] = &[];
 const SCHEMA_VERSION: u64 = 1;
 const STAMP_PREFIX: &str = "# mios-db-ssot-export:";
 const HEADER: &str =
-    "# AI-hint: Generated export of PostgreSQL config_kv; edit the DB and regenerate with mios-db-export.
-# AI-doc: usr/share/doc/mios/reference/everything-db-driven.md
-# AI-related: usr/lib/mios/mios_db_config.py, usr/share/mios/postgres/schema-init.sql
-# GENERATED FILE -- DO NOT EDIT. Source of truth: PostgreSQL config_kv (DB-SSOT).
+    "# GENERATED FILE -- DO NOT EDIT. Source of truth: PostgreSQL config_kv (DB-SSOT).
 # Change the database and regenerate; a hand edit is detected as drift and overwritten.
 ";
 /// Credential-shaped values, whatever their key is called. `${VAR}` in the password slot of a
@@ -515,10 +512,7 @@ mod tests {
     use super::*;
 
     /// Captured from the Python this replaces, for `base()`.
-    const EXPORTED: &str = r##"# AI-hint: Generated export of PostgreSQL config_kv; edit the DB and regenerate with mios-db-export.
-# AI-doc: usr/share/doc/mios/reference/everything-db-driven.md
-# AI-related: usr/lib/mios/mios_db_config.py, usr/share/mios/postgres/schema-init.sql
-# GENERATED FILE -- DO NOT EDIT. Source of truth: PostgreSQL config_kv (DB-SSOT).
+    const EXPORTED: &str = r##"# GENERATED FILE -- DO NOT EDIT. Source of truth: PostgreSQL config_kv (DB-SSOT).
 # Change the database and regenerate; a hand edit is detected as drift and overwritten.
 # mios-db-ssot-export: schema=1 sha256=2a66cdceaa7a5af21a83ee48809de983aa18ff078f8ca57c89dedee38c17bbff leaves=8
 

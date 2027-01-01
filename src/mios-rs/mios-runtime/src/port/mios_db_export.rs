@@ -105,9 +105,6 @@ export writes the generated mios.toml to PATH; check compares PATH with the rows
 Exit codes: 0 ok; 1 drift; 2 usage, unreadable input or refused export;
 3 a credential would be exported; 4 no row source available.";
 const HEADER: &str = "\
-# AI-hint: Generated export of PostgreSQL config_kv; edit the DB and regenerate with mios-db-export.
-# AI-doc: usr/share/doc/mios/reference/everything-db-driven.md
-# AI-related: usr/lib/mios/mios_db_config.py, usr/share/mios/postgres/schema-init.sql
 # GENERATED FILE -- DO NOT EDIT. Source of truth: PostgreSQL config_kv (DB-SSOT).
 # Change the database and regenerate; a hand edit is detected as drift and overwritten.
 ";
@@ -867,10 +864,7 @@ mod tests {
         ["ai","n",{"b":2,"c":{"q r":-1e-7}},1],["ai","t",0.30000000000000004,0],
         ["ai","m","keep",0],["ai","m","",1]]"#;
     /// What the Python wrote for ROWS.
-    const FILE: &str = r#"# AI-hint: Generated export of PostgreSQL config_kv; edit the DB and regenerate with mios-db-export.
-# AI-doc: usr/share/doc/mios/reference/everything-db-driven.md
-# AI-related: usr/lib/mios/mios_db_config.py, usr/share/mios/postgres/schema-init.sql
-# GENERATED FILE -- DO NOT EDIT. Source of truth: PostgreSQL config_kv (DB-SSOT).
+    const FILE: &str = r#"# GENERATED FILE -- DO NOT EDIT. Source of truth: PostgreSQL config_kv (DB-SSOT).
 # Change the database and regenerate; a hand edit is detected as drift and overwritten.
 # mios-db-ssot-export: schema=1 sha256=f601a0bcce6f1d8dbdfa1319858b96aa33a9d2e249e0f8b574db735949efec36 leaves=7
 
