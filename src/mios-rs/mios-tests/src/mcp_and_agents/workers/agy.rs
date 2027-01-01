@@ -102,7 +102,8 @@ impl Client {
     fn turn(&self) -> Got<String> {
         until("the first turn arrives", || {
             self.read("pasted").ends_with('\r')
-        })?;
+        })
+        .map_err(|error| format!("{error}: {}", self.read("server.err")))?;
         let pasted = self.read("pasted");
         let turn = pasted
             .strip_prefix("\x1b[200~")
@@ -183,15 +184,20 @@ pub fn the_first_turn_waits_for_the_clients_own_catalog() -> Check {
     );
     write(&at("host.toml"), &host);
     let work = desk.path("work");
+    // The delivery service makes this folder where one runs.
+    fs::create_dir_all(at(".local/state/mios/agent-relay"))?;
     let git = "git init -q \"$1\" && cd \"$1\" && echo 'exit 0' >login && git add login && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm x";
     run("sh").args(["-c", git, "sh", &work]).ok()?;
 
-    // The whole tmux server sees our programs in their installed place.
-    let start = format!("set -e; D=$1; {OWN_PROGRAMS}\nexec tmux -u -S \"$D/mios-human\" -f /dev/null new-session -d -s hold 'exec sleep 3600'");
-    let server =
-        run("unshare")
-            .args(user.split(' '))
-            .args(["sh", "-c", &start, "sh", &desk.path("")]);
+    // The whole tmux server sees our programs in their installed place, and this folder as the account's home.
+    let start = format!("set -e; D=$1; {OWN_PROGRAMS}\necho \"me:x:$(id -u):$(id -g)::$D:/bin/sh\" >$D/passwd; mount --bind $D/passwd /etc/passwd\nexec tmux -u -S \"$D/mios-human\" -f /dev/null new-session -d -s hold 'exec sleep 3600'");
+    let server = run("unshare").args(user.split(' ')).args([
+        "sh",
+        "-c",
+        &start,
+        "sh",
+        desk.path("").trim_end_matches('/'),
+    ]);
     let server = desk
         .within(server)
         .env("BASE", desk.path(""))
@@ -272,7 +278,7 @@ pub fn the_first_turn_waits_for_the_clients_own_catalog() -> Check {
     client.stop();
     assert_eq!(ended("stale")?.0, "7");
 
-    launch("head")?;
+    launch("given")?;
     let mut client = Client::start(&desk, "head")?;
     assert_eq!(
         desk.show(&head, "#{@mios-agent-kind}|#{@mios-agent-role}")?,
@@ -289,7 +295,7 @@ pub fn the_first_turn_waits_for_the_clients_own_catalog() -> Check {
             r#""status":"wake-submitted""#,
         ],
     )?;
-    assert_eq!(fs::read_to_string(at("head/err"))?, "");
+    assert_eq!(fs::read_to_string(at("given/err"))?, "");
     assert_eq!(
         marked(&client.list()?),
         required,
@@ -298,6 +304,7 @@ pub fn the_first_turn_waits_for_the_clients_own_catalog() -> Check {
 
     // Its worker: the script takes the options a worker gets and then runs under the client's name.
     let script = "#!/bin/sh\n[ \"$1\" != login ] || exit 0\necho \"$@\" >\"$BASE/worker.argv\"\nexec \"$BASE/real/agy\" \"$BASE/client\"\n";
+    fs::remove_file(at("cli/native/agy"))?;
     stand_in(&at("cli/native"), "agy", script);
     let context = client.call("mios_tmux_worker_context", json!({}))?;
     let register = json!({"agent_id": context["head_id"], "kind": "agy", "role": "head"});
@@ -338,6 +345,6 @@ pub fn the_first_turn_waits_for_the_clients_own_catalog() -> Check {
     assert!(!fs::read_to_string(at("worker.argv"))?.contains("Say hello."));
     worker.stop();
     client.stop();
-    assert_eq!(ended("head")?.0, "7");
+    assert_eq!(ended("given")?.0, "7");
     Ok(())
 }

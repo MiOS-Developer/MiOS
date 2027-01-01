@@ -1,8 +1,9 @@
 // AI-hint: The managed AGY client: its tool settings, the check before it starts and the handover of its first turn once it lists our tools.
 // AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_worker_launch.py, tools/native/mios-agent-relay/src/front/clients.rs
 use super::{
-    argv, boot, clients,
+    argv, boot,
     client::Client,
+    clients,
     common::*,
     federation::INHERITED,
     headctx,
@@ -124,9 +125,14 @@ fn check_catalog(rows: &[Json], worker: bool) -> Res<()> {
         .filter(|name| !listed(name) || takes(name, "token"))
         .collect();
     if !missing.is_empty() {
-        return fail(format!("MCP catalog missing or unbound: {}", missing.join(", ")));
+        return fail(format!(
+            "MCP catalog missing or unbound: {}",
+            missing.join(", ")
+        ));
     }
-    if worker && (HEAD_ONLY_TOOLS.into_iter().any(listed) || takes("mios_agent_receive", "agent_id")) {
+    if worker
+        && (HEAD_ONLY_TOOLS.into_iter().any(listed) || takes("mios_agent_receive", "agent_id"))
+    {
         return fail("worker lease is not bound");
     }
     Ok(())
@@ -148,7 +154,8 @@ fn preflight_server(ctx: &Json, worker: bool, timeout: Duration) -> Res<()> {
         || entry.s("command") != command
         || entry.list("args") != [server.to_json()]
         || needed.iter().any(|name| {
-            named("disabledTools", name) || entry.has("enabledTools") && !named("enabledTools", name)
+            named("disabledTools", name)
+                || entry.has("enabledTools") && !named("enabledTools", name)
         })
     {
         return fail("MCP disabled, restricted or unexpected transport");
@@ -163,16 +170,28 @@ fn preflight_server(ctx: &Json, worker: bool, timeout: Duration) -> Res<()> {
                 || name.starts_with("MIOS_") && (name.ends_with("_TOML") || name.ends_with("_TOML_D"))
         })
     });
-    cmd.arg(server).env_clear().envs(settings).env(PREFLIGHT, "1");
+    cmd.arg(server)
+        .env_clear()
+        .envs(settings)
+        .env(PREFLIGHT, "1");
     let client = Client::connect(cmd, left())?;
     let done = client
         .list_tools(left())
         .and_then(|rows| check_catalog(&rows, worker))
-        .and_then(|()| client.call_tool(if worker { SELF } else { CONTEXT }, &obj! {}, Some(left())));
+        .and_then(|()| {
+            client.call_tool(if worker { SELF } else { CONTEXT }, &obj! {}, Some(left()))
+        });
     client.close();
     let done = done?;
     let keys: &[&str] = if worker {
-        &["head_id", "generation", "worker_id", "launch_id", "task_id", "pane"]
+        &[
+            "head_id",
+            "generation",
+            "worker_id",
+            "launch_id",
+            "task_id",
+            "pane",
+        ]
     } else {
         &["head_id", "generation", "head_worktree"]
     };
@@ -224,7 +243,11 @@ fn address(pid: i64) -> Res<SocketAddr> {
 }
 /// The process of this account at the other end.
 fn peer(conn: &UnixStream) -> Option<i64> {
-    let mut who = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut who = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
     let mut size = std::mem::size_of_val(&who) as libc::socklen_t;
     // SAFETY: `who` and `size` describe one ucred, which is what SO_PEERCRED writes.
     let failed = unsafe {
@@ -241,7 +264,13 @@ fn peer(conn: &UnixStream) -> Option<i64> {
 
 /// Wait until the client has written each required tool with this connection's MARKER into its own
 /// catalog; an earlier session's files do not count. OWNER is the client, SERVER its MCP server.
-fn consumed(marker: &str, worker: bool, server: i64, owner: &dyn Fn() -> Option<i64>, end: Instant) -> Res<()> {
+fn consumed(
+    marker: &str,
+    worker: bool,
+    server: i64,
+    owner: &dyn Fn() -> Option<i64>,
+    end: Instant,
+) -> Res<()> {
     let folder = home().join(".gemini/antigravity-cli/mcp/mios-control");
     let written = |name: &str| -> Res<bool> {
         let mut file = OpenOptions::new()
@@ -269,7 +298,10 @@ fn consumed(marker: &str, worker: bool, server: i64, owner: &dyn Fn() -> Option<
             return Ok(());
         }
         if Instant::now() >= end {
-            return fail(format!("current /mcp schema not observed: {}", pending.join(", ")));
+            return fail(format!(
+                "current /mcp schema not observed: {}",
+                pending.join(", ")
+            ));
         }
         thread::sleep(POLL);
     }
@@ -286,7 +318,8 @@ fn paste(ctx: &Json, text: &str, cli: i64, server: i64, valid: &dyn Fn() -> Res<
     }
     let guard = wsd::Service::at(&*config()?, socket)?;
     let ready = || -> Res<()> {
-        let flags = "#{bracket_paste_flag}|#{pane_input_off}|#{synchronize-panes}|#{@mios-agent-kind}";
+        let flags =
+            "#{bracket_paste_flag}|#{pane_input_off}|#{synchronize-panes}|#{@mios-agent-kind}";
         let flags = tmux(socket, &["display-message", "-pt", pane, flags])?;
         if !valid()? || ledger::process_identity(server)?.0 != cli {
             return fail("AGY connection changed");
@@ -396,7 +429,8 @@ fn claim_worker() -> Res<Option<(Ledger, Json)>> {
         let start = started(&row, "checking").with(&obj! { "server_pid" => std::process::id() });
         let row = row.with(&obj! { "agy_start" => start });
         ledger.write(&row)?;
-        Ok(Some(row))
+        // As the file has it: later comparisons see its order of keys.
+        ledger.get(row.s("launch_id"))
     })?;
     Ok(claimed.map(|row| (ledger, row)))
 }
@@ -428,7 +462,14 @@ fn worker_waits(ledger: &Ledger, row: &Json) -> Res<bool> {
         })
     };
     let same = [
-        "agy_start", "launch_id", "worker_id", "task_id", "cli_pid", "cli_start", "pane", "worktree",
+        "agy_start",
+        "launch_id",
+        "worker_id",
+        "task_id",
+        "cli_pid",
+        "cli_start",
+        "pane",
+        "worktree",
     ];
     let current = fresh.get("current_task_id").filter(|id| id.truthy());
     let mut mail = state.list("messages").iter();
@@ -437,7 +478,9 @@ fn worker_waits(ledger: &Ledger, row: &Json) -> Res<bool> {
         && current.or(fresh.get("task_id")) == task
         && !set(&fresh, "paused")
         && !set(&fresh, "blocker")
-        && fresh.get("native_goal").is_none_or(|goal| *goal == Json::Null)
+        && fresh
+            .get("native_goal")
+            .is_none_or(|goal| *goal == Json::Null)
         && serves(&fresh)
         && agent(worker).is_some_and(|row| row.s("parent_agent_id") == head)
         && live(head)
@@ -473,7 +516,13 @@ fn start_worker(ledger: &Ledger, row: &Json, marker: &str, limit: Duration, lock
             return fail("worker assignment changed");
         }
         let own = std::process::id().into();
-        consumed(marker, true, own, &|| Some(parent()), Instant::now() + limit)?;
+        consumed(
+            marker,
+            true,
+            own,
+            &|| Some(parent()),
+            Instant::now() + limit,
+        )?;
         let cli = row.int("cli_pid").ok_or("the receipt has no client")?;
         paste(row, &prompt, cli, own, &|| worker_waits(ledger, row))
     };
@@ -507,7 +556,11 @@ impl Link {
             return None;
         }
         let worker = verified_workspace()? == "workspace_worker";
-        let launcher = if worker { None } else { Some(launcher().ok()??) };
+        let launcher = if worker {
+            None
+        } else {
+            Some(launcher().ok()??)
+        };
         let marker = launcher.as_ref().map(|_| marker()).transpose().ok()?;
         Some(Link {
             marker: Mutex::new(marker),
@@ -532,7 +585,10 @@ impl Link {
             return Ok(rows);
         };
         let marked = required(self.worker);
-        for row in rows.iter_mut().filter(|row| marked.contains(&row.s("name"))) {
+        for row in rows
+            .iter_mut()
+            .filter(|row| marked.contains(&row.s("name")))
+        {
             let told = format!("{}{marker}", row.s("description"));
             row.put("description", told);
         }
@@ -697,7 +753,8 @@ mod tests {
     #[test]
     fn the_client_declares_our_tools_and_keeps_the_operators_choices() {
         let worker = "mios_agent_ack mios_agent_receive mios_agent_send mios_agent_worker_context";
-        let head = "mios_agent_ack mios_agent_list mios_agent_next mios_agent_plan mios_agent_receive \
+        let head =
+            "mios_agent_ack mios_agent_list mios_agent_next mios_agent_plan mios_agent_receive \
              mios_agent_register mios_agent_send mios_tmux_worker_context mios_workspace_slots";
         for (is_head, want) in [(false, worker), (true, head)] {
             let fresh = mcp_entry("env", "/server", None, is_head).unwrap();
@@ -715,10 +772,7 @@ mod tests {
             "disabled":true,"enabledTools":["system_status"],"disabledTools":["mios_agent_send"],"timeoutSeconds":42}"#;
         let merged = mcp_entry("env", "/server", Some(&strict_json(prior).unwrap()), false);
         let (merged, kept) = (merged.unwrap(), strict_json(kept).unwrap());
-        assert_eq!(
-            merged.pretty(1, true, true),
-            kept.pretty(1, true, true)
-        );
+        assert_eq!(merged.pretty(1, true, true), kept.pretty(1, true, true));
         for (prior, what) in [
             ("[]", "mios-control server"),
             (r#"{"tools":[]}"#, "mios-control tool"),
