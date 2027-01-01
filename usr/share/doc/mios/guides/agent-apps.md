@@ -44,13 +44,45 @@ declares the vendor's schemes, never http or https) or through the forwarded por
 
 An app that is also installed on the machine itself (`native_aliases`) keeps its own single tile in the Dock.
 
-### Checked on December 25, 2026
+## Work in the MiOS IDE's repositories
+
+On a machine with the [MiOS IDE](ide.md), the operator's apps are connected to it (`[agent_cli.desktop_apps.ide]`).
+Other accounts' apps are not: the launcher applies the IDE's own rule for who it belongs to.
+
+| | |
+|---|---|
+| Repositories | The IDE's checkouts and worktrees at the same path, `/workspaces`. |
+| Tools | `mios-ide <command>` runs a command in the current folder with the IDE image's tools; `mios-ide` alone opens a shell. An app with its own SSH feature uses the host name `mios-ide`. |
+
+The tools run in a second container of the operator, `mios-ide-apps`, made from the IDE image. The IDE's own container
+holds the machine's root (read-only) and the operator's podman; this one has neither, and the home folders and
+`~/.ssh` of the machine stay out of reach. It starts with the first connected app and stays up. Each app reaches it
+through a socket only its own sandbox has, with a key made for this purpose.
+
+From a change to a machine:
+
+1. `mios-ide git -C /workspaces/MiOS worktree add -b <branch> /workspaces/<name>`, then edit and test there.
+2. `mios-ide git commit` and `mios-ide git push`. Sign in once with `mios-ide gh auth login`; the sign-in is kept in the
+   volume `mios-ide-apps-home`, apart from the operator's own.
+3. Merge to main as the repository's rules say.
+4. On the machine, as the operator: bring its checkout to main and install the overlay with `mios-install mutable`, which
+   plans, backs up, applies and can roll back ([deploy model](../concepts/deploy-model.md)). An app cannot do this step:
+   nothing in the sandbox can write the machine's root.
+
+Limit: the IDE and the apps share the checkouts, so a git hook or build script that an app writes runs in the IDE when
+the operator uses it there. Review an agent's changes before running them in the IDE.
+
+### Checked on January 1, 2027
 
 All nine admitted apps drew their window for two accounts (uid 1000 and 2000) at once, on Fedora 45 with a headless
 wlroots compositor that supports security contexts: ChatGPT, Claude Desktop, Antigravity App, Antigravity IDE, Grok
 Build, Grok Bot, GitHub Copilot, OpenCode and Hermes. From inside a sandbox: `~/.ssh` was absent, a loopback service of the
 machine was unreachable, the image was read-only, ScreenCast and systemd calls were refused, and `xdg-open` reached the
 portal. Not checked there: an account sign-in, SELinux, fapolicyd, and Hyprland.
+
+The IDE connection was checked on the same desktop with a stand-in for the IDE image: from inside OpenCode, `mios-ide`
+made a worktree, committed and pushed to a local test repository; sftp worked; the second account's apps had no
+`/workspaces` content and no socket. Not checked: the real IDE image, a push to GitHub, and a VS Code style remote session.
 
 ## Vendor inventory and admission status (December 2026)
 

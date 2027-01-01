@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 mod attach;
 mod broker;
 mod launch;
+mod workspace;
 use toml::Value;
 
 #[derive(clap::Subcommand, Debug)]

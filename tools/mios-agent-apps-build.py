@@ -82,9 +82,20 @@ def validate_tar(path, root):
         raise ValueError("vendor archive root missing")
 
 
+def workspace_root(config):
+    """Where the operator's apps get the MiOS IDE's checkouts; the mounted image is read-only, so the folder is made here."""
+    root = config["workspace"]["root"]
+    if not re.fullmatch(r"(/[a-z0-9][a-z0-9._-]*)+", root):
+        raise ValueError("invalid [workspace].root")
+    return root
+
+
 def policy_packages(config, result):
-    cfg = config["agent_cli"]["desktop_apps"].get("compatibility_packages", {})
-    packages = list(dict.fromkeys(dep for a in result["apps"] for dep in cfg.get(a["id"], [])))
+    desktop = config["agent_cli"]["desktop_apps"]
+    cfg = desktop.get("compatibility_packages", {})
+    ide = desktop.get("ide", {})
+    client = ide.get("client_packages", []) if ide.get("enabled") else []
+    packages = list(dict.fromkeys([*(dep for a in result["apps"] for dep in cfg.get(a["id"], [])), *client]))
     if any(not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", dep) for dep in packages):
         raise ValueError("invalid compatibility dependency")
     return packages
@@ -92,7 +103,8 @@ def policy_packages(config, result):
 
 def recipe_hash(config, result, legacy=False):
     material = result if legacy else {"plan":result, "builder_adapter":2,
-                                      "compatibility_packages":policy_packages(config,result)}
+                                      "compatibility_packages":policy_packages(config,result),
+                                      "workspace_root":workspace_root(config)}
     return hashlib.sha256(json.dumps(material,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 
@@ -252,6 +264,7 @@ def build(config, selection, artifacts, apply, storage_config=None, parent_image
             "RUN getent group app >/dev/null || groupadd --gid 1000 app",
             "RUN getent passwd app >/dev/null || useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin app",
             "RUN test \"$(id -u app):$(id -g app)\" = 1000:1000",
+            f"RUN mkdir -p {workspace_root(config)}",
             "USER 1000:1000",
             "ENV HOME=/home/app",
             'CMD ["/usr/bin/false"]',

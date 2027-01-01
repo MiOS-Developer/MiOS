@@ -7964,6 +7964,17 @@ desktop_entries = "/usr/local/share/applications"
 # visible to them; each app keeps its own data in ~/.local/share/mios/agent-apps/<app>.
 share_dirs = ["Projects"]
 
+# The operator's apps are connected to the MiOS IDE ([ide]); other accounts' apps are not. They get [ide].workspaces_dir at
+# [workspace].root, so checkouts and worktrees have the same paths in both, and the IDE image's tools over ssh (host
+# `mios-ide`, command `mios-ide <command>`). The tools run in a container of their own: unlike the IDE's it has neither
+# the machine's root nor the operator's podman, and its sign-ins are kept in home_volume.
+[agent_cli.desktop_apps.ide]
+enabled = true
+container = "mios-ide-apps"
+home_volume = "mios-ide-apps-home"
+memory = "8g"
+client_packages = ["openssh-client", "netcat-openbsd"]
+
 [agent_cli.desktop_apps.apps.chatgpt]
 vendor_icon_metadata = "/usr/share/applications/chatgpt.desktop"
 vendor_icon_name = "chatgpt"

@@ -171,7 +171,7 @@ class AgentAppsTests(unittest.TestCase):
         self.assertEqual([x.split(":")[0] for x in p["blocked"]], ["vibe", "zcode"])
         subset = PLAN(CFG, "chatgpt,claude,antigravity-app,antigravity-ide,grok-build,grok-bot,copilot,opencode,hermes", "amd64")
         self.assertFalse(subset["blocked"])
-        self.assertEqual(BUILD["policy_packages"](CFG, subset), ["qt6-wayland"])
+        self.assertEqual(BUILD["policy_packages"](CFG, subset), ["qt6-wayland", *CFG["agent_cli"]["desktop_apps"]["ide"]["client_packages"]])
 
     def test_legacy_parent_recipe_stable(self):
         p = PLAN(CFG, "claude,chatgpt,antigravity-app,cursor", "amd64")

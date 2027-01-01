@@ -1,7 +1,7 @@
 // AI-hint: Opens one app of the graphical agent container for the calling account: its own home, a security-context Wayland socket, a filtered session bus and a private network namespace.
 // AI-doc: usr/share/doc/mios/guides/agent-apps.md
 // AI-related: usr/share/mios/mios.toml [agent_cli.desktop_apps], usr/lib/systemd/system/mios-agent-apps.service
-use super::{attach::Installed, config, field, string};
+use super::{attach::Installed, config, field, string, workspace};
 use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{Read, Write};
@@ -31,15 +31,15 @@ const PORTALS: [&str; 5] = [
     "Request",
 ];
 
-fn err(e: impl std::fmt::Display) -> String {
+pub(super) fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-struct Account {
-    uid: u32,
-    gid: u32,
-    name: String,
-    home: PathBuf,
+pub(super) struct Account {
+    pub uid: u32,
+    pub gid: u32,
+    pub name: String,
+    pub home: PathBuf,
 }
 
 fn account() -> Result<Account, String> {
@@ -66,7 +66,7 @@ fn account() -> Result<Account, String> {
     })
 }
 
-fn name_ok(name: &str) -> bool {
+pub(super) fn name_ok(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(['-', '.'])
         && name
@@ -75,7 +75,7 @@ fn name_ok(name: &str) -> bool {
 }
 
 /// A folder only this account can open, created when missing.
-fn private_dir(path: &Path, uid: u32) -> Result<(), String> {
+pub(super) fn private_dir(path: &Path, uid: u32) -> Result<(), String> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -286,7 +286,7 @@ fn timezone() -> Option<String> {
     text.split_once("zoneinfo/").map(|(_, zone)| zone.into())
 }
 
-fn write(path: &Path, text: &str) -> Result<(), String> {
+pub(super) fn write(path: &Path, text: &str) -> Result<(), String> {
     let mut file = File::create(path).map_err(err)?;
     file.write_all(text.as_bytes()).map_err(err)
 }
@@ -358,6 +358,24 @@ pub fn launch(root_cfg: &Value, app: &str, links: &[String]) -> Result<i32, Stri
     for (name, host) in shared_dirs(cfg, &who.home, who.uid)? {
         add(&["--bind", &host.to_string_lossy(), &format!("{home}/{name}")]);
     }
+    // The operator's apps work in the MiOS IDE's checkouts, at the IDE's own path, and reach its tools over ssh.
+    let ide = workspace::prepare(root_cfg, cfg, &who, &installed.rootfs).unwrap_or_else(|e| {
+        eprintln!("[miosd] agent-apps: not connected to the MiOS IDE: {e}");
+        None
+    });
+    let mut path = String::from("/usr/local/bin:/usr/bin:/bin");
+    if let Some(ide) = &ide {
+        let socket = run.0.join("ide");
+        ide.listen(&socket)?;
+        ide.ssh_settings(&state, &who)?;
+        add(&["--bind", &ide.checkouts.to_string_lossy(), &ide.at]);
+        // Root's files belong to nobody in here, and ssh refuses settings that are neither root's nor the person's.
+        add(&["--tmpfs", "/etc/ssh"]);
+        add(&["--ro-bind", &ide.client.to_string_lossy()]);
+        add(&[workspace::CLIENT]);
+        add(&["--ro-bind", &socket.to_string_lossy(), workspace::SOCKET]);
+        path.push_str(&format!(":{}/bin", workspace::CLIENT));
+    }
     for (file, inner) in [
         ("resolv.conf", "/etc/resolv.conf".to_string()),
         ("passwd", "/etc/passwd".to_string()),
@@ -374,7 +392,7 @@ pub fn launch(root_cfg: &Value, app: &str, links: &[String]) -> Result<i32, Stri
         ("USER", who.name.clone()),
         ("LOGNAME", who.name.clone()),
         ("SHELL", "/bin/bash".into()),
-        ("PATH", "/usr/local/bin:/usr/bin:/bin".into()),
+        ("PATH", path),
         ("LANG", "C.UTF-8".into()),
         ("XDG_RUNTIME_DIR", inner_runtime.clone()),
         ("XDG_SESSION_TYPE", "wayland".into()),
