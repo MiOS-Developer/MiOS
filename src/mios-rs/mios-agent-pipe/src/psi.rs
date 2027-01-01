@@ -356,7 +356,7 @@ impl Part for PsiSampler {
 impl PsiSampler {
     /// `dir` holds the pressure files, and its parent the `stat` file that goes with them.
     fn reading(app: &App, dir: PathBuf) -> Self {
-        let (limits, problem) = match Limits::read(app) {
+        let (mut limits, problem) = match Limits::read(app) {
             Ok(limits) => (limits, None),
             Err(why) => (Limits::none(), Some(why)),
         };
@@ -364,6 +364,7 @@ impl PsiSampler {
         let enabled = problem.is_none()
             && switched_on(app, &limits).unwrap_or_else(|why| {
                 crate::warning!("Linux PSI monitor is off: {why}");
+                limits = Limits::none(); // nothing is over a limit that is refused
                 false
             });
         PsiSampler {
@@ -979,6 +980,11 @@ mod tests {
             let worst = sampler.latest_metrics().highest_resource;
             assert_eq!(worst, samples.then_some("cpu"), "{row}");
             assert_eq!(sampler.get_shed_reason().is_some(), samples, "{row}");
+            assert_eq!(
+                sampler.get_metrics_dict()["triggers"] != json!([]),
+                samples,
+                "{row}"
+            );
         }
 
         let wrong = [

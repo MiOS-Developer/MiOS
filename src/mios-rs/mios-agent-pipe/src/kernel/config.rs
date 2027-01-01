@@ -140,6 +140,13 @@ fn finish(mut data: Value, tiers: &TierDirs, database: Option<&Value>) -> Arc<Va
     Arc::new(data)
 }
 
+/// The settings of the database as they are stored, its ports too, but for those only root decides.
+fn stored(mut database: Value, tiers: &TierDirs) -> Arc<Value> {
+    let own = database.clone();
+    keep_fixed(&mut database, tiers, Some(&own));
+    Arc::new(database)
+}
+
 impl Loaded {
     fn only(files: Value) -> Loaded {
         let files = Arc::new(files);
@@ -182,7 +189,7 @@ impl Loaded {
         Loaded {
             files: finish(raw, tiers, None),
             merged: finish(merged, tiers, Some(&database)),
-            sections: finish(database.clone(), tiers, Some(&database)),
+            sections: stored(database, tiers),
             unanswered: None,
         }
     }
@@ -222,7 +229,7 @@ fn ask_again(
     ask: impl FnOnce() -> Option<Value> + Send + 'static,
 ) {
     let database = part.database(ANSWER_LIMIT, ask);
-    let sections = database.map(|data| finish(data.clone(), tiers, Some(&data)));
+    let sections = database.map(|data| stored(data, tiers));
     let mut held = part.held();
     // Settings that were read anew meanwhile have their own answer.
     let Some(now) = held.as_mut().filter(|now| Arc::ptr_eq(&now.files, files)) else {
@@ -2858,6 +2865,7 @@ zoom = 1
             "security": {"secret_keys": {"keys": []}},
             "agents": {"dbonly": {"model": "m"}},
             "section": {"key3": "db_val3", "key4": "db_val4"},
+            "ports": {"categories": {"own": {"base": 5, "members": ["moved"]}}, "moved": 9},
         });
         let loaded = Loaded::of(&tiers, files(), Some(database));
         assert_eq!(loaded.files["mons"]["zoom"], 2);
@@ -2870,6 +2878,8 @@ zoom = 1
         }
         assert_eq!(loaded.merged["portal"]["password"], "mine");
         assert_eq!(loaded.merged["ports"]["prefilter"], 8710);
+        assert_eq!(loaded.merged["ports"]["moved"], 5);
+        assert_eq!(loaded.sections["ports"]["moved"], 9);
         assert!(loaded.sections.get("portal").is_none());
         let live = place.in_use();
         for (data, key3, key4) in [
