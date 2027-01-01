@@ -580,10 +580,9 @@ pub mod names_registry {
             run(root.path()).unwrap();
             check(root.path()).unwrap();
             let text = fs::read_to_string(&doc).unwrap();
-            assert!(text.contains("Registry total: 1 keys."));
-            assert!(text.contains("| `ports` | 1 | `MIOS_PORTS_` |"));
+            assert!(text.contains("| `ports` | `MIOS_PORTS_` |"));
             assert!(text.starts_with("intro\n") && text.ends_with("\ntail\n"));
-            fs::write(&doc, text.replace("total: 1", "total: 2")).unwrap();
+            fs::write(&doc, text.replace("MIOS_PORTS_", "MIOS_PORT_")).unwrap();
             assert!(refused(check(root.path()), crate::naming_doc::DOC));
         }
 

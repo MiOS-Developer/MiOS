@@ -53,11 +53,11 @@ for a few days to confirm nothing legitimate is caught), widen
 
 The ed25519 message principal (#60) authenticates a *delegation*; **mutual TLS**
 authenticates the *transport* between A2A peers. The PKI is minted by
-[`tools/provision-agent-mtls.py`](../../../../tools/provision-agent-mtls.py):
+`mios-gen provision-agent-mtls.py`:
 
 ```bash
 # operator step (writes secrets; run where the certs should live)
-tools/provision-agent-mtls.py        # -> /etc/mios/mtls/{ca,agent}.{crt,key}
+tools/lib/native.sh mios-gen provision-agent-mtls.py   # -> /etc/mios/mtls/{ca,agent}.{crt,key}
 ```
 
 - A **self-signed local CA** (the standard self-hosted default) signs an **agent

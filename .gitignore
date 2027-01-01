@@ -1509,7 +1509,7 @@ usr/share/mios/virtio/*.iso
 !/.agents/agents/mios-workspace/
 !/.agents/agents/mios-workspace/agent.md
 # Per-CLI role shims are rendered from .agents/agents by `just dev-setup`
-# (tools/render-mios-workspace-agent.py); they are never tracked.
+# (mios-gen render-mios-workspace-agent.py); they are never tracked.
 /.claude/agents/
 /.codex/agents/
 /.gemini/agents/
