@@ -39,6 +39,7 @@ From the repository root:
 tools/lib/native.sh mios-gen render-ios-portal-themes.py --out tools/mios-portal-ios
 tools/lib/native.sh mios-gen render-ios-portal-themes.py --out tools/mios-portal-ios --check
 cargo test --manifest-path tools/native/Cargo.toml -p mios-gen ios_themes
+cargo test --manifest-path src/mios-rs/Cargo.toml -p mios-tests phones
 ```
 
 ## Building on macOS (Xcode 15+ / iOS 16+)

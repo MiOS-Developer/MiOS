@@ -1,5 +1,5 @@
 // AI-hint: Integration tests for miosd: build progress CLI and adapter, drift-check registry, render-kargs unmanaged-karg preservation, and the resolver inline-table twin (Law 13).
-// AI-related: /usr/share/mios/templates/rust, automation/build.sh, src/mios-rs/mios-build/src/progress.rs, src/mios-rs/miosd/src/drift/mod.rs, src/mios-rs/miosd/src/main.rs, automation/75-kargs-render.sh, usr/lib/bootc/kargs.d, usr/share/mios/mios.toml, tools/native/mios-resolver/src/walk.rs, usr/lib/mios/mios_toml.py, tools/check-runtime.py
+// AI-related: /usr/share/mios/templates/rust, automation/build.sh, src/mios-rs/mios-build/src/progress.rs, src/mios-rs/miosd/src/drift/mod.rs, src/mios-rs/miosd/src/main.rs, automation/75-kargs-render.sh, usr/lib/bootc/kargs.d, usr/share/mios/mios.toml, tools/native/mios-resolver/src/walk.rs, usr/lib/mios/mios_toml.py, tools/drift-checks.py
 
 use std::sync::{Mutex, MutexGuard};
 

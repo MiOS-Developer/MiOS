@@ -244,7 +244,7 @@ print(h.pg_rows('SELECT 1', db_bin=sys.argv[1]), h.pg_rows('SELECT 1', db_bin=sy
         let bad = stand_in(bin.path(), "bad", "#!/bin/sh\nexit 3\n");
         let says = python("
 import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location('c', 'tools/check-runtime.py')
+spec = importlib.util.spec_from_file_location('c', 'tools/drift-checks.py')
 c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
 good, bad = sys.argv[1:]
 print(c.rt_diff_exports({'A': '1', 'B': ''}, {'A': '1'}, set(), 'x'))

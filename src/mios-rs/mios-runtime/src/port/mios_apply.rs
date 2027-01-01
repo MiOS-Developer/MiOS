@@ -37,8 +37,8 @@ mios-apply: install stages on a running machine.
 A stage that decides who can reach or log in to the machine (access = true in [build.phases]) runs once.
 After that it runs only when it is named, whatever changed in the source since.
 
-Mutation uses the installed /automation/mios-apply at the live / target. A source checkout
-can inspect --list-stages and --status; its stages cannot safely target another root.
+Mutation uses the installed /automation/mios-apply at the live / target. With MIOS_ROOT set to a source
+checkout, --list-stages and --status look at that one; its stages cannot safely target another root.
 
 Exit 3: a required stage failed, or --status found something missing. Any other failure: nothing to rely on.
 

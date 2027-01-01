@@ -15,7 +15,6 @@ codemode_require_sandbox = true # code_mode refuses to run (degrade closed) unle
 use_rust_mcp_runner = false # flip after tools/native/mios-mcp-runner is installed on every node; golden in tests/test-task-1677
 use_rust_argval = true # mios_argval enum gate: compiled mios_argval_native when importable, else the Python body (degrade-open)
 use_native_vfio = true # `mios vfio|vfio-check|vfio-toggle` run `miosd vfio config|check|toggle`; false falls back to the shell scripts
-use_rust_unit_gen = true # false: automation/33-generate-quadlets.sh renders every unit family with tools/mios-unit-ref.py (byte-identical rollback)
 use_rust_tune = true # `mios tune --dry-run|--apply` is served by `miosd tune`; the interactive flow stays in tune-performance.sh
 # task_2183 strangler-fig ratchet (check_migration_ratchet): non-shim bash under automation/ and
 # usr/libexec/mios/ may only fall; cargo #[test]/proptest!/trycmd cases may only rise. Lower the first
@@ -27,18 +26,6 @@ use_rust_names_registry = false # inert: the Rust generate-names-registry port i
 use_rust_version_check = false # inert: the Rust mios-version-check port is not the default until flipped here
 use_rust_projector = false # true: mios-dotfiles-render execs `${MIOS_PROJECTOR:-miosd} dotfiles` for every surface; false: the Python path (byte-identical rollback)
 rust_surfaces = [] # per-surface cutover while use_rust_projector=false: a call naming only these surfaces goes to the Rust projector
-
-# Per-family override of use_rust_unit_gen: false renders that family with the Python reference.
-# A family stays true until its drift-gate is green; a flip never touches the other families.
-[migration.unit_families]
-services = true
-timers = true
-sockets = true
-paths = true
-mounts = true
-slices = true
-targets = true
-others = true # any unit outside the families above
 
 # ----------------------------------------------------------------------------
 # [tune] -- CPU isolation parameters for `miosd tune` / tune-performance.sh (--dry-run, --apply).
@@ -27981,7 +27968,6 @@ ignore = [
 shared = ["usr/lib/mios/mios_toml.py"]
 scan_roots = ["usr/libexec/mios", "usr/lib/mios", "usr/bin", "tools"]
 grandfathered = [
-  "tools/check-testhygiene.py",
   "tools/ci-suites.py",
   "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py",
   "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_config.py",
@@ -28022,7 +28008,7 @@ deny_lints = ["clippy::unwrap_used", "clippy::panic", "clippy::todo"]
 deny_lint_workspaces = ["src/mios-rs"]
 
 [drift.var_closure]
-# Scope of the "referenced but NOT emitted" scan (automation/lib/mios_var_closure.py).
+# Scope of the "referenced but NOT emitted" scan (miosd check_var_closure).
 # A name is a real orphan only when a Linux consumer reads it with no default and no
 # SSOT read; the rest is optional override, a test sentinel or a Windows-only var.
 test_dirs = ["tests", "test", "fixtures"]
@@ -31395,9 +31381,8 @@ replaces = []
 scope = [
   "tools/drift-checks.py", "tools/check-*.py", "tools/check-*.sh",
   "automation/97-*.sh", "automation/98-*.sh", "automation/99-*.sh",
-  "automation/lib/mios_var_closure.py",
   "automation/verify-ps-signatures.ps1",
-  "tools/mios_tracked.py", "tools/pipe-parity-check.py",
+  "tools/mios_tracked.py",
   "usr/libexec/mios/win/xbox/conform.py", "usr/libexec/mios/win/xbox/spec_coverage.py",
   "usr/libexec/mios/win/xbox/spec_items.py", "usr/libexec/mios/win/xbox/probe.py",
   "usr/share/mios/windows/xbox/mios-xbox-probe.ps1",
@@ -40748,7 +40733,6 @@ files = [
   "automation/lib/globals.ps1",
   "automation/lib/globals.sh",
   "automation/lib/masking.sh",
-  "automation/lib/mios_var_closure.py",
   "automation/lib/module-sign.sh",
   "automation/lib/packages.sh",
   "automation/lib/paths.sh",

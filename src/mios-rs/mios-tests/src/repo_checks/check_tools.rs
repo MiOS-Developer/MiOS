@@ -1,15 +1,14 @@
 // AI-hint: Tests of the Python check programs still run by the gate, of the residual-placeholder check and two promises of the hand-written docs.
-// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, tools/drift-checks.py, tools/check-runtime.py, tools/check-testhygiene.py, automation/98-drift-checks.sh.
+// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, tools/drift-checks.py, automation/98-drift-checks.sh
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{fs, os::unix::fs::symlink, path::Path};
 
 const DRIFT: &str = "tools/drift-checks.py";
-const HYGIENE: &str = "tools/check-testhygiene.py";
 
-fn check(program: &str, name: &str, root: &Path) -> Run {
+fn check(name: &str, root: &Path) -> Run {
     run("python3")
-        .args([program, name])
+        .args([DRIFT, name])
         .env("MIOS_DRIFT_ROOT", root)
         .limit(300)
 }
@@ -36,12 +35,10 @@ fn module(file: &str, code: &str) -> Result<Value, Box<dyn std::error::Error>> {
 }
 
 fn an_unknown_check_is_a_usage_error() -> Check {
-    for program in [DRIFT, HYGIENE, "tools/check-runtime.py"] {
-        for args in [&[program][..], &[program, "no-such-check"]] {
-            let done = run("python3").args(args).done()?;
-            assert_eq!(done.code, 2, "{args:?}");
-            has(&done.err, &["usage: "])?;
-        }
+    for args in [&[DRIFT][..], &[DRIFT, "no-such-check"]] {
+        let done = run("python3").args(args).done()?;
+        assert_eq!(done.code, 2, "{args:?}");
+        has(&done.err, &["usage: "])?;
     }
     Ok(())
 }
@@ -51,7 +48,7 @@ fn every_drift_check_reports_on_the_shipped_tree() -> Check {
     let names = module(DRIFT, "print(json.dumps(list(m.SUBCOMMANDS)))")?;
     assert!(!names.as_array().unwrap().is_empty());
     for name in names.as_array().unwrap() {
-        let done = check(DRIFT, name.as_str().unwrap(), repo()).done()?;
+        let done = check(name.as_str().unwrap(), repo()).done()?;
         let said = done.out + &done.err;
         lacks(&said, &["Traceback"])?;
         assert!(
@@ -88,7 +85,7 @@ fn a_broken_configured_resolver_is_refused() -> Check {
     let bin = tempfile::tempdir()?;
     let at = bin.path().join("mios-resolver");
     let refused = |why| {
-        check(DRIFT, name, repo())
+        check(name, repo())
             .env("MIOS_NATIVE_BIN_DIR", bin.path())
             .refused(why)
     };
@@ -133,19 +130,19 @@ fn a_dropped_or_broken_subject_is_never_a_pass() -> Check {
         (clean, &one, "rm -r tests; touch tests", "cannot be listed"),
     ] {
         let dir = checkout(files);
-        check(DRIFT, name, dir.path()).ok()?;
+        check(name, dir.path()).ok()?;
         run("sh")
             .args(["-c", break_it])
             .env("F", files[0].0)
             .dir(dir.path())
             .ok()?;
-        let done = check(DRIFT, name, dir.path()).done()?;
+        let done = check(name, dir.path()).done()?;
         assert_eq!(done.code, 1, "{name}: {break_it}");
         has(&done.err, &[why])?;
     }
     // A checkout that never had the file, and a folder that is no checkout, have nothing to check.
-    check(DRIFT, "surface-parity", checkout(&[]).path()).ok()?;
-    check(DRIFT, "surface-parity", tempfile::tempdir()?.path()).ok()?;
+    check("surface-parity", checkout(&[]).path()).ok()?;
+    check("surface-parity", tempfile::tempdir()?.path()).ok()?;
     Ok(())
 }
 
@@ -168,9 +165,9 @@ fn untracked_tests_are_scanned_but_not_caches() -> Check {
     ];
     skipped.iter().for_each(|folder| plant(folder));
     fs::create_dir(dir.path().join("tests/nested/.git"))?;
-    check(DRIFT, "test-hermeticity", dir.path()).ok()?;
+    check("test-hermeticity", dir.path()).ok()?;
     plant("active");
-    let done = check(DRIFT, "test-hermeticity", dir.path()).done()?;
+    let done = check("test-hermeticity", dir.path()).done()?;
     assert_eq!(
         (done.code, done.err.lines().count()),
         (1, 1),
@@ -259,7 +256,7 @@ fn a_malformed_alias_table_is_refused() -> Check {
          return m.ca_table_errors(SimpleNamespace(COMPAT_ALIAS=rules, COMPAT_ALIAS_EXACT=exact))\n\
          print(json.dumps([{tables}]))"
     );
-    let got = module("tools/check-runtime.py", &code)?;
+    let got = module(DRIFT, &code)?;
     for ((rule, want), got) in rules.iter().zip(got.as_array().unwrap()) {
         let errors = got.as_array().unwrap();
         assert_eq!(
@@ -310,7 +307,7 @@ fn every_temporary_directory_must_be_removed() -> Check {
             .iter()
             .map(|(path, body)| (&**path, &**body))
             .collect();
-        let done = check(HYGIENE, "temp-fixture-cleanup", checkout(&files).path()).done()?;
+        let done = check("temp-fixture-cleanup", checkout(&files).path()).done()?;
         let why = " makes a temporary directory nothing removes";
         let found = done.out.lines().filter(|line| !line.is_empty());
         let mut got: Vec<_> = found.map(|line| line.split(why).next().unwrap()).collect();
