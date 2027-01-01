@@ -1,9 +1,9 @@
 // AI-hint: Writes and converts office documents offline with Pandoc and LibreOffice, behind [computer_use].docgen_enable, answering in JSON.
 // AI-related: usr/share/mios/mios.toml, usr/share/mios/openwebui/tools/mios_computer_use.py
-use crate::support::{quiet_pipe, Json};
+use crate::support::{quiet_pipe, which, Json};
 use std::{
     io::Read,
-    os::unix::{fs::PermissionsExt, process::ExitStatusExt},
+    os::unix::process::ExitStatusExt,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::{mpsc, OnceLock},
@@ -155,23 +155,6 @@ fn tidy(path: &str) -> PathBuf {
         return ".".into();
     }
     path
-}
-
-fn which(binary: &str) -> Option<PathBuf> {
-    let runnable = |path: &PathBuf| {
-        path.metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    };
-    if binary.contains('/') {
-        return Some(PathBuf::from(binary)).filter(runnable);
-    }
-    let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
-    if path.is_empty() {
-        return None;
-    }
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(binary))
-        .find(runnable)
 }
 
 /// Make a temporary file or directory in the first place that takes one, as Python's tempfile

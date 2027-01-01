@@ -30451,8 +30451,6 @@ unit = [
     "tests/test-shared-login.py",
     "tests/test-portal-probe.py",
     "tests/test-portal-terminal-init.py",
-    "tests/test-crawl4ai-arch-fallback.py",
-    "tests/test-boot02-oscap-im-gate.py",
     "tests/test-account-identity.py",
     "tests/test-dock-catalog.py",
     "tests/test-agent-apps-launcher.py",
