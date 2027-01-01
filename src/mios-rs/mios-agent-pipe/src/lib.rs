@@ -8,6 +8,7 @@ pub mod app;
 pub mod approvals;
 pub mod argval;
 pub mod ast_diff;
+pub mod audio_stream;
 pub mod auth;
 pub mod cli;
 pub mod context;

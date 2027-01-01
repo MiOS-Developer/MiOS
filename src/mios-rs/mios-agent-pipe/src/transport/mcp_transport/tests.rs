@@ -23,7 +23,7 @@ import json, os, sys, time
 modern = sys.argv[1] == "modern"
 def out(message):
     print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
-seen, waits = [], 0
+seen, waits, given = [], 0, []
 for line in sys.stdin:
     m = json.loads(line)
     seen.append(m)
@@ -54,6 +54,16 @@ for line in sys.stdin:
         elif reply == "ping":
             out({"id": "p", "method": "ping"})
             reply = {"content": [], "structuredContent": json.loads(sys.stdin.readline())}
+        elif isinstance(reply, dict) and "ask" in reply:
+            out({"id": "a", "method": "elicitation/create", "params": reply["ask"]})
+            reply = {"content": [], "structuredContent": json.loads(sys.stdin.readline())}
+        elif isinstance(reply, dict) and "rounds" in reply:
+            back = {k: params[k] for k in ("inputResponses", "requestState") if k in params}
+            given = given + [back] if back else []
+            rounds = reply["rounds"]
+            reply = {"content": [], "structuredContent": {"given": given}}
+            if len(given) < len(rounds):
+                reply = {"resultType": "input_required", **rounds[len(given)]}
         elif reply == "changed":
             out({"method": "notifications/tools/list_changed"})
             reply = {"content": []}
@@ -70,7 +80,7 @@ for line in sys.stdin:
             sys.stdout.buffer.flush()
             continue
         elif reply == "beyond":
-            print('{"jsonrpc":"2.0","id":%d,"result":{"a":1e999}}' % i, flush=True)
+            print('{"jsonrpc":"2.0","id":%d,"result":{"content":[],"resultType":"complete","structuredContent":{"a":1e999}}}' % i, flush=True)
             continue
         elif reply == "silent":
             continue
@@ -97,6 +107,8 @@ fn app() -> Arc<App> {
         ("PLAIN", "p"),
         ("OTHER_API_KEY", "hidden"),
         ("lower", "x"),
+        ("QUOTED", "'q'"),
+        ("NESTED", "${TOK}"),
     ];
     App::for_test("", &env)
 }
@@ -267,7 +279,7 @@ async fn a_child_process_is_started_asked_and_ended() {
             call echo 5 {"reply": "changed"} | /result/isError | false
             list | /result/tools/1/name | "echo"
             read | /lines | ["server/discover", "tools/list", "tools/call", "tools/list", "tools/call"]
-            read | /sent/0/body/params/_meta | {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "mios-agent-pipe", "version": "2"}, "io.modelcontextprotocol/clientCapabilities": {}}
+            read | /sent/0/body/params/_meta | {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "mios-agent-pipe", "version": "2"}, "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}, "url": {}}}}
             close |  | true"#,
         ),
         (
@@ -285,7 +297,7 @@ async fn a_child_process_is_started_asked_and_ended() {
             "a dead child fails every call until closed",
             "modern",
             r#"list |  | LISTING
-            call echo 60 {"reply": "beyond"} |  | UNKNOWN
+            call echo 60 {"reply": "beyond"} | /result/structuredContent | {"a": null}
             call echo 5 {"reply": "stray byte"} | /result/structuredContent | {"a": "\ufffd"}
             both silent die |  | BOTH UNKNOWN
             init | /protocolVersion | "2026-07-28"
@@ -293,6 +305,28 @@ async fn a_child_process_is_started_asked_and_ended() {
             list {} |  | CLOSED
             close |  | true
             list | /result/tools/1/name | "echo""#,
+        ),
+        (
+            "a server that asks for input is told that there is none",
+            "legacy",
+            r#"call echo 5 {"reply": {"ask": {"message": "m", "requestedSchema": {"type": "object", "properties": {}}}}} | /result/structuredContent | {"jsonrpc": "2.0", "id": "a", "result": {"action": "decline"}}
+            call echo 5 {"reply": {"ask": {"mode": "url", "message": "m", "url": "u", "elicitationId": "1"}}} | /result/structuredContent/result | {"action": "decline"}
+            call echo 5 {"reply": {"ask": {"mode": "url", "message": "m", "url": "u"}}} | /result/structuredContent/error | {"code": -32602, "message": "Invalid request parameters", "data": ""}
+            call echo 5 {"reply": {"ask": {"mode": null, "message": "m", "requestedSchema": {"type": "object", "properties": {}}}}} | /result/structuredContent/error/code | -32602
+            call echo 5 {"reply": {"ask": {"message": "m", "requestedSchema": {"type": "object", "properties": {}}, "_meta": {"progressToken": null}}}} | /result/structuredContent/error/code | -32602
+            read | /sent/1/body/params/capabilities | {"elicitation": {"form": {}, "url": {}}}
+            close |  | true"#,
+        ),
+        (
+            "so is one that holds its result back until it has an answer",
+            "modern",
+            r#"call echo 5 {"reply": {"ask": {"message": "m", "requestedSchema": {"type": "object", "properties": {}}}}} | /result/structuredContent/error/code | -32601
+            call echo 5 {"reply": {"rounds": [{"requestState": "s", "inputRequests": {"b": {"method": "elicitation/create", "params": {"mode": "url", "message": "m", "url": "u"}}}}, {"requestState": "t"}]}} | /result/structuredContent/given | [{"inputResponses": {"b": {"action": "decline"}}, "requestState": "s"}, {"requestState": "t"}]
+            call echo 5 {"reply": {"rounds": [{"inputRequests": {"b": {"method": "elicitation/create", "params": {"mode": "url", "message": "m"}}}}]}} |  | UNKNOWN
+            call echo 5 {"reply": {"rounds": [{"inputRequests": {"b": {"method": "roots/list"}}}]}} |  | UNKNOWN
+            call echo 5 {"reply": {"rounds": [{"inputRequests": {}}]}} |  | UNKNOWN
+            call echo 5 {"reply": {"rounds": [{"requestState": 5}]}} |  | UNKNOWN
+            close |  | true"#,
         ),
         (
             "its own settings, but none of the app's secrets",
@@ -307,6 +341,46 @@ async fn a_child_process_is_started_asked_and_ended() {
         let web = Web::default();
         let play = play(label, &client, &web, script);
         timeout(Duration::from_secs(30), play).await.expect(label);
+    }
+
+    for [configured, switch, server, protocol, lines] in rows(
+        r#"- | - | modern | 2026-07-28 | ["server/discover", "tools/call"]
+        2026-07-28 | - | modern | 2026-07-28 | ["tools/call"]
+        2026-07-28 | 'auto' | legacy | 2025-11-25 | ["server/discover", "initialize", "notifications/initialized", "tools/call"]
+        2026-07-28 | legacy | legacy | 2025-11-25 | ["initialize", "notifications/initialized", "tools/call"]
+        2025-11-25 | - | legacy | mode must be 'legacy', 'auto', or one of ['2026-07-28']; got '2025-11-25' ('2025-11-25' is a handshake-era version; use mode='legacy') | null
+        - | new | legacy | mode must be 'legacy', 'auto', or one of ['2026-07-28']; got 'new' | null"#,
+    ) {
+        let label = format!("{configured} {switch}");
+        let env = |name: &str| std::env::var(name).unwrap();
+        let switch = [
+            ("PATH", &*env("PATH")),
+            ("MIOS_MCP_PROTOCOL_VERSION", switch),
+        ]
+        .into_iter()
+        .filter(|(_, value)| *value != "-")
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect::<Vec<_>>();
+        let switch: Vec<_> = switch.iter().map(|(n, v)| (&**n, &**v)).collect();
+        let toml = match configured {
+            "-" => String::new(),
+            version => format!("[mcp]\nprotocol_version = {version:?}"),
+        };
+        let app = App::for_test(&toml, &switch);
+        let client = stdio(server);
+        let opened = client.initialize(&app).await;
+        let said = [&opened["protocolVersion"], &opened["error"]["message"]];
+        let said = said.into_iter().find(|said| said.is_string());
+        assert_eq!(said, Some(&json!(protocol)), "{label}: {opened}");
+        let seen = client
+            .call_tool(&app, "echo", &json!({"reply": "seen"}), 5.0)
+            .await;
+        let seen = seen["result"]["structuredContent"]["seen"]
+            .as_array()
+            .cloned();
+        let seen = seen.map(|rows| rows.iter().map(|row| row["method"].clone()).collect());
+        assert_eq!(seen.unwrap_or(Value::Null), data(lines), "{label}");
+        client.close().await;
     }
 
     for [args, env, said] in rows(
@@ -371,6 +445,7 @@ async fn a_child_process_is_started_asked_and_ended() {
         (on, "", gate, Some("/a:/b")),
         ("", "1", gate, Some("")),
         (on, "Off", gate, None),
+        (on, "'off'", gate, None),
         ("", "", gate, None),
         (on, "", nowhere, None),
     ] {
@@ -834,7 +909,7 @@ async fn a_web_server_is_asked_as_by_the_python_client() {
     }
 
     let source = data(
-        r#"{"Authorization": "Bearer ${TOK}", "B": "${GONE}-${lower}", "C": "${GONE}", "D": "Bearer ${TOKEN_2}", "X-Plain": "v", "N": 3, "T": true}"#,
+        r#"{"Authorization": "Bearer ${TOK}", "B": "${GONE}-${lower}", "C": "${GONE}", "D": "Bearer ${TOKEN_2}", "X-Plain": "v", "N": 3, "T": true, "E": "${QUOTED}${NESTED}"}"#,
     );
     let sent = json!([
         ["Authorization", "Bearer sek"],
@@ -843,7 +918,8 @@ async fn a_web_server_is_asked_as_by_the_python_client() {
         ["D", "Bearer secret"],
         ["X-Plain", "v"],
         ["N", "3"],
-        ["T", "True"]
+        ["T", "True"],
+        ["E", "q${TOK}"]
     ]);
     for (values, expected) in [(source, sent), (Value::Null, json!([]))] {
         assert_eq!(
@@ -907,6 +983,7 @@ async fn a_web_server_is_asked_as_by_the_python_client() {
         "id":1,"method":"m","result":{} | request
         "id":true,"method":"m" | notice
         "id":1,"result":{"a":[NaN,-Infinity]} | Some(1) result
+        "id":1,"result":{"a":[1e999,-1e999]} | Some(1) result
         "id":1,"result":{"a":-NaN} | none
         "id":1,"result":{"a":DEEP198} | Some(1) result
         "id":1,"result":{"a":DEEP199} | none
