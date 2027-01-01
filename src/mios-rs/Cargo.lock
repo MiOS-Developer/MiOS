@@ -3638,7 +3638,9 @@ dependencies = [
 name = "mios-tests"
 version = "0.3.0"
 dependencies = [
+ "libc",
  "regex",
+ "rustls",
  "serde_json",
  "tempfile",
  "toml",
