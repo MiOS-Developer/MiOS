@@ -12,7 +12,7 @@ mod real_camera;
 mod real_desktop;
 mod real_sound;
 mod remote_sessions;
-mod stage;
+pub mod stage;
 mod streaming;
 
 #[test]
