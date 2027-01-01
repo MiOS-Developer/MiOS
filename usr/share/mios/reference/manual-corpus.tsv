@@ -9203,6 +9203,7 @@ src/mios-rs/miosd/src/shaderglass.rs			1	22	49d974824a48	STAY	local-scoped		0			
 src/mios-rs/miosd/src/shaderglass.rs			1	11	49ee31230488	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/shaderglass.rs			2	33	4b0105037fba	STAY	midsize-why		0				0
 src/mios-rs/miosd/src/shaderglass.rs			3	45	4c920c8b4e49	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/shaderglass.rs			2	21	4fdb580882be	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/shaderglass.rs			1	14	50c6aaeb4bad	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/shaderglass.rs			1	10	5540e337ef24	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/shaderglass.rs			1	18	569d4a6fa50e	STAY	local-scoped		0				0

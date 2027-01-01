@@ -3613,6 +3613,18 @@ fn native_selection(
     Ok(response)
 }
 
+fn verified_window_preset(name: &str) -> bool {
+    matches!(
+        name,
+        "crt-geom"
+            | "room-crt-geom"
+            | "crt-trinitron"
+            | "crt-arcade"
+            | "crt-pvm"
+            | "scanlines-clean"
+    )
+}
+
 fn native_shaderglass(
     cfg: &Config,
     canvas: bool,
@@ -3646,7 +3658,7 @@ fn native_shaderglass(
         .get("ShaderName")
         .and_then(Value::as_str)
         .ok_or("no ShaderGlass preset")?;
-    if (category, preset) != ("crt", "crt-geom") {
+    if category != "crt" || !verified_window_preset(preset) || (canvas && preset != "crt-geom") {
         return Err("selected ShaderGlass preset has no verified native adapter".into());
     }
     let hypr = Hypr::connect()?;
@@ -3748,23 +3760,42 @@ assert(("{action}"=="cycle" and after.enabled) or ("{action}"=="toggle" and afte
         Err(e) if e == "error: MIOS_ROOM_INACTIVE" || e == "MIOS_ROOM_INACTIVE" => {}
         Err(e) => return Err(e),
     }
-    if advance {
-        return Err("No additional verified native presets installed".into());
-    }
-    let status = || -> Result<String, String> {
-        let v = hypr.json(&format!("mios-shaderglass status {id} {pid}"))?;
-        v.get("preset")
-            .and_then(Json::as_str)
-            .map(str::to_owned)
-            .ok_or("window shader interface unavailable".into())
+    // Only the newer compositor resolves a preset cycle atomically. The
+    // previous bool-only protocol supports a single native toggle, never a cycle.
+    let read = || hypr.json(&format!("mios-shaderglass status {id} {pid}"));
+    let checked = |v: &Json| -> Result<String, String> {
+        if v["ok"] != true || v["pid"].as_i64() != Some(pid) || v["address"].as_str() != Some(id) {
+            return Err("window shader owner changed or request failed".into());
+        }
+        match v["preset"].as_str() {
+            Some(name) if name == "off" || verified_window_preset(name) => Ok(name.to_owned()),
+            _ => Err("unrecognized active window shader".into()),
+        }
     };
-    let want = match status()?.as_str() {
-        "off" => preset,
-        current if current == preset => "off",
-        _ => return Err("unrecognized active window shader".into()),
+    let initial = read()?;
+    let before = checked(&initial)?;
+    let want = if initial.get("selection").is_some() {
+        let reply = hypr.json(&format!("mios-shaderglass {action} {id} {pid}"))?;
+        let next = checked(&reply)?;
+        if next == before
+            || (advance && next == "off")
+            || (!advance && before != "off" && next != "off")
+        {
+            return Err("window shader action did not change the selected owner correctly".into());
+        }
+        next
+    } else {
+        if advance || (before == "off" && preset != "crt-geom") {
+            return Err("No additional verified native presets installed".into());
+        }
+        let next = if before == "off" { preset } else { "off" };
+        let reply = hypr.json(&format!("mios-shaderglass set {id} {pid} {next}"))?;
+        if checked(&reply)? != next {
+            return Err("window shader request failed".into());
+        }
+        next.to_owned()
     };
-    hypr.json(&format!("mios-shaderglass set {id} {pid} {want}"))?;
-    if status()? != want {
+    if checked(&read()?)? != want {
         return Err("window shader change not confirmed".into());
     }
     Ok(format!("window {id}: {want}"))
