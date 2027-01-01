@@ -12,20 +12,23 @@ function load(file, from, fakes) {
     const me = { ...fakes }, inside = code => new Function("me", `with (me) { return ${code} }`)
     for (const [, name, value] of text.matchAll(/^    property \w+ (\w+): (.*?)(?: +\/\/.*)?$/gm))
         if (!(name in me)) me[name] = inside(`(${value})`)(me)
-    for (const [, name, value] of text.matchAll(/^    (?:readonly property \w+ )?([a-z]\w*): ((?!\{).+(?:\n {8,}&&.+)*)/gm))
+    for (const [, name, value] of text.matchAll(/^    (?:readonly property \w+ )?([a-z]\w*): ((?!\{).+(?:(?<==>)\n.+|\n {8,}(?:&&|[?:] ).+)*)/gm))
         if (!(name in me) && !/^(id|serving|on(?!Phone)[A-Z]\w*)$/.test(name))
             Object.defineProperty(me, name, { get: () => inside(`(${value})`)(me), enumerable: true })
     for (const [, name, body] of text.matchAll(/^    (?:function |)(\w+)(?=\(|: \{)((?:\([^)]*\) |: )\{\n.*?^    \}|\([^\n]*?\) \{ [^\n]* \}$)/gms))
         if (body.startsWith("(")) me[name] = inside(`function ${body}`)(me)
         else if (/^on[A-Z]/.test(name)) me[name] = inside(`function () ${body.slice(2)}`)(me)
+    for (const [, name, code] of text.matchAll(/^    (on[A-Z]\w*Changed): ((?!\{).+)$/gm))
+        me[name] = inside(`function () { ${code}\n}`)(me)
     return me
 }
 const timer = () => ({ running: false, interval: 0, stop() { this.running = false }, restart() { this.running = true }, start() { this.running = true } })
 
 function bridge() {
     const sent = [], Hyprland = { activeToplevel: "0x123", dispatch: text => sent.push(text) }, DockLamp = { addressOf: window => window }
-    const QS = { Quickshell: { env: () => "" } }
-    const me = load("OskBridge", "QS.Scope {", { Hyprland, DockLamp, QS, serving: true, sent, proc: { running: true, write: line => sent.push(JSON.parse(line)) },
+    const QS = { Quickshell: { env: () => "" } }, Pipewire = { nodes: { values: [] }, defaultAudioSource: null }, later = []
+    const Qt = { callLater: work => later.push(work) }, PwNodeType = { AudioSource: "source" }
+    const me = load("OskBridge", "QS.Scope {", { Hyprland, DockLamp, QS, Qt, Pipewire, PwNodeType, later, serving: true, sent, proc: { running: true, write: line => sent.push(JSON.parse(line)) },
         fallbackProc: { running: false }, fallbackLease: timer(), fallbackRetry: timer() })
     me.bridge = me
     me.state = values => { me.handle(JSON.stringify({ type: "state", local: true, physical_keyboard: false, ...values })); me.syncFallback() }
@@ -44,7 +47,7 @@ function phones() {
 const cases = {
     "typing needs a focused field, a visible keyboard, this seat and the same window"() {
         const link = bridge(), keyboard = load("VirtualKeyboard", "KeyboardLayout {", { Hyprland: link.Hyprland, DockLamp: link.DockLamp, imBridge: link, targetInput: null,
-            ctrlActive: false, altActive: false, superActive: false, shiftActive: false, capsActive: false })
+            ctrlActive: false, altActive: false, superActive: false, shiftActive: false, capsActive: false, micOpen: false })
         const typed = () => { link.sent.length = 0; keyboard.dispatchChar("a", "a"); keyboard.sendHyprShortcut("", "A"); return link.sent.slice() }
         const key = name => `hl.dsp.send_shortcut({mods = "", key = "${name}", window = "address:0x123"})`
         link.state({ active: true })
@@ -80,6 +83,65 @@ const cases = {
         link.commit("a")
         deepEqual(link.sent.length, 2, "text went out without an input method")
         deepEqual(keyboard.shortcutExpr("", "A", "activewindow"), "")
+    },
+    "dictation types only into the field it was started in, from the chosen microphone"() {
+        const link = bridge(), keepAlive = load("OskBridge", "Timer {\n        interval: 200", { bridge: link })
+        const mic = (id, serial, name) => ({ ready: true, type: "source", name, id, description: name,
+            properties: { "object.serial": serial, "device.id": 20, "media.class": "Audio/Source", "device.api": "alsa" } })
+        const pad = mic(157, 610, "DualSense"), other = mic(2, 22, "other"), virtual = mic(3, 9, "virtual")
+        virtual.properties["node.virtual"] = true
+        const sent = () => link.sent.filter(line => line.voice).map(line => line.voice), actions = () => link.sent.map(line => line.voice ? line.voice.action : JSON.stringify(line)).join()
+        const say = (state, text, id = link.voiceId) => link.handle(JSON.stringify({ type: "voice", id, state, text }))
+        // What QML does by itself when a value changes.
+        const bound = () => link.onVoiceBoundChanged()
+        const field = (generation, more) => { link.state({ available: true, active: true, voice_stream: true, voice_epoch: 2, activation_generation: generation, ...more }); bound() }
+        const report = (address, generation, sensitive = false) => { link.handleFallback(JSON.stringify({ address, generation, sensitive })); link.onFallbackGenerationChanged(); bound() }
+
+        link.keyboardVisible = true
+        link.Pipewire.nodes.values = [other, virtual, pad]; link.Pipewire.defaultAudioSource = other
+        field(7, { voice_stream: false }); link.voiceAction("record")
+        deepEqual(actions(), "", "the microphone opened without admission")
+        field(7)
+        deepEqual(link.microphones.map(m => m.name), ["DualSense", "other"], "the controller's microphone is not the first")
+        deepEqual(link.chooseMic(link.microphoneList([other], other), pad.name), null, "another microphone took the place of a lost one")
+        deepEqual(link.chooseMic(link.microphoneList([mic(157, 700, "DualSense")], null), pad.name).serial, 700, "a microphone that came back has its old number")
+
+        // The accessibility report of the same field may come after the start; the words come in pieces.
+        link.voiceAction("record")
+        deepEqual(sent(), [{ action: "record", id: 1, generation: 7, epoch: 2, source: [157, 610] }])
+        say("recording"); say("partial", "Front")
+        deepEqual([link.voiceText, actions()], ["Front", "record"], "a guess is only shown")
+        report("0x123", 1)
+        deepEqual([link.voiceFallbackGeneration, link.voiceState], [1, "recording"], "the late report of the same field ended the dictation")
+        say("stable", "Front")
+        deepEqual([actions(), link.voiceState, keepAlive.running], ["record,insert", "recording", true])
+        link.voiceAction("stop"); say("processing"); field(8); say("final", " center"); say("final", "Late")
+        deepEqual([actions(), link.voiceText], ["record,insert,stop,cancel", ""], "words went to another field")
+
+        link.sent.length = 0; link.voiceAction("record"); say("recording", "", link.voiceId - 1)
+        deepEqual([link.voiceState, actions()], ["starting", "record"], "an old recording counts for the new one")
+        say("recording"); say("final", "Premature")
+        deepEqual([link.voiceState, actions()], ["recording", "record"], "typed the end before Stop")
+        link.voiceAction("stop"); say("processing"); say("final", "Front center"); say("final", "Front center")
+        deepEqual(actions(), "record,stop,insert", "the end is not typed exactly once")
+        deepEqual(sent().at(-1), { action: "insert", id: 2, generation: 8, epoch: 2 })
+        deepEqual(keepAlive.running, false, "a late sign of life can drop the last words")
+        report("0x123", 2)
+        deepEqual([link.voiceState, actions()], ["", "record,stop,insert,cancel"], "goes on in the field that took its place")
+
+        let generation = 2
+        for (const [why, address, sensitive, step] of [["another window", "0x456", false, 1], ["a password", "0x123", true, 1], ["no field", "", false, 1],
+            ["two changes of field", "0x123", false, 2]]) {
+            report("", ++generation); link.sent.length = 0; link.voiceAction("record")
+            report(address, generation += step, sensitive)
+            deepEqual([link.voiceState, actions()], ["", "record,cancel"], why)
+        }
+        // Without its microphone it ends, and does not go on with another one.
+        report("", ++generation); link.onMicrophonesChanged(); link.sent.length = 0; link.voiceAction("record")
+        link.Pipewire.nodes.values = [other]; link.onMicrophonesChanged(); bound()
+        deepEqual([actions(), link.selectedMic], ["record,cancel", null], "the microphone was unplugged")
+        link.later.forEach(work => work())
+        deepEqual([link.voiceTarget, link.recordingSource, link.voiceFallbackGeneration], ["", null, -1])
     },
     "the accessibility reporter runs only without a keyboard on this seat and restarts ever slower"() {
         const link = bridge()

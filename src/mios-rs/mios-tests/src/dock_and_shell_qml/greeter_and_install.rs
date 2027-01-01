@@ -1109,6 +1109,22 @@ pub const CASES: &[Case] = &[
             ],
         )
     }),
+    ("dictation types only into the field it was started in, from the chosen microphone", || {
+        qml_case(
+            "dictation types only into the field it was started in, from the chosen microphone",
+            &[
+                ("OskBridge", "a.priority - b.priority || ", "", "is not the first"),
+                ("OskBridge", "m.name === name) || null", "m.name === name) || list[0]", "the place of a lost one"),
+                ("OskBridge", "fallbackGeneration !== voiceFallbackBaseline + 1", "true", "ended the dictation"),
+                ("OskBridge", "fallbackGeneration !== voiceFallbackBaseline + 1", "false", "two changes of field"),
+                ("OskBridge", "activationGeneration === voiceGeneration", "true", "words went to another field"),
+                ("OskBridge", "msg.id !== voiceId || ", "", "an old recording"),
+                ("OskBridge", "voiceState !== \"processing\" || ", "", "before Stop"),
+                ("OskBridge", " && bridge.voiceState !== \"inserting\"", "", "drop the last words"),
+                ("OskBridge", "voiceAllowed && sourcePresent", "voiceAllowed", "unplugged"),
+            ],
+        )
+    }),
     ("the accessibility reporter runs only without a keyboard on this seat and restarts ever slower", || {
         qml_case(
             "the accessibility reporter runs only without a keyboard on this seat and restarts ever slower",
