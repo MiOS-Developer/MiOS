@@ -703,8 +703,12 @@ mod tests {
         ] {
             assert!(read(&write(change)).is_none());
         }
-        good.write_all_at(b"x", last * 512).unwrap();
-        assert!(read(&good).is_none());
+        // A fault in either header or either table is found.
+        for sector in [primary, primary + 1, last - 8, last] {
+            let broken = write(|_| ());
+            broken.write_all_at(b"!", sector * 512).unwrap();
+            assert!(read(&broken).is_none(), "{sector}");
+        }
         assert!(table(&good, 60, base, tail, label).unwrap().is_none());
     }
 
