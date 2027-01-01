@@ -10916,6 +10916,7 @@ for _, e in ipairs(MIOS_SESSION.errors or {{}}) do print("error " .. e) end
                     max_hz: 144,
                     unlocked: false,
                     wallpaper_paced: paced,
+                    adaptive: None,
                     inputs: RateInputs {
                         gaming: true,
                         on_battery: false,
@@ -11157,6 +11158,7 @@ for _, e in ipairs(MIOS_SESSION.errors or {{}}) do print("error " .. e) end
                 max_hz: 144,
                 unlocked: true,
                 wallpaper_paced: true,
+                adaptive: None,
                 inputs: RateInputs::default(),
                 outputs: Default::default(),
             };

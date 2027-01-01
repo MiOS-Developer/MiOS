@@ -29913,9 +29913,9 @@ tolerance = 0.0
 [ci]
 # Shrink-only. An exemption is a suite that cannot currently run, not a suite
 # that need not: each carries the reason it was measured to fail.
-max_exempt_suites = 4
+max_exempt_suites = 3
 # Shrink-only. Test-named files outside the scanned patterns that no tier runs ([ci.unclaimed]).
-max_unclaimed_suites = 44
+max_unclaimed_suites = 18
 # Harnesses, not suites. They execute the tiers rather than asserting anything
 # themselves, so they are covered without consuming the exemption ratchet.
 runners = ["tests/run-suites.sh"]
@@ -30572,12 +30572,10 @@ tier = "unit"
 "tests/bake-smoke.sh" = "takes an image reference as its argument; the build and smoke jobs invoke it against the image they just produced -- task_1417"
 "tests/test-expand-from.py" = "the open-url-fallback-chain skill resolves to not_found, so the suite sees 0 steps where it expects 3 -- task_2330"
 "tests/test-reflection.py" = "needs a reachable refine backend; every connection attempt fails and reflection returns None -- task_2331"
-"tests/test-code-server-bake.py" = "the baked Hermes declares requires-python >=3.11,<3.14 and CI's machine-os image ships Python 3.15, so its import proof cannot install; operator ruling: exempt until a Hermes release supports 3.15, then return it to the unit tier -- task_1737"
 
 [ci.unclaimed]
 # Shrink-only baseline of test-named files no tier runs, found when the claim
 # check landed. A new one fails; claim or exempt one and delete its line.
-".devcontainer/cloud-shell/inplace-debian/test_bundle.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "tests/portal-home/home.test.ts" = "node/TypeScript suite: no tier has a node runner"
 "tests/portal-home/qr.test.ts" = "node/TypeScript suite: no tier has a node runner"
 "tests/portal-home/settings.test.ts" = "node/TypeScript suite: no tier has a node runner"
@@ -30593,8 +30591,6 @@ tier = "unit"
 "usr/lib/mios/agent-pipe/test_server_import.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/test_mios_callers.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/test_mios_comments.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"usr/lib/mios/test_mios_owner_password.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"usr/lib/mios/test_mios_people.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/libexec/mios/test_reconcile-blade.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/libexec/mios/test_seed_db_config.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/share/mios/tests/test-a2a-loopback.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
@@ -30609,8 +30605,8 @@ tier = "unit"
 "tests/fixtures/mios-rdp/cap-meter.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/e2e.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/meter.sh" = "tests/test-mios-rdp-native.py"
-"tests/fixtures/mios-rdp/camlab.sh" = "tests/test-mios-rdp-native.py"
-"tests/fixtures/owui/preload-context-contract.py" = "tests/test-owui-preload-context.py"
+"tests/fixtures/mios-rdp/camlab.sh" = "src/mios-rs/mios-tests/src/remote_desktop_streaming/rdp_server.rs"
+"tests/fixtures/owui/preload-context-contract.py" = "src/mios-rs/mios-tests/src/mcp_and_agents/chat_tools.rs"
 "tests/fixtures/with-postgres.sh" = "tests/test-shared-login.py"
 
 [ci.tool_skips]
