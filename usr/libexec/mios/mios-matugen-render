@@ -56,7 +56,7 @@ def write_config(path: pathlib.Path, outputs: dict, template_dir: pathlib.Path) 
         ))
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
-    tmp.write_text("\n".join(lines), encoding="utf-8")
+    tmp.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 

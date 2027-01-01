@@ -2,6 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/redact.py, src/mios-rs/mios-agent-pipe/src/memory/pg.rs
 use crate::py;
 use regex::{Captures, Match, Regex};
+use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -17,6 +18,12 @@ static RULES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
             any_case(r"\bBearer\s+[a-zA-Z0-9\-._~+/]+=*\b"),
             "[REDACTED_API_KEY]",
         ),
+        // The password in a connection address, before a part of it reads as an e-mail address. The login name may be
+        // an e-mail address itself.
+        (
+            r"(?<name>[a-zA-Z0-9+.-]+://[^:\s@]+(?:@[^:\s@/]+)?:)[^@\s]+(?<after>@[^\s]+)".into(),
+            "[REDACTED_SECRET]",
+        ),
         (
             r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b".into(),
             "[REDACTED_EMAIL]",
@@ -27,15 +34,11 @@ static RULES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
             ),
             "=[REDACTED_SECRET]",
         ),
-        // the password in a connection address
-        (
-            r"(?<name>[a-zA-Z0-9+.-]+://[^:\s@]+:)[^@\s]+(?<after>@[^\s]+)".into(),
-            "[REDACTED_SECRET]",
-        ),
-        // `password: x` and the like
+        // `password: x` and the like; `marked` ends the match at once, as reading every value to its end would take
+        // seconds for a long text of marks
         (
             any_case(
-                r#"\b(?<name>api[_-]?key|secret|password|passwd|pass|token|passphrase|access[_-]?key)\s*(?<equals>[:=])\s*['"]?(?<value>[^\s'"]+)['"]?"#,
+                r#"\b(?<name>api[_-]?key|secret|password|passwd|pass|token|passphrase|access[_-]?key)\s*(?<equals>[:=])\s*['"]?(?:(?<marked>\[REDACTED)|[^\s'"]+['"]?)"#,
             ),
             "[REDACTED_SECRET]",
         ),
@@ -44,10 +47,10 @@ static RULES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     .into()
 });
 
-/// What Rust reads otherwise than Python: marks, joiners and connectors, which end a word there, and four control
-/// characters, which are spaces there.
+/// What Rust reads otherwise than Python: marks, joiners and connectors, which end a word there, four control characters,
+/// which are spaces there, and numbers such as `²` and `①`, which belong to a word there.
 static OTHERWISE: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"[\w--[\p{L}\p{N}_]]|(?<space>[\x1c-\x1f])"));
+    LazyLock::new(|| regex(r"[\w--[\p{L}\p{N}_]]|(?<space>[\x1c-\x1f])|(?<number>[\p{N}--\w])"));
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
@@ -69,19 +72,20 @@ pub fn redact(text: &str) -> (String, bool) {
 /// character at the same place, and what is kept comes from the text itself.
 fn replaced(text: &str, pattern: &Regex, mark: &str) -> Option<String> {
     let read = OTHERWISE.replace_all(text, |c: &Captures| {
-        let other = if c.name("space").is_some() { " " } else { "!" };
+        let other = match (c.name("space"), c.name("number")) {
+            (Some(_), _) => " ",
+            // a letter outside every class of the rules, as long as the number
+            (_, Some(number)) => return ["é", "中", "𠀀"][number.len() - 2].to_owned(),
+            _ => "!",
+        };
         other.repeat(c[0].len())
     });
     let mut out = String::new();
     let (mut kept, mut from) = (0, 0);
     while let Some(found) = pattern.captures_at(&read, from) {
         let whole = found.get_match();
-        let marked = |value: Match| {
-            let value = value.as_str().to_ascii_uppercase();
-            value.starts_with("[REDACTED")
-        };
         // A mark may have text after it that holds the next name: go on right behind this name, not behind the value.
-        if let (Some(name), true) = (found.name("name"), found.name("value").is_some_and(marked)) {
+        if let (Some(name), Some(_)) = (found.name("name"), found.name("marked")) {
             from = name.end();
             continue;
         }
@@ -118,14 +122,36 @@ pub fn redact_value(value: &mut Value) -> bool {
 
 fn clean_text(text: &str) -> String {
     if text.trim_start().starts_with(['{', '[']) {
-        if let Ok(mut value) = py::loads_ids(text) {
-            return match redact_value(&mut value) {
-                true => py::dumps(&value),
-                false => text.to_owned(),
-            };
+        match py::loads_ids(text) {
+            Ok(mut value) => {
+                return match redact_value(&mut value) {
+                    true => py::dumps(&value),
+                    false => text.to_owned(),
+                }
+            }
+            Err(why) if why.contains("recursion") => return clean_deep(text),
+            Err(_) => {}
         }
     }
     redact(text).0
+}
+
+/// JSON nested too deep to be read: its texts are cleaned one by one where they stand, because an escape such as `\n`
+/// in front of a name hides that name from the rules.
+fn clean_deep(text: &str) -> String {
+    static TEXTS: LazyLock<Regex> = LazyLock::new(|| regex(r#""(?:[^"\\]|\\.)*"(?:\s*:)?"#));
+    let clean = TEXTS.replace_all(text, |c: &Captures| {
+        // A name stays, as in redact_value: with its colon it does not load.
+        let mut value = py::loads(&c[0]).unwrap_or_default();
+        match redact_value(&mut value) {
+            true => py::dumps(&value),
+            false => c[0].to_owned(),
+        }
+    });
+    match serde_json::from_str::<IgnoredAny>(&clean) {
+        Ok(_) => clean.into_owned(),
+        Err(_) => redact(&clean).0,
+    }
 }
 
 #[cfg(test)]
@@ -144,6 +170,8 @@ mod tests {
             ("mail jo.e+x@example.org now".into(), "mail [REDACTED_EMAIL] now"),
             ("export mios_db_pass = 'p w'".into(), "export mios_db_pass=[REDACTED_SECRET] w'"),
             ("postgresql://u:p:q@h:1/d".into(), "postgresql://u:[REDACTED_SECRET]@h:1/d"),
+            ("db://u:x!y@host.com/d".into(), "db://u:[REDACTED_SECRET]@host.com/d"),
+            ("https://joe@x.com:x!y@host.com/".into(), "https://[REDACTED_EMAIL]:[REDACTED_SECRET]@host.com/"),
             (r#"Password : "x" and pass=y"#.into(), "Password:[REDACTED_SECRET] and pass=[REDACTED_SECRET]"),
             ("token=[REDACTED_X],secret=z é".into(), "token=[REDACTED_X],secret=[REDACTED_SECRET] é"),
             ("pass:1".into(), "pass:[REDACTED_SECRET]"),
@@ -155,6 +183,7 @@ mod tests {
             assert_eq!(redact(&text), (clean.into(), clean != text), "{text}");
         }
 
+        let deep = |inner: &str| "[".repeat(400) + inner + &"]".repeat(400);
         #[rustfmt::skip]
         let cases = [
             (json!(r#" {"é pass=y": ["é pass=x", 1e-7, "{\"k\": \"token=z\"}"]}"#),
@@ -166,6 +195,11 @@ mod tests {
                 json!(r#"["pass=[REDACTED_SECRET]", "123456789012345678901234"]"#)),
             (json!(r#"{"cmd": "psql password=hunter2"}"#), json!(r#"{"cmd": "psql password=[REDACTED_SECRET]"}"#)),
             (json!("[note] password=x"), json!("[note] password=[REDACTED_SECRET]")),
+            // Nested deeper than the reader goes, whole and cut off
+            (json!(deep(r#"{"token=a": "x\npass=b \"c\""}, NaN"#)), json!(deep(r#"{"token=[REDACTED_SECRET]: "x\npass=[REDACTED_SECRET] \"c\""}, NaN"#))),
+            (json!(deep(r#"{"token=a": ["x\npass=b", "{\"k\": \"\\u0070ass=c\"}"]}"#)),
+                json!(deep(r#"{"token=a": ["x\npass=[REDACTED_SECRET]", "{\"k\": \"pass=[REDACTED_SECRET]\"}"]}"#))),
+            (json!("[".repeat(400) + "pass=b"), json!("[".repeat(400) + "pass=[REDACTED_SECRET]")),
         ];
         let same = [
             json!(r#"{"b": 1,  "a": [2]}"#),
@@ -225,10 +259,22 @@ mod tests {
                 "m\u{131}os_token=a ap\u{131}_key=b ap\u{130}-key=c".into(),
                 "m\u{131}os_token=[REDACTED_SECRET] ap\u{131}_key=[REDACTED_SECRET] ap\u{130}-key=[REDACTED_SECRET]".into(),
             ),
-            // Letters and digits of any script still join a word.
+            // Letters, digits and numbers of any script still join a word.
             ("\u{e9}password=x \u{663}token=y".into(), "\u{e9}password=x \u{663}token=y".into()),
+            (
+                "db://u:x!y@host.com\u{b2} \u{2460}token=y db://u:x!y@host.com\u{1f100}".into(),
+                "db://u:[REDACTED_SECRET]@host.com\u{b2} \u{2460}token=y db://u:[REDACTED_SECRET]@host.com\u{1f100}".into(),
+            ),
         ] {
             assert_eq!(redact(&text).0, clean);
         }
+
+        // Marks with no space between them were once read to the end of the text each.
+        let text = ",token=[REDACTED".repeat(6000) + " pass=x";
+        let start = std::time::Instant::now();
+        assert!(redact(&text)
+            .0
+            .ends_with("[REDACTED pass=[REDACTED_SECRET]"));
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 }

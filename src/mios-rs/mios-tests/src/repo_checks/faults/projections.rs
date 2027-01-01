@@ -15,6 +15,7 @@ const LINT_FILES: Base = Files(&[
     LINT,
     "automation/lib/globals.sh",
     "tools/lib/userenv.sh",
+    "usr/share/mios/quickshell/PortalData.qml",
     "usr/share/mios/reference/env-baseline.txt",
 ]);
 
@@ -503,7 +504,7 @@ pub const CASES: &[Case] = &[
     (
         "check_projection_self_checks: the generator is not built",
         || {
-            let tree = Tree::new(&Whole, &[&[Gone("tools/render-mios-workspace-agent.py")]])?;
+            let tree = Tree::new(&Whole, &[])?;
             symlink(programs().join("mios-gate"), tree.root().join("mios-gate"))?;
             let mut gate = run("bash").args([GATE, "check_projection_self_checks"]);
             for name in ["MIOS_DRIFT_CHECK_ROOT", "MIOS_NATIVE_BIN_DIR"] {

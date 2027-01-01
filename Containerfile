@@ -303,15 +303,6 @@ RUN find /usr/lib/containers/storage \( -type d ! -perm -055 -o -type f ! -perm 
 
 CMD ["/sbin/init"]
 
-# No `ostree container commit`: the base is now rechunked (chunkah) without /sysroot/ostree/repo,
-# so that deprecated command fails ("Not in an ostree-based container environment"). Its own
-# notice names its replacement, the lint below.
-# Fatal on warnings; lint names to skip come from [build.lint].skip in the image's own SSOT.
-RUN set -eu; \
-    skips="$(/usr/bin/mios-toml-get --from /usr/share/mios/mios.toml --lines 'build.lint.skip?')"; \
-    set --; for lint in ${skips}; do set -- "$@" --skip "$lint"; done; \
-    bootc container lint --fatal-warnings "$@"
-
 # BOOT-02: OpenSCAP / oscap-im compliance gate driven solely by [compliance] in mios.toml.
 # Skip rules live exclusively in [compliance].oscap_skip_rules (never hardcoded here).
 # Offline builds without SCAP content defer gracefully when MIOS_COMPLIANCE_OFFLINE=1.
@@ -320,3 +311,12 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     offline_flag=""; \
     if [ "${MIOS_COMPLIANCE_OFFLINE}" = "1" ]; then offline_flag="--allow-missing-scap"; fi; \
     python3 /ctx/automation/lib/oscap-im-gate.py --toml /usr/share/mios/mios.toml --root / ${offline_flag}
+
+# No `ostree container commit`: the base is now rechunked (chunkah) without /sysroot/ostree/repo,
+# so that deprecated command fails ("Not in an ostree-based container environment"). Its own
+# notice names its replacement, the lint below.
+# Fatal on warnings; lint names to skip come from [build.lint].skip in the image's own SSOT.
+RUN set -eu; \
+    skips="$(/usr/bin/mios-toml-get --from /usr/share/mios/mios.toml --lines 'build.lint.skip?')"; \
+    set --; for lint in ${skips}; do set -- "$@" --skip "$lint"; done; \
+    bootc container lint --fatal-warnings "$@"

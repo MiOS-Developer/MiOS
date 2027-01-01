@@ -53,7 +53,7 @@ Three consumers disagree about one output path, and all three are wrong under bo
 ### RC-4 â One surface, two repos, divergent copies; the SSOT blesses the divergence
 *Cost: the operator's default entry point is a different program from the one that works.* â **Confirmed by a second agent** (verify:installers; both bugs re-verified here).
 
-`installation/mios-install.{sh,ps1}`, `install.sh`, `install.ps1`, `installation/mios-common.sh` and `installation/README.md` are all in `[bootstrap.sync].not_mirrored`, so `tools/sync-bootstrap.py` never compares them. Result: mios.git's guided installer is 403 lines; mios-bootstrap's is 1713, and the real `do_install_core` is at `mios-bootstrap/installation/mios-install.sh:1548`.
+`installation/mios-install.{sh,ps1}`, `install.sh`, `install.ps1`, `installation/mios-common.sh` and `installation/README.md` are all in `[bootstrap.sync].not_mirrored`, so `mios-gen bootstrap-sync` never compares them. Result: mios.git's guided installer is 403 lines; mios-bootstrap's is 1713, and the real `do_install_core` is at `mios-bootstrap/installation/mios-install.sh:1548`.
 
 - `cat/` in mios.git contains exactly one file, `loopback.cfg` â which makes `[[ ! -d "$CAT_DIR" ]]` false and therefore *disables* the working `../mios-bootstrap/cat` fallback. `flash` and `live` hard-error on a repo whose sibling has the backend one directory away.
 - `installation/mios-install.ps1:14-15` computes `$script:CatBat` and references it nowhere else; `:163` hardcodes `Join-Path $PSScriptRoot 'MiOS-Field.bat'`, absent from mios.git. `flash|live|xbox|provision|test-vm` all resolve to files that do not exist â and the "type ERASE" confirmation runs at `:254`, *before* target resolution at `:268`.

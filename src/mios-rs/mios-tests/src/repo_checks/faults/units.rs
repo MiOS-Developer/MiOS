@@ -43,22 +43,20 @@ pub const FAULTS: &[Fault] = &[
     Fault {
         check: "check_quadlet_privilege",
         base: Files(&[TOML]),
-        setup: &[],
+        setup: &[Write(
+            "usr/share/containers/systemd/mios-plain.container",
+            "[Container]\nImage=quay.io/x:latest\nUser=1000\nGroup=1000\n[Service]\nDelegate=yes\n",
+        )],
         rows: &[
             (
                 "a container that runs as root",
                 &[Write(HOST_QUADLET, "[Container]\nImage=docker.io/library/alpine:latest\nUser=root\n")],
-                &["mios-planted.container: implicitly/explicitly root (User=root) but NOT in [security.privileged_quadlets].root"],
-            ),
-            (
-                "a privileged container under another user",
-                &[Write(QUADLET, "[Container]\nImage=quay.io/x:latest\nUser=1000\nGroup=1000\nPodmanArgs=--privileged\n[Service]\nDelegate=yes\n")],
-                &["mios-planted.container: declares privileged directive (--privileged or SecurityLabelDisable=true) but NOT in [security.privileged_quadlets].root"],
+                &["mios-planted.container: User=root runs as root without a roster entry"],
             ),
             (
                 "a container that names no user",
                 &[Write(HOST_QUADLET, "[Container]\nImage=docker.io/library/alpine:latest\nDelegate=yes\n")],
-                &["mios-planted.container: implicitly/explicitly root (User=) but NOT in [security.privileged_quadlets].root"],
+                &["mios-planted.container: User= runs as root without a roster entry"],
             ),
         ],
     },
@@ -226,6 +224,11 @@ pub const FAULTS: &[Fault] = &[
                 "no container to read",
                 &[Gone(RADOSGW)],
                 &["no .container file in usr/share/containers/systemd"],
+            ),
+            (
+                "a privileged container under another user",
+                &[Write(QUADLET, "[Container]\nImage=quay.io/x:latest\nUser=1000\nGroup=1000\nPodmanArgs=--privileged\n[Service]\nDelegate=yes\n")],
+                &["Quadlet 'mios-planted.container' carries --privileged but is in neither [security.privileged_quadlets].root nor .elevated"],
             ),
             (
                 "a root container without its reason",

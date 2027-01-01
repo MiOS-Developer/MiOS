@@ -210,7 +210,7 @@ red-baked the pipeline at 1m18s) burned a full CI cycle.
    deleted in the same commit); CI gains/updates the `cargo build -p` line; systemd units
    switch `ExecStart` via NATIVE-DROPINS drop-in, not by editing generated bodies.
 7. **Standing gates green** (§8): the five `mios-gate` policy checks, `tools/ci-suites.py
-   --check`, `tools/sync-bootstrap.py --apply && --check`, `cargo fmt --check`,
+   --check`, `tools/lib/native.sh mios-gen bootstrap-sync --apply` then `--check`, `cargo fmt --check`,
    `clippy -D warnings`, workspace tests, `static-linkage` on the musl artifact
    (`miosd native-artifact-check`).
 8. **Delete the script(s) in the SAME commit** that proves parity. `git revert` of that commit
@@ -412,7 +412,7 @@ src/mios-rs/target/release/mios-gate version-literals-ssot --root C:\MiOS
 src/mios-rs/target/release/mios-gate signature-policy    --root C:\MiOS
 miosd native-artifact-check (static-linkage, per musl artifact)
 python tools/ci-suites.py --check
-python tools/sync-bootstrap.py --apply && python tools/sync-bootstrap.py --check
+tools/lib/native.sh mios-gen bootstrap-sync --apply && tools/lib/native.sh mios-gen bootstrap-sync --check
 tools/sync-generated.sh (must be native-clean for flipped steps)
 cargo fmt --check && cargo clippy -D warnings && cargo test (both workspaces)
 ```

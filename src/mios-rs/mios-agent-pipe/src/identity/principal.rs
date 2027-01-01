@@ -149,6 +149,49 @@ pub(crate) fn b64decode(text: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// What `agent` has seen of `peer`'s work, as it goes into the claims; None unless it is whole, in range and about the
+/// two of them.
+fn routing_attestation_claim(value: &Value, agent: &str, peer: &str) -> Option<Value> {
+    let value = value.as_object()?;
+    let number = |name| value.get(name).filter(|value| !value.is_boolean());
+    // `py::int` caps what is larger: no such count is real, and the capped one would be signed as if it were.
+    let real = |count: &i64| (0..i64::MAX).contains(count);
+    let count = |name| number(name).and_then(py::int).filter(real);
+    let named = |name, wanted| value.get(name).and_then(Value::as_str) == Some(wanted);
+    let (successes, failures) = (count("observed_successes")?, count("observed_failures")?);
+    let quality = number("quality").and_then(py::float)?;
+    let source = "local_observed_delegation_outcomes";
+    let whole = number("version").and_then(Value::as_f64) == Some(1.0)
+        && named("peer_id", peer)
+        && named("evaluator", agent)
+        && named("source", source)
+        && (successes > 0 || failures > 0)
+        && (0.0..=1.0).contains(&quality);
+    whole.then(|| {
+        json!({
+            "version": 1, "peer_id": peer, "evaluator": agent, "observed_successes": successes,
+            "observed_failures": failures, "quality": quality, "source": source,
+        })
+    })
+}
+
+/// Whether the claim is exactly what its own values give, a whole number being equal to its float as in Python.
+fn attested(claims: &Value) -> bool {
+    let given = &claims["routing_attestation"];
+    let [agent, peer] = ["agent", "peer"].map(|name| py::str_or_empty(&claims[name]));
+    let Some(Value::Object(seen)) = routing_attestation_claim(given, &agent, &peer) else {
+        return false;
+    };
+    let same = |(name, value): (&String, &Value)| match value.as_f64() {
+        Some(number) => given[name].as_f64() == Some(number),
+        None => given[name] == *value,
+    };
+    given
+        .as_object()
+        .is_some_and(|given| given.len() == seen.len())
+        && seen.iter().all(same)
+}
+
 /// `{"claims", "passport"}`, signed as this service (Python's `agent` and `sign_fn` arguments);
 /// the passport is null without a key, which leaves the claims unsigned but attributable.
 pub fn build_metadata(
@@ -157,14 +200,20 @@ pub fn build_metadata(
     peer_id: &str,
     context_id: Option<&str>,
     text: &str,
+    routing_attestation: Option<&Value>,
 ) -> Value {
-    let claims = json!({
-        "agent": app.part::<PassportKeys>().agent_name,
+    let agent = &app.part::<PassportKeys>().agent_name;
+    let mut claims = json!({
+        "agent": agent,
         "principal": principal,
         "peer": peer_id,
         "context": context_id.unwrap_or_default(),
         "text_sha256": text_digest(text),
     });
+    let seen = routing_attestation.and_then(|seen| routing_attestation_claim(seen, agent, peer_id));
+    if let Some(seen) = seen {
+        claims["routing_attestation"] = seen;
+    }
     let passport = passport_sign(app, TABLE, &claims);
     json!({"claims": claims, "passport": passport})
 }
@@ -189,6 +238,9 @@ pub fn verify(
         .unwrap_or_else(|| Value::Object(Map::new()));
     if claims["text_sha256"].as_str() != Some(&text_digest(delivered_text)) {
         return (Some(false), "text_digest_mismatch".into(), claims);
+    }
+    if claims.get("routing_attestation").is_some() && !attested(&claims) {
+        return (Some(false), "invalid_routing_attestation".into(), claims);
     }
     let Some(passport) = block
         .get("passport")
@@ -523,7 +575,7 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         }
 
         // A delegation block binds the text and every claim.
-        let block = build_metadata(&app, "ann", "peer1", None, "dö it");
+        let block = build_metadata(&app, "ann", "peer1", None, "dö it", None);
         let claims = json!({
             "agent": "agent-pipe", "principal": "ann", "peer": "peer1", "context": "",
             "text_sha256": "8809efd2a3b2b35e8c390ba948022ffb28eff1fb9eda12f0b6a172b343930c97",
@@ -541,7 +593,7 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         bad_signature["passport"]["sig"] = json!("deadbeef");
         let mut nobody = block.clone();
         nobody["passport"]["agent"] = json!("");
-        let empty = build_metadata(&app, "", "peer1", None, "");
+        let empty = build_metadata(&app, "", "peer1", None, "", None);
         for (label, block, text, reason) in [
             ("as signed", &block, "dö it", "ok"),
             ("text", &block, "do more", "text_digest_mismatch"),
@@ -561,6 +613,72 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
                 (Some(reason == "ok"), reason.into(), claims),
                 "{label}"
             );
+        }
+
+        // What this service has seen of the peer's work is signed with the rest, or left out: the Python's digests.
+        // Claims that say anything else about it are refused, signed or not.
+        let bare = &digest["sha256:".len()..][..12];
+        let bad = "invalid_routing_attestation";
+        for (change, signed, reason) in [
+            (r#"{}"#, "c83537491c67", "unsigned"),
+            (r#"{"quality": 1}"#, "5766beed2a0f", "unsigned"),
+            (r#"{"quality": 0}"#, "b39aef3eb687", "unsigned"),
+            (r#"{"quality": -0.0}"#, "261f91ef1e2d", "unsigned"),
+            (r#"{"quality": 1.01}"#, bare, bad),
+            (r#"{"quality": -0.1}"#, bare, bad),
+            (r#"{"quality": "0.5"}"#, "1593b2666f35", bad),
+            (r#"{"quality": "x"}"#, bare, bad),
+            (r#"{"quality": "nan"}"#, bare, bad),
+            (r#"{"quality": null}"#, bare, bad),
+            (r#"{"quality": true}"#, bare, bad),
+            (r#"{"version": 1.0}"#, "c83537491c67", "unsigned"),
+            (r#"{"version": 2}"#, bare, bad),
+            (r#"{"version": "1"}"#, bare, bad),
+            (r#"{"version": true}"#, bare, bad),
+            (r#"{"observed_successes": 0}"#, "bb7a8ae5d114", "unsigned"),
+            (
+                r#"{"observed_successes": 0, "observed_failures": 0}"#,
+                bare,
+                bad,
+            ),
+            (r#"{"observed_successes": -1}"#, bare, bad),
+            (r#"{"observed_successes": 2.9}"#, "9c7df933bb51", bad),
+            (r#"{"observed_successes": "3"}"#, "c83537491c67", bad),
+            (r#"{"observed_successes": false}"#, bare, bad),
+            (r#"{"observed_successes": 1e300}"#, bare, bad),
+            (r#"{"observed_failures": null}"#, bare, bad),
+            (r#"{"observed_failures": [1]}"#, bare, bad),
+            (r#"{"peer_id": "peer2"}"#, bare, bad),
+            (r#"{"peer_id": null}"#, bare, bad),
+            (r#"{"evaluator": "x"}"#, bare, bad),
+            (r#"{"source": "x"}"#, bare, bad),
+            (r#"{"more": 1}"#, "c83537491c67", bad),
+            ("null", bare, bad),
+            ("[]", bare, bad),
+        ] {
+            let mut seen = json!({
+                "version": 1, "peer_id": "peer1", "evaluator": "agent-pipe",
+                "source": "local_observed_delegation_outcomes",
+                "observed_successes": 3, "observed_failures": 1, "quality": 0.75,
+            });
+            match serde_json::from_str(change).unwrap() {
+                Value::Object(changes) => seen.as_object_mut().unwrap().extend(changes),
+                other => seen = other,
+            }
+            let ours = build_metadata(&app, "ann", "peer1", None, "dö it", Some(&seen));
+            let got = ours["passport"]["op_hash"].as_str().unwrap();
+            assert_eq!(&got["sha256:".len()..][..12], signed, "{change}");
+            let sent = json!({METADATA_KEY: ours});
+            assert_eq!(verify(&app, Some(&sent), "dö it").1, "ok", "{change}");
+
+            let mut given = claims.clone();
+            given["routing_attestation"] = seen;
+            let sent = json!({METADATA_KEY: {"claims": given, "passport": null}});
+            assert_eq!(verify(&app, Some(&sent), "dö it").1, reason, "{change}");
+            let passport = passport_sign(&app, TABLE, &given);
+            let sent = json!({METADATA_KEY: {"claims": given, "passport": passport}});
+            let reason = if reason == bad { bad } else { "ok" };
+            assert_eq!(verify(&app, Some(&sent), "dö it").1, reason, "{change}");
         }
         for no_claims in [
             r#"{"claims":["bad"],"passport":{"sig":"z"}}"#,
@@ -632,7 +750,7 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         let dir = tempfile::tempdir().unwrap();
         let app = app_with(dir.path(), &[]);
         assert_eq!(passport_kid(&app), "agent-pipe-v1", "no key id on file");
-        let block = build_metadata(&app, "", "p", Some("c"), "t");
+        let block = build_metadata(&app, "", "p", Some("c"), "t", None);
         assert_eq!(block["claims"]["context"], "c", "no key");
         assert_eq!(block["passport"], Value::Null, "no key");
         let (verdict, reason, _) = verify(&app, Some(&json!({METADATA_KEY: block})), "t");

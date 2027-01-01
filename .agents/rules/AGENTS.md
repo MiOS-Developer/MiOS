@@ -63,6 +63,6 @@ Report a missing live capability before dispatching any work.
 
 ## 7. Agent definitions
 
-The specialist roles are hand-written in `.agents/agents/<role>.md`. `tools/render-mios-workspace-agent.py`
+The specialist roles are hand-written in `.agents/agents/<role>.md`. `tools/lib/native.sh mios-gen render-mios-workspace-agent.py`
 projects them (with `usr/share/mios/ai/mios-workspace-agent.md`) into `.agents/subagents.json`,
 `.claude/agents/<role>.md` and each CLI's `mios-workspace` agent; edit the sources, then re-run it.

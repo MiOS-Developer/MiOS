@@ -92,8 +92,8 @@ fn trace(fields: &mut Value) {
     }
 }
 
-/// The CREATE statement for `db::post`, ending in ";". It already mirrors the row unless told not to.
-pub fn db_create(app: &Arc<App>, table: &str, fields: &Value, options: Create<'_>) -> String {
+/// The row as it is stored: redacted, stamped for the audit and, when `sign`, with a passport over its fields.
+fn prepared(app: &Arc<App>, table: &str, fields: &Value, now_fields: &[&str], sign: bool) -> Value {
     let mut fields = fields.clone();
     if table == "event" {
         trace(&mut fields);
@@ -104,17 +104,34 @@ pub fn db_create(app: &Arc<App>, table: &str, fields: &Value, options: Create<'_
     } else if table == "session" {
         fields = audit::stamp_session(app, fields);
     }
-    if options.passport_sign {
-        let mut signed: Map<String, Value> = options
-            .now_fields
+    if sign {
+        let mut signed: Map<String, Value> = now_fields
             .iter()
             .map(|name| ((*name).to_owned(), Value::from("time::now()")))
             .collect();
-        signed.extend(set_fields(&fields, options.now_fields));
+        signed.extend(set_fields(&fields, now_fields));
         if let Some(envelope) = principal::passport_sign(app, table, &Value::Object(signed)) {
             fields["passport"] = envelope;
         }
     }
+    fields
+}
+
+/// Append an event to PostgreSQL and wait for it: whether the row was committed. The database sets `ts`.
+pub async fn persist_event(app: &Arc<App>, fields: &Value) -> bool {
+    app.part::<Config>().pg_enabled
+        && pg::append(app, "event", &prepared(app, "event", fields, &["ts"], true)).await
+}
+
+/// The CREATE statement for `db::post`, ending in ";". It already mirrors the row unless told not to.
+pub fn db_create(app: &Arc<App>, table: &str, fields: &Value, options: Create<'_>) -> String {
+    let fields = prepared(
+        app,
+        table,
+        fields,
+        options.now_fields,
+        options.passport_sign,
+    );
     let now = options
         .now_fields
         .iter()
@@ -197,6 +214,45 @@ pub fn db_write(app: &Arc<App>, table: &str, fields: &Value, options: Create<'_>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The history of a run is only worth something if it says when a step was not kept.
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn an_event_is_persisted_or_said_not_to_be() {
+        let database = pg::testing::Database::with_schema("persist").await;
+        let (_dir, keyed) = principal::tests::keyed_app();
+        let keys = keyed.env()["MIOS_PASSPORT_KEY_DIR"].clone();
+        let app = database.app("", &[("MIOS_PASSPORT_KEY_DIR", &keys)]);
+        let step = json!({
+            "source": "mios-agent-pipe", "kind": "swarm_run", "severity": "info", "session_id": null,
+            "summary": "key sk-mios-sentinel-private-token-778899aabbcc", "payload": {"run_seq": 1},
+        });
+        let kept = ctx::scope(async {
+            ctx::set(TraceId("t1".into()));
+            persist_event(&app, &step).await
+        });
+        assert!(kept.await);
+        let rows = database
+            .rows("SELECT summary, payload, trace_id, passport, ts IS NOT NULL dated FROM event")
+            .await;
+        let [row] = &rows[..] else {
+            panic!("one row: {rows:?}");
+        };
+        assert_eq!(row["summary"], "key [REDACTED_API_KEY]");
+        assert_eq!(
+            [&row["payload"]["run_seq"], &row["trace_id"], &row["dated"]],
+            [&json!(1), &json!("t1"), &json!(true)]
+        );
+        assert_eq!(row["passport"]["agent"], "agent-pipe");
+
+        let mut other = step.clone();
+        other["no_such_column"] = json!(1);
+        assert!(!persist_event(&app, &other).await, "a column is missing");
+        let rows = database.rows("SELECT count(*) n FROM event").await;
+        assert_eq!(rows[0]["n"], 1, "nothing half kept");
+        let off = database.app("", &[("MIOS_PGVECTOR_ENABLE", "false")]);
+        assert!(!persist_event(&off, &step).await, "switched off");
+    }
 
     #[tokio::test]
     async fn rows_become_the_statements_python_builds() {

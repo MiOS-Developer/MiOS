@@ -213,13 +213,15 @@ fn block_rows(memory: &Value, session_id: &str) -> Vec<Value> {
     let blocks = memory["blocks"].as_array().map_or(&[][..], Vec::as_slice);
     let filled = blocks.iter().filter_map(|block| {
         let value = py::str_or_empty(&block["value"]);
-        let label = block.get("label").map_or_else(|| "core".into(), py::str);
+        let label = Some(&block["label"]).filter(|label| py::truthy(label));
+        let label = label.map_or_else(|| "core".into(), py::str);
         (!value.trim().is_empty()).then(|| {
             json!({
                 "fact": format!("[{label}] {value}"),
                 "scope": format!("conversation:{session_id}"),
-                "mem_key": format!("letta-{}", py::str(&block["label"])),
                 "source": "letta",
+                "metadata": {"label": label},
+                "mem_key": format!("letta-{label}"),
             })
         })
     });
@@ -465,7 +467,7 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 let row = "fact = \"[persona] prefers dark mode\", scope = \"conversation:s\", \
-                           mem_key = \"letta-persona\", source = \"letta\"";
+                           source = \"letta\", metadata = {\"label\": \"persona\"}, mem_key = \"letta-persona\"";
                 let written = requests.iter().find(|(at, _)| at == "POST /sql");
                 let sql = written.unwrap().1.as_str().unwrap();
                 assert!(
@@ -503,15 +505,23 @@ mod tests {
             {"label": "persona", "value": "prefers dark mode"},
             {"label": "human", "value": " "},
             {"value": "x"},
+            {"label": "", "value": "y"},
+            {"label": null, "value": "z"},
+            {"label": "fact", "value": "f"},
         ]});
         assert_eq!(
             block_rows(&memory, "s"),
             [
-                json!({"fact": "[persona] prefers dark mode", "scope": "conversation:s",
-                       "mem_key": "letta-persona", "source": "letta"}),
-                json!({"fact": "[core] x", "scope": "conversation:s",
-                       "mem_key": "letta-None", "source": "letta"}),
-            ],
+                ("persona", "prefers dark mode"),
+                ("core", "x"),
+                ("core", "y"),
+                ("core", "z"),
+                ("fact", "f"),
+            ]
+            .map(|(label, text)| json!({
+                "fact": format!("[{label}] {text}"), "scope": "conversation:s", "source": "letta",
+                "metadata": {"label": label}, "mem_key": format!("letta-{label}"),
+            })),
             "blocks without text are no rows"
         );
 

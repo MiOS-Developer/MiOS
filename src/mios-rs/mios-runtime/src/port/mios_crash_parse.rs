@@ -410,7 +410,7 @@ mod tests {
             (
                 "http:///1.1.1.1/",
                 "http:///1.1.1.1/",
-                "'http:///1.1.1.1/' names no plain host",
+                "'http:///1.1.1.1/' is no plain web address",
             ),
         ] {
             let (page, code) = crawl(&web, &service, &args(&[url]).unwrap().unwrap());
