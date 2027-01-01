@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 6068,
-  "total_metadata_entries": 4530,
-  "total_hints": 4524,
+  "total_files_scanned": 6072,
+  "total_metadata_entries": 4534,
+  "total_hints": 4528,
   "total_functions_indexed": 3662,
-  "total_related_links": 10118,
+  "total_related_links": 10127,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5943,9 +5943,46 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/agent_apps/attach.rs",
+      "hint": "Root side of the graphical agent container: mounts the installed image read-only for every account and writes its Dock catalog, icons and desktop entries.",
+      "related": [
+        "usr/lib/systemd/system/mios-agent-apps.service",
+        "usr/share/mios/quickshell/DockLamp.qml"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/guides/agent-apps.md",
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/agent_apps/broker.rs",
       "hint": "Disposable native graphical proof through dedicated Cage and one connected FD.",
       "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/guides/agent-apps.md",
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/agent_apps/launch.rs",
+      "hint": "Opens one app of the graphical agent container for the calling account: its own home, a security-context Wayland socket, a filtered session bus and a private network namespace.",
+      "related": [
+        "usr/share/mios/mios.toml [agent_cli.desktop_apps]",
+        "usr/lib/systemd/system/mios-agent-apps.service"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/guides/agent-apps.md",
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/agent_apps/workspace.rs",
+      "hint": "Connects the operator's graphical agent apps to the MiOS IDE: the IDE's /workspaces checkouts, and the IDE image's tools through ssh into a second container without the host's root or podman.",
+      "related": [
+        "usr/share/mios/mios.toml [agent_cli.desktop_apps.ide]",
+        "src/mios-rs/miosd/src/ide.rs",
+        "usr/libexec/mios/mios-ide-ssh"
+      ],
       "functions": [],
       "doc": "usr/share/doc/mios/guides/agent-apps.md",
       "comment_style": "slash",
@@ -34081,6 +34118,18 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-agent-apps.service",
+      "hint": "Boot oneshot that mounts the installed graphical agent apps image read-only for every account and publishes its desktop entries, icons and Dock catalog; does nothing on a machine without the image.",
+      "related": [
+        "src/mios-rs/miosd/src/agent_apps/attach.rs",
+        "usr/share/mios/mios.toml [agent_cli.desktop_apps]"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/guides/agent-apps.md",
       "comment_style": "hash",
       "has_shebang": false
     },
