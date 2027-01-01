@@ -87,8 +87,239 @@ fn ssh_config(user: &str) -> String {
 /// `mios-ide [command]`: the command in the tools container, in the same folder. One argument is a shell line, as with ssh.
 fn command_script(root: &str) -> String {
     format!(
-        "#!/bin/bash\n# Runs a command with the MiOS IDE's tools, in this folder; without one, opens a shell there.\ncase $# in 0) run='exec bash -l' ;; 1) run=$1 ;; *) run=$(printf '%q ' \"$@\") ;; esac\n[[ -t 0 && -t 1 ]] && tty=-t || tty=-T\nexec ssh $tty {HOST} \"bash -lc $(printf %q \"cd $(printf %q \"$PWD\") 2>/dev/null || cd {root}; $run\")\"\n"
+        r#"#!/bin/bash
+# Runs a command with the MiOS IDE's tools, in this folder; without one, opens a shell there.
+case $# in 0) run='exec bash -l' ;; 1) run=$1 ;; *) run=$(printf '%q ' "$@") ;; esac
+[[ -t 0 && -t 1 ]] && tty=-t || tty=-T
+exact=false
+IFS=: read -r -a exact_roots <<< "$MIOS_IDE_EXACT_CWD_ROOTS"
+for folder in "${{exact_roots[@]}}"; do
+    if [[ -n "$folder" && ( "$PWD" == "$folder" || "$PWD" == "$folder/"* ) ]]; then exact=true; break; fi
+done
+if [[ $exact == true ]]; then
+    remote="cd $(printf %q "$PWD") 2>/dev/null || {{ echo 'MiOS IDE cannot access this legacy worktree; refusing to run in a different checkout.' >&2; exit 72; }}; $run"
+else
+    remote="cd $(printf %q "$PWD") 2>/dev/null || cd {root}; $run"
+fi
+exec ssh $tty {HOST} "bash -lc $(printf %q "$remote")"
+"#
     )
+}
+
+/// Opt-in path compatibility for a migrated ChatGPT profile, never a host home mount.
+/// The caller has already admitted the operator to the existing IDE connection.
+pub(super) struct LegacyChatgptPaths {
+    pub alias: Option<String>,
+    pub roots: Vec<String>,
+    pub mounts: Vec<(PathBuf, String)>,
+}
+
+fn owned_canonical_dir(path: &Path, uid: u32) -> Result<PathBuf, String> {
+    let metadata = fs::symlink_metadata(path).map_err(err)?;
+    if !metadata.is_dir()
+        || metadata.uid() != uid
+        || metadata.mode() & 0o022 != 0
+        || path.canonicalize().map_err(err)? != path
+    {
+        return Err("legacy worktree path is not a canonical account-owned directory".into());
+    }
+    Ok(path.to_path_buf())
+}
+
+// Git administration files are tiny, account-owned, regular, and never symlinks.
+fn legacy_git_text(path: &Path, uid: u32) -> Result<String, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(err)?;
+    let metadata = file.metadata().map_err(err)?;
+    if !metadata.is_file()
+        || metadata.uid() != uid
+        || metadata.mode() & 0o022 != 0
+        || metadata.len() > 4096
+    {
+        return Err("invalid legacy git administration file".into());
+    }
+    let mut text = String::new();
+    file.take(4097).read_to_string(&mut text).map_err(err)?;
+    if text.len() > 4096 {
+        return Err("oversize legacy git administration file".into());
+    }
+    let value = text.trim_end_matches(['\r', '\n']);
+    if value.is_empty() || value.chars().any(char::is_control) {
+        return Err("invalid legacy git administration path".into());
+    }
+    Ok(value.to_string())
+}
+
+/// Verify the reciprocal linked-worktree registration; do not infer ownership from a name.
+fn registered_legacy_worktree(path: &Path, common: &Path, uid: u32) -> Result<(), String> {
+    owned_canonical_dir(path, uid)?;
+    let dotgit = path.join(".git");
+    let text = legacy_git_text(&dotgit, uid)?;
+    let raw = text
+        .strip_prefix("gitdir: ")
+        .ok_or("not a linked Git worktree")?;
+    let admin = path.join(raw).canonicalize().map_err(err)?;
+    let admin_parent = common.join("worktrees");
+    if admin.parent() != Some(admin_parent.as_path()) {
+        return Err("worktree does not belong to the approved Git common directory".into());
+    }
+    owned_canonical_dir(&admin, uid)?;
+    let registered = legacy_git_text(&admin.join("gitdir"), uid)?;
+    if admin.join(registered).canonicalize().map_err(err)? != dotgit {
+        return Err("worktree registration does not point back to this directory".into());
+    }
+    let registered_common = legacy_git_text(&admin.join("commondir"), uid)?;
+    if admin.join(registered_common).canonicalize().map_err(err)? != common {
+        return Err("worktree common directory changed".into());
+    }
+    Ok(())
+}
+
+pub(super) fn legacy_chatgpt_paths(
+    cfg: &Value,
+    who: &Account,
+    shares: &[(String, PathBuf)],
+    state: &Path,
+) -> Result<LegacyChatgptPaths, String> {
+    let mut result = LegacyChatgptPaths {
+        alias: None,
+        roots: Vec::new(),
+        mounts: Vec::new(),
+    };
+    let Some(spec) = cfg.get("ide").and_then(|v| v.get("chatgpt_legacy_paths")) else {
+        return Ok(result); // No new authority unless the operator explicitly configures it.
+    };
+    let account_home = who.home.canonicalize().map_err(err)?;
+    owned_canonical_dir(&account_home, who.uid)?;
+    let private_home = PathBuf::from(format!("/home/{}", who.name));
+    // A legacy home alias must resolve to this same account on the host.
+    // In the sandbox the symlink points ONLY at the dedicated private app state.
+    if account_home != private_home {
+        if account_home.parent() != Some(Path::new("/home"))
+            || !account_home
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(name_ok)
+            || private_home.canonicalize().map_err(err)? != account_home
+        {
+            return Err("legacy home alias is not an exact same-account /home alias".into());
+        }
+        result.alias = Some(
+            account_home
+                .to_str()
+                .ok_or("invalid home alias")?
+                .to_string(),
+        );
+    }
+    let common = PathBuf::from(string(spec, "git_common")?);
+    owned_canonical_dir(&common, who.uid)?;
+    // Git metadata must already be reachable through a normal shared user folder.
+    // No extra Git common directory or credentials are projected by this feature.
+    let prefix = shares
+        .iter()
+        .find(|(_, host)| {
+            common.strip_prefix(host).ok().is_some_and(|p| {
+                p.components().count() == 2 && p.file_name().is_some_and(|n| n == ".git")
+            })
+        })
+        .ok_or("approved Git common directory is not in an existing shared folder")?;
+    if prefix.1.parent() != Some(account_home.as_path())
+        || prefix.1.file_name().and_then(|n| n.to_str()) != Some(prefix.0.as_str())
+    {
+        return Err("Git common directory would not retain its original path".into());
+    }
+    let roots = spec
+        .get("roots")
+        .and_then(Value::as_array)
+        .ok_or("legacy worktree roots must be an explicit list")?;
+    if roots.is_empty() || roots.len() > 8 {
+        return Err("invalid number of legacy worktree roots".into());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for raw in roots {
+        let root = PathBuf::from(raw.as_str().ok_or("invalid legacy worktree root")?);
+        owned_canonical_dir(&root, who.uid)?;
+        let name = root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| name_ok(s))
+            .ok_or("invalid legacy worktree root name")?;
+        if !root.is_absolute()
+            || root == account_home
+            || account_home.starts_with(&root)
+            || common.starts_with(&root)
+            || shares
+                .iter()
+                .any(|(_, p)| root.starts_with(p) || p.starts_with(&root))
+            || !seen.insert(root.clone())
+        {
+            return Err("overlapping or duplicate legacy worktree root".into());
+        }
+        let destination = if root.starts_with(&account_home) {
+            if root.parent() != Some(account_home.as_path()) {
+                return Err("legacy home worktree root must be a direct folder".into());
+            }
+            // Do not shadow an existing profile directory or follow a profile symlink.
+            // The temporary mountpoint may exist empty after a prior launch.
+            let mountpoint = state.join(name);
+            match fs::symlink_metadata(&mountpoint) {
+                Ok(meta)
+                    if meta.is_dir()
+                        && meta.uid() == who.uid
+                        && meta.mode() & 0o022 == 0
+                        && fs::read_dir(&mountpoint).map_err(err)?.next().is_none() => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                _ => return Err("legacy worktree root would shadow existing profile data".into()),
+            }
+            private_home.join(name)
+        } else if root.starts_with("/var/lib/mios")
+            && root.parent() == Some(Path::new("/var/lib/mios"))
+        {
+            root.clone()
+        } else {
+            return Err(
+                "external legacy worktree root is outside the MiOS worktree namespace".into(),
+            );
+        };
+        result.roots.push(
+            destination
+                .to_str()
+                .ok_or("invalid worktree root mount")?
+                .to_string(),
+        );
+        for (index, entry) in fs::read_dir(&root).map_err(err)?.enumerate() {
+            if index >= 1024 {
+                return Err("legacy worktree root exceeds bounded inventory".into());
+            }
+            let entry = entry.map_err(err)?;
+            let child = entry.path();
+            let Some(name) = child
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| name_ok(s))
+            else {
+                continue;
+            };
+            if registered_legacy_worktree(&child, &common, who.uid).is_err() {
+                continue; // Never mount unregistered, other-owner or symlink entries.
+            }
+            result.mounts.push((
+                child.clone(),
+                destination
+                    .join(name)
+                    .to_str()
+                    .ok_or("invalid worktree mount")?
+                    .into(),
+            ));
+        }
+    }
+    result.mounts.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(result)
 }
 
 /// None for an account the IDE does not belong to, and on a machine without it.
@@ -303,6 +534,69 @@ mod tests {
             name: name.into(),
             home,
         }
+    }
+
+    #[test]
+    fn legacy_ide_cwd_does_not_fall_back_to_another_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let tools = dir.join("ssh");
+        let script = dir.join("mios-ide");
+        fs::write(&tools, "#!/bin/bash\n# Local-only test stand-in for ssh. Execute its shell command without any network.\nexec bash -c \"$3\"\n").unwrap();
+        fs::set_permissions(&tools, Permissions::from_mode(0o700)).unwrap();
+        fs::write(&script, command_script(dir.to_str().unwrap())).unwrap();
+        let missing = dir.join("legacy/nonexistent");
+        let run = |exact: bool| {
+            Command::new("bash")
+                .args(["-c", "PWD=$1; source \"$2\" 'printf reached'", "fixture"])
+                .arg(&missing)
+                .arg(&script)
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+                .env(
+                    "MIOS_IDE_EXACT_CWD_ROOTS",
+                    if exact {
+                        dir.join("legacy").to_string_lossy().into_owned()
+                    } else {
+                        String::new()
+                    },
+                )
+                .output()
+                .unwrap()
+        };
+        let denied = run(true);
+        assert_eq!(denied.status.code(), Some(72));
+        assert!(!String::from_utf8_lossy(&denied.stdout).contains("reached"));
+        let ordinary = run(false);
+        assert!(ordinary.status.success());
+        assert_eq!(ordinary.stdout, b"reached");
+    }
+
+    #[test]
+    fn legacy_paths_require_opt_in_and_reciprocal_registration() {
+        let home = tempfile::tempdir().unwrap();
+        let who = account("user");
+        let cfg = toml::from_str::<Value>("").unwrap();
+        let none = legacy_chatgpt_paths(&cfg, &who, &[], home.path()).unwrap();
+        assert!(none.alias.is_none() && none.roots.is_empty() && none.mounts.is_empty());
+
+        let base = home.path().canonicalize().unwrap();
+        let common = base.join("common");
+        let admin = common.join("worktrees/linked");
+        let worktree = base.join("linked");
+        fs::create_dir_all(&admin).unwrap();
+        fs::create_dir(&worktree).unwrap();
+        let dotgit = worktree.join(".git");
+        fs::write(&dotgit, format!("gitdir: {}\n", admin.display())).unwrap();
+        fs::write(admin.join("gitdir"), format!("{}\n", dotgit.display())).unwrap();
+        fs::write(admin.join("commondir"), "../..\n").unwrap();
+        assert!(registered_legacy_worktree(&worktree, &common, who.uid).is_ok());
+
+        fs::write(admin.join("gitdir"), "/not-this-worktree\n").unwrap();
+        assert!(registered_legacy_worktree(&worktree, &common, who.uid).is_err());
+        fs::write(admin.join("gitdir"), format!("{}\n", dotgit.display())).unwrap();
+        fs::remove_file(&dotgit).unwrap();
+        std::os::unix::fs::symlink(admin.join("gitdir"), &dotgit).unwrap();
+        assert!(registered_legacy_worktree(&worktree, &common, who.uid).is_err());
     }
 
     #[test]

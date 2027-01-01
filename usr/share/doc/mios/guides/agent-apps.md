@@ -34,7 +34,13 @@ What an app gets:
 | Network | Its own network namespace through `pasta`. The internet works; this machine's loopback services (MiOS-MCP, agent-pipe, databases) are out of reach. A port the app opens for a browser sign-in appears on this machine's 127.0.0.1 only, and reaches the app on its own 127.0.0.1, where sign-in listeners wait. |
 | Processes | Its own user, PID and IPC namespaces (`bwrap`), no capabilities, no new privileges. The vendor's own browser sandbox stays on; `--no-sandbox` is never used. |
 
-Limits: no GPU, sound or microphone, so drawing is in software and voice features do not work. There is no extra system
+**Audio is off by default.** Opening an app from the desktop shows the host's MiOS audio permission dialog. **Allow once**
+shares this account's PulseAudio session until that launch ends: microphone, playback, recording other apps' playback,
+the mixer, and loading modules into the sound server, so an app with audio is no longer held by the sandbox alone. **Deny**,
+closing the dialog, its 60 s timeout, a missing dialog or socket, and browser link handoffs leave a new launch without audio.
+
+Limits: no GPU, so drawing is in software. A repository in a shared folder is writable with its `.git`, including hooks
+and settings that Git outside the sandbox would use. There is no extra system
 call filter around the app beyond the browser sandbox's own. Without the keyring, a browser-based app keeps its sign-in
 in its private folder with Chromium's `basic` password store, so protect the home itself (disk encryption). A file picker
 can show other folders, but the app can only open what is in `share_dirs`.
@@ -48,6 +54,12 @@ An app that is also installed on the machine itself (`native_aliases`) keeps its
 
 On a machine with the [MiOS IDE](ide.md), the operator's apps are connected to it (`[agent_cli.desktop_apps.ide]`).
 Other accounts' apps are not: the launcher applies the IDE's own rule for who it belongs to.
+
+For ChatGPT conversations that began outside the container, the operator can set
+`[agent_cli.desktop_apps.ide.chatgpt_legacy_paths]` in their own `mios.toml`: a canonical `git_common` path inside a shared
+folder and a short list of worktree `roots`. Without the table nothing is added. Only account-owned worktrees registered
+both ways with that repository are mounted, at their old paths and writable. The old home path leads to the app's private
+home, never to the real one. In a missing worktree `mios-ide` stops instead of running in another checkout.
 
 | | |
 |---|---|

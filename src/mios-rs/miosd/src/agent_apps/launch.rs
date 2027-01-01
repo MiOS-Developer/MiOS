@@ -301,6 +301,52 @@ fn link_ok(link: &str, schemes: &[String]) -> bool {
         && !link.chars().any(char::is_control)
 }
 
+/// Only a local, account-owned endpoint in the private session directory, never TCP or a user-supplied server.
+fn audio_endpoint(runtime: &Path, uid: u32) -> Option<(PathBuf, u64, u64)> {
+    use std::os::unix::fs::FileTypeExt;
+    if runtime != Path::new(&format!("/run/user/{uid}")) {
+        return None;
+    }
+    let pulse = runtime.join("pulse");
+    for dir in [runtime, pulse.as_path()] {
+        let meta = fs::symlink_metadata(dir).ok()?;
+        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+            return None;
+        }
+    }
+    let socket = pulse.join("native");
+    let meta = fs::symlink_metadata(&socket).ok()?;
+    (meta.file_type().is_socket() && meta.uid() == uid).then_some((socket, meta.dev(), meta.ino()))
+}
+
+/// Prompt on the host, not in the app. Browser redirects are handoffs, never new permission requests.
+fn allow_audio(app: &str, links: &[String]) -> bool {
+    if !links.is_empty() || !super::id_ok(app) || std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return false;
+    }
+    let text = format!(
+        "Allow {app} to use your session audio until it exits?\n\n\
+         This includes microphone recording, speaker playback, recording other apps' playback, \
+         and control of the audio mixer. Deny opens the app without audio."
+    );
+    Command::new("/usr/bin/zenity")
+        .env("GDK_BACKEND", "wayland")
+        .args([
+            "--question",
+            "--no-markup",
+            "--default-cancel",
+            "--title=MiOS audio permission",
+            "--timeout=60",
+            "--ok-label=Allow once",
+            "--cancel-label=Deny",
+            "--text",
+            &text,
+        ])
+        .stdin(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 fn timezone() -> Option<String> {
     let link = fs::read_link("/etc/localtime").ok()?;
     let text = link.to_str()?;
@@ -376,7 +422,8 @@ pub fn launch(root_cfg: &Value, app: &str, links: &[String]) -> Result<i32, Stri
     add(&["--bind", &tmp.to_string_lossy(), "/tmp"]);
     add(&["--bind", &state.to_string_lossy(), &home]);
     add(&["--perms", "0700", "--dir", &inner_runtime]);
-    for (name, host) in shared_dirs(cfg, &who.home, who.uid)? {
+    let shares = shared_dirs(cfg, &who.home, who.uid)?;
+    for (name, host) in &shares {
         add(&["--bind", &host.to_string_lossy(), &format!("{home}/{name}")]);
     }
     // The operator's apps work in the MiOS IDE's checkouts, at the IDE's own path, and reach its tools over ssh.
@@ -385,11 +432,30 @@ pub fn launch(root_cfg: &Value, app: &str, links: &[String]) -> Result<i32, Stri
         None
     });
     let mut path = String::from("/usr/local/bin:/usr/bin:/bin");
+    let mut exact_ide_cwd = Vec::new();
     if let Some(ide) = &ide {
         let socket = run.0.join("ide");
         ide.listen(&socket)?;
         ide.ssh_settings(&state, &who)?;
         add(&["--bind", &ide.checkouts.to_string_lossy(), &ide.at]);
+        if member.id == "chatgpt" {
+            let legacy = workspace::legacy_chatgpt_paths(cfg, &who, &shares, &state)?;
+            if let Some(alias) = &legacy.alias {
+                add(&["--symlink", &home, alias]);
+            }
+            for root in legacy.roots {
+                if let Some(alias) = &legacy.alias {
+                    if let Some(suffix) = root.strip_prefix(&format!("{home}/")) {
+                        exact_ide_cwd.push(format!("{alias}/{suffix}"));
+                    }
+                }
+                exact_ide_cwd.push(root.clone());
+                add(&["--tmpfs", &root]);
+            }
+            for (host, destination) in legacy.mounts {
+                add(&["--bind", &host.to_string_lossy(), &destination]);
+            }
+        }
         // Root's files belong to nobody in here, and ssh refuses settings that are neither root's nor the person's.
         add(&["--tmpfs", "/etc/ssh"]);
         add(&["--ro-bind", &ide.client.to_string_lossy()]);
@@ -424,6 +490,9 @@ pub fn launch(root_cfg: &Value, app: &str, links: &[String]) -> Result<i32, Stri
         ("WEBKIT_DISABLE_DMABUF_RENDERER", "1".into()),
         ("LIBGL_ALWAYS_SOFTWARE", "1".into()),
     ];
+    if !exact_ide_cwd.is_empty() {
+        env.push(("MIOS_IDE_EXACT_CWD_ROOTS", exact_ide_cwd.join(":")));
+    }
     if let Some((_, socket)) = &bus {
         add(&["--ro-bind", &socket.to_string_lossy()]);
         add(&[&format!("{inner_runtime}/bus")]);
@@ -438,6 +507,15 @@ pub fn launch(root_cfg: &Value, app: &str, links: &[String]) -> Result<i32, Stri
         env.push(("XCURSOR_PATH", "/run/mios-cursors".into()));
         env.push(("XCURSOR_THEME", theme));
         env.push(("XCURSOR_SIZE", size.to_string()));
+    }
+    if let Some(endpoint) = audio_endpoint(&runtime, who.uid) {
+        if allow_audio(&member.id, links)
+            && audio_endpoint(&runtime, who.uid).as_ref() == Some(&endpoint)
+        {
+            let dest = format!("{inner_runtime}/pulse/native");
+            add(&["--ro-bind", &endpoint.0.to_string_lossy(), &dest]);
+            env.push(("PULSE_SERVER", format!("unix:{dest}")));
+        }
     }
     if let Some(zone) = timezone() {
         env.push(("TZ", zone));
@@ -541,6 +619,9 @@ mod tests {
     #[test]
     fn links_only_of_the_apps_own_schemes() {
         let schemes = vec!["claude".to_string()];
+        assert!(!allow_audio("claude", &["claude://login".into()]));
+        assert!(!allow_audio("bad\nname", &[]));
+        assert!(audio_endpoint(Path::new("/tmp"), 1000).is_none());
         assert!(link_ok("claude://login/x?code=1", &schemes));
         for bad in [
             "https://example.com",
