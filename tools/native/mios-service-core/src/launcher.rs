@@ -683,7 +683,7 @@ mod tests {
         config["terminal"]["desktop"]["namespace"] = json!("bad\nname");
         assert!(terminal_config(&config, "", true).is_err());
         let mut config = fixture();
-        config["mcp"]["tmux"]["workspace"]["head_percent"] = json!(100);
+        config["terminal"]["desktop"]["layout"]["workspace"]["head_percent"] = json!(100);
         assert!(render_monitor(&config, &["mon.exe"], "cmd.exe", false).is_err());
         for bad in [
             &["mon.exe; new-tab cmd.exe"][..],

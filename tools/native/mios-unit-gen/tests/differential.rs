@@ -169,7 +169,12 @@ fn unit_table((_, ext, comment, stray, unit, own, install): &Unit) -> toml::Tabl
         ("Install", install.as_ref()),
     ] {
         if let Some(keys) = keys {
-            out.insert(name.into(), table(keys).into());
+            let mut section = table(keys);
+            if name == "Path" {
+                // A .path unit without a trigger is refused.
+                section.insert("PathExists".into(), "/x".into());
+            }
+            out.insert(name.into(), section.into());
         }
     }
     out
