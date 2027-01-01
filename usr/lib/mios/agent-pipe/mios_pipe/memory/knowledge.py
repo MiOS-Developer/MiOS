@@ -14,6 +14,7 @@ import mios_pg as _mios_pg
 # Row-timestamp age helpers live with the datastore client; re-exported for
 # server.py (hitlflow receives _row_age_seconds through its configure()).
 from mios_pipe.memory.pg import _row_age_seconds, _humanize_age  # noqa: F401
+from mios_pipe.dbwrite import session_literal
 import mios_memguard
 from mios_config import _toml_section
 from mios_evict import (evict_where as _evict_where,
@@ -317,7 +318,7 @@ async def _store_knowledge_task(q: str, a: str,
                    rls_owner=(_ou or None))  # WS-9c + task_70 DB-side RLS
         sql = _db_create(KNOWLEDGE_TABLE, row, now_fields=("ts",), _mirror=False)
         if session_id:
-            sql = sql.rstrip(";") + f", session = {session_id};"
+            sql = sql.rstrip(";") + f", session = {session_literal(session_id)};"
         if not _PG_PRIMARY:                      # WS-9c: pgvector mirror is primary
             await _db_post(sql)
     except Exception as e:

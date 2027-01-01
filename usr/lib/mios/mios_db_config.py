@@ -5,6 +5,7 @@ import os
 import re
 import json
 import logging
+import time
 import mios_toml
 from mios_db_login import login as get_pg_config, url
 from typing import Any
@@ -46,9 +47,12 @@ def record_divergence(key: str | set[str] | list[str]) -> None:
 
 _IS_DB_AUTHORITATIVE_CACHE = None
 _LOAD_DB_CONFIG_CACHE = None
+RETRY_S = 30        # a database that gave no answer is left alone for so long: a start reads settings dozens of times
+_RETRY_AT = 0.0
 
 def clear_cache():
-    global _IS_DB_AUTHORITATIVE_CACHE, _LOAD_DB_CONFIG_CACHE
+    global _IS_DB_AUTHORITATIVE_CACHE, _LOAD_DB_CONFIG_CACHE, _RETRY_AT
+    _RETRY_AT = 0.0
     _IS_DB_AUTHORITATIVE_CACHE = None
     _LOAD_DB_CONFIG_CACHE = None
 
@@ -66,9 +70,11 @@ def is_db_authoritative() -> bool:
     return res
 
 def load_db_config() -> dict:
-    global _LOAD_DB_CONFIG_CACHE
+    global _LOAD_DB_CONFIG_CACHE, _RETRY_AT
     if _LOAD_DB_CONFIG_CACHE is not None:
         return _LOAD_DB_CONFIG_CACHE
+    if time.monotonic() < _RETRY_AT:
+        return {}
     try:
         import psycopg
     except ImportError:
@@ -180,6 +186,7 @@ def load_db_config() -> dict:
                         data["verbs"][vname] = vcfg
     except Exception as e:
         log.debug("Failed to load configuration from database: %s", e)
+        _RETRY_AT = time.monotonic() + RETRY_S
         return {}
     _LOAD_DB_CONFIG_CACHE = data
     return data

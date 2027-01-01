@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1791 |
+| pending | 1893 |
 | in_progress | 82 |
 | completed | 1955 |
 | incomplete | 21 |
 | cancelled | 25 |
-| total | 3874 |
+| total | 3976 |
 
 48 record(s) carry at least one override.
 
@@ -3230,6 +3230,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 - `task_3872` Build the native Android MiOS Portal browser and qualify it on Pixel -- pending · P0 · size L
 - `task_3873` Bring the native MiOS Portal browser to iPhone after Android qualification -- pending · P1 · size L · depends_on task_3872
+- `task_3976` Implement native Portal browser casting with consented Android, Linux, Windows and iOS capability parity -- pending · P1 · size L
 
 ## WS-PORTFLOAT
 
@@ -3373,6 +3374,111 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_230` task_3249: Credential-driven registry selection — GHCR when creds exist, otherwise local/Forgejo -- completed · P2 · size S
 - `task_1112` Verify the GitHub-equals-Forgejo release topology end to end -- completed · P1 · size M
 - `task_1121` Stop `globals.sh` clobbering the SSOT image name on no-creds hosts -- completed · P1 · size S
+
+## WS-RENDER
+
+### No epic
+
+- `task_3876` [ANR-001](usr/share/doc/mios/framerate.md#anr-001) Define a rendering context key -- pending · P0 · size M
+- `task_3877` [ANR-002](usr/share/doc/mios/framerate.md#anr-002) Resolve local, localhost and remote views -- pending · P0 · size M · depends_on task_3876
+- `task_3878` [ANR-003](usr/share/doc/mios/framerate.md#anr-003) Make viewport pixels authoritative -- pending · P0 · size M · depends_on task_3876
+- `task_3879` [ANR-004](usr/share/doc/mios/framerate.md#anr-004) Remove implicit hardware supersampling -- pending · P0 · size M · depends_on task_3878
+- `task_3880` [ANR-005](usr/share/doc/mios/framerate.md#anr-005) Unify multisampling controls -- pending · P0 · size M · depends_on task_3879
+- `task_3881` [ANR-006](usr/share/doc/mios/framerate.md#anr-006) Separate effect scope from session defaults -- pending · P0 · size M · depends_on task_3876
+- `task_3882` [ANR-007](usr/share/doc/mios/framerate.md#anr-007) Publish a capability record per view -- pending · P0 · size M · depends_on task_3877
+- `task_3883` [ANR-008](usr/share/doc/mios/framerate.md#anr-008) Version renderer requests and replies -- pending · P0 · size M · depends_on task_3882
+- `task_3884` [ANR-009](usr/share/doc/mios/framerate.md#anr-009) Apply policy atomically -- pending · P0 · size M · depends_on task_3881, task_3883
+- `task_3885` [ANR-010](usr/share/doc/mios/framerate.md#anr-010) Expose effective settings in MiOS status -- pending · P1 · size M · depends_on task_3884
+- `task_3886` [ANR-011](usr/share/doc/mios/framerate.md#anr-011) Probe asynchronous GPU timers -- pending · P0 · size M · depends_on task_3882
+- `task_3887` [ANR-012](usr/share/doc/mios/framerate.md#anr-012) Implement a six-slot query ring -- pending · P0 · size M · depends_on task_3886
+- `task_3888` [ANR-013](usr/share/doc/mios/framerate.md#anr-013) Reject invalid timing intervals -- pending · P0 · size M · depends_on task_3887
+- `task_3889` [ANR-014](usr/share/doc/mios/framerate.md#anr-014) Measure room render and resolve separately -- pending · P0 · size M · depends_on task_3887
+- `task_3890` [ANR-015](usr/share/doc/mios/framerate.md#anr-015) Measure glass and dome work -- pending · P0 · size M · depends_on task_3887
+- `task_3891` [ANR-016](usr/share/doc/mios/framerate.md#anr-016) Instrument final composition and export -- pending · P0 · size M · depends_on task_3887
+- `task_3892` [ANR-017](usr/share/doc/mios/framerate.md#anr-017) Sample Linux DRM engine counters -- pending · P1 · size M · depends_on task_3876
+- `task_3893` [ANR-018](usr/share/doc/mios/framerate.md#anr-018) Sample CPU, memory and I/O stalls -- pending · P1 · size M · depends_on task_3892
+- `task_3894` [ANR-019](usr/share/doc/mios/framerate.md#anr-019) Join presentation and GPU timelines -- pending · P0 · size M · depends_on task_3888, task_3891
+- `task_3895` [ANR-020](usr/share/doc/mios/framerate.md#anr-020) Export bounded timing summaries -- pending · P0 · size M · depends_on task_3889, task_3890, task_3894
+- `task_3896` [ANR-021](usr/share/doc/mios/framerate.md#anr-021) Calculate a per-view frame budget -- pending · P0 · size M · depends_on task_3878, task_3894
+- `task_3897` [ANR-022](usr/share/doc/mios/framerate.md#anr-022) Gate decisions on fresh evidence -- pending · P0 · size M · depends_on task_3888, task_3896
+- `task_3898` [ANR-023](usr/share/doc/mios/framerate.md#anr-023) Add pressure hysteresis -- pending · P0 · size M · depends_on task_3897
+- `task_3899` [ANR-024](usr/share/doc/mios/framerate.md#anr-024) Prefer cheaper effects before scene scaling -- pending · P0 · size M · depends_on task_3898
+- `task_3900` [ANR-025](usr/share/doc/mios/framerate.md#anr-025) Classify motion demand -- pending · P0 · size M · depends_on task_3898
+- `task_3901` [ANR-026](usr/share/doc/mios/framerate.md#anr-026) Separate 3D glass from covered wallpaper -- pending · P0 · size M · depends_on task_3900
+- `task_3902` [ANR-027](usr/share/doc/mios/framerate.md#anr-027) Unify manual and automatic GameMode -- pending · P1 · size M · depends_on task_3899, task_3900
+- `task_3903` [ANR-028](usr/share/doc/mios/framerate.md#anr-028) Distinguish host stalls from GPU saturation -- pending · P1 · size M · depends_on task_3893, task_3898
+- `task_3904` [ANR-029](usr/share/doc/mios/framerate.md#anr-029) Arbitrate concurrent views on one iGPU -- pending · P1 · size M · depends_on task_3896, task_3898
+- `task_3905` [ANR-030](usr/share/doc/mios/framerate.md#anr-030) Retire competing frame-rate writers -- pending · P0 · size M · depends_on task_3884, task_3902
+- `task_3906` [ANR-031](usr/share/doc/mios/framerate.md#anr-031) Compute cropped backdrop bounds -- pending · P0 · size M · depends_on task_3878, task_3881
+- `task_3907` [ANR-032](usr/share/doc/mios/framerate.md#anr-032) Expand damage by filter support -- pending · P0 · size M · depends_on task_3906
+- `task_3908` [ANR-033](usr/share/doc/mios/framerate.md#anr-033) Allocate tiered glass intermediates -- pending · P0 · size M · depends_on task_3899, task_3907
+- `task_3909` [ANR-034](usr/share/doc/mios/framerate.md#anr-034) Keep masks and rims at native resolution -- pending · P0 · size M · depends_on task_3908
+- `task_3910` [ANR-035](usr/share/doc/mios/framerate.md#anr-035) Refresh moving glass at presentation cadence -- pending · P0 · size M · depends_on task_3900, task_3909
+- `task_3911` [ANR-036](usr/share/doc/mios/framerate.md#anr-036) Cache stationary glass by damage generation -- pending · P1 · size M · depends_on task_3907
+- `task_3912` [ANR-037](usr/share/doc/mios/framerate.md#anr-037) Pool glass buffers within a memory ceiling -- pending · P1 · size M · depends_on task_3911
+- `task_3913` [ANR-038](usr/share/doc/mios/framerate.md#anr-038) Carry snapshot scope into Hypr3D -- pending · P0 · size M · depends_on task_3906
+- `task_3914` [ANR-039](usr/share/doc/mios/framerate.md#anr-039) Order child and popup surfaces correctly -- pending · P1 · size M · depends_on task_3913
+- `task_3915` [ANR-040](usr/share/doc/mios/framerate.md#anr-040) Attribute glass refresh versus reuse -- pending · P0 · size M · depends_on task_3890, task_3910, task_3911
+- `task_3916` [ANR-041](usr/share/doc/mios/framerate.md#anr-041) Classify scalable render targets -- pending · P0 · size M · depends_on task_3878, task_3882
+- `task_3917` [ANR-042](usr/share/doc/mios/framerate.md#anr-042) Split the native UI pass from scene resolve -- pending · P0 · size M · depends_on task_3916
+- `task_3918` [ANR-043](usr/share/doc/mios/framerate.md#anr-043) Implement discrete scene tiers -- pending · P0 · size M · depends_on task_3899, task_3916
+- `task_3919` [ANR-044](usr/share/doc/mios/framerate.md#anr-044) Implement transactional framebuffer replacement -- pending · P0 · size M · depends_on task_3918
+- `task_3920` [ANR-045](usr/share/doc/mios/framerate.md#anr-045) Map scene damage through reconstruction -- pending · P1 · size M · depends_on task_3918
+- `task_3921` [ANR-046](usr/share/doc/mios/framerate.md#anr-046) Decouple dome capture from room motion -- pending · P1 · size M · depends_on task_3890, task_3900
+- `task_3922` [ANR-047](usr/share/doc/mios/framerate.md#anr-047) Preserve live window textures in the room -- pending · P1 · size M · depends_on task_3913, task_3917
+- `task_3923` [ANR-048](usr/share/doc/mios/framerate.md#anr-048) Preserve input geometry through transitions -- pending · P0 · size M · depends_on task_3917, task_3918
+- `task_3924` [ANR-049](usr/share/doc/mios/framerate.md#anr-049) Expose scene timing and resolve mode -- pending · P1 · size M · depends_on task_3889, task_3919
+- `task_3925` [ANR-050](usr/share/doc/mios/framerate.md#anr-050) Add a repeatable 5700G comparison mode -- pending · P0 · size M · depends_on task_3895, task_3915, task_3924
+- `task_3926` [ANR-051](usr/share/doc/mios/framerate.md#anr-051) Define MiosReconstructionContract -- pending · P0 · size M · depends_on task_3882, task_3916
+- `task_3927` [ANR-052](usr/share/doc/mios/framerate.md#anr-052) Register open backend capabilities -- pending · P0 · size M · depends_on task_3926
+- `task_3928` [ANR-053](usr/share/doc/mios/framerate.md#anr-053) Record model and shader provenance -- pending · P0 · size M · depends_on task_3926
+- `task_3929` [ANR-054](usr/share/doc/mios/framerate.md#anr-054) Verify local weight manifests -- pending · P0 · size M · depends_on task_3928
+- `task_3930` [ANR-055](usr/share/doc/mios/framerate.md#anr-055) Build a reproducible learned-table exporter -- pending · P1 · size M · depends_on task_3928
+- `task_3931` [ANR-056](usr/share/doc/mios/framerate.md#anr-056) Implement a learned lookup shader -- pending · P1 · size M · depends_on task_3929, task_3930
+- `task_3932` [ANR-057](usr/share/doc/mios/framerate.md#anr-057) Implement the spatial fallback adapter -- pending · P1 · size M · depends_on task_3926, task_3928
+- `task_3933` [ANR-058](usr/share/doc/mios/framerate.md#anr-058) Gate backend selection on measured savings -- pending · P0 · size M · depends_on task_3895, task_3924, task_3927
+- `task_3934` [ANR-059](usr/share/doc/mios/framerate.md#anr-059) Enforce color-domain eligibility -- pending · P0 · size M · depends_on task_3926, task_3929
+- `task_3935` [ANR-060](usr/share/doc/mios/framerate.md#anr-060) Connect backend selection to the governor -- pending · P0 · size M · depends_on task_3931, task_3932, task_3933, task_3934
+- `task_3936` [ANR-061](usr/share/doc/mios/framerate.md#anr-061) Expose independent dock targets -- pending · P0 · size M · depends_on task_3881, task_3884
+- `task_3937` [ANR-062](usr/share/doc/mios/framerate.md#anr-062) Bind window selection to a live surface -- pending · P0 · size M · depends_on task_3936
+- `task_3938` [ANR-063](usr/share/doc/mios/framerate.md#anr-063) Bind canvas selection to the current session -- pending · P0 · size M · depends_on task_3936
+- `task_3939` [ANR-064](usr/share/doc/mios/framerate.md#anr-064) Index verified ShaderGlass presets -- pending · P1 · size M · depends_on task_3937, task_3938
+- `task_3940` [ANR-065](usr/share/doc/mios/framerate.md#anr-065) Generate parameter controls from preset metadata -- pending · P1 · size M · depends_on task_3939
+- `task_3941` [ANR-066](usr/share/doc/mios/framerate.md#anr-066) Unify InputD and dock selection -- pending · P0 · size M · depends_on task_3937, task_3938
+- `task_3942` [ANR-067](usr/share/doc/mios/framerate.md#anr-067) Apply window shaders in the surface pass -- pending · P0 · size M · depends_on task_3937, task_3939
+- `task_3943` [ANR-068](usr/share/doc/mios/framerate.md#anr-068) Apply canvas shaders at the final hook -- pending · P0 · size M · depends_on task_3938, task_3939
+- `task_3944` [ANR-069](usr/share/doc/mios/framerate.md#anr-069) Align warped imagery and interaction -- pending · P1 · size M · depends_on task_3923, task_3942, task_3943
+- `task_3945` [ANR-070](usr/share/doc/mios/framerate.md#anr-070) Validate native SDR and HDR shader paths -- pending · P0 · size M · depends_on task_3934, task_3942, task_3943
+- `task_3946` [ANR-071](usr/share/doc/mios/framerate.md#anr-071) Bind each localhost view to its actual backing buffer -- pending · P0 · size M · depends_on task_3877, task_3878
+- `task_3947` [ANR-072](usr/share/doc/mios/framerate.md#anr-072) Handle nested resize and orientation atomically -- pending · P0 · size M · depends_on task_3946
+- `task_3948` [ANR-073](usr/share/doc/mios/framerate.md#anr-073) Route localhost window effects by child identity -- pending · P0 · size M · depends_on task_3937, task_3946
+- `task_3949` [ANR-074](usr/share/doc/mios/framerate.md#anr-074) Isolate nested full-session effects -- pending · P0 · size M · depends_on task_3938, task_3946
+- `task_3950` [ANR-075](usr/share/doc/mios/framerate.md#anr-075) Add a same-host texture-sharing path -- pending · P1 · size M · depends_on task_3947
+- `task_3951` [ANR-076](usr/share/doc/mios/framerate.md#anr-076) Bound localhost frame queues -- pending · P1 · size M · depends_on task_3950
+- `task_3952` [ANR-077](usr/share/doc/mios/framerate.md#anr-077) Transform local PiP and side-by-side input -- pending · P0 · size M · depends_on task_3923, task_3947
+- `task_3953` [ANR-078](usr/share/doc/mios/framerate.md#anr-078) Throttle invisible child canvases -- pending · P1 · size M · depends_on task_3904, task_3951
+- `task_3954` [ANR-079](usr/share/doc/mios/framerate.md#anr-079) Clean up on nested session teardown -- pending · P0 · size M · depends_on task_3948, task_3949
+- `task_3955` [ANR-080](usr/share/doc/mios/framerate.md#anr-080) Render a nested canvas inside Hypr3D -- pending · P1 · size M · depends_on task_3922, task_3950, task_3952
+- `task_3956` [ANR-081](usr/share/doc/mios/framerate.md#anr-081) Negotiate remote view capabilities -- pending · P0 · size M · depends_on task_3877, task_3883
+- `task_3957` [ANR-082](usr/share/doc/mios/framerate.md#anr-082) Bind remote rendering to authorized session views -- pending · P0 · size M · depends_on task_3956
+- `task_3958` [ANR-083](usr/share/doc/mios/framerate.md#anr-083) Export an individual remote window -- pending · P0 · size M · depends_on task_3937, task_3957
+- `task_3959` [ANR-084](usr/share/doc/mios/framerate.md#anr-084) Export the selected session canvas -- pending · P0 · size M · depends_on task_3938, task_3957
+- `task_3960` [ANR-085](usr/share/doc/mios/framerate.md#anr-085) Negotiate a single reconstruction owner -- pending · P1 · size M · depends_on task_3956, task_3958, task_3959
+- `task_3961` [ANR-086](usr/share/doc/mios/framerate.md#anr-086) Separate network delay from GPU cost -- pending · P1 · size M · depends_on task_3891, task_3956
+- `task_3962` [ANR-087](usr/share/doc/mios/framerate.md#anr-087) Adapt remote pacing independently -- pending · P1 · size M · depends_on task_3904, task_3961
+- `task_3963` [ANR-088](usr/share/doc/mios/framerate.md#anr-088) Route remote input by displayed geometry -- pending · P0 · size M · depends_on task_3923, task_3956, task_3957
+- `task_3964` [ANR-089](usr/share/doc/mios/framerate.md#anr-089) Restore policy on authenticated reconnect -- pending · P0 · size M · depends_on task_3957, task_3960
+- `task_3965` [ANR-090](usr/share/doc/mios/framerate.md#anr-090) Map remote HDR and SDR independently -- pending · P1 · size M · depends_on task_3934, task_3956, task_3960
+- `task_3966` [ANR-091](usr/share/doc/mios/framerate.md#anr-091) Implement Linux iGPU backend selection -- pending · P1 · size M · depends_on task_3926, task_3933
+- `task_3967` [ANR-092](usr/share/doc/mios/framerate.md#anr-092) Map MiOS-Xbox rendering capabilities -- pending · P1 · size M · depends_on task_3926, task_3933
+- `task_3968` [ANR-093](usr/share/doc/mios/framerate.md#anr-093) Map Android client capabilities -- pending · P1 · size M · depends_on task_3926, task_3956
+- `task_3969` [ANR-094](usr/share/doc/mios/framerate.md#anr-094) Implement Portal browser fallback -- pending · P1 · size M · depends_on task_3956, task_3960
+- `task_3970` [ANR-095](usr/share/doc/mios/framerate.md#anr-095) Package reproducible reconstruction assets -- pending · P0 · size M · depends_on task_3929, task_3935, task_3966
+- `task_3971` [ANR-096](usr/share/doc/mios/framerate.md#anr-096) Record compositor stalls independently of GPU pressure -- pending · P0 · size M · depends_on task_3895, task_3925
+- `task_3972` [ANR-097](usr/share/doc/mios/framerate.md#anr-097) Implement modular activation receipts -- pending · P0 · size M · depends_on task_3885, task_3905, task_3915, task_3924, task_3941
+- `task_3973` [ANR-098](usr/share/doc/mios/framerate.md#anr-098) Gate the matched B550 stack -- pending · P0 · size M · depends_on task_3913, task_3945, task_3970, task_3971, task_3972
+- `task_3974` [ANR-099](usr/share/doc/mios/framerate.md#anr-099) Add the six-scope acceptance matrix -- pending · P0 · size M · depends_on task_3944, task_3954, task_3955, task_3962, task_3963, task_3964, task_3965, task_3967, task_3968, task_3969, task_3973
+- `task_3975` [ANR-100](usr/share/doc/mios/framerate.md#anr-100) Roll out by compatible device cohort -- pending · P0 · size M · depends_on task_3974
 
 ## WS-RESOLVER
 
@@ -3802,6 +3908,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3574` P2-2: delete the composefs 'seal' theatre and record the backend decision (WS-SEC | P2 | S) -- pending · P2 · size S
 - `task_3792` Operator decision: the tailnet HTTPS root of the live Blade proxies a one-off /tmp listing -- pending · P1 · size S
 - `task_3794` Portal status: a squatted agents-<uid>.json must not silence that uid's publisher -- pending · P2 · size S
+- `task_3875` Prevent Hyprland and XWayland freezes during deferred fanotify decisions on B550 -- pending · P0 · size M
 
 ### Epic task_3522
 
