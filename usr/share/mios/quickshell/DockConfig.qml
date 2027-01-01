@@ -2,7 +2,7 @@
 // layered vendor/host/user resolver (mios-toml-get --section), the way Glass.qml reads its tables. Every size, delay and
 // behaviour of the expanded dock (grows UPWARD from its bar at the bar's own width), the nested on-screen keyboard, the
 // window previews, the app labels and the window-portability targets comes from here; the literals below are only the
-// degrade-open fallback until the resolver answers and mirror the vendor defaults (tests/test-dock-hud.py checks that).
+// degrade-open fallback until the resolver answers and mirror the vendor defaults (src/mios-rs/mios-tests/src/dock_and_shell_qml/dock.rs checks that).
 // Reloads with the theme bridge (an SSOT change re-syncs it). MIOS_TOML_GET overrides the resolver (tests: a fixture).
 // AI-related: usr/share/mios/mios.toml [desktop.dock], usr/share/mios/quickshell/Sidebar.qml, DockExpanded.qml,
 // DockPreview.qml, DockPopup.qml, usr/share/mios/configurator/mios.html, tools/native/mios-gen/src/dock.rs

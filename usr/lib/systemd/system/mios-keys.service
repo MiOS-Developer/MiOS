@@ -14,10 +14,10 @@ Restart=on-failure
 RestartSec=10
 StateDirectory=mios/key-presence
 StateDirectoryMode=0755
-RuntimeDirectory=mios-keys
+RuntimeDirectory=mios-keys motd.d
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
-ProtectSystem=full
+ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
 NoNewPrivileges=yes
@@ -30,6 +30,9 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE CAP_SYS_RESOURCE CAP_KILL CAP_SYS_PTRACE CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
 MemoryMax=256M
 
 [Install]

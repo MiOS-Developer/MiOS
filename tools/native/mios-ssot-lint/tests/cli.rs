@@ -249,6 +249,65 @@ fn a_name_that_nothing_emits_is_refused() {
 }
 
 #[test]
+fn a_name_only_tests_use_or_a_script_sets_itself_is_no_orphan() {
+    const CENSUS: &str = "usr/share/mios/reference/namespace-census.tsv";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let done = Command::new("git").arg("-C").arg(root).args(args).status();
+        assert!(done.unwrap().success(), "git {args:?}");
+    };
+    put(
+        root,
+        "usr/share/mios/mios.toml",
+        "[drift.var_closure]\ntest_dirs = [\"tests\"]\ntest_file_globs = [\"test_*\"]\n",
+    );
+    let names = [
+        "MIOS_COMMENT",
+        "MIOS_COPIED",
+        "MIOS_FAMILY",
+        "MIOS_GONE",
+        "MIOS_PASSED",
+        "MIOS_READ",
+        "MIOS_SET",
+        "MIOS_TESTED",
+        "MIOS_WRITTEN",
+    ];
+    put(
+        root,
+        "usr/share/mios/referenced_names.txt",
+        &(names.join("\n") + "\n"),
+    );
+    put(
+        root,
+        "usr/share/mios/reference/env-baseline.txt",
+        "MIOS_A=1\n",
+    );
+    put(root, CENSUS, "name\tclass\n");
+    put(
+        root,
+        "bin/reader",
+        "# MIOS_COMMENT\nMIOS_SET=1\necho $MIOS_SET $MIOS_PASSED $MIOS_WRITTEN\n\
+         MIOS_COPIED=\"${MIOS_COPIED:-1}\"\n[ $MIOS_READ = 1 ]\necho MIOS_FAMILY_$1\n",
+    );
+    put(root, "tests/run", "echo $MIOS_TESTED\n");
+    put(
+        root,
+        "src/a.rs",
+        "fn a() {\n    c.env(\"MIOS_PASSED\", \"1\");\n    format!(\"MIOS_WRITTEN={v}\");\n}\n\
+         #[cfg(test)]\nmod t {\n    c.env(\"MIOS_READ\", \"1\");\n}\n",
+    );
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    let (code, said) = lint(root, &["census", "--check", CENSUS]);
+    let refused: Vec<_> = names.iter().filter(|n| said.contains(*n)).collect();
+    assert_eq!(
+        (code, refused),
+        (1, vec![&"MIOS_COPIED", &"MIOS_GONE", &"MIOS_READ"])
+    );
+}
+
+#[test]
 fn a_placeholder_needs_a_slot_and_a_resolver_line() {
     const SLOT: &str = "slots=(\n    (\"foo.bar\", \"MIOS_X\"),\n)\n";
     const LINE: &str = "MIOS_X=1\n";

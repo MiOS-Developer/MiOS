@@ -3710,7 +3710,7 @@ extended protocol) -- no filesystem-sourced value is ever spliced into SQL.
 
 Config (SSOT-overridable via env):
   MIOS_RAG_EMBED_ENDPOINT  default http://localhost:8450 (mios-llm-light /v1)
-  MIOS_RAG_EMBED_MODEL     default nomic-embed-text
+  MIOS_AI_EMBED_MODEL      default nomic-embed-text
   MIOS_RAG_DOCS_DIR        default /usr/share/mios/docs
   MIOS_RAG_CHUNK_CHARS     default 700
 

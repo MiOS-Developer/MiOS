@@ -58,6 +58,11 @@ pub const FAULTS: &[Fault] = &[
                 &[Write(HOST_QUADLET, "[Container]\nImage=docker.io/library/alpine:latest\nDelegate=yes\n")],
                 &["mios-planted.container: User= runs as root without a roster entry"],
             ),
+            (
+                "a container of another user without an SELinux label",
+                &[Write(HOST_QUADLET, "[Container]\nImage=quay.io/x:latest\nUser=1000\nGroup=1000\nSecurityLabelDisable=true\n[Service]\nDelegate=yes\n")],
+                &["mios-planted.container: --privileged or SecurityLabelDisable=true without a roster entry"],
+            ),
         ],
     },
     Fault {

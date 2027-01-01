@@ -64,11 +64,22 @@ pub const FAULTS: &[Fault] = &[
             Write("usr/share/mios/referenced_names.txt", "MIOS_PROBE\n"),
             Write(CENSUS, "MIOS_PROBE\tlive\n"),
         ],
-        rows: &[(
-            "a unit that reads a name nobody writes",
-            &[Write(UNIT, "[Service]\nExecStart=/bin/x ${MIOS_NOBODY}\n")],
-            &["new orphan consumer MIOS_NOBODY", "namespace census found a new orphan-consumer"],
-        )],
+        rows: &[
+            (
+                "a unit that reads a name nobody writes",
+                &[Write(UNIT, "[Service]\nExecStart=/bin/x ${MIOS_NOBODY}\n")],
+                &["new orphan consumer MIOS_NOBODY", "namespace census found a new orphan-consumer"],
+            ),
+            (
+                "a name only its own test sets",
+                &[
+                    Write(UNIT, "[Service]\nExecStart=/bin/x ${MIOS_NOBODY}\n"),
+                    Write("tests/run.sh", "MIOS_NOBODY=1 /bin/x\n"),
+                    Write(SSOT, "[namespace_census]\nallow_orphans = []\n[drift.var_closure]\ntest_dirs = [\"tests\"]\n"),
+                ],
+                &["new orphan consumer MIOS_NOBODY"],
+            ),
+        ],
     },
     Fault {
         check: "check_floated_env_backed",

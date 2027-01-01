@@ -84,7 +84,7 @@ Singleton {
 
     // ---- the design language ([theme.shell] in mios.toml, the bridge's "design" table) ----------------------
     // One geometry for every surface (GlassSurface.qml draws it): no surface hard-codes a radius, height, padding,
-    // shadow or glass value (tests/test-design-language.py). mios-gen render-hyprland projects the same tokens into
+    // shadow or glass value (src/mios-rs/mios-tests/src/dock_and_shell_qml/design.rs). mios-gen render-hyprland projects the same tokens into
     // the controls tab (hyprbars) and the windows (decoration rounding / rounding_power).
     readonly property var design: theme.design || ({})
     function token(k, d) { const v = glass.design[k]; return typeof v === "number" ? v : d }

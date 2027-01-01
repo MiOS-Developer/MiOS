@@ -269,7 +269,7 @@ This manual assembles the 89-chapter documentation suite. Each chapter is an aut
   * [The Wrapper](manual/ch57-powershell-object-flattening.md#57_the_wrapper): Explains the four properties the call form has to hold at once.
   * [The No-Staging Fallback](manual/ch57-powershell-object-flattening.md#57_the_no_staging_fallback): Covers why -EncodedCommand replaces the line-at-a-time stdin reader.
   * [PowerShell Configuration](manual/ch57-powershell-object-flattening.md#57_powershell_configuration): Lists the [powershell] keys and the derived Windows staging path.
-  * [Flattening Tests](manual/ch57-powershell-object-flattening.md#57_flattening_tests): Details the stub and live tiers of test-powershell-flatten.sh.
+  * [Flattening Tests](manual/ch57-powershell-object-flattening.md#57_flattening_tests): Details the stub and live tiers of the PowerShell tests.
 * **[Chapter 58: Roadmap Status Parity](manual/ch58-roadmap-status-parity.md)**
   * [The Drift](manual/ch58-roadmap-status-parity.md#58_the_drift): Covers the 49 rows where TASKS.md disagreed with itself about what was left.
   * [Neither Surface Wins](manual/ch58-roadmap-status-parity.md#58_neither_surface_wins): Explains why each disagreement was settled against the tree, not the prose.

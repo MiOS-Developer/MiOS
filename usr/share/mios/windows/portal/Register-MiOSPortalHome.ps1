@@ -47,7 +47,7 @@ $XboxStartupFamilies = @('Microsoft.GamingApp_8wekyb3d8bbwe')   # packages whose
 $GuardTasks = @{ User = 'MiOS-PortalHome-Guard-User'; System = 'MiOS-PortalHome-Guard-System' }
 # Portal shell mode (config.portal_shell): the desktop user's own Winlogon Shell runs this script from home_dir instead
 # of Explorer. A per-user Policies\System\Shell value wins over Winlogon\Shell (a leftover one kept the X570 on
-# Explorer, 2026-12-13), so it is removed (recorded first); removing it needs an administrator run (-GuardOnly).
+# Explorer), so it is removed (recorded first); removing it needs an administrator run (-GuardOnly).
 $ShellScriptName = 'MiOS-PortalShell.ps1'
 $WinlogonKey = 'Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
 $PolicySystemKey = 'Software\Microsoft\Windows\CurrentVersion\Policies\System'
@@ -183,7 +183,7 @@ function Get-Manifest($c) {
 </Package>
 "@
 }
-# Measured on the X570 (build 29704, Developer Mode on, 2026-12-12): Add-AppxPackage -Register refuses a custom capability
+# Measured on the X570 (build 29704, Developer Mode on): Add-AppxPackage -Register refuses a custom capability
 # with 0x80073CF6 unless the package root holds CustomCapability.SCCD, even in Developer Mode. Developer Mode accepts an
 # unsigned SCCD that authorizes any entity (AllowAny) under the development catalog FFFF; the Store would need a signed one.
 function Get-Sccd {
@@ -548,7 +548,7 @@ function Install-HomeGuard($c) {
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
     # The user guard stays running for the session (-Watch): Windows and the Xbox app rewrite HKCU minutes after sign-in.
     # In the user's session PowerShell runs under conhost --headless: with Windows Terminal as the default console,
-    # -WindowStyle Hidden still opens a maximized terminal over the Portal home (measured on the X570, 2026-12-13).
+    # -WindowStyle Hidden still opens a maximized terminal over the Portal home (measured on the X570).
     $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
     $watch = New-ScheduledTaskAction -Execute $conhost -Argument "--headless powershell.exe $arg -Watch"
     $forever = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries

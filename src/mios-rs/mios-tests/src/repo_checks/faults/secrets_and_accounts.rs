@@ -301,6 +301,10 @@ pub const FAULTS: &[Fault] = &[
             "a vector table that no backfill covers",
             &[Append(SCHEMA, "\nCREATE TABLE IF NOT EXISTS neg_twinless_probe (id bigint PRIMARY KEY, emb vector(768));\n")],
             &["check_native_twinless: check_backfill_coverage: ", "Table 'neg_twinless_probe' has 'emb vector'"],
+        ), (
+            "an image that did not bind a container",
+            &[Gone("usr/lib/bootc/bound-images.d/probe.container")],
+            &["check_native_twinless: check_bound_images: ", "probe.container: no symlink in usr/lib/bootc/bound-images.d/"],
         )],
     },
     Fault {

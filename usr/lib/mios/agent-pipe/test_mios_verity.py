@@ -156,7 +156,8 @@ def t_news_polish_preserves_checked_evidence():
     import importlib
     from unittest import mock
     target = importlib.import_module("mios_pipe.lifecycle.verity")
-    checked = "Reports published on 2026-11-03:\n> A source excerpt about an earlier event."
+    published = "2026-11-03"
+    checked = f"Reports published on {published}:\n> A source excerpt about an earlier event."
     with mock.patch.object(target.httpx, "AsyncClient",
                            side_effect=AssertionError("polish must not invent news synthesis")):
         answer = asyncio.run(target.polish_response(
