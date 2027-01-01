@@ -840,8 +840,9 @@ pub const CASES: &[Case] = &[
             let size: u64 = fields[2].parse()?;
             assert!(size <= 20 << 20 && fields[5] != "k3s/k3s", "too big to track: {line}");
         }
-        let limit = setting(&["legibility", "max_tracked_mb"]).as_integer().unwrap();
-        assert!(limit < 400, "the checkout may grow to {limit} MB");
+        // mios-size-ceiling keeps the whole checkout small; k3s alone would double this file many times.
+        let size = fs::metadata(repo().join("usr/share/mios/vendored/bin.tar"))?.len();
+        assert!(size <= 20 << 20, "the vendored programs take {size} bytes");
 
         let (name, tag) = ("k3s-io/k3s", "v1.2.3+k3s1");
         for (what, content) in [("good", Some("k3s")), ("tampered", Some("evil")), ("missing", None)] {

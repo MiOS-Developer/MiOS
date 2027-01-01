@@ -86,7 +86,7 @@ fn generator() -> tempfile::TempDir {
 fn generate(tree: &Path, usr: &Path) -> Run {
     let bash = run("bash").args([tree.join(GENERATOR)]);
     with_programs(bash, &tree.join("programs"))
-        .env("MIOS_USR_DIR", usr)
+        .env("MIOS_SHARE_DIR", usr)
         .env("MIOS_TOML", repo().join(SSOT))
         .env("MIOS_SBOM_PY_FREEZE_FILE", "/dev/null")
         .limit(110)
@@ -318,7 +318,7 @@ fn kargs_calls(calls: &mut Calls, dir: &Path) {
         (
             "10-type.toml",
             "match-architectures = ['x86_64']",
-            "10-type.toml: mios-toml-get: kargs is not set",
+            not_strings,
         ),
     ] {
         calls.fail(root(calls, false, file, content, ""), why);
@@ -346,13 +346,16 @@ fn sbom_calls(calls: &mut Calls, dir: &Path) {
     let publish = |name: &str| format!("PUBLISH=true {}", gate(name));
     let art = |name: &str| dir.join(name).join("usr/share/mios/artifacts/sbom");
     let fill = |name: &str| {
+        write(&dir.join(name).join(SSOT), "x = 1\n");
         for (file, content) in sbom_files() {
             write(&art(name).join(file), content);
         }
     };
     fill("full");
-    calls.pass(publish("full"), "non-empty CycloneDX, SPDX and three TSVs");
-    calls.fail(publish("none"), "artifact directory missing");
+    calls.pass(publish("full"), "verified CycloneDX (with components)");
+    calls.fail(publish("none"), "canonical mios.toml missing");
+    write(&dir.join("bare").join(SSOT), "x = 1\n");
+    calls.fail(publish("bare"), "artifact directory missing");
     calls.pass(gate("none"), "SBOM publish gate");
     calls.pass(
         format!("PUBLISH=false {}", gate("none")),
@@ -360,10 +363,19 @@ fn sbom_calls(calls: &mut Calls, dir: &Path) {
     );
     for (file, _) in sbom_files() {
         let why = match file {
-            CDX => "missing or empty CycloneDX",
-            SPDX => "missing or empty SPDX",
+            CDX => "missing, malformed, or empty-components CycloneDX",
+            SPDX => "missing or malformed SPDX",
             tsv => tsv,
         };
+        // No file, none of its text, and text that says nothing.
+        let hollow = if file == CDX {
+            r#"{"bomFormat":"CycloneDX","components":[]}"#
+        } else {
+            " \n"
+        };
+        fill(&format!("hollow-{file}"));
+        write(&art(&format!("hollow-{file}")).join(file), hollow);
+        calls.fail(publish(&format!("hollow-{file}")), why);
         let (missing, empty) = (format!("no-{file}"), format!("empty-{file}"));
         fill(&missing);
         fs::remove_file(art(&missing).join(file)).unwrap();

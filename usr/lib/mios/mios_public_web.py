@@ -47,13 +47,17 @@ def addresses(host: str, port: int) -> list:
     return found
 
 
+class Malformed(PermissionError):
+    """An address that a browser may read in another way than Python."""
+
+
 def check(url: str) -> None:
     """For a page that another program opens. A name only that program can resolve is left to it. An address that a browser
     reads in another way than Python is refused."""
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname or re.search(r"[\t\r\n]", url.strip()) \
             or re.search(r"[\\%\s\x00-\x1f]", re.split(r"[/?#]", url.partition("//")[2])[0]):
-        raise PermissionError(f"{url[:200]!r} is no plain web address")
+        raise Malformed(f"{url[:200]!r} is no plain web address")
     try:
         addresses(parts.hostname or "", parts.port or 443)
     except socket.gaierror:
@@ -82,6 +86,8 @@ async def get_following(client, url: str, hops: int = 10, **options):
         try:
             await asyncio.to_thread(check, url)
             inside = False
+        except Malformed:
+            raise
         except PermissionError:
             if hop and not inside:
                 raise

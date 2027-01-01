@@ -26,6 +26,8 @@ use toml::{Table, Value};
 pub const TOOLS: &[crate::Tool] = &[];
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(2);
+/// A database that gave no answer is left alone for so long: a start reads settings dozens of times.
+const RETRY: Duration = Duration::from_secs(30);
 const SETTINGS: &str =
     "SELECT scope, key, value FROM config_kv ORDER BY layer ASC, scope ASC, key ASC";
 const DOMAINS: &str = "SELECT domain, json_build_object('desc', coalesce(description, ''),
@@ -50,6 +52,8 @@ const OPTIONAL: [&str; 6] = [
 type Cached = Mutex<Option<Arc<Value>>>;
 static FILES: Cached = Mutex::new(None);
 static DATABASE: Cached = Mutex::new(None);
+/// Since when the database gives no answer.
+static SILENT: Mutex<Option<Instant>> = Mutex::new(None);
 static DIVERGENT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -83,6 +87,7 @@ pub fn record_divergence(keys: impl IntoIterator<Item = String>) {
 pub fn clear_cache() {
     *lock(&FILES) = None;
     *lock(&DATABASE) = None;
+    *lock(&SILENT) = None;
 }
 
 pub fn is_db_authoritative() -> bool {
@@ -97,14 +102,28 @@ pub fn is_db_authoritative() -> bool {
     at(&files(), "ai.db_authoritative").is_some_and(|value| !off.contains(value))
 }
 
+/// Ask the database, unless it gave no answer in the last `RETRY`.
+fn ask<T>(
+    silent: &Mutex<Option<Instant>>,
+    now: Instant,
+    read: impl FnOnce() -> Outcome<T>,
+) -> Option<T> {
+    if lock(silent).is_some_and(|since| now < since + RETRY) {
+        return None;
+    }
+    let answer = read().ok();
+    *lock(silent) = answer.is_none().then(Instant::now);
+    answer
+}
+
 /// The whole configuration in the database, or None when it cannot be read or is empty. A failure is
-/// not remembered, so that a database that starts later is found.
+/// remembered for `RETRY` only, so that a database that starts later is found.
 pub fn load_db_config() -> Option<Arc<Value>> {
     let known = lock(&DATABASE).clone();
     let data = match known {
         Some(data) => data,
         None => {
-            let data = Arc::new(read_database().ok()?);
+            let data = Arc::new(ask(&SILENT, Instant::now(), read_database)?);
             *lock(&DATABASE) = Some(data.clone());
             data
         }
@@ -551,6 +570,24 @@ mod tests {
                 "{label}: {log}"
             );
         }
+    }
+
+    #[test]
+    fn a_database_without_answer_is_not_asked_again_at_once() {
+        let (silent, asked) = (Mutex::new(None), std::cell::Cell::new(0));
+        let down = || -> Outcome<()> {
+            asked.set(asked.get() + 1);
+            Err("down".into())
+        };
+        for _ in 0..3 {
+            assert!(ask(&silent, Instant::now(), down).is_none());
+        }
+        assert_eq!(asked.get(), 1);
+        let later = Instant::now() + RETRY;
+        assert!(ask(&silent, later, down).is_none());
+        assert_eq!(asked.get(), 2);
+        assert_eq!(ask(&silent, later + RETRY, || Ok(7)), Some(7));
+        assert_eq!(ask(&silent, later, || Ok(8)), Some(8));
     }
 
     #[test]

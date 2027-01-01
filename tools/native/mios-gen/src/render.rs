@@ -4366,8 +4366,83 @@ pub mod render_hyprland {
         Ok(result)
     }
 
+    /// Desktop shell inherits the actual default glass appearance, changing only its
+    /// specular response. Preserve palette-resolved fields and per-theme overrides.
+    fn hud_glass_preset(data: &Value, glass: &Value) -> Result<Value, String> {
+        let presets = at(glass, "presets")?
+            .as_table()
+            .ok_or("hyprglass.presets must be a table")?;
+        let name = at(glass, "config.default_preset")?
+            .as_str()
+            .ok_or("hyprglass.config.default_preset must name a preset")?;
+        if presets.contains_key("mios-hud")
+            || data.get("desktop").and_then(|d| d.get("mobile"))
+                .and_then(|m| m.get("remote_effects")).and_then(|fx| fx.get("preset"))
+                .and_then(Value::as_str) == Some("mios-hud")
+        {
+            return Err("mios-hud is reserved for the desktop HUD glass projection".into());
+        }
+        let base = presets.get(name)
+            .ok_or_else(|| format!("hyprglass default preset {name} not found"))?;
+        let number = |v: &Value| v.as_float().or_else(|| v.as_integer().map(|i| i as f64));
+        let gain = match glass.get("hud_specular_gain") {
+            None => 1.12,
+            Some(v) => number(v).filter(|v| v.is_finite() && *v >= 0.0)
+                .ok_or("hyprglass.hud_specular_gain must be a finite nonnegative number")?,
+        };
+        let mut chain = Vec::new();
+        let mut parent = Some(name);
+        let mut builtin_glass = false;
+        while let Some(n) = parent.take() {
+            if chain.len() >= 8 {
+                return Err("hyprglass HUD default preset inherits chain too deep".into());
+            }
+            if let Some(p) = presets.get(n) {
+                chain.push(p);
+                parent = p.get("inherits").and_then(Value::as_str);
+            } else {
+                builtin_glass = n == "glass";
+            }
+        }
+        let config = at(glass, "config")?;
+        let resolve = |theme: &str| -> Result<f64, String> {
+            for p in &chain {
+                if let Some(v) = p.get(theme).and_then(|t| t.get("specular_strength"))
+                    .or_else(|| p.get("specular_strength"))
+                {
+                    return number(v).filter(|v| v.is_finite() && *v >= 0.0)
+                        .ok_or("hyprglass preset specular_strength must be nonnegative".into());
+                }
+            }
+            if builtin_glass {
+                return Ok(HYPRGLASS_BUILTIN_GLASS.iter().find(|(k, _)| *k == "specular_strength").unwrap().1);
+            }
+            if let Some(v) = config.get(theme).and_then(|t| t.get("specular_strength"))
+                .or_else(|| config.get("specular_strength"))
+            {
+                return number(v).filter(|v| v.is_finite() && *v >= 0.0)
+                    .ok_or("hyprglass config specular_strength must be nonnegative".into());
+            }
+            Ok(HYPRGLASS_GLOBAL_DEFAULTS.iter().find(|(k, _)| *k == "specular_strength").unwrap().1)
+        };
+        let scaled = |v: f64| Value::Float(((v * gain).clamp(0.0, 1.0) * 1e10).round() / 1e10);
+        let mut hud = glass_palette(base, data)?;
+        let table = hud.as_table_mut().ok_or("hyprglass default preset must be a table")?;
+        let common = scaled(resolve("")?);
+        table.insert("specular_strength".into(), common.clone());
+        for theme in ["dark", "light"] {
+            let value = scaled(resolve(theme)?);
+            if value != common || table.get(theme).and_then(|t| t.get("specular_strength")).is_some() {
+                let themed = table.entry(theme).or_insert_with(|| Value::Table(Default::default()))
+                    .as_table_mut().ok_or("hyprglass preset theme must be a table")?;
+                themed.insert("specular_strength".into(), value);
+            }
+        }
+        Ok(hud)
+    }
+
     /// Same canonical presets/config for desktop and an explicitly scoped
-    /// pre-auth greeter. Desktop output remains unchanged; the greeter
+    /// pre-auth greeter. The desktop may derive its HUD preset; the greeter
     /// preview may only register its two login layer namespaces.
     #[derive(Clone, Copy)]
     enum GlassScope<'a> {
@@ -4540,24 +4615,26 @@ pub mod render_hyprland {
                 let layers = at(glass, "layers")?
                     .as_array()
                     .ok_or("hyprglass.layers must be an array")?;
-                let mut topbar_contour = layers.is_empty();
+                let wildcard = layers.is_empty() || layers.iter().any(|n| n.as_str() == Some("*"));
                 if layers.is_empty() {
-                    // Registering a per-layer override creates an allowlist; preserve the default allow-all.
+                    // Registering a per-layer override creates an allowlist; preserve default allow-all.
                     out += " hg.layer(\"*\")\n";
                 }
                 for namespace in layers {
-                    match namespace.as_str() {
-                        Some("mios-topbar") => topbar_contour = true,
-                        other => {
-                            topbar_contour |= other == Some("*");
-                            out += &format!(" hg.layer({})\n", lua(namespace)?);
-                        }
+                    if !matches!(namespace.as_str(), Some("mios-topbar" | "mios-dock")) {
+                        out += &format!(" hg.layer({})\n", lua(namespace)?);
                     }
                 }
-                if topbar_contour {
-                    // The panel layer is wider than its visible pill. Shade the alpha contour, not the
-                    // layer rectangle. The threshold is below the canonical pill's 0x38/255 alpha.
-                    out += " hg.layer(\"mios-topbar\", {mask_mode = \"contour\", mask_threshold = 0.15})\n";
+                let hud_layers: Vec<_> = ["mios-topbar", "mios-dock"].into_iter()
+                    .filter(|&ns| wildcard || layers.iter().any(|n| n.as_str() == Some(ns)))
+                    .collect();
+                if !hud_layers.is_empty() {
+                    out += &format!(" hg.preset(\"mios-hud\", {})\n", lua(&hud_glass_preset(data, glass)?)?);
+                    // The transparent shell rectangle is not the visible pill/dock contour.
+                    // Remote suffix namespaces retain their separate reduced preset.
+                    for ns in hud_layers {
+                        out += &format!(" hg.layer(\"{ns}\", {{mask_mode = \"contour\", mask_threshold = 0.15, preset = \"mios-hud\"}})\n");
+                    }
                 }
             }
             if !mios_keys.is_empty() {
@@ -4704,13 +4781,14 @@ background_namespace = "mios-greeter-backdrop"
             let greeter = project_greeter_native_glass(&d).unwrap();
             for line in desktop
                 .lines()
-                .filter(|l| l.trim_start().starts_with("hg.preset("))
+                .filter(|l| l.trim_start().starts_with("hg.preset(") && !l.contains("\"mios-hud\""))
             {
                 assert!(
                     greeter.lines().any(|l| l == line),
                     "missing canonical preset: {line}"
                 );
             }
+            assert!(!greeter.contains("mios-hud"));
             assert_eq!(greeter.matches(" hg.layer(").count(), 2);
             assert!(greeter.contains("hg.layer(\"mios-greeter-card\")"));
             assert!(greeter.contains("hg.layer(\"mios-greeter-dock\")"));
@@ -6894,25 +6972,41 @@ report("again")
         fn hyprglass_topbar_contour_preserves_layer_allowlist() {
             let mut d = vendor();
             let wildcard = " hg.layer(\"*\")";
-            let contour =
-                " hg.layer(\"mios-topbar\", {mask_mode = \"contour\", mask_threshold = 0.15})";
+            let contour = |ns: &str| format!(" hg.layer(\"{ns}\", {{mask_mode = \"contour\", mask_threshold = 0.15, preset = \"mios-hud\"}})");
+            let topbar = contour("mios-topbar");
+            let dock = contour("mios-dock");
             let default = project(&d).unwrap();
-            assert!(default.find(wildcard).unwrap() < default.find(contour).unwrap());
-            for (names, has_contour) in [
-                (&["mios-dock"][..], false),
-                (&["mios-dock", "mios-topbar"][..], true),
+            for line in [&topbar, &dock] {
+                assert!(default.find(wildcard).unwrap() < default.find(line).unwrap());
+            }
+            let base = &d["desktop"]["hyprland"]["hyprglass"];
+            let mut expected = glass_palette(&base["presets"]["mios"], &d).unwrap();
+            expected["specular_strength"] = Value::Float(0.28);
+            assert_eq!(hud_glass_preset(&d, base).unwrap(), expected);
+            assert!(default.contains(&format!(" hg.preset(\"mios-hud\", {})", lua(&expected).unwrap())));
+            for (names, top, bottom, all) in [
+                (&["mios-dock"][..], false, true, false),
+                (&["mios-topbar"][..], true, false, false),
+                (&["mios-dock", "mios-topbar"][..], true, true, false),
+                (&["mios-notifications"][..], false, false, false),
+                (&["*"][..], true, true, true),
             ] {
                 d["desktop"]["hyprland"]["hyprglass"]["layers"] = Value::Array(
-                    names
-                        .iter()
-                        .map(|name| Value::String((*name).into()))
-                        .collect(),
+                    names.iter().map(|name| Value::String((*name).into())).collect(),
                 );
                 let output = project(&d).unwrap();
-                assert!(!output.contains(wildcard));
-                assert!(output.contains(" hg.layer(\"mios-dock\")"));
-                assert_eq!(output.matches(contour).count(), usize::from(has_contour));
+                assert_eq!(output.contains(wildcard), all);
+                assert_eq!(output.matches(&topbar).count(), usize::from(top));
+                assert_eq!(output.matches(&dock).count(), usize::from(bottom));
+                assert_eq!(output.contains(" hg.preset(\"mios-hud\""), top || bottom);
+                assert!(!output.contains("hg.layer(\"mios-dock-remote\", {mask_mode"));
             }
+            let h = &mut d["desktop"]["hyprland"]["hyprglass"];
+            h["presets"]["mios"]["specular_strength"] = Value::Float(0.0);
+            assert_eq!(hud_glass_preset(&d, &d["desktop"]["hyprland"]["hyprglass"]).unwrap()["specular_strength"], Value::Float(0.0));
+            let h = &mut d["desktop"]["hyprland"]["hyprglass"];
+            h["presets"]["mios"]["specular_strength"] = Value::Float(0.99);
+            assert_eq!(hud_glass_preset(&d, &d["desktop"]["hyprland"]["hyprglass"]).unwrap()["specular_strength"], Value::Float(1.0));
         }
 
         /// The MiOS-only plugin keys (hyprglass edge pass; hyprbars glass tab + mobile tabs) are projected in their
@@ -10905,6 +10999,7 @@ for _, e in ipairs(MIOS_SESSION.errors or {{}}) do print("error " .. e) end
                     },
                 );
                 let s = RateState {
+                    adaptive: None,
                     version: mios_resolver::framerate::STATE_VERSION,
                     pid,
                     seq: 7,
@@ -11147,6 +11242,7 @@ for _, e in ipairs(MIOS_SESSION.errors or {{}}) do print("error " .. e) end
             hypr3d_rate_overlay(&mut c, &policy, None, &inputs(Some("balanced"), true)).unwrap();
             assert_eq!(keys(&c), [60, 20, 30]);
             let live = RateState {
+                adaptive: None,
                 version: mios_resolver::framerate::STATE_VERSION,
                 pid: 1,
                 seq: 1,

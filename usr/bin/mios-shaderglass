@@ -71,15 +71,16 @@ main() {
         set -- toggle
     fi
 
-    # When in 3D mode, route CRT controls to hypr3d:crt and mirror toggle/stop to 2D supervisor
+    # A native room and MiOS-D share one per-window preset. Never replay a toggle.
     if hypr3d_is_active; then
         local subcmd="${1:-toggle}"
         case "$subcmd" in
             toggle)
-                # TD-1: eval-safe, input=constant compositor Lua literal, not agent-controlled
-                hyprctl eval 'hl.plugin.hypr3d.crt("toggle")' >/dev/null 2>&1 || hyprctl dispatch hypr3d:crt toggle
-                "$MIOSD" shaderglass toggle >/dev/null 2>&1 &
-                exit 0
+                # Native falls through to the same verified owner transaction as the dock.
+                if [[ "$("$TOML_GET" desktop.shaderglass native_enabled 2>/dev/null || true)" != true ]]; then
+                    hyprctl eval 'hl.plugin.hypr3d.crt("toggle")'
+                    return
+                fi
                 ;;
             setup)
                 # TD-1: eval-safe, input=constant compositor Lua literal, not agent-controlled

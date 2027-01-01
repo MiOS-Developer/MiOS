@@ -57,3 +57,5 @@ subsurface. Compare screenshots and the per-output draw counters before and
 after each action. Confirm the normal window edge pass is still visible.
 A working launcher or a visible tint alone does not establish compositor
 Glass. Check GPU acceleration separately with the guest's renderer diagnostics.
+
+See the [adaptive compositor engineering guide](framerate.md#adaptive-rendering) for the proposed cross-session behavior, measured limits and linked implementation tasks.

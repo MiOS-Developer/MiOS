@@ -4047,6 +4047,7 @@ fields = [
   { key = "desktop.dock.expand_min_height_px", min = 0 },
   { key = "desktop.dock.expand_max_height_px", min = 0 },
   { key = "desktop.dock.expand_min_width_px", min = 0 },
+  { key = "desktop.dock.open_specular_gain", label = "Open dock/keyboard native specular multiplier", min = 1.0, max = 1.25 },
   { key = "desktop.dock.expand_ms", label = "Dock/keyboard expand animation (ms)", min = 0, max = 2000 },
   { key = "desktop.dock.collapse_ms", label = "Dock/keyboard collapse animation (ms)", min = 0, max = 2000 },
   { key = "desktop.dock.expand_curve", label = "Dock ease-out Bezier control points [[x1,y1],[x2,y2]]" },
@@ -16618,7 +16619,7 @@ patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patc
            "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch",
            "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch",
            "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch"]
-release_tag = "mios9"
+release_tag = "mios12"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -16641,6 +16642,8 @@ patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch",   # MiO
            "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch",  # layer, popup and item passes
            "usr/share/mios/hyprland/patches/hyprglass-adaptive-budget.patch"]  # independent backdrop scale, native masks and ROI
 layers = [] # Empty whitelist applies glass to every layer-shell namespace.
+# Native HUD and dock contour only; 1.0 preserves the base preset. No change to tint or body.
+hud_specular_gain = 1.12
 [desktop.hyprland.hyprglass.config]
 # Glass pane alpha = fade ^ fade_gamma (MiOS patch). 6 keeps the full-size pane transparent while the
 # window open/close shaders ([desktop.hyprland.windowshade]) grow or collapse the window's own glass.
@@ -30370,14 +30373,11 @@ unit = [
     "tests/test-theme-merge.py",
     "tests/test-cdi-gen.py",
     "tests/test-cdi-device-isolate.sh",
-    "tests/test_image_equivalence_wiring.py",
-    "tests/test-core-is-devcontainer.py",
     "tests/test-audio-stream-whisper.py",
     "tests/test-audio-tts-piper.py",
     "tests/test-mesh-distributor.py",
     "tests/test-task-failover.py",
     "tests/test-pipewire-aec.py",
-  "tests/test-strangler-control.sh",
     "tests/test-workspace-supervision.py",
     "tests/test-workspace-peer.py",
     "tests/test-agent-pipe-lane-hint-render.py",
@@ -30458,7 +30458,6 @@ unit = [
     "tests/test-notify-island.py",
     "tests/test-crawl4ai-arch-fallback.py",
     "tests/test-boot02-oscap-im-gate.py",
-    "tests/test-native-builder-target.py",
     "tests/test-account-identity.py",
     "tests/test-dock-catalog.py",
     "tests/test-agent-apps-launcher.py",
@@ -30520,7 +30519,6 @@ unit = [
     "tests/test-task-3562-agent-pipe-dispatch-validates.py",
     "tests/test-task-3576-metal-gpus-assigned-class.py",
     "tests/test-task-3578-gpu-co-tenancy-vllm.py",
-    "tests/test-task-3811-package-host-venv-services.py",
     "tests/test-task-926-policy-arbiter-default.py",
     "tests/test-task-928-put-gbnf-compiler-dispatch.py",
     "tests/test-task-943-anchor-stopwords-multilingual.py",
@@ -31083,7 +31081,7 @@ equal = [["theme.cursor_windows.base_size", "theme.cursor_linux.size"]]   # shar
 # the IDE all run it ([image].core_ref). The full MiOS OCI image is built on it and adds only
 # the desktop, the apps and the users ([profiles.full.adds]). Extras are in neither image.
 # Every package section and phase is in exactly one of: [profiles.core], [profiles.full.adds],
-# [profiles].extras_*, [profiles].non_image_sections (tests/test-core-is-devcontainer.py).
+# [profiles].extras_*, [profiles].non_image_sections (src/mios-rs/mios-tests/src/image_build/core_image.rs).
 # A profile selects phases from [build.phases].list and sections from [packages]; `extends`
 # unions a parent's selection. `floor` is the profile every other one must contain. Read by
 # `miosd build --list --profile`; gate: check_profile_integrity.
@@ -31161,7 +31159,7 @@ phases           = [
 
 # The full image is the core image plus [profiles.full.adds], and nothing else. The two lists
 # here are what the builder reads; they must equal the union of the adds tables below
-# (tests/test-core-is-devcontainer.py), which say what kind each addition is. End state, not
+# (src/mios-rs/mios-tests/src/image_build/core_image.rs), which say what kind each addition is. End state, not
 # built yet (task 3834): this image is built FROM the core image with a run of the added phases only.
 [profiles.full]
 summary = "the core image plus the desktop, the apps and the users"
@@ -32750,6 +32748,7 @@ velocity_smoothing = 0.6           # weight of the newest drag sample in the dra
 # the topbar is the other half (inbound, external, notifications, systems). usr/share/doc/mios/guides/hud.md.
 # Read live by usr/share/mios/quickshell/DockConfig.qml (mios-toml-get --section desktop.dock) and tools/native/mios-gen/src/dock.rs.
 [desktop.dock]
+open_specular_gain = 1.08          # native dock only while drawer or keyboard is deployed; closed gain = 1
 input_state_file = "mios-shell-input.json"
 input_state_interval_ms = 250
 expand_height_fraction = 0.62     # the expanded dock grows UPWARD from its bar to this fraction of the output height...

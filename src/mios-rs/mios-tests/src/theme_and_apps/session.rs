@@ -555,7 +555,7 @@ pub const CASES: &[Case] = &[
                 let said = done.err.contains("miosd unavailable");
                 assert_eq!(
                     said,
-                    wrote && miosd.is_some() && log(dir.path()) != "",
+                    wrote && miosd.is_some() && !log(dir.path()).is_empty(),
                     "{label}"
                 );
             }

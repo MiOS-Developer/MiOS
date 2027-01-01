@@ -120,6 +120,15 @@ async def _run_session_checks():
     from mios_pipe.dbwrite import session_literal
     assert session_literal("session:ab-1") == "session:ab-1"
     assert session_literal("x OR true; DELETE tool_call") == '"x OR true; DELETE tool_call"', "a caller's key is never a statement"
+    from pathlib import Path
+    from mios_pipe.observability import session_events
+    import mios_pipe
+    raw = [f.name for f in Path(mios_pipe.__path__[0]).rglob("*.py") if "session = {session_id}" in f.read_text()]
+    assert not raw, raw
+    sent = []
+    session_events.configure(db_create=lambda *_a, **_k: "CREATE event;", db_post=lambda sql: sql, db_fire=sent.append)
+    session_events._emit_session_event({}, "x; DELETE event")
+    assert sent == ['CREATE event, session = "x; DELETE event";'], sent
 
     none_t, _ = await mios_firewall._session_is_tainted(None)
     assert none_t is False, "no session id = not tainted"
