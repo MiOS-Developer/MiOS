@@ -56,7 +56,13 @@ fn refresh(args: &[String], to: &Path, start: Start, out: &mut dyn Write) -> Out
     let check = asked("--check");
     let warn = |text: &str| eprintln!("[mios-sync-theme] WARNING: {text}");
 
-    let scratch = check.then(tempfile::tempdir).transpose()?;
+    // tempfile alone follows the umask; the preview is for this user only.
+    let private = || {
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+    };
+    let scratch = check.then(private).transpose()?;
     let bridge = scratch.as_ref().map_or(to, |dir| dir.path());
     let render = [
         "mios-dotfiles-render",
@@ -192,6 +198,10 @@ mod tests {
                     (argv.len(), set[0].0, quiet),
                     (4, "MIOS_THEME_OUT_DIR", Quiet::Output)
                 );
+                if args.contains(&"--check") {
+                    let bits = fs::metadata(set[0].1).unwrap().permissions().mode() & 0o777;
+                    assert_eq!(bits, 0o700, "the preview is private");
+                }
                 *written.borrow_mut() = set[0].1.to_path_buf();
                 if engine == &0 {
                     for name in BRIDGE {
