@@ -28,11 +28,15 @@ pub fn process_env() -> impl Iterator<Item = (String, String)> {
     std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
 }
 
+/// An empty MIOS_* variable counts as unset, as mios_pipe/__init__.py has it.
+fn is_set((name, value): &(String, String)) -> bool {
+    !(value.is_empty() && name.starts_with("MIOS_"))
+}
+
 impl App {
     /// The running server: the process environment and the merged configuration.
     pub fn from_process() -> Arc<App> {
-        // An empty MIOS_* variable counts as unset, as mios_pipe/__init__.py has it.
-        App::with_env(process_env().filter(|(k, v)| !(v.is_empty() && k.starts_with("MIOS_"))))
+        App::with_env(process_env().filter(is_set))
     }
 
     /// The layered mios.toml as exactly this environment places it.
@@ -121,5 +125,16 @@ mod tests {
         assert_eq!(two.part::<Url>().0, "http://h:2");
         assert!(Arc::ptr_eq(&one.part::<Port>(), &one.part::<Port>()));
         assert!(!one.preset(Port(3)));
+    }
+
+    #[test]
+    fn an_empty_variable_of_mios_is_unset() {
+        for (name, value, kept) in [
+            ("MIOS_FIXTURE_FOO", "", false),
+            ("MIOS_FIXTURE_BAR", "123", true),
+            ("OTHER_VAR", "", true),
+        ] {
+            assert_eq!(is_set(&(name.into(), value.into())), kept, "{name}={value}");
+        }
     }
 }

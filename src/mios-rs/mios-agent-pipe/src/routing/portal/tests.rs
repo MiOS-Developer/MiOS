@@ -3,6 +3,7 @@
 use super::*;
 use axum::http::HeaderMap;
 use futures_util::StreamExt;
+use sha2::Digest;
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{Error as WsError, Message as WsMessage},
@@ -330,7 +331,7 @@ fn tokens_settings_and_this_machine_are_read_as_in_python() {
     };
     let vendor = ("MIOS_VENDOR_TOML", "/nonexistent");
     let pass = [&pass[..], &[vendor]].concat();
-    for bad in ["true", "600000.0", "599999", "'many'"] {
+    for bad in ["true", "600000.0", "599999", "'many'", "0", "-1"] {
         let toml = format!("[portal]\nsession_kdf_iterations = {bad}\n");
         assert!(!check(&toml, &pass), "{bad}");
         assert!(
@@ -339,6 +340,64 @@ fn tokens_settings_and_this_machine_are_read_as_in_python() {
         );
     }
     assert!(!check("", &[("MIOS_PORTAL_SESSION_TTL", "a week")]));
+    for (rounds, want) in [
+        (None, 610_000),
+        (Some("620000"), 620_000),
+        (Some(""), 610_000),
+    ] {
+        let env = rounds.map(|rounds| ("MIOS_PORTAL_SESSION_KDF_ITERATIONS", rounds));
+        let env: Vec<_> = env.into_iter().collect();
+        let app = App::for_test("[portal]\nsession_kdf_iterations = 610000\n", &env);
+        let got = kdf_iterations(&app, &config::merged(&app));
+        assert_eq!(got, Some(want), "the rounds, {rounds:?} in the environment");
+    }
+
+    // Every worker and every start takes the tokens of the others, until the password or the secret changes.
+    let worker = |toml: &str, password: &str, secret: &str| {
+        let env = [
+            vendor,
+            ("MIOS_PORTAL_USER", "op"),
+            ("MIOS_PORTAL_PASSWORD", password),
+            ("MIOS_PORTAL_SECRET", secret),
+        ];
+        App::for_test(toml, &env)
+    };
+    let (first, second) = (worker("", "pw", ""), worker("", "pw", ""));
+    let given = portal_make_token(&first, "mios", None);
+    let (text, last) = given.split_at(given.len() - 1);
+    let last_changed = format!("{text}{}", if last == "0" { "1" } else { "0" });
+    let legacy = super::token(&Sha256::digest("mios-portal-session|pw"), "mios", 1 << 40);
+    let kept = worker("[portal]\nsecret = 'kept'\n", "pw", "");
+    let by_secret = portal_make_token(&kept, "mios", None);
+    let other_password = worker("[portal]\nsecret = 'kept'\n", "new", "");
+    let environment = worker("[portal]\nsecret = 'ignored'\n", "pw", "kept");
+    let other_secret = worker("[portal]\nsecret = 'kept'\n", "pw", "other");
+    for (row, app, token, valid) in [
+        ("another worker", &second, &given, true),
+        ("another password", &worker("", "new", ""), &given, false),
+        ("signed with the legacy key", &second, &legacy, false),
+        (
+            "only its last character changed",
+            &second,
+            &last_changed,
+            false,
+        ),
+        (
+            "a secret, after a new password",
+            &other_password,
+            &by_secret,
+            true,
+        ),
+        (
+            "the secret of the environment",
+            &environment,
+            &by_secret,
+            true,
+        ),
+        ("which wins", &other_secret, &by_secret, false),
+    ] {
+        assert_eq!(portal_token_ok(app, Some(token)), valid, "{row}");
+    }
 
     // A published password is known from the shipped settings alone.
     let vendor = at("vendor.toml");
