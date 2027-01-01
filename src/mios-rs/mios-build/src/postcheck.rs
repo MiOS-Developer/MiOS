@@ -693,7 +693,14 @@ fn check_sysusers_fixed_uids(root: &Path) -> CheckResult {
     let id = "sysusers_fixed_uids";
     let shell_re = Regex::new(r"/(bash|zsh|sh|fish|dash|csh|tcsh|ksh)$").expect("valid regex");
     let mut bad = Vec::new();
-    for f in effective_sysusers_files(root) {
+    // systemd-sysusers reads every effective file in one order, by file name across
+    // /etc and /usr/lib, and the FIRST line for a user wins; later lines for the same
+    // name are ignored. So a package file that declares a user with an auto UID is
+    // harmless when an earlier MiOS file already fixed that user's UID.
+    let mut files = effective_sysusers_files(root);
+    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    let mut defined = BTreeSet::new();
+    for f in files {
         let Ok(content) = fs::read_to_string(&f) else {
             continue;
         };
@@ -703,7 +710,10 @@ fn check_sysusers_fixed_uids(root: &Path) -> CheckResult {
                 continue;
             }
             let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.len() >= 3 && parts[0] == "u" && parts[2] == "-" {
+            if parts.len() < 3 || !matches!(parts[0], "u" | "u!") || !defined.insert(parts[1].to_string()) {
+                continue;
+            }
+            if parts[2] == "-" {
                 if let Some(shell) = parts.last() {
                     if shell_re.is_match(shell) {
                         bad.push(format!("{}:{}: {}", f.display(), idx + 1, trimmed));
@@ -1625,6 +1635,20 @@ mod tests {
         // Auto UID with login shell fails
         write_file(tmp.path(), "usr/lib/sysusers.d/bad.conf", "u baduser - \"Bad\" /home/bad /bin/bash\n");
         assert_eq!(check_sysusers_fixed_uids(tmp.path()).status, CheckStatus::Fail);
+
+        // A later auto-UID line for a user an earlier file already fixed is ignored,
+        // as systemd-sysusers ignores it (first definition by file name wins).
+        let tmp2 = TempDir::new().unwrap();
+        write_file(tmp2.path(), "usr/lib/sysusers.d/10-mios.conf", "u cephadm 1005 \"Ceph\" /var/lib/cephadm /sbin/nologin\n");
+        write_file(tmp2.path(), "usr/lib/sysusers.d/cephadm.conf", "u cephadm - \"Ceph\" /var/lib/cephadm /bin/bash\n");
+        assert_eq!(check_sysusers_fixed_uids(tmp2.path()).status, CheckStatus::Pass);
+        // The same auto-UID line still fails when it is the first definition.
+        write_file(tmp2.path(), "usr/lib/sysusers.d/00-early.conf", "u cephadm - \"Ceph\" /var/lib/cephadm /bin/bash\n");
+        assert_eq!(check_sysusers_fixed_uids(tmp2.path()).status, CheckStatus::Fail);
+        // "u!" (locked account) lines are users too.
+        let tmp3 = TempDir::new().unwrap();
+        write_file(tmp3.path(), "usr/lib/sysusers.d/bad.conf", "u! locked - \"L\" /home/l /bin/bash\n");
+        assert_eq!(check_sysusers_fixed_uids(tmp3.path()).status, CheckStatus::Fail);
 
         // Unresolved numeric GID fails
         write_file(tmp.path(), "usr/lib/sysusers.d/badgid.conf", "u nogrp 1001:9999 \"NoGrp\" /home/n /sbin/nologin\n");
