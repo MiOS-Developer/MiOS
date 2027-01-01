@@ -117,6 +117,12 @@ hl.window_rule({["name"] = "mios-browser-dialogs", ["match"] = {["class"] = "^(a
 hl.window_rule({["name"] = "mios-modal-dialogs", ["match"] = {["modal"] = true}, ["float"] = true, ["center"] = true})
 hl.window_rule({["name"] = "mios-file-portals", ["match"] = {["class"] = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$"}, ["float"] = true, ["center"] = true})
 hl.window_rule({["name"] = "mios-looking-glass", ["match"] = {["class"] = "^(looking-glass-client)$"}, ["float"] = true, ["center"] = true})
+mios_state.resample = pcall(hl.config, {["render"] = {["mios_resample"] = 2}})
+if mios_state.resample then
+ hl.window_rule({["name"] = "mios-canvas-nested-sessions", ["match"] = {["class"] = "^aquamarine$", ["fullscreen"] = false}, ["render_scale"] = 1.5})
+ hl.window_rule({["name"] = "mios-canvas-remote-desktops", ["match"] = {["class"] = "^(looking-glass-client|wlfreerdp|sdl-freerdp|remote-viewer|virt-viewer|virt-manager|com\\.moonlight_stream\\.Moonlight|org\\.gnome\\.(Connections|Boxes))$", ["fullscreen"] = false}, ["render_scale"] = 1.5})
+ hl.window_rule({["name"] = "mios-canvas-videos", ["match"] = {["class"] = "^(org\\.gnome\\.Showtime|mpv|io\\.mpv\\.Mpv|io\\.github\\.celluloid_player\\.Celluloid|org\\.videolan\\.VLC)$", ["fullscreen"] = false}, ["render_scale"] = 1.5})
+end
 hl.env("QT_QPA_PLATFORM", "wayland;xcb")
 hl.env("QT_QPA_PLATFORMTHEME", "qt5ct")
 hl.env("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")

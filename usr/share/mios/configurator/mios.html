@@ -2027,6 +2027,7 @@ fields = [
 { key = "desktop.hyprland.placement.games.fixed_tag", text = "Set by the placement daemon" },
 { key = "desktop.hyprland.placement.games.candidate_tag", label = "Floated game-class window candidate tag", text = "Rule; may be a dialog" },
 { key = "desktop.hyprland.config.debug.disable_scale_checks", label = "Allow every display scale (1 % steps)" },
+{ key = "desktop.hyprland.resample.mode", label = "Resized windows", text = "How a window is filtered when its picture is not the size it is drawn at", options = ["learned", "spatial", "off"] },
 { key = "desktop.hyprland.config.xwayland.force_zero_scaling", label = "XWayland reports device pixels" },
 { key = "theme.shell.top_height_px", min = 1 },
 { key = "theme.shell.top_width_px", min = 1 },
@@ -6988,8 +6989,15 @@ windowshade_open = "none-open"
 hide_hyprbars = true
 remote = "same"
 [desktop.hyprland.compositor]
-patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch", "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch", "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch", "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch", "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch"]
-release_tag = "mios13"
+patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch", "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch", "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch", "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch", "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch", "usr/share/mios/hyprland/patches/hyprland-deep-color.patch", "usr/share/mios/hyprland/patches/hyprland-auto-hdr-disconnect.patch", "usr/share/mios/hyprland/patches/hyprland-mios-resample.patch"]
+release_tag = "mios17"
+[desktop.hyprland.resample]
+mode = "learned"
+canvases = [
+{ name = "nested-sessions", match = { class = "^aquamarine$", fullscreen = false }, scale = 1.5 },
+{ name = "remote-desktops", match = { class = "^(looking-glass-client|wlfreerdp|sdl-freerdp|remote-viewer|virt-viewer|virt-manager|com\\.moonlight_stream\\.Moonlight|org\\.gnome\\.(Connections|Boxes))$", fullscreen = false }, scale = 1.5 },
+{ name = "videos", match = { class = "^(org\\.gnome\\.Showtime|mpv|io\\.mpv\\.Mpv|io\\.github\\.celluloid_player\\.Celluloid|org\\.videolan\\.VLC)$", fullscreen = false }, scale = 1.5 },
+]
 [desktop.hyprland.hyprglass]
 layer_blur_fallback = false
 enabled = true

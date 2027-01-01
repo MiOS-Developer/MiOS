@@ -124,6 +124,49 @@ ones. None of them is a displayed frame: those are in `hyprctl mios-pacing statu
 `reconstruct_backdrop` and `generate_backdrop` give the GPU time for windows. A panel's share is inside `layer_sample` and
 `layer_composite`.
 
+## Windows at another resolution
+
+A window's picture does not always have the size it is drawn at. An app that only knows whole scales draws at 200 % on a
+125 % screen, a video has its own size, and a nested session, remote desktop or virtual machine brings a whole desktop. The
+compositor used to read such a picture once per pixel with a bilinear filter: soft when it grows, and shimmering when it
+shrinks below half, because most of the source is skipped. `hyprland-mios-resample.patch` filters it in the same draw.
+`[desktop.hyprland.resample].mode` chooses how:
+
+- **`learned`**, the default: a network of 352 weights moves the kernel along edges.
+- **`spatial`**: the same kernels without the network. Catmull-Rom when the picture grows, area coverage when it shrinks.
+- **`off`**: the one bilinear read.
+
+A window whose picture fits its place on screen is drawn as before. So are windows that use `nearest_neighbor`, windows while
+they are changing size, and external video textures. Colour management comes after the filter, and weights that sum to one keep HDR
+values, wide gamut and transparency intact. If the packaged shader is missing or does not compile, windows use the bilinear read.
+
+**Canvases.** `canvases` asks matching windows to draw at a multiple of the output's resolution, from 0.25 to 4, with the window
+rule `render_scale`. At 1.5 a nested session, a remote desktop or a video draws 2.25 times the pixels and is filtered down:
+supersampling for that window only, on a desktop that keeps its own resolution. Below 1 the window draws less and is rebuilt.
+The app must follow Wayland's fractional scale protocol. X11 apps do not. Full-screen windows are excluded, so they keep the
+output's resolution and can still be scanned out directly.
+
+**The network.** `cargo run --release -p xtask -- resampler --root ../..` in `tools/native` trains it like the glass network: from
+generated pictures only, with the same bits for the same seed. `--check` proves that the committed weights and shader came from
+this code, `--score` prints the table below, and `--glsl` writes the shader again. It was trained for 0.33 to 2 source pixels per
+drawn pixel. From 1.75 on only the area mean runs, which is already right there.
+
+PSNR against a picture drawn at the output size, in dB: bilinear / kernels / network. Higher is better.
+
+| Source pixels per pixel | lines | shapes | fine noise | letter-like cells | letters, held out |
+|---|---|---|---|---|---|
+| 0.5 (drawn twice as large) | 14.5 / 15.3 / 16.5 | 20.8 / 22.4 / 25.8 | 37.3 / 39.0 / 38.7 | 20.9 / 21.6 / 22.8 | 18.7 / 18.9 / 19.0 |
+| 0.8 | 21.9 / 23.3 / 25.6 | 28.3 / 30.5 / 35.7 | 40.4 / 43.0 / 41.9 | 22.9 / 24.4 / 26.7 | 17.9 / 18.2 / 18.0 |
+| 1.25 | 33.8 / 36.2 / 38.0 | 36.8 / 39.3 / 40.8 | 46.8 / 49.3 / 47.6 | 29.9 / 31.0 / 32.4 | 24.1 / 25.7 / 27.0 |
+| 1.5 | 38.7 / 39.5 / 40.4 | 44.5 / 46.4 / 46.8 | 55.2 / 55.8 / 55.1 | 26.3 / 27.1 / 27.6 | 24.7 / 25.1 / 25.3 |
+| 3 (drawn three times smaller) | 35.0 / 54.4 | 32.6 / 51.9 | 50.9 / 69.8 | 22.8 / 42.1 | 14.9 / 36.6 |
+
+Edges gain most. Text gains little, and fine noise loses up to 2.3 dB against the plain kernels. The network sees one picture at a
+time, so it cannot remove shimmer that an app has already drawn.
+
+`hyprctl mios-resample` answers with the mode, whether the shader is loaded, how many window draws used it, the last pair of
+sizes, and every window with a canvas: the size of its picture and its place on screen.
+
 ## HDR, depth and refresh on each output
 
 Every output gets the best mode that is verified as a whole: resolution, refresh, bit depth, chroma, primaries and transfer

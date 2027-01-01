@@ -3657,6 +3657,59 @@ pub mod render_hyprland {
         ))
     }
 
+    /// [desktop.hyprland.resample]: how the compositor filters a window drawn at another size than its picture, and the
+    /// windows asked to draw at another resolution. A compositor without hyprland-mios-resample.patch refuses the
+    /// setting, and then gets none of the rules. Absent = nothing.
+    fn resample_lua(h: &Value) -> Result<String, String> {
+        let Some(r) = h.get("resample") else {
+            return Ok(String::new());
+        };
+        let mode = ["off", "spatial", "learned"]
+            .iter()
+            .position(|m| r.get("mode").and_then(Value::as_str) == Some(*m))
+            .ok_or("desktop.hyprland.resample.mode must be off, spatial or learned")?;
+        let mut out = format!(
+            "mios_state.resample = pcall(hl.config, {{[\"render\"] = {{[\"mios_resample\"] = {mode}}}}})\nif mios_state.resample then\n"
+        );
+        let canvases: &[Value] = match r.get("canvases") {
+            None => &[],
+            Some(c) => c
+                .as_array()
+                .ok_or("desktop.hyprland.resample.canvases must be an array")?,
+        };
+        let mut names = std::collections::BTreeSet::new();
+        for canvas in canvases {
+            let name = canvas
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|n| {
+                    !n.is_empty()
+                        && n.bytes()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                })
+                .filter(|n| names.insert(n.to_string()))
+                .ok_or("desktop.hyprland.resample.canvases need a unique name of [a-z0-9-]")?;
+            let scale = canvas
+                .get("scale")
+                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+                .filter(|v| (0.25..=4.0).contains(v))
+                .ok_or(format!(
+                    "desktop.hyprland.resample canvas {name}: scale must be 0.25 to 4"
+                ))?;
+            let matches = canvas
+                .get("match")
+                .filter(|m| m.as_table().is_some_and(|t| !t.is_empty()))
+                .ok_or(format!(
+                    "desktop.hyprland.resample canvas {name}: match must name the windows"
+                ))?;
+            out += &format!(
+                " hl.window_rule({{[\"name\"] = \"mios-canvas-{name}\", [\"match\"] = {}, [\"render_scale\"] = {scale}}})\n",
+                lua(matches)?
+            );
+        }
+        Ok(out + "end\n")
+    }
+
     /// The design language ([theme.shell] comment block): the derived geometry every surface shares, from
     /// [theme.shell] top_height_px / inset_px / edge_margin_px / corner_power and decoration rounding (R).
     /// The Python twin is usr/libexec/mios/mios-sync-theme (the theme bridge's "design" table, read by Glass.qml);
@@ -5366,6 +5419,7 @@ end
             }
             out += &format!("hl.window_rule({})\n", lua(rule)?);
         }
+        out += &resample_lua(h)?;
         for (key, value) in at(h, "environment")?
             .as_table()
             .ok_or("environment must be a table")?
@@ -7028,6 +7082,47 @@ report("again")
         /// The MiOS-only plugin keys (hyprglass edge pass; hyprbars glass tab + mobile tabs) are projected in their
         /// own pcall'd config calls AFTER the plugin's stock keys, so a plugin without the MiOS patch keeps its
         /// config; the hyprbars tab is pointed at the loaded hyprglass (glass_plugin = its SSOT path).
+        #[test]
+        fn resized_windows_get_the_resampler_only_where_the_compositor_has_it() {
+            let d = vendor();
+            let out = project(&d).unwrap();
+            let start = out
+                .find("mios_state.resample = pcall(hl.config, {[\"render\"] = {[\"mios_resample\"] = 2}})\nif mios_state.resample then\n")
+                .unwrap();
+            let block = &out[start..start + out[start..].find("\nend\n").unwrap()];
+            let canvases = d["desktop"]["hyprland"]["resample"]["canvases"]
+                .as_array()
+                .unwrap();
+            assert_eq!(block.matches("[\"render_scale\"]").count(), canvases.len());
+            assert_eq!(
+                out.matches("render_scale").count(),
+                canvases.len(),
+                "an unguarded rule stops an older compositor's configuration"
+            );
+            assert!(block.contains("[\"fullscreen\"] = false"), "{block}");
+
+            let mut off = vendor();
+            off["desktop"]["hyprland"]["resample"]["mode"] = Value::String("off".into());
+            assert!(project(&off).unwrap().contains("[\"mios_resample\"] = 0"));
+            for (key, value) in [
+                ("mode", Value::String("sharp".into())),
+                ("canvases", Value::String("all".into())),
+            ] {
+                let mut bad = vendor();
+                bad["desktop"]["hyprland"]["resample"][key] = value;
+                assert!(project(&bad).is_err(), "{key}");
+            }
+            for (key, value) in [
+                ("scale", Value::Float(8.0)),
+                ("name", Value::String("Bad Name".into())),
+                ("match", Value::Table(Default::default())),
+            ] {
+                let mut bad = vendor();
+                bad["desktop"]["hyprland"]["resample"]["canvases"][0][key] = value;
+                assert!(project(&bad).is_err(), "{key}");
+            }
+        }
+
         #[test]
         fn mios_plugin_keys_are_isolated_and_validated() {
             let mut d = vendor();

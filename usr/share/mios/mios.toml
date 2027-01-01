@@ -3987,6 +3987,7 @@ fields = [
   { key = "desktop.hyprland.placement.games.fixed_tag", text = "Set by the placement daemon" },
   { key = "desktop.hyprland.placement.games.candidate_tag", label = "Floated game-class window candidate tag", text = "Rule; may be a dialog" },
   { key = "desktop.hyprland.config.debug.disable_scale_checks", label = "Allow every display scale (1 % steps)" },
+  { key = "desktop.hyprland.resample.mode", label = "Resized windows", text = "How a window is filtered when its picture is not the size it is drawn at", options = ["learned", "spatial", "off"] },
   { key = "desktop.hyprland.config.xwayland.force_zero_scaling", label = "XWayland reports device pixels" },
   { key = "theme.shell.top_height_px", min = 1 },
   { key = "theme.shell.top_width_px", min = 1 },
@@ -16670,6 +16671,8 @@ remote = "same"                             # every output, local or remote/mobi
 #   channel and asks the link for that depth, falling back to 10 and then 8. Plugins keep their binary layout.
 #   hyprland-auto-hdr-disconnect.patch: an unplugged monitor keeps its windows for a moment but has no output; asking it
 #   for HDR support answers no instead of crashing the desktop (Hyprland 0.57.2, b550, 1 January 2027).
+#   hyprland-mios-resample.patch: a window drawn at another size than its picture goes through the MiOS resampler, and the
+#   window rule render_scale asks a window to draw above or below the output's resolution ([desktop.hyprland.resample]).
 [desktop.hyprland.compositor]
 patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch",
            "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch",
@@ -16678,8 +16681,25 @@ patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patc
            "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch",
            "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch",
            "usr/share/mios/hyprland/patches/hyprland-deep-color.patch",
-           "usr/share/mios/hyprland/patches/hyprland-auto-hdr-disconnect.patch"]
-release_tag = "mios16"
+           "usr/share/mios/hyprland/patches/hyprland-auto-hdr-disconnect.patch",
+           "usr/share/mios/hyprland/patches/hyprland-mios-resample.patch"]
+release_tag = "mios17"
+
+# Windows drawn at another size than their picture (hyprland-mios-resample.patch; usr/share/doc/mios/framerate.md): an app
+# that knows only whole scales, a video, a remote desktop, a nested session, or a canvas below. One pass filters the picture
+# while the window is drawn. A window whose picture fits its place on screen does not use it.
+# mode: "learned" = a network of 352 weights trained on generated pictures (xtask resampler), "spatial" = the same kernels
+# without the network, "off" = the compositor's single bilinear read.
+# canvases: windows asked to draw at `scale` times the output's resolution (0.25..4): above 1 they are supersampled, below 1
+# they cost less and are rebuilt. An app has to follow the fractional scale protocol to answer; X11 apps do not. Full-screen
+# windows are left out, so they keep the output's own resolution and can still be scanned out directly.
+[desktop.hyprland.resample]
+mode = "learned"
+canvases = [
+  { name = "nested-sessions", match = { class = "^aquamarine$", fullscreen = false }, scale = 1.5 },
+  { name = "remote-desktops", match = { class = "^(looking-glass-client|wlfreerdp|sdl-freerdp|remote-viewer|virt-viewer|virt-manager|com\\.moonlight_stream\\.Moonlight|org\\.gnome\\.(Connections|Boxes))$", fullscreen = false }, scale = 1.5 },
+  { name = "videos", match = { class = "^(org\\.gnome\\.Showtime|mpv|io\\.mpv\\.Mpv|io\\.github\\.celluloid_player\\.Celluloid|org\\.videolan\\.VLC)$", fullscreen = false }, scale = 1.5 },
+]
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -30537,6 +30557,7 @@ unit = [
     "tests/test-hyprland-sdr-white-level.py",
     "tests/test-hyprland-deep-color.py",
     "tests/test-hyprland-auto-hdr-disconnect.py",
+    "tests/test-hyprland-mios-resample.py",
     "tests/test-hyprland-focus-dwell.py",
     "tests/test-mios-wsl-sshd-ports.py",
     "tests/test-ps5-verify-image.py",

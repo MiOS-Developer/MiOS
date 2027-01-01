@@ -6111,6 +6111,8 @@ desktop.hyprland.lamp.hide_hyprbars  MIOS_DESKTOP_HYPRLAND_LAMP_HIDE_HYPRBARS
 desktop.hyprland.lamp.remote  MIOS_DESKTOP_HYPRLAND_LAMP_REMOTE
 desktop.hyprland.compositor.patches  MIOS_DESKTOP_HYPRLAND_COMPOSITOR_PATCHES
 desktop.hyprland.compositor.release_tag  MIOS_DESKTOP_HYPRLAND_COMPOSITOR_RELEASE_TAG
+desktop.hyprland.resample.mode  MIOS_DESKTOP_HYPRLAND_RESAMPLE_MODE
+desktop.hyprland.resample.canvases  MIOS_DESKTOP_HYPRLAND_RESAMPLE_CANVASES
 desktop.hyprland.hyprglass.layer_blur_fallback  MIOS_DESKTOP_HYPRLAND_HYPRGLASS_LAYER_BLUR_FALLBACK
 desktop.hyprland.hyprglass.enabled  MIOS_DESKTOP_HYPRLAND_HYPRGLASS_ENABLED
 desktop.hyprland.hyprglass.version  MIOS_DESKTOP_HYPRLAND_HYPRGLASS_VERSION

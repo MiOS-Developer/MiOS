@@ -17,7 +17,7 @@ pub const SEED: u32 = 1;
 const USAGE: &str = "usage: xtask glass-scaler [--root DIR] [--check | --glsl | --score]\n";
 
 /// native picture, half density, quarter density
-const N: usize = 128;
+pub(crate) const N: usize = 128;
 const HF: usize = N / 2;
 const Q: usize = N / 4;
 const H: usize = 8;
@@ -49,14 +49,14 @@ const GLYPHS: [&[u8; 35]; 8] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Lines,
     Shapes,
     Noise,
     Cells,
     Glyphs,
 }
-const KINDS: [Kind; 5] = [
+pub(crate) const KINDS: [Kind; 5] = [
     Kind::Lines,
     Kind::Shapes,
     Kind::Noise,
@@ -66,9 +66,9 @@ const KINDS: [Kind; 5] = [
 
 // ---------------------------------------------------------------- numbers
 
-struct Rng([u32; 4]);
+pub(crate) struct Rng([u32; 4]);
 impl Rng {
-    fn new(seed: u32) -> Rng {
+    pub(crate) fn new(seed: u32) -> Rng {
         let mut r = Rng([seed ^ 0x9E37_79B9, 0x243F_6A88, 0x85A3_08D3, 0x1319_8A2E]);
         for _ in 0..16 {
             r.next();
@@ -82,13 +82,13 @@ impl Rng {
         self.0 = [t ^ s ^ (s >> 19), s, a, b];
         self.0[0]
     }
-    fn unit(&mut self) -> f64 {
+    pub(crate) fn unit(&mut self) -> f64 {
         f64::from(self.next()) / 4_294_967_296.0
     }
-    fn range(&mut self, a: f64, b: f64) -> f64 {
+    pub(crate) fn range(&mut self, a: f64, b: f64) -> f64 {
         a + (b - a) * self.unit()
     }
-    fn below(&mut self, n: u32) -> i32 {
+    pub(crate) fn below(&mut self, n: u32) -> i32 {
         (self.unit() * f64::from(n)).floor() as i32
     }
     fn direction(&mut self) -> [f64; 2] {
@@ -104,7 +104,7 @@ impl Rng {
     }
 }
 
-fn smooth(u: f64) -> f64 {
+pub(crate) fn smooth(u: f64) -> f64 {
     u * u * (3.0 - 2.0 * u)
 }
 
@@ -158,7 +158,7 @@ fn put(a: &mut [f64], x: i32, y: i32, v: f64, c: f64) {
     }
 }
 
-fn scene(r: &mut Rng, kind: Kind) -> Vec<f64> {
+pub(crate) fn scene(r: &mut Rng, kind: Kind) -> Vec<f64> {
     let n = N as i32;
     let mut a = vec![0.0; N * N];
     let u = r.unit();
@@ -689,41 +689,43 @@ pub fn accept(scores: &[Score]) -> Result<(), String> {
 
 // ---------------------------------------------------------------- shader
 
-/// The weights as GLSL constants: column-major 4 x 4 blocks, so one block times one vec4 is four dot products.
-pub fn glsl(w: &[f64]) -> String {
-    let block = |row: usize, col: usize, offset: usize, width: usize| {
+/// `rows` x `cols` blocks of a weight matrix as GLSL: column-major 4 x 4, so one block times one vec4 is four dot products.
+pub(crate) fn mat4s(w: &[f64], rows: usize, cols: usize, offset: usize, width: usize) -> String {
+    let block = |row: usize, col: usize| {
         let v: Vec<String> = (0..4)
             .flat_map(|c| (0..4).map(move |r| (r, c)))
             .map(|(r, c)| format!("{:.6}", w[offset + (row * 4 + r) * width + col * 4 + c]))
             .collect();
         format!("    mat4({})", v.join(", "))
     };
-    let vec = |offset: usize, n: usize| {
-        let v: Vec<String> = (0..n)
-            .map(|i| {
-                let v: Vec<String> = (0..4)
-                    .map(|c| format!("{:.6}", w[offset + i * 4 + c]))
-                    .collect();
-                format!("    vec4({})", v.join(", "))
-            })
-            .collect();
-        v.join(",\n")
-    };
-    let grid = |rows: usize, cols: usize, offset: usize, width: usize| {
-        let v: Vec<String> = (0..rows)
-            .flat_map(|r| (0..cols).map(move |c| (r, c)))
-            .map(|(r, c)| block(r, c, offset, width))
-            .collect();
-        v.join(",\n")
-    };
+    let v: Vec<String> = (0..rows)
+        .flat_map(|r| (0..cols).map(move |c| (r, c)))
+        .map(|(r, c)| block(r, c))
+        .collect();
+    v.join(",\n")
+}
+
+pub(crate) fn vec4s(w: &[f64], offset: usize, n: usize) -> String {
+    let v: Vec<String> = (0..n)
+        .map(|i| {
+            let v: Vec<String> = (0..4)
+                .map(|c| format!("{:.6}", w[offset + i * 4 + c]))
+                .collect();
+            format!("    vec4({})", v.join(", "))
+        })
+        .collect();
+    v.join(",\n")
+}
+
+pub fn glsl(w: &[f64]) -> String {
     format!(
         "const mat4 W1[8] = mat4[8](\n{}\n);\nconst vec4 B1[2] = vec4[2](\n{}\n);\nconst vec4 S1[2] = vec4[2](\n{}\n);\nconst mat4 W2[8] = mat4[8](\n{}\n);\nconst vec4 B2[4] = vec4[4](\n{}\n);\nconst vec4 S2[4] = vec4[4](\n{}\n);\n",
-        grid(2, 4, 0, 16),
-        vec(O1, 2),
-        vec(O4, 2),
-        grid(4, 2, O2, H),
-        vec(O3, 4),
-        vec(O5, 4),
+        mat4s(w, 2, 4, 0, 16),
+        vec4s(w, O1, 2),
+        vec4s(w, O4, 2),
+        mat4s(w, 4, 2, O2, H),
+        vec4s(w, O3, 4),
+        vec4s(w, O5, 4),
     )
 }
 

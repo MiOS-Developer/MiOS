@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 6094,
-  "total_metadata_entries": 4550,
-  "total_hints": 4544,
+  "total_files_scanned": 6102,
+  "total_metadata_entries": 4552,
+  "total_hints": 4546,
   "total_functions_indexed": 3671,
-  "total_related_links": 10173,
+  "total_related_links": 10178,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -11414,6 +11414,19 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch68-living-wallpaper-shaders-and-ssot-theme-engine.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-hyprland-mios-resample.py",
+      "hint": "Checks the compositor patch that filters windows drawn at another size than their picture: registration, the packaged shader it loads, its uniforms, the guarded configuration, and the size rules on their own.",
+      "related": [
+        "usr/share/mios/hyprland/patches/hyprland-mios-resample.patch",
+        "usr/share/mios/hyprland/resampler/resample.glsl",
+        "usr/share/mios/mios.toml [desktop.hyprland.resample]"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -24784,6 +24797,18 @@
         "usr/share/mios/mios.toml",
         "usr/share/mios/templates/artifact-prompt",
         "ARTIFACT-PROMPT.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/xtask/src/resampler.rs",
+      "hint": "Trains, checks and exports the MiOS resampler (tasks 3876-3975): one 352-weight network that draws a picture at",
+      "related": [
+        "usr/share/mios/hyprland/resampler/weights.txt",
+        "usr/share/mios/hyprland/resampler/resample.glsl"
       ],
       "functions": [],
       "doc": null,

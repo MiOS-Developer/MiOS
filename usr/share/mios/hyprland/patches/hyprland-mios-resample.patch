@@ -1,0 +1,410 @@
+diff --git a/src/config/values/ConfigValues.cpp b/src/config/values/ConfigValues.cpp
+index b085364..d01d042 100644
+--- a/src/config/values/ConfigValues.cpp
++++ b/src/config/values/ConfigValues.cpp
+@@ -686,6 +686,8 @@ std::vector<SP<IValue>> Values::getConfigValues() {
+                 {.min = 0, .max = 2, .map = OptionMap{{"disable", 0}, {"enable", 1}, {"auto", 2}}}),
+         MS<Int>("render:non_shader_cm_interop", "non_shader_cm interaction with ctm proto (hyprsunset and similar).", 2,
+                 {.min = 0, .max = 2, .map = OptionMap{{"disable", 0}, {"enable", 1}, {"auto", 2}}}),
++        MS<Int>("render:mios_resample", "How a window is filtered when its buffer is not the size it is drawn at.", 2,
++                {.min = 0, .max = 2, .map = OptionMap{{"off", 0}, {"spatial", 1}, {"learned", 2}}}),
+         MS<Int>("render:fp16_sdr_tf", "Internal workbuffer transfer function for fp16 in SDR mode", 0, {.min = 0, .max = 1, .map = OptionMap{{"monitor", 0}, {"linear", 1}}}),
+         MS<Int>("render:not_shown_fifo_lock",
+                 "Control fifo locking for not shown surfaces. always - use fifo lock for any surface, ignore_unfocused - ignore render_unfocused windows, never - skip locking "
+diff --git a/src/desktop/rule/windowRule/WindowRuleApplicator.cpp b/src/desktop/rule/windowRule/WindowRuleApplicator.cpp
+index b198ae4..2e92856 100644
+--- a/src/desktop/rule/windowRule/WindowRuleApplicator.cpp
++++ b/src/desktop/rule/windowRule/WindowRuleApplicator.cpp
+@@ -636,6 +636,7 @@ void CWindowRuleApplicator::propertiesChanged(std::underlying_type_t<eRuleProper
+     }
+ 
+     m_window->updateWindowData();
++    m_window->updateSurfaceScaleTransformDetails(); // MiOS: render_scale may have changed
+     m_window->presentation().updateDecorations();
+     m_window->presentation().refreshValues();
+ 
+diff --git a/src/desktop/rule/windowRule/WindowRuleEffectContainer.cpp b/src/desktop/rule/windowRule/WindowRuleEffectContainer.cpp
+index 366a8c9..2cc860b 100644
+--- a/src/desktop/rule/windowRule/WindowRuleEffectContainer.cpp
++++ b/src/desktop/rule/windowRule/WindowRuleEffectContainer.cpp
+@@ -79,5 +79,6 @@ static const std::vector<std::string> EFFECT_STRINGS = {
+ static_assert(WINDOW_RULE_EFFECT_LAST_STATIC == 61);
+ 
+ CWindowRuleEffectContainer::CWindowRuleEffectContainer() : IEffectContainer<eWindowRuleEffect>(std::vector<std::string>{EFFECT_STRINGS}) {
+-    ;
++    // MiOS: registered like a plugin's rule, so no enum or class layout changes (src/render/MiosResample.hpp)
++    CWindowRuleEffectContainer::registerEffect("render_scale");
+ }
+diff --git a/src/desktop/view/Popup.cpp b/src/desktop/view/Popup.cpp
+index f41f5eb..9473495 100644
+--- a/src/desktop/view/Popup.cpp
++++ b/src/desktop/view/Popup.cpp
+@@ -15,6 +15,7 @@
+ #include "../../render/Renderer.hpp"
+ #include "../../render/scene/SceneSelection.hpp"
+ #include "../../render/OpenGL.hpp"
++#include "../../render/MiosResample.hpp"
+ #include "../../output/Monitor.hpp"
+ #include "../../state/MonitorState.hpp"
+ #include <array>
+@@ -491,14 +492,15 @@ void CPopup::sendScale() {
+     // those subsurfaces at the default 1.0 fractional scale, so under
+     // fractional scaling the content renders at the wrong size and the input
+     // geometry desyncs from the visible geometry. Mirrors CWindow::sendScale.
++    const float CANVAS = Render::MiosResample::canvasScale(m_windowOwner.lock());
+     m_wlSurface->resource()->breadthfirst(
+-        [PMONITOR](SP<CWLSurfaceResource> s, const Vector2D& offset, void* d) {
++        [PMONITOR, CANVAS](SP<CWLSurfaceResource> s, const Vector2D& offset, void* d) {
+             const auto PSURFACE = CWLSurface::fromResource(s);
+ 
+             if (!PSURFACE)
+                 return;
+ 
+-            PSURFACE->sendScale(PMONITOR->m_scale);
++            PSURFACE->sendScale(PMONITOR->m_scale * CANVAS);
+         },
+         nullptr);
+ }
+diff --git a/src/desktop/view/Subsurface.cpp b/src/desktop/view/Subsurface.cpp
+index 649b0ac..181253a 100644
+--- a/src/desktop/view/Subsurface.cpp
++++ b/src/desktop/view/Subsurface.cpp
+@@ -5,6 +5,7 @@
+ #include "../../protocols/core/Compositor.hpp"
+ #include "../../protocols/core/Subcompositor.hpp"
+ #include "../../render/Renderer.hpp"
++#include "../../render/MiosResample.hpp"
+ #include "../../managers/input/InputManager.hpp"
+ #include "../../output/Monitor.hpp"
+ 
+@@ -355,7 +356,8 @@ void CSubsurface::syncScaleTransform() const {
+     if (!pMonitor)
+         return;
+ 
+-    m_wlSurface->sendScale(pMonitor->m_scale);
++    const auto OWNER = m_popupParent ? m_popupParent->windowOwner() : m_windowParent.lock();
++    m_wlSurface->sendScale(pMonitor->m_scale * Render::MiosResample::canvasScale(OWNER));
+     m_wlSurface->sendTransform(pMonitor->m_transform);
+ }
+ 
+diff --git a/src/desktop/view/WLSurface.cpp b/src/desktop/view/WLSurface.cpp
+index f9d51ca..8fb2425 100644
+--- a/src/desktop/view/WLSurface.cpp
++++ b/src/desktop/view/WLSurface.cpp
+@@ -5,6 +5,7 @@
+ #include "../../protocols/LayerShell.hpp"
+ #include "../../protocols/FractionalScale.hpp"
+ #include "../../render/Renderer.hpp"
++#include "../../render/MiosResample.hpp"
+ 
+ #include <cmath>
+ 
+@@ -126,6 +127,11 @@ CRegion CWLSurface::computeDamage(const std::optional<CBox>& box) const {
+         damage.intersect(m_resource->m_current.viewport.source);
+ 
+     damage.scale({BUFSIZE.x / SCALEDSRCSIZE.x, BUFSIZE.y / SCALEDSRCSIZE.y});
++
++    // MiOS: a filter over several texels also changes the pixels around a changed texel
++    if (!damage.empty() && Render::MiosResample::mode() != Render::MiosResample::Mode::Off)
++        damage.expand(Render::MiosResample::reach(BUFSIZE / SURFSIZE));
++
+     damage.translate(CORRECTVEC);
+ 
+     // go from buffer coords in the damage to hl logical
+diff --git a/src/desktop/view/window/Window.cpp b/src/desktop/view/window/Window.cpp
+index 6988898..409414b 100644
+--- a/src/desktop/view/window/Window.cpp
++++ b/src/desktop/view/window/Window.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "../Group.hpp"
+ #include "../../../render/MiosShaderGlass.hpp"
++#include "../../../render/MiosResample.hpp"
+ 
+ #if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+ #include <sys/types.h>
+@@ -411,14 +412,16 @@ void CWindow::updateSurfaceScaleTransformDetails(bool force) {
+ 
+     const auto PMONITOR = m_monitor.lock();
+ 
++    const float CANVAS = Render::MiosResample::canvasScale(m_self.lock());
++
+     m_wlSurface->resource()->breadthfirst(
+-        [PMONITOR](SP<CWLSurfaceResource> s, const Vector2D& offset, void* d) {
++        [PMONITOR, CANVAS](SP<CWLSurfaceResource> s, const Vector2D& offset, void* d) {
+             const auto PSURFACE = CWLSurface::fromResource(s);
+ 
+             if (!PSURFACE)
+                 return;
+ 
+-            PSURFACE->sendScale(PMONITOR->m_scale);
++            PSURFACE->sendScale(PMONITOR->m_scale * CANVAS);
+             PSURFACE->sendTransform(PMONITOR->m_transform);
+         },
+         nullptr);
+diff --git a/src/ipc/s1/Commands.cpp b/src/ipc/s1/Commands.cpp
+index fb9bbdb..1a461e8 100644
+--- a/src/ipc/s1/Commands.cpp
++++ b/src/ipc/s1/Commands.cpp
+@@ -1,4 +1,5 @@
+ #include "Commands.hpp"
++#include "../../render/MiosResample.hpp"
+ #include "../../render/MiosShaderGlass.hpp"
+ #include <charconv>
+ #include "../../desktop/view/window/WindowFullscreenPolicy.hpp"
+@@ -2135,7 +2136,26 @@ static std::string miosShaderGlassRequest(const IPC::Socket1::SRequest& request)
+     return error();
+ }
+ 
++// Read-only: whether the resampler is loaded, how often it drew, and the windows drawn at another resolution.
++static std::string miosResampleRequest() {
++    using namespace Render::MiosResample;
++    std::string windows;
++    for (const auto& w : Desktop::viewState()->windows()) {
++        if (!w || !w->mapped() || !w->wlSurface() || !w->wlSurface()->resource())
++            continue;
++        const auto& STATE  = w->wlSurface()->resource()->m_current;
++        const auto  CANVAS = canvasScale(w);
++        if (CANVAS == 1.F)
++            continue;
++        windows += std::format("{}{{\"address\":\"0x{:x}\",\"render_scale\":{:.4f},\"buffer\":[{},{}],\"logical\":[{},{}]}}", windows.empty() ? "" : ",",
++                               reinterpret_cast<uintptr_t>(w.get()), CANVAS, STATE.bufferSize.x, STATE.bufferSize.y, STATE.size.x, STATE.size.y);
++    }
++    return std::format("{{\"available\":{},\"mode\":{},\"draws\":{},\"last_source\":[{:.1f},{:.1f}],\"last_drawn\":[{:.1f},{:.1f}],\"windows\":[{}]}}", assetReady,
++                       static_cast<int>(mode()), draws, lastTexels.x, lastTexels.y, lastPixels.x, lastPixels.y, windows);
++}
++
+ void IPC::Socket1::registerBuiltinCommands(CSocket1& socket) {
++    socket.registerCommand(SCommand{.name = "mios-resample", .match = COMMAND_MATCH_EXACT, .handler = [](const SRequest&) { return SResponse{miosResampleRequest()}; }});
+     socket.registerCommand(SCommand{.name = "mios-shaderglass", .match = COMMAND_MATCH_PREFIX, .handler = [](const SRequest& request) { return SResponse{miosShaderGlassRequest(request)}; }});
+     socket.registerCommand(legacyCommand("workspaces", COMMAND_MATCH_EXACT, workspacesRequest));
+     socket.registerCommand(legacyCommand("workspacerules", COMMAND_MATCH_EXACT, workspaceRulesRequest));
+diff --git a/src/render/MiosResample.hpp b/src/render/MiosResample.hpp
+new file mode 100644
+index 0000000..a28bb75
+--- /dev/null
++++ b/src/render/MiosResample.hpp
+@@ -0,0 +1,61 @@
++// MiOS: windows whose buffer is not the size they are drawn at. No compositor class layout changes.
++#pragma once
++#include "../config/ConfigValue.hpp"
++#include "../desktop/rule/windowRule/WindowRuleApplicator.hpp"
++#include "../desktop/rule/windowRule/WindowRuleEffectContainer.hpp"
++#include "../desktop/view/window/Window.hpp"
++#include "../desktop/view/window/WindowBackend.hpp"
++#include <algorithm>
++#include <charconv>
++#include <cmath>
++#include <cstdint>
++#include <string_view>
++
++namespace Render::MiosResample {
++    inline constexpr const char*      ASSET       = "/usr/share/mios/hyprland/resampler/resample.glsl";
++    inline constexpr const char*      INCLUDE     = "mios_resample.glsl";
++    inline constexpr std::string_view RULE        = "render_scale";
++    inline constexpr float            CANVAS_MIN  = 0.25F;
++    inline constexpr float            CANVAS_MAX  = 4.F;
++
++    enum class Mode : uint8_t { Off = 0, Spatial = 1, Learned = 2 };
++
++    inline bool     assetReady = false;
++    // submitted window draws, and the size pair of the last one
++    inline uint64_t draws = 0;
++    inline Vector2D lastTexels, lastPixels;
++
++    inline Mode     mode() {
++        static auto PMODE = CConfigValue<Config::INTEGER>("render:mios_resample");
++        return assetReady ? static_cast<Mode>(std::clamp<int64_t>(*PMODE, 0, 2)) : Mode::Off;
++    }
++
++    // One texel per pixel needs no filter at all.
++    inline bool differs(const Vector2D& texels, const Vector2D& pixels) {
++        return texels.x >= 1 && texels.y >= 1 && pixels.x > 1 && pixels.y > 1 && (std::abs(texels.x - pixels.x) >= 1 || std::abs(texels.y - pixels.y) >= 1);
++    }
++
++    // How many buffer pixels around a changed one can change a drawn pixel.
++    inline int reach(const Vector2D& bufferPerLogical) {
++        return std::clamp(static_cast<int>(std::ceil(std::max(bufferPerLogical.x, bufferPerLogical.y) + 1.0)), 2, 16);
++    }
++
++    // The resolution a window is asked to draw at, as a multiple of its monitor's: window rule `render_scale`.
++    inline float canvasScale(const PHLWINDOW& window) {
++        if (!window || window->backend().isX11() || !window->m_ruleApplicator)
++            return 1.F;
++        static const auto EFFECT = Desktop::Rule::windowEffects()->get(RULE);
++        if (!EFFECT)
++            return 1.F;
++        const auto& props = window->m_ruleApplicator->m_otherProps.props;
++        const auto  it    = props.find(*EFFECT);
++        if (it == props.end() || !it->second)
++            return 1.F;
++        const auto& text  = it->second->effect;
++        float       value = 1.F;
++        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
++        if (error != std::errc{} || end != text.data() + text.size() || !std::isfinite(value))
++            return 1.F;
++        return std::clamp(value, CANVAS_MIN, CANVAS_MAX);
++    }
++}
+diff --git a/src/render/OpenGL.cpp b/src/render/OpenGL.cpp
+index df08ee5..5605977 100644
+--- a/src/render/OpenGL.cpp
++++ b/src/render/OpenGL.cpp
+@@ -9,6 +9,7 @@
+ #include <random>
+ #include <pango/pangocairo.h>
+ #include "OpenGL.hpp"
++#include "MiosResample.hpp"
+ #include "MiosShaderGlass.hpp"
+ #include "../desktop/view/window/WindowPresentation.hpp"
+ #include "Renderer.hpp"
+@@ -1548,6 +1549,20 @@ WP<CShader> CHyprOpenGLImpl::renderToFBInternal(CRenderContext& ctx, SP<ITexture
+     if (miosCRT)
+         shaderFeatures |= SH_FEAT_MIOS_CRT;
+ 
++    // A client buffer drawn at another size. Not while the window itself is changing size, and not where the
++    // compositor already repeats or skips whole pixels on purpose.
++    const auto RESAMPLE       = MiosResample::mode();
++    const auto RESAMPLETEXELS = [&] {
++        const auto SPAN = Vector2D{std::abs(crtUVSpan.x), std::abs(crtUVSpan.y)} * tex->m_size;
++        return static_cast<int>(tex->m_transform) % 2 == 1 ? Vector2D{SPAN.y, SPAN.x} : SPAN;
++    }();
++    const bool miosResample = RESAMPLE != MiosResample::Mode::Off && !miosCRT && data.surface && texType != TEXTURE_EXTERNAL && !data.motionBlur.enabled && !data.finalMonitorCM &&
++        !ctx.m_gl.applyFinalShader && !ctx.m_data.useNearestNeighbor && data.wrapX == WRAP_CLAMP_TO_EDGE && data.wrapY == WRAP_CLAMP_TO_EDGE &&
++        MiosResample::differs(RESAMPLETEXELS, newBox.size()) &&
++        !(ctx.m_data.currentWindow && ctx.m_data.currentWindow->sizeAnimation()->isBeingAnimated());
++    if (miosResample)
++        shaderFeatures |= SH_FEAT_MIOS_RESAMPLE;
++
+     if (ctx.m_data.pMonitor->needsACopyFB())
+         LOG(Log::TRACE, "CM: render to FB skip={} {} -> {}", skipCM, SOURCE_IMAGE_DESCRIPTION->value(), TARGET_IMAGE_DESCRIPTION->value());
+ 
+@@ -1572,6 +1587,17 @@ WP<CShader> CHyprOpenGLImpl::renderToFBInternal(CRenderContext& ctx, SP<ITexture
+             MiosShaderGlass::clear();
+             flags &= ~SH_FEAT_MIOS_CRT;
+         }
++        if (flags & SH_FEAT_MIOS_RESAMPLE) {
++            try {
++                auto resample = getShaderVariant(SH_FRAG_SURFACE, flags, sourceTF, targetTF);
++                if (resample && resample->program())
++                    return resample;
++            } catch (const std::exception& e) {
++                LOG(Log::ERR, "MiOS resampler variant unavailable: {}", e.what());
++            }
++            MiosResample::assetReady = false;
++            flags &= ~SH_FEAT_MIOS_RESAMPLE;
++        }
+         return getShaderVariant(SH_FRAG_SURFACE, flags, sourceTF, targetTF);
+     };
+ 
+@@ -1607,6 +1633,17 @@ WP<CShader> CHyprOpenGLImpl::renderToFBInternal(CRenderContext& ctx, SP<ITexture
+ 
+     shader->setUniformFloat(SHADER_ALPHA, alpha);
+ 
++    if (miosResample && MiosResample::assetReady && shader && shader->program()) {
++        const auto uniform = [&](const char* name) { return glGetUniformLocation(shader->program(), name); };
++        const auto edge    = [](double v) { return static_cast<float>(std::clamp(v, 0.0, 1.0)); };
++        glUniform4f(uniform("miosResampleClip"), edge(std::min(crtUV0.x, crtUV1.x)), edge(std::min(crtUV0.y, crtUV1.y)), edge(std::max(crtUV0.x, crtUV1.x)),
++                    edge(std::max(crtUV0.y, crtUV1.y)));
++        glUniform1f(uniform("miosResampleLearned"), RESAMPLE == MiosResample::Mode::Learned ? 1.F : 0.F);
++        ++MiosResample::draws;
++        MiosResample::lastTexels = RESAMPLETEXELS;
++        MiosResample::lastPixels = newBox.size();
++    }
++
+     if (miosCRT && shader && shader->program()) {
+         // Named uniforms deliberately avoid expanding CShader's public enum/cache layout.
+         const auto uniform = [&](const char* name) { return glGetUniformLocation(shader->program(), name); };
+diff --git a/src/render/ShaderLoader.cpp b/src/render/ShaderLoader.cpp
+index f295d8d..101fbc7 100644
+--- a/src/render/ShaderLoader.cpp
++++ b/src/render/ShaderLoader.cpp
+@@ -1,4 +1,5 @@
+ #include "ShaderLoader.hpp"
++#include "MiosResample.hpp"
+ #include "MiosShaderGlass.hpp"
+ #include <sys/stat.h>
+ #include <format>
+@@ -73,6 +74,17 @@ CShaderLoader::CShaderLoader(const std::vector<std::string> includes, const std:
+     if (!MiosShaderGlass::assetReady)
+         MiosShaderGlass::clear();
+ 
++    // The same rule for the resampler: one fixed packaged file, or windows keep the compositor's plain filter.
++    struct stat resampleStat {};
++    MiosResample::assetReady = false;
++    if (lstat(MiosResample::ASSET, &resampleStat) == 0 && S_ISREG(resampleStat.st_mode) && resampleStat.st_uid == 0 && !(resampleStat.st_mode & (S_IWGRP | S_IWOTH)) &&
++        resampleStat.st_size > 0 && resampleStat.st_size <= 262144) {
++        if (auto source = NFsUtils::readFileAsString(MiosResample::ASSET); source && source->contains("vec4 miosResample(")) {
++            m_includes[MiosResample::INCLUDE] = std::move(*source);
++            MiosResample::assetReady          = true;
++        }
++    }
++
+     std::ranges::transform(frags, m_fragFiles.begin(), [&](const auto& filename) { return loadShader(filename); });
+ }
+ 
+@@ -105,6 +117,7 @@ std::string CShaderLoader::getDefines(const SShaderVariant& variant) {
+         {"USE_ALT_TONEMAP", SH_FEAT_ALT_TONEMAP},
+         {"USE_BLUR_PROPORTIONAL", SH_FEAT_BLUR_PROPORTIONAL},
+         {"USE_MIOS_CRT", SH_FEAT_MIOS_CRT},
++        {"USE_MIOS_RESAMPLE", SH_FEAT_MIOS_RESAMPLE},
+     });
+ 
+     std::string           res;
+diff --git a/src/render/ShaderLoader.hpp b/src/render/ShaderLoader.hpp
+index 1366660..5171d3f 100644
+--- a/src/render/ShaderLoader.hpp
++++ b/src/render/ShaderLoader.hpp
+@@ -10,7 +10,7 @@
+ #include "../helpers/cm/ColorManagement.hpp"
+ 
+ namespace Render {
+-    enum ePreparedFragmentShaderFeature : uint16_t {
++    enum ePreparedFragmentShaderFeature : uint32_t {
+         SH_FEAT_UNKNOWN = 0, // all features just in case
+ 
+         SH_FEAT_RGBA              = (1 << 0),  // RGBA/RGBX texture sampling
+@@ -29,11 +29,12 @@ namespace Render {
+         SH_FEAT_ALT_TONEMAP       = (1 << 13), // condition: tonemapMode == 3
+         SH_FEAT_MIOS_CRT          = (1u << 15), // MiOS native per-window original CRT preset
+         SH_FEAT_BLUR_PROPORTIONAL = (1 << 14), // condition: decoration:blur:proportional
++        SH_FEAT_MIOS_RESAMPLE     = (1u << 16), // uniforms: miosResampleClip, miosResampleLearned; condition: buffer size != drawn size
+ 
+         // uniforms: targetPrimariesXYZ; condition: SH_FEAT_TONEMAP || SH_FEAT_SDR_MOD
+     };
+ 
+-    using ShaderFeatureFlags = uint16_t;
++    using ShaderFeatureFlags = uint32_t;
+ 
+     constexpr NColorManagement::eTransferFunction SHADER_DEFAULT_TF = NColorManagement::CM_TRANSFER_FUNCTION_SRGB;
+     struct SShaderVariant {
+diff --git a/src/render/shaders/glsl/surface.frag b/src/render/shaders/glsl/surface.frag
+index 1dca2c4..031cec6 100644
+--- a/src/render/shaders/glsl/surface.frag
++++ b/src/render/shaders/glsl/surface.frag
+@@ -21,6 +21,11 @@ uniform float alpha;
+ #if USE_ROUNDING || USE_MIOS_CRT
+ uniform vec2 fullSize;
+ #endif
++#if USE_MIOS_RESAMPLE && !USE_MOTION_BLUR
++uniform vec4  miosResampleClip;
++uniform float miosResampleLearned;
++#include "mios_resample.glsl"
++#endif
+ #if USE_MIOS_CRT && !USE_MOTION_BLUR
+ uniform int miosFlatPreset;
+ uniform vec4 miosFlatCrop;
+@@ -127,7 +132,12 @@ void main() {
+         clamp(motionBlurSample(blurAlphaMatte, motionPrevBox, motionCurrBox, motionSourceBox, motionSourceTexOrigin, motionSourceTexSize, motionSamples, true).r, 0.0, 1.0);
+ #endif
+ #else
+-#if USE_RGBA
++#if USE_MIOS_RESAMPLE
++    vec4 pixColor = miosResample(tex, v_texcoord, miosResampleClip, miosResampleLearned);
++#if !USE_RGBA
++    pixColor.a = 1.0;
++#endif
++#elif USE_RGBA
+     vec4 pixColor = texture(tex, v_texcoord);
+ #else
+     vec4 pixColor = vec4(texture(tex, v_texcoord).rgb, 1.0);
