@@ -1690,17 +1690,15 @@ mod tests {
         // The settings of the scheduler reach the calls.
         let settings =
             "[dispatch]\nadmit_enable = true\nadmit_max_wait = 0.05\nadmit_load_ceil = LOAD\nnodes_research_only = true\n\
-            vram_reclaim_idle = false\nlane_priority = 'gpu:9,cpu:6,igpu:2'\n\
-            [psi]\nenable = true\nsample_interval_ms = 1000\nwarning_threshold = -2\n\
-            cpu_busy_threshold_pct = 80\nclear_margin_pct = 1\ncritical_threshold = ";
-        // The least pressure that is critical, the highest load, and whether a call waits. No load is known, which
+            vram_reclaim_idle = false\nlane_priority = 'gpu:9,cpu:6,igpu:2'\n";
+        // Whether the pressure is critical, the highest load, and whether a call waits. No load is known, which
         // counts as 0.
         for (critical, load, waits) in [
-            ("101", "-1", true),
-            ("101", "1e9", false),
-            ("-1", "1e9", Path::new("/proc/pressure/cpu").exists()),
+            (false, "-1", true),
+            (false, "1e9", false),
+            (true, "1e9", true),
         ] {
-            let toml = format!("{settings}{critical}").replace("LOAD", load);
+            let toml = settings.replace("LOAD", load);
             let app = App::for_test(&toml, &[]);
             let knobs = app.part::<DispatchKnobs>();
             assert!(knobs.nodes_research_only && !knobs.vram_reclaim_idle);
@@ -1711,7 +1709,9 @@ mod tests {
                     "{lane}"
                 );
             }
-            app.part::<psi::PsiSampler>().latest_metrics();
+            if critical {
+                app.part::<psi::PsiSampler>().hold_critical();
+            }
             let began = Instant::now();
             let admitted = admit(&app, "http://localhost:8500", "test-model", 5.0, 0, false).await;
             assert_eq!(admitted, Ok(()));

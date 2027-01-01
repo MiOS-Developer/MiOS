@@ -918,7 +918,9 @@ async fn run(
 mod tests {
     use super::{route::unquote, *};
     use crate::{
-        auth::Scope, dbwrite::session_literal, routing::dispatch_cmd::tests::app_with_every_field,
+        auth::Scope,
+        dbwrite::session_literal,
+        routing::dispatch_cmd::tests::{app_with_every_field, shipped},
         server::registries::ConvKey,
     };
     use axum::{extract::Request, http::header::CONTENT_TYPE, routing::post, Json};
@@ -1039,6 +1041,131 @@ mod tests {
 
     fn fine(cmd: &str) -> Option<String> {
         Some(json!({"stdout": cmd, "stderr": "", "exit_code": 0}).to_string())
+    }
+
+    /// The commands of the image's verbs, and that a hostile argument stays one word of them.
+    #[test]
+    fn the_shipped_verbs_build_the_declared_commands() {
+        let app = app_with_every_field(&shipped("usr/share/mios/mios.toml"), &[]);
+        let search = |words: &str| Some(format!("mios-web-search -n 5 --fanout 2 '{words}'"));
+        let launch = |name: &str| {
+            let set = "MIOS_EXECUTION_SESSION='' MIOS_LAUNCH_POSITION=default";
+            Some(format!("{set} mios-launch {name}"))
+        };
+        let is = |command: &str| Some(command.to_owned());
+        let edit = |content: &str, command: &str| {
+            Some(format!(
+                "echo {content} | base64 -d | mios-text-edit {command} --content -"
+            ))
+        };
+        let rows = [
+            (
+                "web_search",
+                json!({"query": "hello world"}),
+                search("hello world"),
+            ),
+            (
+                "web_search",
+                json!({"query": "a; rm -rf /"}),
+                search("a; rm -rf /"),
+            ),
+            (
+                "web_search",
+                json!({"query": "$(id) `id` && reboot"}),
+                search("$(id) `id` && reboot"),
+            ),
+            (
+                "open_url",
+                json!({"url": "https://x.test"}),
+                is("mios-open-url https://x.test"),
+            ),
+            (
+                "open_url",
+                json!({"url": "$(id)"}),
+                is("mios-open-url '$(id)'"),
+            ),
+            (
+                "pc_key",
+                json!({"key": "Enter"}),
+                is("mios-pc-control key Enter"),
+            ),
+            (
+                "pc_key",
+                json!({"key": "Ctrl+S"}),
+                is("mios-pc-control key-combo Ctrl+S"),
+            ),
+            (
+                "pc_key",
+                json!({"key": "; id"}),
+                is("mios-pc-control key '; id'"),
+            ),
+            (
+                "pc_click",
+                json!({"x": 10, "y": 20, "button": "right"}),
+                is("mios-pc-control click 10 20 right"),
+            ),
+            (
+                "pc_click",
+                json!({"x": 1, "y": 2, "button": "evil;id"}),
+                is("mios-pc-control click 1 2 left"),
+            ),
+            (
+                "text_insert",
+                json!({"path": "p", "line": 3, "content": "c"}),
+                edit("Yw==", "insert p --line 3"),
+            ),
+            (
+                "text_create",
+                json!({"path": "a;b", "content": "x"}),
+                edit("eA==", "create 'a;b'"),
+            ),
+            ("pkg", json!({"action": "bogus"}), None),
+            (
+                "pkg",
+                json!({"action": "search", "backend": "apt", "query": "x"}),
+                None,
+            ),
+            (
+                "pkg",
+                json!({"action": "search", "backend": "flatpak", "query": "`id`"}),
+                is("mios-flatpak search '`id`' -n 10"),
+            ),
+            ("open_app", json!({"name": "mios-apps"}), None),
+            (
+                "open_app",
+                json!({"name": "epiphany; id"}),
+                launch("'epiphany; id'"),
+            ),
+            ("open_app", json!({"name": "$(id)"}), launch("'$(id)'")),
+            (
+                "open_app",
+                json!({"name": "/usr/bin/foo.desktop"}),
+                launch("foo"),
+            ),
+            (
+                "window_op",
+                json!({"op": "resize", "width": 0, "height": 5}),
+                None,
+            ),
+            ("powershell_run", json!({"script": ""}), None),
+            ("system_status", json!({}), is("mios-system-status")),
+            ("no_such_verb", json!({}), None),
+            ("no_such_verb;id", json!({}), None),
+        ];
+        for (tool, args, wanted) in &rows {
+            let command = build_dispatch_cmd(&app, tool, &mut args.clone());
+            assert_eq!(command.as_ref(), Ok(wanted), "{tool} {args}");
+        }
+        // Every case the configuration declares is among them, refused or not as it says.
+        let declared = &app.test_toml().unwrap()["tests"]["dispatch_golden"]["case"];
+        let declared = declared.as_array().unwrap();
+        assert!(!declared.is_empty());
+        for case in declared {
+            let same = |row: &&(&str, Value, _)| case["verb"] == row.0 && case["args"] == row.1;
+            let row = rows.iter().find(same);
+            let (.., wanted) = row.unwrap_or_else(|| panic!("no row for {case}"));
+            assert_eq!(wanted.is_none(), case["reject"] == true, "{case}");
+        }
     }
 
     #[test]
