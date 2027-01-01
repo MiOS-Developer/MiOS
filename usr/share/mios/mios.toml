@@ -30561,6 +30561,7 @@ unit = [
     "tests/test-task-3159-consult-policy-arbiter-default.py",
     "tests/test-task-3416-conform-mcp-transport-negotiation.py",
     "tests/test-task-3795-portal-status-spec-writer.py",
+    "tests/test-k3s-pods-firewall.py",
     "usr/libexec/mios/test_mios_cli.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
