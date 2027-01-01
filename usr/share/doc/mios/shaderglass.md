@@ -247,3 +247,5 @@ The live test never touches the primary compositor, your prefix, state or
 portal. It runs its own nested session, D-Bus, portal stack and Wine prefix, and
 uses the installed miosd + WineCap as its negative control (the choice is lost
 there).
+
+See the [adaptive compositor engineering guide](framerate.md#adaptive-rendering) for the proposed cross-session behavior, measured limits and linked implementation tasks.
