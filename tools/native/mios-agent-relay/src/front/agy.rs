@@ -751,6 +751,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_first_turn_needs_every_tool_with_its_lease_already_bound() {
+        let row = |name: &str, key: &str| {
+            let takes = Json::Dict(vec![(key.to_string(), obj! {})]);
+            obj! { "name" => name, "inputSchema" => obj! { "properties" => takes } }
+        };
+        // worker, a row in place of the listed one or beside it, the refusal
+        for (worker, name, key, refused) in [
+            (true, "", "", ""),
+            (false, "", "", ""),
+            (false, "mios_agent_receive", "agent_id", ""),
+            (false, "mios_agent_send", "token", ""),
+            (
+                true,
+                "mios_agent_send",
+                "token",
+                "missing or unbound: mios_agent_send",
+            ),
+            (
+                false,
+                "mios_agent_plan",
+                "token",
+                "missing or unbound: mios_agent_plan",
+            ),
+            (
+                true,
+                "mios_agent_receive",
+                "agent_id",
+                "worker lease is not bound",
+            ),
+            (true, "mios_agent_next", "", "worker lease is not bound"),
+        ] {
+            let mut rows: Vec<_> = required(worker).iter().map(|own| row(own, "to")).collect();
+            rows.retain(|own| own.s("name") != name);
+            rows.push(row(name, key));
+            let told =
+                check_catalog(&rows, worker).map_or_else(|e| e.to_string(), |()| String::new());
+            let fits = told.ends_with(refused) && told.is_empty() == refused.is_empty();
+            assert!(fits, "{worker} {name} {key}: {told}");
+        }
+        let missing = check_catalog(&[row(SELF, "")], true)
+            .unwrap_err()
+            .to_string();
+        let mail = "mios_agent_ack, mios_agent_receive, mios_agent_send";
+        assert_eq!(missing, format!("MCP catalog missing or unbound: {mail}"));
+    }
+
+    #[test]
     fn the_client_declares_our_tools_and_keeps_the_operators_choices() {
         let worker = "mios_agent_ack mios_agent_receive mios_agent_send mios_agent_worker_context";
         let head =
