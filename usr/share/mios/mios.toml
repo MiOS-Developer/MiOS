@@ -27376,7 +27376,7 @@ scaffold = true
 dest_dir = "usr/share/doc/mios/adr"
 # name_prefix on a SEQUENTIAL type is an ordinal seed, not a literal: it supplies
 # the zero-pad width and the first number ever allocated. name_ordinal_next tells
-# the scaffolder to allocate max(existing ordinal)+1 by scanning dest_dir.
+# the scaffolder to allocate the lowest unused positive ordinal in dest_dir.
 name_prefix = "0001-"
 name_ordinal_next = true
 name_suffix = ".md"

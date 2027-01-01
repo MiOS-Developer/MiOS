@@ -33,7 +33,7 @@ _CANONICAL_SECTIONS = {
     'snapshots', 'projector_coverage', 'selinux', 'presets', 'devcontainer', 'scripts',
     'monitor', 'shared_login', 'k3s', 'ps5', 'ide', 'layers', 'atlas',
     # GameMode vendor policy must round-trip; per-session state and peer overlays are not vendor rows.
-    'gaming',
+    'gaming', 'diff_accrual',
 }
 
 def _typed_config():
@@ -59,7 +59,7 @@ def secret_paths(data: dict) -> set:
     keys = set(_typed_config().secret_key_names(data))
     sk = ((data.get("security") or {}) if isinstance(data.get("security"), dict) else {}).get("secret_keys")
     extra_paths = {p for p in (sk.get("paths") or ()) if isinstance(p, str)} if isinstance(sk, dict) else set()
-    found, stack = set(), [("", data)]
+    found, stack = extra_paths.copy(), [("", data)]
     while stack:
         prefix, table = stack.pop()
         for k, v in table.items():
@@ -67,7 +67,7 @@ def secret_paths(data: dict) -> set:
             if isinstance(v, dict):
                 if dotted != "routing.domains":
                     stack.append((dotted, v))
-            elif dotted in extra_paths or re.sub(r"^(?!MIOS_)", "MIOS_", re.sub(r"[^A-Z0-9_]", "_", dotted.upper())) in keys:
+            elif re.sub(r"^(?!MIOS_)", "MIOS_", re.sub(r"[^A-Z0-9_]", "_", dotted.upper())) in keys:
                 found.add(dotted)
     return found
 
@@ -77,12 +77,19 @@ def without_secrets(data: dict) -> dict:
     reads the value from the layered SSOT instead."""
     import copy
     clean = copy.deepcopy(data)
+    def drop(node, parts):
+        if isinstance(node, list):
+            for row in node:
+                drop(row, parts)
+        elif isinstance(node, dict):
+            if len(parts) == 1:
+                node.pop(parts[0], None)
+            else:
+                drop(node.get(parts[0]), parts[1:])
+
+    # Explicit paths also address array-of-table entries, not only scalar leaves.
     for dotted in secret_paths(data):
-        node = clean
-        *parents, leaf = dotted.split(".")
-        for part in parents:
-            node = node[part]
-        node.pop(leaf, None)
+        drop(clean, dotted.split("."))
     return clean
 
 def config_kv_rows(data: dict) -> list:
