@@ -3,6 +3,7 @@
 //! The export is a projection of the rows: the same rows always give the same bytes, a value TOML
 //! cannot hold is refused, a credential is never written, and messages name key paths, never values.
 use crate::{
+    port::mios_db_ssot_export::HEADER,
     shared::mios_db_login,
     support::{self, Json},
 };
@@ -104,10 +105,6 @@ export writes the generated mios.toml to PATH; check compares PATH with the rows
 --pg reads config_kv; --fixture reads a JSON list of [scope, key, value, layer].
 Exit codes: 0 ok; 1 drift; 2 usage, unreadable input or refused export;
 3 a credential would be exported; 4 no row source available.";
-const HEADER: &str = "\
-# GENERATED FILE -- DO NOT EDIT. Source of truth: PostgreSQL config_kv (DB-SSOT).
-# Change the database and regenerate; a hand edit is detected as drift and overwritten.
-";
 const STAMP: &str = "# mios-db-ssot-export:";
 /// A credential whatever its key is called. `${VAR}` as a URL's password only refers to one.
 const CREDENTIAL: &str = r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{40,}\b|(?i:[a-z][a-z0-9+.-]*://[^\s/:@$]+:(?:[^\s/@$][^\s/@]*|\$(?:[^\s/@{][^\s/@]*)?)@)";
@@ -864,7 +861,10 @@ mod tests {
         ["ai","n",{"b":2,"c":{"q r":-1e-7}},1],["ai","t",0.30000000000000004,0],
         ["ai","m","keep",0],["ai","m","",1]]"#;
     /// What the Python wrote for ROWS.
-    const FILE: &str = r#"# GENERATED FILE -- DO NOT EDIT. Source of truth: PostgreSQL config_kv (DB-SSOT).
+    const FILE: &str = r#"# AI-hint: Generated export of PostgreSQL config_kv; edit the DB and regenerate with mios-db-export.
+# AI-doc: usr/share/doc/mios/reference/everything-db-driven.md
+# AI-related: usr/lib/mios/mios_db_config.py, usr/share/mios/postgres/schema-init.sql
+# GENERATED FILE -- DO NOT EDIT. Source of truth: PostgreSQL config_kv (DB-SSOT).
 # Change the database and regenerate; a hand edit is detected as drift and overwritten.
 # mios-db-ssot-export: schema=1 sha256=f601a0bcce6f1d8dbdfa1319858b96aa33a9d2e249e0f8b574db735949efec36 leaves=7
 

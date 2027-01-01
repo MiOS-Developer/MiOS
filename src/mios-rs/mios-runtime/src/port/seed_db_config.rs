@@ -1,10 +1,10 @@
 // AI-hint: Fills the configuration tables of the MiOS database from the vendor mios.toml, in one transaction and without any credential.
 // AI-related: usr/libexec/mios/seed-db-config.py, usr/libexec/mios/materialize-config-toml.py, usr/share/mios/postgres/schema-init.sql, src/mios-rs/miosd/src/drift/db.rs, usr/libexec/mios/mios-ai-firstboot
 use crate::{
-    shared::mios_db_login::login,
+    shared::mios_db_login::{login, sign_in},
     support::{run as run_command, Outcome},
 };
-use postgres::{types::ToSql, Client, Config, NoTls, Statement};
+use postgres::{types::ToSql, Statement};
 use serde_json::{json, Map, Value as Json};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -127,19 +127,9 @@ fn seed() -> Outcome<()> {
     let data = load(&path).map_err(|e| format!("Failed to parse mios.toml: {e}"))?;
     let phases =
         build_phases(&path).map_err(|e| format!("Build phase catalog unavailable: {e}"))?;
-    let login = login()?;
-    let mut server = Config::new();
-    server
-        .host(&login.host)
-        .port(login.port)
-        .user(&login.user)
-        .dbname(&login.dbname)
-        .connect_timeout(SIGN_IN_LIMIT);
-    if !login.password.is_empty() {
-        server.password(&login.password);
-    }
+    let server = login()?.config();
     let done = || -> Outcome<()> {
-        let mut client = sign_in(server)?;
+        let mut client = sign_in(server, SIGN_IN_LIMIT)?;
         let mut db = client.transaction()?;
         log("INFO", "Connected to database. Starting seeding...");
         // The program is <root>/usr/libexec/mios/miosd.
@@ -199,18 +189,6 @@ pub fn fill(db: Execute, data: &Table, phases: &[Phase], root: &Path, log: Log) 
     )?;
     log("INFO", "Account defaults backfilled.");
     Ok(())
-}
-
-/// The driver limits only the wait for the TCP connection. A server that accepts it and then says nothing,
-/// as one that is starting can, is given up here.
-fn sign_in(server: Config) -> Outcome<Client> {
-    let (send, answer) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = send.send(server.connect(NoTls));
-    });
-    Ok(answer
-        .recv_timeout(SIGN_IN_LIMIT)
-        .map_err(|_| "the server gave no answer in time")??)
 }
 
 /// The file without the credentials that [security.secret_keys] names: none may become a row.
@@ -783,17 +761,5 @@ mod tests {
         let data = load(&file.path().to_string_lossy()).unwrap();
         let password = ("identity", "default_password", json!("hunter2"));
         assert!(rows(&data).unwrap().contains(&password));
-    }
-
-    #[test]
-    fn a_silent_server_is_given_up() {
-        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut server = Config::new();
-        server
-            .host("127.0.0.1")
-            .port(silent.local_addr().unwrap().port())
-            .user("mios");
-        let error = sign_in(server).err().unwrap().to_string();
-        assert_eq!(error, "the server gave no answer in time");
     }
 }
