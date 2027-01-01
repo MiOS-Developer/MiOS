@@ -34,6 +34,7 @@ pub mod memory;
 pub mod native_sharing;
 pub mod observability;
 pub mod opencode_gateway;
+pub mod pg_events;
 pub mod portal_spec;
 pub mod portal_status;
 pub mod psi;

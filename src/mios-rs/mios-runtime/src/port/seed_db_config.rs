@@ -201,10 +201,7 @@ pub fn load(path: &str) -> Outcome<Table> {
     let mut data = Value::Table(table);
     mios_resolver::merge::normalize_mons_layer(&mut data);
     check_secret_list(&data).map_err(|e| format!("{path}: {e}"))?;
-    let mut secret = mios_resolver::names::secret_projection(&data).0;
-    let paths = crate::support::at(&data, "security.secret_keys.paths");
-    let paths = paths.and_then(Value::as_array).into_iter().flatten();
-    secret.extend(paths.filter_map(Value::as_str).map(str::to_owned));
+    let secret = mios_resolver::names::secret_paths(&data);
     let Value::Table(mut data) = data else {
         return Err(format!("{path}: not a table").into());
     };
@@ -726,15 +723,13 @@ mod tests {
         );
         let text = std::fs::read_to_string(shipped).unwrap();
         let mut whole: Table = text.parse().unwrap();
-        let secret = mios_resolver::names::secret_projection(&Value::Table(whole.clone())).0;
+        let secret = mios_resolver::names::secret_paths(&Value::Table(whole.clone()));
         assert!(secret.contains("identity.default_password"));
-        let paths = whole["security"]["secret_keys"]["paths"].as_array();
-        let paths: Vec<_> = paths.into_iter().flatten().cloned().collect();
 
         // Every section of the shipped file is stored whole, but for its credentials.
-        let listed = paths.iter().filter_map(Value::as_str);
-        for path in secret.iter().map(String::as_str).chain(listed) {
+        for path in &secret {
             let (parents, leaf) = path.rsplit_once('.').unwrap();
+            // The list also names credentials that only a machine's own file holds.
             let table = parents
                 .split('.')
                 .try_fold(&mut whole, |table, key| table.get_mut(key)?.as_table_mut());

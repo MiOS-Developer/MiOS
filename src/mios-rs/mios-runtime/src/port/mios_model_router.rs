@@ -841,6 +841,10 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 drop(caller);
+                // On a busy machine the hang-up arrives a little later.
+                while !gone(&served) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 let _ = upstream.write_all(after.as_bytes());
                 let wait = Some(Duration::from_secs(5));
                 upstream.set_read_timeout(wait).unwrap();

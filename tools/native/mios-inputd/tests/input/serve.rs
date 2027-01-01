@@ -39,6 +39,19 @@ impl Private {
             fs::create_dir_all(host.path(folder)).unwrap();
         }
         fs::copy(BIN, host.path("bin/mios-inputd")).unwrap();
+        // The shipped program is static; a build for another target brings the libraries it names.
+        let named = Command::new("ldd").arg(BIN).output();
+        let named = named.map_or(String::new(), |out| {
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        });
+        for library in named
+            .split_whitespace()
+            .filter(|word| word.starts_with("/lib"))
+        {
+            let inside = host.path(&library[1..]);
+            fs::create_dir_all(inside.parent().unwrap()).unwrap();
+            fs::copy(library, inside).unwrap();
+        }
         // Only a file, for the access check: no device can be made through it.
         if uinput {
             host.write("dev/uinput", "");

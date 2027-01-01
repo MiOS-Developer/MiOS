@@ -165,6 +165,23 @@ fn dispatch_modules(text: &str, modules: &BTreeSet<String>) -> BTreeMap<String, 
     out
 }
 
+/// The generator behind a name that `port/` answers to: its Python file while
+/// that is still there, otherwise the module.
+fn ported(root: &Path, dir: &str, name: &str) -> Option<String> {
+    let python = format!("tools/{name}");
+    let quoted = format!("\"{name}\"");
+    let entries = std::fs::read_dir(root.join(dir).join("port")).ok()?;
+    let module = entries.flatten().find(|e| {
+        let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+        let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+        code.contains("const TOOLS") && code.contains(&quoted)
+    })?;
+    Some(match root.join(&python).exists() {
+        true => python,
+        false => format!("{dir}/port/{}", module.file_name().to_string_lossy()),
+    })
+}
+
 /// The generators `[generation.sync]` reaches through one tool's dispatcher.
 ///
 /// A step that calls a subcommand the dispatcher does not have is a finding,
@@ -218,13 +235,19 @@ fn sync_generators(
                 .collect();
             let sub = args.first().copied().unwrap_or("");
             calls += 1;
+            let port = match table.contains_key(sub) {
+                true => None,
+                false => ported(root, dir, sub),
+            };
+            let compares = args.iter().any(|a| matches!(*a, "check" | "--check"));
             match table.get(sub) {
+                None if port.is_some() => out.extend(port.filter(|_| !compares)),
                 None => findings.push(format!(
                     "[generation.sync] step '{id}' calls `{tool} {sub}`, which {dispatch} does \
                      not dispatch -- the scope cannot see that step's generator"
                 )),
                 // A compare mode writes nothing, so the step projects nothing.
-                Some(_) if args.iter().any(|a| matches!(*a, "check" | "--check")) => {}
+                Some(_) if compares => {}
                 Some(called) if called.is_empty() => {
                     out.insert(dispatch.to_string());
                 }
@@ -708,6 +731,11 @@ mod tests {
             ("an undispatched subcommand is a finding, not a skip", &[("gen", "render-three")], Ok(&[]), &[
                 "[generation.sync] step 's0' calls `gen render-three`, which gen/src/main.rs does not dispatch -- the scope cannot see that step's generator",
             ]),
+            ("a ported tool is its module, or the Python file that is still there", &[("gen", "new.py"), ("gen", "old.py"), ("gen", "new.py\", \"--check")],
+                Ok(&["gen/src/port/ported.rs", "tools/old.py"]), &[]),
+            ("a name only a test has is not dispatched", &[("gen", "test.py")], Ok(&[]), &[
+                "[generation.sync] step 's0' calls `gen test.py`, which gen/src/main.rs does not dispatch -- the scope cannot see that step's generator",
+            ]),
             ("no step for the tool", &[("other", "x")], Err("no [generation.sync] step calls `gen`"), &[]),
         ];
         let tmp = tempfile::tempdir().unwrap();
@@ -717,6 +745,11 @@ mod tests {
         for m in ["one", "two_mod", "helper", "runtime_tool"] {
             std::fs::write(src.join(format!("{m}.rs")), "").unwrap();
         }
+        std::fs::create_dir_all(src.join("port")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("tools")).unwrap();
+        std::fs::write(tmp.path().join("tools/old.py"), "").unwrap();
+        let port = "pub const TOOLS: &[Tool] = &[(\"new.py\", run), (\"old.py\", run)];\n#[cfg(test)]\n\"test.py\"\n";
+        std::fs::write(src.join("port/ported.rs"), port).unwrap();
         let mut failed = Vec::new();
         for (name, calls, want, want_findings) in rows {
             let steps: String = calls

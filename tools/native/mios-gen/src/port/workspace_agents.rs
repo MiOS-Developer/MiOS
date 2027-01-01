@@ -1,6 +1,6 @@
 // AI-hint: Projects the agent role files, the workspace agent and the routing section of system.md into every agent CLI's native format.
 // AI-related: .agents/plugins/mios-mcp/mcp_config.json, .agents/agents/, usr/share/mios/ai/mios-workspace-agent.md, usr/share/mios/ai/system.md
-use super::support;
+use super::support::{self, space};
 use crate::pyfmt::repr;
 use clap::Parser;
 use serde_json::{json, Map, Value};
@@ -49,11 +49,6 @@ struct Args {
     root: Option<PathBuf>,
     #[arg(long)]
     check: bool,
-}
-
-/// What Python's `str.strip` removes: Unicode white space and the four separator controls.
-fn space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
 fn quote(text: &str) -> String {
@@ -261,11 +256,16 @@ fn markdown_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// A source file, with any line ending read as a newline.
+/// A text file, with any line ending read as a newline.
 fn source(path: &Path) -> Result<String, String> {
     Ok(support::text(path)?
         .replace("\r\n", "\n")
         .replace('\r', "\n"))
+}
+
+/// A source file, or an exit status (2: not text, 1: it could not be read) and message.
+fn input(path: &Path) -> Result<String, (i32, String)> {
+    source(path).map_err(|message| (1 + i32::from(fs::read(path).is_ok()), message))
 }
 
 /// Whether the server list is one that this system wrote itself. Another server, a deny list or
@@ -307,13 +307,13 @@ fn run(root: &Path, check: bool) -> Result<String, (i32, String)> {
         .canonicalize()
         .map_err(|e| failed(format!("{}: {e}", root.display())))?;
 
-    let system = source(&root.join(SYSTEM)).map_err(failed)?;
+    let system = input(&root.join(SYSTEM))?;
     let routing = routing_section(&system).map_err(refuse)?;
-    let mut outputs = render(&source(&root.join(ROLE)).map_err(failed)?, routing);
+    let mut outputs = render(&input(&root.join(ROLE))?, routing);
     let mut roles = Vec::new();
     for path in markdown_files(&root.join(ROLE_DIR)) {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
-        roles.push((name.into_owned(), source(&path).map_err(failed)?));
+        roles.push((name.into_owned(), input(&path)?));
     }
     roles.sort();
     for (name, text) in render_roles(&roles, routing).map_err(refuse)? {
@@ -328,7 +328,7 @@ fn run(root: &Path, check: bool) -> Result<String, (i32, String)> {
     let mut stale = Vec::new();
     for path in markdown_files(&root.join(ROLE_TARGET)) {
         if !outputs.iter().any(|(name, _)| root.join(name) == path)
-            && support::text(&path).map_err(failed)?.contains(ROLE_MARK)
+            && source(&path).map_err(failed)?.contains(ROLE_MARK)
         {
             stale.push(path);
         }
@@ -350,7 +350,7 @@ fn run(root: &Path, check: bool) -> Result<String, (i32, String)> {
             return Err(refuse(format!("refusing symlinked path: {name}")));
         }
         let existing = match path.is_file() {
-            true => Some(support::text(&path).map_err(failed)?),
+            true => Some(source(&path).map_err(failed)?),
             false => None,
         };
         if existing.as_ref() == Some(text) {
@@ -374,7 +374,7 @@ fn run(root: &Path, check: bool) -> Result<String, (i32, String)> {
             return Err(refuse(format!("refusing symlinked path: {PLUGIN}")));
         }
         let existing = match path.exists() {
-            true => Some(source(&path).map_err(failed)?),
+            true => Some(input(&path)?),
             false => None,
         };
         if existing.as_deref() != Some(NO_SERVERS) {
@@ -560,6 +560,8 @@ mod tests {
         let path = root.join(SUBAGENTS);
         let text = fs::read_to_string(&path).unwrap();
         fs::write(&path, text.replace('\n', "\r\n")).unwrap();
+        run(root, true).unwrap();
+        fs::write(&path, text + "\n").unwrap();
         refused(root, true, "outdated asset: .agents/subagents.json");
         fs::write(&path, "{}").unwrap();
         refused(
@@ -651,6 +653,11 @@ mod tests {
             let message = format!(".agents/agents/probe.md: {message}");
             refused(dir.path(), true, &message);
         }
+        let dir = tree();
+        fs::write(dir.path().join(".agents/agents/probe.md"), b"\xff").unwrap();
+        assert_eq!(run(dir.path(), true).unwrap_err().0, 2);
+        fs::remove_file(dir.path().join(ROLE)).unwrap();
+        assert_eq!(run(dir.path(), true).unwrap_err().0, 1);
         let dir = tree();
         put(dir.path(), SYSTEM, "# S\n");
         refused(

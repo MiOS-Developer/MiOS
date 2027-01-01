@@ -3460,6 +3460,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "hmac 0.12.1",
+ "icu_normalizer",
  "image",
  "libc",
  "mios-resolver",

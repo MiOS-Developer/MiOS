@@ -949,6 +949,20 @@ pub fn insert<'a>(
     })
 }
 
+/// Whether the row was committed. Every field must have its column: one left out unseen would still count as kept.
+pub async fn append(app: &Arc<App>, table: &str, fields: &Value) -> bool {
+    let mut fields = fields.clone();
+    storable(&mut fields); // before `build_insert` turns lists and objects into text
+    let built = fields
+        .as_object()
+        .and_then(|row| build_insert(table, row).ok());
+    let Some((sql, params)) = built else {
+        return false;
+    };
+    let rows = execute(app, &sql, &params).await;
+    rows.is_some_and(|rows| !rows.is_empty())
+}
+
 /// The keyword arguments of `recall`.
 #[derive(Clone, Copy, Debug)]
 pub struct Recall<'a> {

@@ -31,3 +31,8 @@ pub fn at<'a>(value: &'a toml::Value, dotted: &str) -> Option<&'a toml::Value> {
 pub fn current(path: &Path, want: &[u8]) -> bool {
     std::fs::read(path).is_ok_and(|have| have == want)
 }
+
+/// What Python's `str.strip` removes: Unicode white space and the four separator controls.
+pub fn space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}

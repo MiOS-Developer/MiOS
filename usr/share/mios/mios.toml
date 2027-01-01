@@ -2273,6 +2273,9 @@ exempt = [
     "config_layer",
     "debloat_policy",
     "debloat_profile",
+    # One row per handled document event: an event id, a subscriber name and a
+    # decision of labels; the document's own text never enters it.
+    "document_mutation_receipt",
     "domain_verb",
     "drift_snapshot",
     "embeddings",
@@ -2486,7 +2489,6 @@ windows_shared = [
   "mios-browser",
   "mios-comment-lex",
   "mios-drift-runner",
-  "mios-diff-accrue",
   "mios-edge-status",
   "mios-hardcode-lint",
   "mios-render-quadlets",
@@ -2630,7 +2632,7 @@ compat_dirs = []
 
 [build.native.categories.services]
 # Service-facing programs; systemd Type= independently defines their lifecycle.
-binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec", "mios-diff-accrue"]
+binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec"]
 install_dir = "/usr/libexec/mios"
 expose_bin = false
 compat_dirs = []
@@ -3213,12 +3215,12 @@ cards = [
 # Words, allowed values (options; other = more are allowed; from = the names in that table) and ranges. type: a setting that has no
 # value in this file. add, example, entry: a table people add entries to.
 fields = [
-  { key = "agents.orchestration.manifest_retrieval_enable", label = "Manifest retrieval", text = "Enable manifest-guided retrieval for model-classified longitudinal document-tree queries. Vector retrieval remains the default." },
-  { key = "agents.orchestration.retrieval_strategy_default", label = "Default retrieval strategy", text = "Used when the model-classified query class has no strategy mapping." },
-  { key = "agents.orchestration.retrieval_strategy_by_query_class", label = "Retrieval strategy by query class", text = "Map model-classified query classes to vector or manifest retrieval." },
-  { key = "agents.orchestration.retrieval_query_class_descriptions", label = "Query class descriptions", text = "Descriptions given to the model classifier when it chooses a retrieval strategy." },
-  { key = "agents.orchestration.retrieval_classify_max_tokens", label = "Retrieval classifier token limit", min = 1 },
-  { key = "agents.orchestration.manifest_select_max_tokens", label = "Manifest selector token limit", min = 1 },
+  { key = "orchestration.manifest_retrieval_enable", label = "Manifest retrieval", text = "Enable manifest-guided retrieval for model-classified longitudinal document-tree queries. Vector retrieval remains the default." },
+  { key = "orchestration.retrieval_strategy_default", label = "Default retrieval strategy", text = "Used when the model-classified query class has no strategy mapping." },
+  { key = "orchestration.retrieval_strategy_by_query_class", label = "Retrieval strategy by query class", text = "Map model-classified query classes to vector or manifest retrieval." },
+  { key = "orchestration.retrieval_query_class_descriptions", label = "Query class descriptions", text = "Descriptions given to the model classifier when it chooses a retrieval strategy." },
+  { key = "orchestration.retrieval_classify_max_tokens", label = "Retrieval classifier token limit", min = 1 },
+  { key = "orchestration.manifest_select_max_tokens", label = "Manifest selector token limit", min = 1 },
   { key = "identity.default_password", label = "Password", text = "The one password for the sign-in screen and every MiOS service. Leave it alone to keep the one you have." },
   { key = "identity.location", label = "Where you live", text = "City, or latitude and longitude. MiOS AI uses it for “near me”, weather and news." },
   { key = "user.name", label = "Your name", text = "What MiOS AI calls you." },
@@ -5641,7 +5643,7 @@ reason = "Upstream test fixtures verifying integration with external CLI/APIs re
 surfaces = [
   { generator = "tools/native/mios-gen/src/usb_storage.rs", check = "check_projection_self_checks", output = "usr/lib/udev/rules.d/99-mios-usb-storage-power.rules", self_check = { tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}", "--check"] }, consumer = "udev-rules", consumer_paths = ["usr/lib/udev/rules.d/99-mios-usb-storage-power.rules"] },
   { generator = "tools/native/mios-gen/src/light_tiers.rs", check = "check_projection_self_checks", output = "usr/share/mios/llamacpp/mios-llm-light-cpu.yaml", self_check = { tool = "mios-gen", args = ["light-tiers", "--root", "{root}", "--check"] }, consumer = "yaml-parse", consumer_paths = ["usr/share/mios/llamacpp/mios-llm-light-cpu.yaml"] },
-  { generator = "tools/render-mios-workspace-agent.py", check = "check_projection_self_checks", output = ".agents/subagents.json and each CLI's agent files (from .agents/agents/<role>.md and usr/share/mios/ai/mios-workspace-agent.md)", self_check = { script = "tools/render-mios-workspace-agent.py", args = ["--root", "{root}", "--check"] }, consumer = "json-parse", consumer_paths = [".agents/subagents.json"] },
+  { generator = "tools/native/mios-gen/src/port/workspace_agents.rs", check = "check_projection_self_checks", output = ".agents/subagents.json and each CLI's agent files (from .agents/agents/<role>.md and usr/share/mios/ai/mios-workspace-agent.md)", self_check = { tool = "mios-gen", args = ["render-mios-workspace-agent.py", "--root", "{root}", "--check"] }, consumer = "json-parse", consumer_paths = [".agents/subagents.json"] },
   { generator = "tools/render-application-glyphs.py", check = "check_projection_self_checks", output = "usr/lib/mios/ts/portal/application-glyphs-generated.ts, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glyphs_generated.py, usr/share/icons/hicolor/scalable/actions/mios-app-*-symbolic.svg", self_check = { tool = "mios-gen", args = ["render-application-glyphs.py", "--root", "{root}", "--check"] }, consumer = "xml-parse", consumer_paths = ["usr/share/icons/hicolor/scalable/actions/mios-app-*.svg"] },
   { generator = "tools/render-android-portal-themes.py", check = "check_projection_self_checks", output = "tools/mios-portal-app/app/src/main/res/ (theme, glass, brand, glyph and launcher resources)", self_check = { tool = "mios-gen", args = ["render-android-portal-themes.py", "--out", "{root}/tools/mios-portal-app/app/src/main/res", "--check"] }, consumer = "xml-parse", consumer_paths = ["tools/mios-portal-app/app/src/main/res/values*/*_generated.xml", "tools/mios-portal-app/app/src/main/res/drawable/portal_glyph_*.xml"] },
   { generator = "tools/render-ios-portal-themes.py", check = "check_projection_self_checks", output = "tools/mios-portal-ios/ (MiOSThemeTokensGenerated.swift, the colorsets and AppIcon-1024.png)", self_check = { tool = "mios-gen", args = ["render-ios-portal-themes.py", "--out", "{root}/tools/mios-portal-ios", "--check"] }, consumer = "json-parse", consumer_paths = ["tools/mios-portal-ios/Resources/Assets.xcassets/*/Contents.json"] },
@@ -6608,14 +6610,6 @@ principal_mode  = ""             # "" = inherit [a2a].principal_mode; else audit
 min_reputation           = 0.0   # drop a peer below this reputation (mios_reputation)
 require_signed_principal = false # require a verified Ed25519 principal on inbound delegation
 mtls                     = false # require mTLS for this peer
-
-[agents.orchestration]
-manifest_retrieval_enable = true
-retrieval_strategy_default = "vector" # vector remains the fallback for unclassified query classes
-retrieval_strategy_by_query_class = { longitudinal_tree = "manifest" }
-retrieval_query_class_descriptions = { longitudinal_tree = "Queries that need evidence across a deep or longitudinal document tree." }
-retrieval_classify_max_tokens = 40
-manifest_select_max_tokens = 160
 
 [agents.hermes]
 privilege_group = "privileged"
@@ -15544,6 +15538,12 @@ pkgs = [
 conductor_enable = false
 conductor_step_timeout = 300
 conductor_allowed_exec_commands = ["/usr/bin/printf"]
+manifest_retrieval_enable = true
+retrieval_strategy_default = "vector" # vector remains the fallback for unclassified query classes
+retrieval_strategy_by_query_class = { longitudinal_tree = "manifest" }
+retrieval_query_class_descriptions = { longitudinal_tree = "Queries that need evidence across a deep or longitudinal document tree." }
+retrieval_classify_max_tokens = 40
+manifest_select_max_tokens = 160
 
 [packages.dev_overlay]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
@@ -17498,7 +17498,7 @@ disable_splash_rendering = true
 # interactive (0 would keep it hidden behind the fullscreen window, 1 would make it fullscreen). Floating windows
 # (dialogs, PiPs, pickers) open above fullscreen and maximized windows and keep them fullscreen/maximized.
 # Maximized (mode 1) windows fill the work area inside the HUD's reserved rows; only a true fullscreen window (mode 2)
-# auto-hides the status island and the dock (usr/share/mios/quickshell/EdgeReveal.qml; tests/test-shell-hud-live.py).
+# auto-hides the status island and the dock (usr/share/mios/quickshell/EdgeReveal.qml; src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell.rs).
 # 2 is also Hyprland 0.56's own default: the key pins the HUD contract explicitly (a changed upstream default or a
 # lower-tier override then shows here); it is not a behaviour change against the stock compositor.
 on_focus_under_fullscreen = 2
@@ -19794,19 +19794,19 @@ data    = "per-host"
 #                         really answers; any other value means the name is still served another way;
 #   delivered_record_keys record fields that must be non-empty as well before the mode counts as delivered.
 #
-# `pending` is shrink-only: exactly the names whose mode is declared but not delivered. Today every
-# name is data = "per-host" (each machine serves its own copy), so every k3s and pinned name is
-# pending. The gate refuses an entry that is delivered, and an undelivered name that is not listed.
+# `pending` is shrink-only: exactly the names whose mode is declared but not delivered, because the
+# name is still data = "per-host" (each machine serves its own copy) under a k3s or pinned mode.
+# The gate refuses an entry that is delivered, and an undelivered name that is not listed.
 #
 # Each mode follows where the k3s tables place the name: [k3s.workloads], [k3s.stateful] or [k3s.per_blade].
 [tailscale.availability]
-pending = ["portal", "forge", "open-webui", "guacamole", "agent-share"]
+pending = ["portal", "forge", "open-webui"]
 
 [tailscale.availability.names]
 portal      = "k3s-replicas"
 forge       = "pinned-restore"
 open-webui  = "k3s-replicas"
-code-server = "k3s-replicas"
+code-server = "per-blade"
 guacamole   = "k3s-replicas"
 cockpit     = "per-blade"
 ttyd        = "per-blade"
@@ -20884,7 +20884,7 @@ launch_mode         = "focus"            # frame-less / border-less / no-titleba
 #                                                   row starts at edge_margin_px + bar, so its raised controls tab IS the row
 #   tab offset = R + min(R, bar) / 2 + inset_px     where the controls tab's first button starts inside its window
 # tests/test-design-language.py fails when a QML surface or compositor rule hard-codes a radius, height, shadow or glass
-# parameter instead of these tokens; tests/test-design-language-live.py measures the bar row in a nested session.
+# parameter instead of these tokens; src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/design.rs measures the bar row in a nested session.
 [theme.wsl_bridge]
 # usr/libexec/mios/wsl-theme-bridge.sh: the Windows AppsUseLightTheme poll -> GNOME mapping. Read directly by the bridge.
 poll_interval_s     = 15                 # seconds between registry polls
@@ -28037,7 +28037,6 @@ scan_roots = ["usr/libexec/mios", "usr/lib/mios", "usr/bin", "tools"]
 grandfathered = [
   "tools/check-testhygiene.py",
   "tools/ci-suites.py",
-  "tools/provision-agent-mtls.py",
   "usr/bin/mios",
   "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py",
   "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_config.py",
@@ -28455,6 +28454,9 @@ k3s_env             = "[]"
 k3s_listen_port     = "8080"
 k3s_memory          = "64Mi"
 k3s_args            = "[]"
+k3s_containers      = "[]"
+k3s_volumes         = "[]"
+k3s_security_context = "{}"
 k3s_port            = "8080"
 k3s_min_available   = "1"
 name        = "mockname"
@@ -30361,7 +30363,7 @@ unit = [
     "tests/test-task-77-lake-federation.py",
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
-    "tests/test-osk-qa-matrix.py",
+    "tests/test-deliberate.py",
     "tests/test-mios-mon-shared-probe.py",
     # Verified fixture suites: no real service, device, provider or image mutation.
   "tests/test-android-signer-hook.py",
@@ -30464,7 +30466,6 @@ unit = [
     "tests/test-dock-catalog.py",
     "tests/test-agent-apps-launcher.py",
     "tests/test-service-families.py",
-    "tests/test-shell-reserve.py",
     "tests/test-sysmon-vfio-adversarial.py",
     "tests/test-hypr3d-crt.py",
     # Opt-in live suites (MIOS_LIVE_NESTED=1 inside a MiOS desktop session; each prints "skip:" and exits 0
@@ -30473,15 +30474,6 @@ unit = [
     "tests/test-blender-mcp-live.py",
     "tests/test-blender-mcp-real.py",
     "tests/test-mcp-federation.py",
-    "tests/test-quickshell-candidate-live.py",
-    "tests/test-shell-appmenu-live.py",
-    "tests/test-shell-hud-live.py",
-    "tests/test-appmenu-global.py",
-    "tests/test-design-language-live.py",
-    "tests/test-inputd-console-live.py",
-    "tests/test-inputd-nav-live.py",
-    "tests/test-inputd-ownership-live.py",
-    "tests/test-inputd-vpad-live.py",
     "tests/test-mios-controls-visual-live.py",
     "tests/test-tmuxos-launcher-live.py",
     "tests/test-ui-margin-unify-live.py",
@@ -30559,8 +30551,8 @@ tier = "unit"
 # virtualenv gate", the bake's post-agent-tests; ruling Q8 moved that gate out of
 # the bake, and its heavy dependency (smolagents) is in [ci.python].requirements.
 
-[ci.globs.libexec]
-dir  = "usr/libexec/mios"
+[ci.globs.agent-pipe-modules]
+dir  = "usr/lib/mios/agent-pipe/tests"
 glob = "test_mios_*.py"
 tier = "unit"
 
@@ -30600,12 +30592,12 @@ tier = "unit"
 
 # Argument-driven fixtures belong to a registered suite; they are not standalone suites.
 [ci.fixture_helpers]
-"tests/fixtures/mios-rdp/cap-meter.sh" = "tests/test-mios-rdp-native.py"
-"tests/fixtures/mios-rdp/e2e.sh" = "tests/test-mios-rdp-native.py"
-"tests/fixtures/mios-rdp/meter.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/camlab.sh" = "src/mios-rs/mios-tests/src/remote_desktop_streaming/rdp_server.rs"
 "tests/fixtures/owui/preload-context-contract.py" = "src/mios-rs/mios-tests/src/mcp_and_agents/chat_tools.rs"
 "tests/fixtures/with-postgres.sh" = "tests/test-shared-login.py"
+"tests/fixtures/desktop-session/ibus-session.sh" = "src/mios-rs/mios-tests/src/theme_and_apps/session.rs"
+"tests/fixtures/hypr3d-retina/card.sh" = "src/mios-rs/mios-tests/src/hyprland_and_3d/live/spawn.rs"
+"tests/fixtures/hypr3d-retina/window.sh" = "src/mios-rs/mios-tests/src/hyprland_and_3d/live/spawn.rs"
 
 [ci.tool_skips]
 
@@ -31476,11 +31468,9 @@ exempt = ["ai-plane", "automation-glue", "tests"]
 dev_dir = "tools/dev"
 dev_only = [
   { path = "tools/dev/ascii-sweep.py",  evidence = "one-shot typography scrub; only callers are the gate scope globs and the check_tracked_readable fixture in tests/drift-gate-negatives.sh; no automation/*.sh or 98-drift-checks.sh call" },
-  { path = "tools/dev/journal-sync.py", evidence = "only caller is automation/ai-bootstrap.sh (dev workspace init, guarded by -f and || true); reads a one-time legacy markdown journal" },
-  { path = "tools/dev/refresh-env.py",  evidence = "only caller is automation/ai-bootstrap.sh (dev workspace init); syncs .ai-environment.json with .vscode/settings.json" },
 ]
 # Already retired before this task: ported to the native mios-gen binary (standardize-docs, sync-wiki, roadmap-index) or deleted (update-agy-tasks, fix-agy, apply-unification).
-retired = ["tools/standardize-docs.py", "tools/sync-wiki.py", "tools/roadmap-index.py", "tools/update-agy-tasks.py", "tools/fix-agy.py", "tools/apply-unification.py"]
+retired = ["tools/standardize-docs.py", "tools/sync-wiki.py", "tools/roadmap-index.py", "tools/update-agy-tasks.py", "tools/fix-agy.py", "tools/apply-unification.py", "tools/dev/journal-sync.py", "tools/dev/refresh-env.py"]
 
 [rust.categories.gate]
 binary = "mios-gate"
@@ -31530,6 +31520,11 @@ replaces = [
   "usr/libexec/mios/ux/btop_theme.py",
   "usr/libexec/mios/ux/fastfetch_gen.py",
   "tools/sync-dotfiles.py",
+  "tools/render-mios-workspace-agent.py",
+  "tools/provision-agent-mtls.py",
+  "tools/sync-bootstrap.py",
+  "tools/dev/journal-sync.py",
+  "tools/dev/refresh-env.py",
 ]
 scope = [
   "usr/libexec/mios/win/*.py",
@@ -31549,7 +31544,6 @@ description = "Authoritative layered SSOT configuration reader and emitter"
 replaces = []
 scope = [
   "usr/lib/mios/mios_toml.py", "tools/lib/userenv.sh",
-  "tools/dev/refresh-env.py",
   "usr/lib/mios/userenv.sh", "usr/lib/mios/paths.sh", "automation/lib/globals.ps1",
   "usr/lib/mios/mios_credentials.py", "usr/lib/mios/mios_db_config.py", "usr/lib/mios/mios_db_login.py",
   "usr/lib/mios/mios_env.py", "usr/lib/mios/mios_access.py",
@@ -31579,7 +31573,6 @@ scope = [
   "usr/lib/mios/ipc/varlink_activator.py",
   "usr/libexec/mios/telemetry/log_archiver.py",
   "usr/libexec/mios/app/snapshot.py",
-  "tools/provision-agent-mtls.py",
   "usr/share/mios/windows/mios-igpu-server.ps1", "usr/share/mios/windows/mios-oscontrol-server.ps1",
   "usr/share/mios/windows/mios-pc-control.ps1", "usr/share/mios/windows/mios-uia-dump.ps1",
 ]
@@ -31934,7 +31927,7 @@ calls = [{ tool = "mios-gen", args = ["env-snapshot", "--root", "{root}", "--out
 # Agent roles (.agents/agents/*.md + usr/share/mios/ai/mios-workspace-agent.md) to every CLI's native agent files.
 [[generation.sync.steps]]
 id = "agents.projection"
-calls = [{ script = "tools/render-mios-workspace-agent.py", args = ["--root", "{root}"] }]
+calls = [{ tool = "mios-gen", args = ["render-mios-workspace-agent.py", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "ai.manifests"
 calls = [{ tool = "mios-gen", args = ["ai-manifest", "--root", "{root}"] }]
@@ -34819,7 +34812,7 @@ ExecStartPost = '/usr/libexec/mios/mios-gpu-passthrough'
 comment = "# AI-hint: Systemd unit to execute /usr/libexec/mios/ceph-bootstrap.sh script to initialize the Ceph cluster (first boot only).\n# AI-related: /usr/libexec/mios/ceph-bootstrap.sh, podman.socket, network-online.target, multi-user.target"
 Description = "'MiOS' Ceph Cluster Bootstrap"
 Documentation = 'https://docs.ceph.com/en/latest/cephadm/'
-comment_1 = "# The script checks [storage.cephfs].enable and writes the sentinel only after success."
+comment_1 = "# ceph-bootstrap.sh gates Hyper-V and bare metal through [storage.cephfs].enable."
 ConditionPathExists = '!/var/lib/ceph/.bootstrapped'
 After = 'network-online.target podman.socket'
 Wants = 'network-online.target podman.socket'
@@ -35475,6 +35468,7 @@ comment = '# AI-hint: Sets the WorkingDirectory to / for the mios-gateway-agent 
 WorkingDirectory = '/'
 
 [units."mios-gamemode-end.service".Unit]
+comment = "# AI-hint: Runs the GameMode helper when a game ends: removes the offload overlay and starts the paused services again.\n# AI-related: usr/libexec/mios/mios-gamemode, src/mios-rs/mios-runtime/src/port/mios_gamemode_helper.rs"
 Description = 'MiOS GameMode end (remove offload overlay and restore previously healthy paused services)'
 
 [units."mios-gamemode-end.service".Service]
@@ -35482,7 +35476,11 @@ Type = 'oneshot'
 ExecStart = '/usr/libexec/mios/mios-gamemode-helper end'
 TimeoutStartSec = '60s'
 
+[units."mios-gamemode-end.service".Install]
+comment_1 = '# Started by mios-gamemode, never at boot.'
+
 [units."mios-gamemode-start.service".Unit]
+comment = "# AI-hint: Runs the GameMode helper when a game starts: pauses heavy services, drops caches and offloads the local model lane to the mesh.\n# AI-related: usr/libexec/mios/mios-gamemode, src/mios-rs/mios-runtime/src/port/mios_gamemode_helper.rs"
 Description = 'MiOS GameMode start (quiesce heavy services, drop caches, write verified mesh offload overlay)'
 After = 'network-online.target'
 
@@ -35490,6 +35488,9 @@ After = 'network-online.target'
 Type = 'oneshot'
 ExecStart = '/usr/libexec/mios/mios-gamemode-helper start'
 TimeoutStartSec = '60s'
+
+[units."mios-gamemode-start.service".Install]
+comment_1 = '# Started by mios-gamemode, never at boot.'
 
 [units."mios-git-root-init.service".Unit]
 comment = "# AI-hint: Activate the verified local image Git seed and preserve root worktrees while wiring the configured local Forge remote.\n# AI-doc: usr/share/doc/mios/manual/system.md"
@@ -37187,7 +37188,7 @@ WantedBy = 'initrd-root-fs.target'
 comment = "# AI-hint: Systemd unit to initialize and verify Looking Glass B6 IVSHMEM device node and permissions on boot.\n# AI-related: /usr/libexec/mios/vfio/setup-looking-glass.py, libvirtd.service, mios-kvmfr-load.service"
 Description = 'MiOS VFIO & Looking Glass B6 IVSHMEM Setup'
 ConditionVirtualization = '!container'
-After = 'systemd-modules-load.service mios-kvmfr-load.service'
+After = 'systemd-modules-load.service mios-hw-modules-load.service mios-kvmfr-load.service'
 Before = 'libvirtd.service'
 
 [units."mios-vfio-setup.service".Service]
@@ -38083,7 +38084,7 @@ Wants = 'xdg-desktop-portal-hyprland.service'
 After = 'xdg-desktop-portal-hyprland.service'
 
 [user_units."xdg-document-portal.service.d/10-mios-restart.conf".Service]
-comment = "# AI-hint: MiOS recovery for the flatpak document portal. A second xdg-document-portal started anywhere with this\n# user's XDG_RUNTIME_DIR (a private test/nested bus) lazily unmounts $XDG_RUNTIME_DIR/doc at its startup, and the\n# primary instance exits 21 (\"Fuse filesystem unmounted\"). Restart it so the operator's /run/user/<uid>/doc comes\n# back without waiting for the next D-Bus activation. A clean exit (bus closed, SIGTERM) is not restarted.\n# AI-related: tests/test-document-portal-isolation.py, tests/test-shell-appmenu-live.py"
+comment = "# AI-hint: MiOS recovery for the flatpak document portal. A second xdg-document-portal started anywhere with this\n# user's XDG_RUNTIME_DIR (a private test/nested bus) lazily unmounts $XDG_RUNTIME_DIR/doc at its startup, and the\n# primary instance exits 21 (\"Fuse filesystem unmounted\"). Restart it so the operator's /run/user/<uid>/doc comes\n# back without waiting for the next D-Bus activation. A clean exit (bus closed, SIGTERM) is not restarted.\n# AI-related: tests/test-document-portal-isolation.py, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs"
 Restart = 'on-failure'
 RestartSec = '1'
 
@@ -40154,6 +40155,7 @@ order = [
   "crond.service",
   "atd.service",
   "mios-role.service",
+  "mios-inputd-broker.service",
   "mios-luks-enroll.service",
   "mios-gpu-detect.service",
   "mios-gpu-roles.service",
@@ -40489,9 +40491,10 @@ preset_comment = '''
 enable = true
 scope = "system"
 preset_comment = '''
-# Dedicated system identity owns approved physical controller event nodes.
+# Dedicated system identity owns physical controller nodes; user inputd receives broker-passed FDs.
 '''
 [units."mios-inputd-broker.service".Unit]
+comment = "# AI-hint: Minimal device-access identity for physical controller input. mios-inputd-broker validates the calling\n# session service and passes only an approved gamepad or same-device sibling event descriptor over local IPC.\n# AI-related: tools/native/mios-inputd/src/broker.rs, usr/lib/udev/rules.d/70-mios-input.rules,\n#             usr/lib/udev/rules.d/72-mios-input-hidraw.rules, usr/lib/systemd/user/mios-inputd.service"
 Description = "MiOS physical controller input broker"
 After = "systemd-udevd.service"
 Requires = "systemd-udevd.service"
