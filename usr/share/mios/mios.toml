@@ -3938,6 +3938,11 @@ fields = [
   { key = "desktop.framerate.modeset_hold_ms", label = "Frame-rate tier hold before a modeset (ms)", min = 0, max = 600000 },
   { key = "desktop.framerate.modeset_min_interval_s", min = 0, max = 3600 },
   { key = "desktop.framerate.gaming_exit_hold_ms", min = 0, max = 60000 },
+  { key = "desktop.framerate.adaptive.mode", label = "Adaptive quality", text = "Effects give way when the GPU is late", options = ["auto", "shadow", "native"] },
+  { key = "desktop.framerate.adaptive.gpu_budget_fraction", label = "GPU share of a frame before quality may rise", min = 0.1, max = 1 },
+  { key = "desktop.framerate.adaptive.recover_hold_ms", label = "Room needed before quality rises (ms)", min = 2000, max = 600000 },
+  { key = "desktop.hyprland.hyprglass.config.backdrop_upscale", label = "Glass upscaler", text = "0 off, 1 bicubic, 2 learned", min = 0, max = 2 },
+  { key = "desktop.hyprland.hyprglass.config.backdrop_generate", label = "Generated in-between glass backdrops" },
   { key = "desktop.framerate.tiers.power-saver.desktop_hz", min = 1, max = 1000 },
   { key = "desktop.framerate.tiers.power-saver.glass_divisor", text = "Desktop rate / this", min = 1, max = 16 },
   { key = "desktop.framerate.tiers.power-saver.wallpaper_divisor", text = "Desktop rate / this", min = 1, max = 16 },
@@ -16692,7 +16697,8 @@ path = "/usr/lib64/mios/hyprglass.so"
 patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch",   # MiOS: fade_gamma option
            "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch",  # edge pass over every window and shaped glass for the tab
            "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch",  # layer, popup and item passes
-           "usr/share/mios/hyprland/patches/hyprglass-adaptive-budget.patch"]  # independent backdrop scale, native masks and ROI
+           "usr/share/mios/hyprland/patches/hyprglass-adaptive-budget.patch",  # independent backdrop scale, native masks and ROI
+           "usr/share/mios/hyprland/patches/hyprglass-backdrop-reconstruction.patch"]  # upscaled quarter-density glass, generated in-between backdrops
 layers = [] # Empty whitelist applies glass to every layer-shell namespace.
 # Native HUD and dock contour only; 1.0 preserves the base preset. No change to tint or body.
 hud_specular_gain = 1.12
@@ -16713,6 +16719,15 @@ skip_opaque_windows = false
 # pane's edge_thickness x the window's short side, which spreads it to nothing on a large window).
 edge_pass = 1.0
 edge_pass_width = 8
+# The backdrop seen through glass (MiOS patch), never the windows, text or cursor themselves.
+# backdrop_upscale: how glass sampled at a quarter of the native density (the last step of
+# [desktop.framerate.adaptive].glass_scale) is brought back to half density. 0 = not at all, 1 = bicubic,
+# 2 = a small network trained on generated pictures (bicubic where the blur is outside its training).
+# backdrop_generate: between two samples of a moving backdrop, redraws show generated steps to the new sample instead of
+# repeating the old one and jumping. Only panes that are redrawn anyway; the newest sample is complete one sample
+# interval after the last redraw before it. `hyprctl hyprglass stats` counts real and generated backdrops apart.
+backdrop_upscale = 2
+backdrop_generate = true
 [desktop.hyprland.hyprglass.config.layers]
 enabled = true
 exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-dock-capture-glow,mios-shot-freeze,mios-shot,mios-shot-flash,selection"  # native glow is already premultiplied; do not glass its alpha mask. Screenshot freeze / scrim / flash / slurp: no glass over the frozen frame (the mios-shot-bar toolbar keeps it)
@@ -16812,6 +16827,26 @@ wallpaper_divisor = 2
 desktop_hz = 60
 glass_divisor = 3
 wallpaper_divisor = 2
+# Adaptive quality: when an output's frames take longer on the GPU than its refresh allows, the effects give way in
+# steps and come back once there is room. First the wallpaper rate, then the rate and the resolution of the backdrop
+# seen through glass, in two steps. The desktop's rate, the display mode, windows, text and the cursor never change, and
+# the unlocked tier is left alone. usr/share/doc/mios/framerate.md describes the evidence and the timing.
+[desktop.framerate.adaptive]
+enabled = true
+mode = "auto"                      # auto | shadow (measure and report only) | native (always full quality)
+observation_ms = 500               # one decision this often, each over the last two seconds of frames
+fast_degrade_windows = 3           # this many bad observations in a row lower the quality by one step
+recover_hold_ms = 8000             # room for this long raises it by one step; doubled after a recovery that did not last
+allocation_hold_ms = 2000          # at least this long between two steps that reallocate buffers
+miss_fraction = 0.08               # bad: this share of frames late on the GPU, or p95 above the frame time
+recover_fraction = 0.01            # room: at most this share late, and p95 below gpu_budget_fraction
+gpu_budget_fraction = 0.8          # share of the frame time the GPU work may use and still leave room
+sample_ms = 500                    # GPU engine time and host stalls are read this often (0 = never)
+wallpaper_ceiling_hz = [8, 5]      # first and last step; the vendor wallpaper moves at 12 Hz, below 5 it steps visibly
+glass_ceiling_hz = [20, 10]        # backdrop_generate fills in between on panes that redraw faster
+glass_scale = [0.5, 0.25]          # share of the native density; at 0.25 backdrop_upscale rebuilds half density
+preserve_native_shell = true       # the only supported value: text and controls stay native
+direct_scanout = "preserve"        # the only supported value: a fullscreen app keeps its direct path to the display
 
 # Frame cap (MiOS-original compositor plugin in the tree, [desktop.framerate]): hooks Hyprland's per-output frame
 # handler and lets an output commit at most max_fps frames per second (phase-locked deadlines; the deferred frame is

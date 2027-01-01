@@ -1,8 +1,8 @@
 // AI-hint: Adaptive rendering governor (tasks 3896-3899, 3903, 3904): a frame budget per view, a gate that only lets fresh
 //          evidence decide, hysteresis, the order in which quality is given up (background, glass, scene last), the
 //          difference between a busy GPU and a stalled host, and the split of one GPU between live views and exports.
-//          Pure: the caller passes the clock and the `hyprctl mios-pacing status` document. miosd runs it in shadow: it
-//          reports what it would do and changes nothing.
+//          Pure: the caller passes the clock and the `hyprctl mios-pacing status` document. miosd applies what
+//          `in_force` returns when the policy's mode is `auto`, and only reports it in `shadow`.
 // AI-related: src/mios-rs/miosd/src/framerate.rs, tools/native/mios-resolver/src/framerate.rs,
 // AI-related: tools/native/mios-resolver/src/pressure.rs, usr/share/doc/mios/framerate.md
 //! The steps only name background work, glass and the 3D scene. The shell, text and the display mode are never a step.
@@ -244,6 +244,8 @@ struct ViewGovernor {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Decision {
     pub output: String,
+    /// seen over the network, not on this machine
+    pub remote: bool,
     pub gate: Gate,
     pub pressure: Pressure,
     pub step: usize,
@@ -530,6 +532,7 @@ impl Governor {
             }
             self.decisions.push(Decision {
                 output: name.to_owned(),
+                remote: remote(name),
                 gate,
                 pressure,
                 step: view.step,
@@ -548,11 +551,22 @@ impl Governor {
         changed
     }
 
+    /// The one set of ceilings for the compositor: its glass and wallpaper rates are shared by every output, so the
+    /// local view that gave up the most decides. Remote views decide only while no local one is on.
+    pub fn in_force(&self) -> (usize, Actions) {
+        let local = self.decisions.iter().any(|d| !d.remote);
+        self.decisions
+            .iter()
+            .filter(|d| d.remote != local)
+            .max_by_key(|d| d.step)
+            .map_or((0, Actions::default()), |d| (d.step, d.actions))
+    }
+
     /// For the state file. `shadow`: nothing acts on it.
-    pub fn report(&self) -> Json {
+    pub fn report(&self, shadow: bool) -> Json {
         serde_json::json!({
             "version": 1,
-            "shadow": true,
+            "shadow": shadow,
             "views": self.decisions,
             "gpu_shares": self.grants,
         })
@@ -919,8 +933,12 @@ mod tests {
         assert_eq!(changed.len(), 1);
         assert_eq!((changed[0].0.as_str(), changed[0].1.to), ("DP-1", 1));
         assert_eq!(g.decisions[1].step, 0);
-        let r = g.report();
+        // DP-1 gave something up and decides for both; the same step on a remote view would not
+        assert_eq!(g.in_force().0, 1);
+        assert_eq!(g.in_force().1.wallpaper_ceiling_hz, Some(15));
+        let r = g.report(true);
         assert_eq!(r["shadow"], true);
+        assert_eq!(g.report(false)["shadow"], false);
         assert_eq!(r["views"][0]["actions"]["wallpaper_ceiling_hz"], 15);
         assert_eq!(r["views"][0]["pressure"], "gpu");
         // a daemon that was held up does not count the gap as healthy or bad
@@ -928,5 +946,80 @@ mod tests {
         assert_eq!(g.views["DP-1"].over, 1);
         g.observe(&cx, 60_500, &json!({"outputs": []}), |_| false);
         assert!(g.views.is_empty());
+    }
+    #[test]
+    fn a_remote_view_lowers_quality_only_when_nobody_is_at_the_machine() {
+        let a = policy();
+        let cx = Context {
+            policy: &a,
+            requested_hz: 90,
+            scene: false,
+            load: None,
+        };
+        let far = |n: &str| n.starts_with("HEADLESS-");
+        let mut g = Governor::default();
+        assert_eq!(g.in_force(), (0, Actions::default()));
+        for i in 1..=3 {
+            let both = json!({"outputs": [output("DP-1", 90.0, i, 2.0, (0, 0)), output("HEADLESS-1", 60.0, i, 40.0, (90, 0))]});
+            g.observe(&cx, i * 500, &both, far);
+        }
+        assert_eq!((g.decisions[0].step, g.decisions[1].step), (0, 1));
+        assert_eq!(g.in_force(), (0, Actions::default()));
+        g.observe(
+            &cx,
+            2000,
+            &json!({"outputs": [output("HEADLESS-1", 60.0, 4, 40.0, (90, 0))]}),
+            far,
+        );
+        assert_eq!(g.in_force().0, 1);
+    }
+
+    #[test]
+    fn ceilings_lower_rates_and_never_the_desktop() {
+        let a = policy();
+        let full = crate::framerate::Rates {
+            tier: "performance".into(),
+            desktop_hz: 90,
+            cap_hz: 90,
+            glass_fps: 30,
+            wallpaper_fps: 45,
+        };
+        let steps = ladder(&a, false);
+        let after = |policy: &Adaptive, from: &crate::framerate::Rates, step: usize| {
+            let mut r = from.clone();
+            policy.constrain(&mut r, &steps[step]);
+            r
+        };
+        assert_eq!(after(&a, &full, 0), full);
+        let one = after(&a, &full, 1);
+        assert_eq!(
+            (one.glass_fps, one.wallpaper_fps),
+            (30, 15),
+            "the wallpaper goes first"
+        );
+        let last = after(&a, &full, 3);
+        assert_eq!((last.glass_fps, last.wallpaper_fps), (15, 5));
+        assert_eq!((last.desktop_hz, last.cap_hz), (90, 90));
+        // a ceiling never raises a lower rate, and an uncapped rate takes it
+        let slow = crate::framerate::Rates {
+            glass_fps: 5,
+            wallpaper_fps: 0,
+            ..full.clone()
+        };
+        let slow = after(&a, &slow, 3);
+        assert_eq!((slow.glass_fps, slow.wallpaper_fps), (5, 5));
+        // shadow, native and the unlocked tier keep everything
+        for mode in ["shadow", "native"] {
+            let quiet = Adaptive {
+                mode: mode.into(),
+                ..a.clone()
+            };
+            assert_eq!(after(&quiet, &full, 3), full, "{mode}");
+        }
+        let unlocked = crate::framerate::Rates {
+            tier: "unlocked".into(),
+            ..full
+        };
+        assert_eq!(after(&a, &unlocked, 3), unlocked);
     }
 }

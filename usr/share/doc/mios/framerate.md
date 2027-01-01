@@ -44,16 +44,21 @@ A new size, rotation, format or transport starts a new generation, and an update
 While `[desktop.framerate.adaptive]` runs, a separate thread also reads GPU engine time and the CPU, memory and disk stall
 counters every `sample_ms` (500 by default, 0 = never). Each value is a share of that interval. The latest reading is in
 the state file under `adaptive.load` with its age at the last apply. `null` means unknown, never idle. GPU time covers the
-clients of this account only. These readings do not steer the policy yet.
+clients of this account only. These readings only explain a late frame (see "stalled host" below). They never lower quality.
 
-### Governor in shadow
+### Adaptive quality
 
-While `[desktop.framerate.adaptive]` runs, the daemon also works out what a governor for each output would do. It only
-reports: `adaptive.governor` in the state file stands beside `adaptive.band`, which is the band in force, and each step
-it would take is logged with `shadow:`.
+`[desktop.framerate.adaptive]` is on by default. A governor watches every output. When an output's frames take longer on the
+GPU than its refresh allows, the effects give way in steps. They come back once there is room.
 
-`mode = "auto"` also applies the bands. `mode = "shadow"` measures and reports and changes nothing: `adaptive.steers` is
-false and `adaptive.band` stays 0. `mode = "native"` does neither.
+- `mode = "auto"` applies the steps and logs each one with `adaptive:`.
+- `mode = "shadow"` measures, reports and changes nothing. Each step it would take is logged with `shadow:`,
+  `adaptive.steers` is false and `adaptive.band` stays 0.
+- `mode = "native"` does neither.
+
+The glass and the wallpaper have one rate for the whole desktop, so the output that needs the most relief decides. A remote
+output decides only when no local one is on. In the state file, `adaptive.band` is the step in force and
+`adaptive.governor` lists every output with its step and the reason. The unlocked tier never gives way.
 
 - **Budget:** the time for one frame at the requested rate. A view paced at 90 on a 144 Hz display gets 11.11 ms, and the
   display keeps 144 Hz.
@@ -64,14 +69,60 @@ false and `adaptive.band` stays 0. `mode = "native"` does neither.
   next refresh, so for a view paced below the refresh only the GPU time counts.
 - **Up:** after `recover_hold_ms` with p95 below `gpu_budget_fraction` (0.8 by default) of the budget. A recovery that does
   not last doubles the next wait, up to eight times.
-- **Order:** wallpaper rate, then glass rate and resolution in two steps, then the 3D scene. The scene is a step only with
-  `scene_min_scale` and a permitted reduced scene. The shell and the display mode are never reduced.
+- **Order:** wallpaper rate (8 Hz), then glass at 20 Hz and half density, then glass at 10 Hz and a quarter of the density
+  with the wallpaper at 5 Hz, then the 3D scene. The scene is a step only with `scene_min_scale` and a permitted reduced
+  scene. The desktop rate, the shell, windows and the display mode are never reduced.
 - **Stalled host:** late frames with cheap GPU work are reported as `host` with the most stalled resource, or `other`.
   They never cost quality.
 - **`gpu_shares`:** live outputs keep their rate. Remote outputs and capture copies share what is left of
   `gpu_budget_fraction`, the cheapest first. With no local output on, the remote outputs are the live ones.
 
 The record does not yet name the effect scope (off, one window or the whole canvas). ShaderGlass still owns that choice.
+
+### Glass below full density and rate
+
+`hyprglass-backdrop-reconstruction.patch` makes the reduced steps look better. It works only on the picture seen *through*
+glass. Windows, text, the cursor and the glass edge are always drawn from the real frame at full density. Both parts are
+settings of `[desktop.hyprland.hyprglass.config]`.
+
+- **`backdrop_upscale`:** glass sampled at a quarter of the density is brought back to half density before it is drawn.
+  `1` uses bicubic weights. `2`, the default, lets a small trained network (304 weights) correct them from the pattern of the
+  16 nearest samples. Where the preset's blur is outside 0.85 to 2 native pixels, `2` falls back to bicubic. At full and
+  half density neither runs.
+- **`backdrop_generate`:** glass samples what is behind it at the glass rate, which is lower than the desktop rate. On the
+  redraws between two samples of a moving backdrop, the pane shows generated steps: a mix of the last picture shown and the
+  new sample. It is a cross-fade. It does not estimate motion. The new sample is complete one sample interval after the last
+  full redraw before it, so a fast backdrop trails by less than that. A pane that moves or changes size, a backdrop redrawn
+  no more often than it is sampled, and a pane redrawn only in part show the real sample at once. No redraw is added, except
+  one to finish the last step when nothing else redraws the pane.
+
+Below half density the sample is also taken in two halvings, so every pixel behind the glass counts and text does not shimmer.
+
+**The network.** `cargo run --release -p xtask -- glass-scaler --root ../..` in `tools/native` trains it from pictures it
+generates itself: lines, shapes, noise and letter-like cells, in linear light up to ten times white and in encoded SDR. No
+other picture or weight is used. The same seed gives the same bits, `--check` proves that the committed weights came from this
+code, `--score` prints the table below and `--glsl` prints the shader constants. The output is a weighted mean of nearby
+samples with weights that sum to one, clamped to their range. Brightness above white, wide-gamut values and transparency
+therefore pass through.
+
+PSNR against native glass at the shipped blur (1.41 px), in dB. Higher is better. The letters were never trained on.
+
+| Picture | bilinear | bicubic | network | sampled at half density |
+|---|---|---|---|---|
+| lines | 24.3 | 25.8 | 27.9 | 41.3 |
+| shapes | 29.1 | 31.8 | 35.9 | 46.7 |
+| fine noise | 46.1 | 48.2 | 47.6 | 68.9 |
+| letter-like cells | 28.7 | 28.9 | 29.4 | 38.3 |
+| letters, held out | 26.9 | 27.0 | 27.1 | 37.9 |
+
+The network clearly helps on edges, hardly at all on text, and loses a little on fine noise. Half density stays far better,
+which is why the quarter is the last step.
+
+**Real and generated frames are counted apart.** In `hyprctl hyprglass stats`, `windowCacheMisses` and `layerCacheMisses` are
+real samples. `backdropGenerated` counts generated pictures, and `backdropReconstructed` and `backdropLearned` count upscaled
+ones. None of them is a displayed frame: those are in `hyprctl mios-pacing status`. With `debug = { timers = true }` the stages
+`reconstruct_backdrop` and `generate_backdrop` give the GPU time for windows. A panel's share is inside `layer_sample` and
+`layer_composite`.
 
 ## HDR, depth and refresh on each output
 

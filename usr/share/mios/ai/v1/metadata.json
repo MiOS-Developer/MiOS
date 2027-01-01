@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 6069,
-  "total_metadata_entries": 4530,
-  "total_hints": 4524,
-  "total_functions_indexed": 3662,
-  "total_related_links": 10119,
+  "total_files_scanned": 6093,
+  "total_metadata_entries": 4549,
+  "total_hints": 4543,
+  "total_functions_indexed": 3669,
+  "total_related_links": 10169,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -11373,11 +11373,35 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-hyprland-auto-hdr-disconnect.py",
+      "hint": "Checks the compositor patch that stops a crash when a monitor is unplugged: the colour capability checks must not read an output that is gone.",
+      "related": [
+        "usr/share/mios/hyprland/patches/hyprland-auto-hdr-disconnect.patch",
+        "usr/share/mios/mios.toml [desktop.hyprland.compositor]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-hyprland-capture-patch-live.py",
       "hint": "Live reproduction of the Hyprland 0.56.2 toplevel-capture crashes, run ONLY against a nested Hyprland the caller",
       "related": [
         "usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch",
         "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-hyprland-deep-color.py",
+      "hint": "Checks the compositor patch that lets a monitor rule ask for 12 or 16 bits per channel: depth parsing, the fallback order and an unchanged plugin layout.",
+      "related": [
+        "usr/share/mios/hyprland/patches/hyprland-deep-color.patch",
+        "usr/share/mios/mios.toml [desktop.hyprland.compositor]"
       ],
       "functions": [],
       "doc": null,
@@ -11789,6 +11813,21 @@
       "related": [],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-k3s-pods-firewall.py",
+      "hint": "Holds the k3s pod firewall to the SSOT: the mios-pods zone's sources are exactly [k3s.cluster].cluster_cidr and service_cidr, the mios-pods-out policy lets only that zone out through [network].firewalld_default_zone with no inbound ports, services or rules, both files are tracked, and the preset enables netavark's reload helper so a firewalld reload does not strip container rules.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/firewalld/zones/mios-pods.xml",
+        "usr/lib/firewalld/policies/mios-pods-out.xml",
+        "usr/lib/systemd/system-preset/90-mios.preset",
+        ".gitignore"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -14315,6 +14354,20 @@
       "hint": "Automated unit test suite for WS-AI model route table hot-reload.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_route_reload.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-rust-builder-embeds.py",
+      "hint": "Gate that every file a shipped Rust binary embeds at compile time (include_str!/include_bytes!) is copied into the Containerfile rust-builder stage, so the image build cannot fail on a file that only the repo has.",
+      "related": [
+        "Containerfile",
+        "tools/native",
+        "src/mios-rs",
+        "automation/55-native-build.sh"
       ],
       "functions": [],
       "doc": null,
@@ -19710,6 +19763,26 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-displays/src/link.rs",
+      "hint": "Pure link model for mios-displays -- reads a display's EDID (timings, TMDS and FRL limits, deep color, HDR static metadata) and answers whether one timing, bit depth and encoding fit one link together. Never infers a combination from separate maxima.",
+      "related": [
+        "tools/native/mios-displays/src/main.rs (`link`)",
+        "usr/share/doc/mios/framerate.md"
+      ],
+      "functions": [
+        "Sink::from_edid",
+        "Link::fits",
+        "Link::best_bpc",
+        "proven_source",
+        "dp_links",
+        "options",
+        "report"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-displays/src/main.rs",
       "hint": "mios-displays -- native backend of the MiOS Displays app. Lists Hyprland outputs, applies a validated monitor change live through `hyprctl eval` hl.monitor with a GNOME-style \"keep these settings?\" timed revert (detached watchdog), and saves the confirmed layout as a [desktop.hyprland.monitors] mios.d drop-in that mios-gen render-hyprland re-projects.",
       "related": [
@@ -23037,6 +23110,18 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-resolver/src/governor.rs",
+      "hint": "Adaptive rendering governor (tasks 3896-3899, 3903, 3904): a frame budget per view, a gate that only lets fresh",
+      "related": [
+        "src/mios-rs/miosd/src/framerate.rs",
+        "tools/native/mios-resolver/src/framerate.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-resolver/src/keybindings.rs",
       "hint": "Shared global chord and Linux controller-code parser for gate and runtime.",
       "related": [
@@ -23145,12 +23230,36 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-resolver/src/pressure.rs",
+      "hint": "GPU engine time and host stall samplers (tasks 3892, 3893): DRM fdinfo counters deduplicated by device and",
+      "related": [
+        "src/mios-rs/miosd/src/framerate.rs",
+        "tools/native/mios-resolver/src/framerate.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-resolver/src/quadlets.rs",
       "hint": "Resolve effective Quadlet enablement from the general [quadlets.enable] map and service-backed remote lanes.",
       "related": [
         "tools/native/mios-gen/src/pod_quadlets.rs",
         "tools/native/mios-bake-plan/src/main.rs",
         "usr/share/mios/mios.toml [remote.selkies]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-resolver/src/render_view.rs",
+      "hint": "Per-view render policy (tasks 3876-3885), pure: the context key every rendering decision is stored under, the",
+      "related": [
+        "tools/native/mios-resolver/src/framerate.rs",
+        "src/mios-rs/miosd/src/framerate.rs"
       ],
       "functions": [],
       "doc": null,
@@ -24638,6 +24747,18 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/xtask/src/glass_scaler.rs",
+      "hint": "Trains, checks and exports the 2x learned upscaler of the glass backdrop (tasks 3926-3931): a 304-weight kernel",
+      "related": [
+        "usr/share/mios/hyprland/glass-scaler/weights.txt",
+        "usr/share/mios/hyprland/glass-scaler/manifest.json"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/xtask/src/main.rs",
       "hint": "xtask -- build-resolver, regen, and artifact-prompt, which renders the repo-root ARTIFACT-PROMPT.md from mios.toml [artifacts.daily] through usr/share/mios/templates/artifact-prompt; --check is its regenerate-and-diff gate.",
       "related": [
@@ -25964,6 +26085,32 @@
       "path": "usr/lib/fapolicyd/rules.d/90-mios-deny.rules",
       "hint": "Defines fapolicyd security policies to enforce a zero-trust model by explicitly denying access to user home directories and external mount points (/run/media, /mnt) for untrusted processes.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/firewalld/policies/mios-pods-out.xml",
+      "hint": "Lets k3s pods (zone mios-pods) start connections out through the host's default zone ([network].firewalld_default_zone). Opens nothing inbound; flannel already masquerades pod traffic. Without it, cluster DNS cannot forward outside names and pods get \"no route to host\".",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/firewalld/zones/mios-pods.xml",
+        "tests/test-k3s-pods-firewall.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/firewalld/zones/mios-pods.xml",
+      "hint": "The k3s pod and Service ranges ([k3s.cluster].cluster_cidr / service_cidr) as one firewalld zone. Pods may reach the host's kubelet (10250/tcp) and DNS (53); forward lets pod traffic cross the host. Outbound reach comes from the mios-pods-out policy.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/firewalld/policies/mios-pods-out.xml",
+        "tests/test-k3s-pods-firewall.py"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -49174,6 +49321,7 @@
         "src/mios-rs/miosd/src/framerate.rs",
         "src/mios-rs/miosd/src/framerate/plan.rs",
         "tools/native/mios-resolver/src/framerate.rs",
+        "tools/native/mios-resolver/src/render_view.rs",
         "tools/native/mios-resolver/src/edid_timing.rs",
         "tools/native/mios-gen/src/hypr3d_spawn.rs",
         "tests/test-framerate.py",
@@ -54576,12 +54724,27 @@
     },
     {
       "path": "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch",
-      "hint": "Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves pinned upstream final tree 4a799291c1e76c3dcd48911627f1da2355390dcc (including tile sizing and native ShaderGlass owner-window selection and local atlas curvature and inverse display-space slab contour, per-owner preset cycling and client-local SVG scanlines and unified owner toggle/off/status, bounded linear HDR client-local SVG CRT transmission and shared per-owner 2D-room preset identity).",
+      "hint": "Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves current 2D client dimensions on room entry (including tiled and floating windows and native ShaderGlass owner-window selection and local atlas curvature and inverse display-space slab contour, per-owner preset cycling and client-local SVG scanlines and unified owner toggle/off/status, bounded linear HDR client-local SVG CRT transmission and shared per-owner 2D-room preset identity and GPU pass scopes for the mios-pacing timer and 16-bit float window copies for HDR on rotated outputs and oversized windows).",
       "related": [
         "usr/share/mios/mios.toml",
+        "usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer.hpp",
         "tests/test-hypr3d-input-transitions.py",
         "tests/test-hypr3d-dock-capture.py",
         "tests/test-hypr3d-glass-snapshot-scope.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/hyprland/patches/hyprglass-backdrop-reconstruction.patch",
+      "hint": "MiOS patch for Hyprglass: upscales glass sampled at a quarter of the native density (bicubic or a small trained network), halves in two steps below half density, and generates the backdrops between two real samples. Only what is seen through glass; counted apart in `hyprctl hyprglass stats`.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/hyprland/glass-scaler/weights.txt",
+        "tools/native/xtask/src/glass_scaler.rs",
+        "usr/share/doc/mios/framerate.md"
       ],
       "functions": [],
       "doc": null,
@@ -54675,11 +54838,35 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer.hpp",
+      "hint": "GPU pass timing for the compositor (mios-pacing; no compositor SDK or GL header here, host-tested). One",
+      "related": [
+        "usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer_gl.hpp",
+        "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer_gl.hpp",
+      "hint": "The OpenGL ES backend of gpu_timer.hpp: GL_EXT_disjoint_timer_query through EGL. The entry points are",
+      "related": [
+        "usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer.hpp",
+        "usr/share/mios/hyprland/plugins/mios-pacing/tests/gpu_timer_gl_test.cpp"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp",
       "hint": "mios-pacing -- a per-output compositor frame cap for Hyprland 0.57 (MiOS original source; [desktop.framerate]).",
       "related": [
-        "usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp",
-        "usr/share/mios/hyprland/plugins/mios-pacing/Makefile"
+        "usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer.hpp",
+        "usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer_gl.hpp"
       ],
       "functions": [],
       "doc": null,
@@ -54711,11 +54898,59 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/hyprland/plugins/mios-pacing/tests/gpu_timer_gl_test.cpp",
+      "hint": "The GPU pass timer's real GL calls (gpu_timer_gl.hpp) on a headless EGL context: a heavy pass must read",
+      "related": [
+        "usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer_gl.hpp",
+        "usr/share/mios/hyprland/plugins/mios-pacing/Makefile"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/hyprland/plugins/mios-pacing/tests/gpu_timer_test.cpp",
+      "hint": "Host tests for the GPU pass timer (gpu_timer.hpp) on a fake driver: a driver without the extension gets no",
+      "related": [
+        "usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer.hpp",
+        "usr/share/mios/hyprland/plugins/mios-pacing/Makefile"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/hyprland/plugins/mios-pacing/tests/pacing_test.cpp",
       "hint": "Host tests for mios-pacing's pure frame gate (pacing.hpp) with a simulated clock: a cap holds the admitted",
       "related": [
         "usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp",
         "usr/share/mios/hyprland/plugins/mios-pacing/Makefile"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/hyprland/plugins/mios-pacing/tests/timeline_test.cpp",
+      "hint": "Host test for timeline.hpp: frames join their presentation by commit ID, and only a frame whose own GPU work exceeds the interval counts as GPU-late.",
+      "related": [
+        "usr/share/mios/hyprland/plugins/mios-pacing/timeline.hpp",
+        "usr/share/mios/hyprland/plugins/mios-pacing/Makefile"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/hyprland/plugins/mios-pacing/timeline.hpp",
+      "hint": "Joins one output's rendered frames to their presentations (mios-pacing; no compositor SDK here, host-tested). A",
+      "related": [
+        "usr/share/mios/hyprland/plugins/mios-pacing/gpu_timer.hpp",
+        "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp"
       ],
       "functions": [],
       "doc": null,
@@ -55629,6 +55864,19 @@
       "related": [
         "usr/share/mios/mios.toml [image.sidecars] guacamole guacd [build.bake] core list",
         "automation/lib/globals.sh MIOS_GUACAMOLE_IMAGE MIOS_GUACD_IMAGE MIOS_BUILD_BAKE_CORE",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/image/romm-image-provenance-contract.xml.md",
+      "hint": "Primary-source prompt for whether the RomM container image MiOS digest-pins",
+      "related": [
+        "tools/native/mios-gen/src/k3s.rs validate_romm_policy valid_romm_digest is_romm_placeholder_digest ROMM_PLACEHOLDER_DIGEST",
+        "tools/native/mios-gen/src/main.rs",
         ".prompts/README.md"
       ],
       "functions": [],

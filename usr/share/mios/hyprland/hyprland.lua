@@ -245,6 +245,7 @@ if hl.plugin.hyprglass then
  local mios_ok, mios_err = pcall(hg.config, {["edge_pass"] = 1, ["edge_pass_width"] = 8})
  mios_state.hyprglass_mios = mios_ok
  if not mios_ok then error("MiOS hyprglass keys (edge pass): " .. tostring(mios_err)) end
+ mios_state.hyprglass_backdrop = pcall(hg.config, {["backdrop_upscale"] = 2, ["backdrop_generate"] = true})
 end
 end)
 mios_section("hyprbars", function()

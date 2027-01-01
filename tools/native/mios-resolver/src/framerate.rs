@@ -283,12 +283,19 @@ impl Adaptive {
     pub fn observes(&self) -> bool {
         self.enabled && matches!(self.mode.as_str(), "auto" | "shadow")
     }
-    pub fn constrain(&self, r: &mut Rates, level: usize) {
-        if !self.automatic() || level == 0 || level > 2 || r.tier == "unlocked" {
+    /// Lower the background and glass rates to the governor's ceilings. Only `auto` does, never the unlocked tier, and
+    /// never the desktop rate. A rate of 0 has no cap to lower, so it takes the ceiling.
+    pub fn constrain(&self, r: &mut Rates, to: &crate::governor::Actions) {
+        if !self.automatic() || r.tier == "unlocked" {
             return;
         }
-        r.glass_fps = r.glass_fps.min(self.glass_ceiling_hz[level - 1]);
-        r.wallpaper_fps = r.wallpaper_fps.min(self.wallpaper_ceiling_hz[level - 1]);
+        let lower = |rate: &mut u32, ceiling: Option<u32>| {
+            if let Some(c) = ceiling {
+                *rate = if *rate == 0 { c } else { (*rate).min(c) };
+            }
+        };
+        lower(&mut r.glass_fps, to.glass_ceiling_hz);
+        lower(&mut r.wallpaper_fps, to.wallpaper_ceiling_hz);
     }
 }
 

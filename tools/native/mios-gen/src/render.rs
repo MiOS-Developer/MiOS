@@ -4214,6 +4214,9 @@ pub mod render_hyprland {
 
     /// [desktop.hyprland.hyprglass.config] keys only the MiOS hyprglass patch registers (hyprglass-mios-glass.patch).
     pub const HYPRGLASS_MIOS_KEYS: &[&str] = &["edge_pass", "edge_pass_width"];
+    /// The same table's keys from hyprglass-backdrop-reconstruction.patch. They get a pcall of their own: a plugin that
+    /// does not have them yet keeps its edge pass.
+    pub const HYPRGLASS_BACKDROP_KEYS: &[&str] = &["backdrop_upscale", "backdrop_generate"];
     /// hyprbars config keys only the MiOS hyprbars patch registers beyond its long-standing overlay keys: the
     /// hyprglass-drawn tab (glass_plugin, button_glass) and the mobile tabs (mobile_*).
     pub const HYPRBARS_MIOS_KEYS: &[&str] = &["glass_plugin", "button_glass"];
@@ -4516,12 +4519,33 @@ pub mod render_hyprland {
                 );
             }
             let mut mios_keys = toml::map::Map::new();
+            let mut backdrop_keys = toml::map::Map::new();
             if let Some(t) = config.as_table_mut() {
-                for k in HYPRGLASS_MIOS_KEYS {
-                    if let Some(v) = t.remove(*k) {
-                        mios_keys.insert((*k).into(), v);
+                for (keys, out) in [
+                    (HYPRGLASS_MIOS_KEYS, &mut mios_keys),
+                    (HYPRGLASS_BACKDROP_KEYS, &mut backdrop_keys),
+                ] {
+                    for k in keys {
+                        if let Some(v) = t.remove(*k) {
+                            out.insert((*k).into(), v);
+                        }
                     }
                 }
+            }
+            if backdrop_keys
+                .get("backdrop_upscale")
+                .is_some_and(|v| !v.as_integer().is_some_and(|v| (0..=2).contains(&v)))
+            {
+                return Err("[desktop.hyprland.hyprglass.config] backdrop_upscale must be 0 (off), 1 (bicubic) or 2 (learned)".into());
+            }
+            if backdrop_keys
+                .get("backdrop_generate")
+                .is_some_and(|v| v.as_bool().is_none())
+            {
+                return Err(
+                    "[desktop.hyprland.hyprglass.config] backdrop_generate must be true or false"
+                        .into(),
+                );
             }
             if matches!(scope, GlassScope::Greeter { .. })
                 && HYPRGLASS_MIOS_KEYS
@@ -4605,6 +4629,12 @@ pub mod render_hyprland {
                 out += &format!(
                     " local mios_ok, mios_err = pcall(hg.config, {})\n mios_state.hyprglass_mios = mios_ok\n if not mios_ok then error(\"MiOS hyprglass keys (edge pass): \" .. tostring(mios_err)) end\n",
                     lua(&Value::Table(mios_keys))?
+                );
+            }
+            if !backdrop_keys.is_empty() {
+                out += &format!(
+                    " mios_state.hyprglass_backdrop = pcall(hg.config, {})\n",
+                    lua(&Value::Table(backdrop_keys))?
                 );
             }
             if matches!(scope, GlassScope::Greeter { .. }) {
@@ -6994,6 +7024,8 @@ report("again")
             let h = &mut d["desktop"]["hyprland"];
             h["hyprglass"]["config"]["edge_pass"] = Value::Float(1.5);
             h["hyprglass"]["config"]["edge_pass_width"] = Value::Integer(8);
+            h["hyprglass"]["config"]["backdrop_upscale"] = Value::Integer(2);
+            h["hyprglass"]["config"]["backdrop_generate"] = Value::Boolean(true);
             h["hyprbars"]["config"]["button_glass"] = Value::Float(0.8);
             let out = project(&d).unwrap();
             let glass = &out[out.find("mios_section(\"hyprglass\"").unwrap()..];
@@ -7008,6 +7040,11 @@ report("again")
             );
             assert!(
                 glass.contains("mios_state.hyprglass_mios = mios_ok"),
+                "{glass}"
+            );
+            let backdrop = "mios_state.hyprglass_backdrop = pcall(hg.config, {[\"backdrop_upscale\"] = 2, [\"backdrop_generate\"] = true})";
+            assert!(
+                glass[mios..].contains(backdrop) && !glass[..mios].contains("backdrop_"),
                 "{glass}"
             );
             let bars = &out[out.find("mios_section(\"hyprbars\"").unwrap()..];
@@ -7046,6 +7083,9 @@ report("again")
                 ("edge_pass", Value::Float(-1.0)),
                 ("edge_pass", Value::Float(9.0)),
                 ("edge_pass_width", Value::Integer(-2)),
+                ("backdrop_upscale", Value::Integer(3)),
+                ("backdrop_upscale", Value::Boolean(true)),
+                ("backdrop_generate", Value::Integer(1)),
             ] {
                 let mut bad = d.clone();
                 bad["desktop"]["hyprland"]["hyprglass"]["config"][k] = v.clone();

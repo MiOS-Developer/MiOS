@@ -1978,6 +1978,11 @@ fields = [
 { key = "desktop.framerate.modeset_hold_ms", label = "Frame-rate tier hold before a modeset (ms)", min = 0, max = 600000 },
 { key = "desktop.framerate.modeset_min_interval_s", min = 0, max = 3600 },
 { key = "desktop.framerate.gaming_exit_hold_ms", min = 0, max = 60000 },
+{ key = "desktop.framerate.adaptive.mode", label = "Adaptive quality", text = "Effects give way when the GPU is late", options = ["auto", "shadow", "native"] },
+{ key = "desktop.framerate.adaptive.gpu_budget_fraction", label = "GPU share of a frame before quality may rise", min = 0.1, max = 1 },
+{ key = "desktop.framerate.adaptive.recover_hold_ms", label = "Room needed before quality rises (ms)", min = 2000, max = 600000 },
+{ key = "desktop.hyprland.hyprglass.config.backdrop_upscale", label = "Glass upscaler", text = "0 off, 1 bicubic, 2 learned", min = 0, max = 2 },
+{ key = "desktop.hyprland.hyprglass.config.backdrop_generate", label = "Generated in-between glass backdrops" },
 { key = "desktop.framerate.tiers.power-saver.desktop_hz", min = 1, max = 1000 },
 { key = "desktop.framerate.tiers.power-saver.glass_divisor", text = "Desktop rate / this", min = 1, max = 16 },
 { key = "desktop.framerate.tiers.power-saver.wallpaper_divisor", text = "Desktop rate / this", min = 1, max = 16 },
@@ -6993,7 +6998,7 @@ hyprland_repository = "https://github.com/hyprwm/Hyprland.git"
 source_repository = "https://github.com/hyprnux/hyprglass.git"
 build_jobs = 4
 path = "/usr/lib64/mios/hyprglass.so"
-patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch", "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch", "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprglass-adaptive-budget.patch"]
+patches = ["usr/share/mios/hyprland/patches/hyprglass-fade-gamma.patch", "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch", "usr/share/mios/hyprland/patches/hyprglass-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprglass-adaptive-budget.patch", "usr/share/mios/hyprland/patches/hyprglass-backdrop-reconstruction.patch"]
 layers = []
 hud_specular_gain = 1.12
 [desktop.hyprland.hyprglass.config]
@@ -7003,6 +7008,8 @@ default_preset = "mios"
 skip_opaque_windows = false
 edge_pass = 1.0
 edge_pass_width = 8
+backdrop_upscale = 2
+backdrop_generate = true
 [desktop.hyprland.hyprglass.config.layers]
 enabled = true
 exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-dock-capture-glow,mios-shot-freeze,mios-shot,mios-shot-flash,selection"
@@ -7309,6 +7316,22 @@ wallpaper_divisor = 2
 desktop_hz = 60
 glass_divisor = 3
 wallpaper_divisor = 2
+[desktop.framerate.adaptive]
+enabled = true
+mode = "auto"
+observation_ms = 500
+fast_degrade_windows = 3
+recover_hold_ms = 8000
+allocation_hold_ms = 2000
+miss_fraction = 0.08
+recover_fraction = 0.01
+gpu_budget_fraction = 0.8
+sample_ms = 500
+wallpaper_ceiling_hz = [8, 5]
+glass_ceiling_hz = [20, 10]
+glass_scale = [0.5, 0.25]
+preserve_native_shell = true
+direct_scanout = "preserve"
 [desktop.displays]
 ui = "/usr/share/mios/displays/Displays.qml"
 fragment = "50-displays.toml"
