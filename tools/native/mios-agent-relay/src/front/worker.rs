@@ -641,6 +641,7 @@ mod tests {
             let refused = ids.map(|id| crate::arr![id, "fleet_registry_mismatch"]);
             assert_eq!(done, Ok(obj! { "receipts" => refused.to_vec() }));
         }
+        dispatch::tests::an_approved_task_is_bound_and_sent_once(&dir);
         set_verified_workspace(None);
         let ctx = headctx::head_context(false).unwrap();
         let blocker = "worktree_root_required";
@@ -678,6 +679,7 @@ cat > bin/relay <<'S'
 #!/bin/sh
 cd "$WORKER_FIXTURE"; ask=$(cat); mode=$(cat mode)
 case "$1$ask" in
+  *'"message":'*) printf '%s\n' "$ask" >> sent; result='{"status":"queued"}' ;;
   --state*) [ "$mode" != expire ] || { echo '{"ok":false,"error":"expired"}'; exit 1; }
     id=$(printf %s "$ask" | sed 's/.*"agent_id": *"\([^"]*\)".*/\1/'); result="{\"agent_id\":\"$id\",\"messages\":[]}" ;;
   *launch-context*) result='{"managed":true,"head":"%0","window":"@0","generation":"g1","visible":true}' ;;
