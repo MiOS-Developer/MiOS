@@ -18,7 +18,7 @@ mios_uki_assert_required_kargs() {
     local cmdline_file="$1" ssot="$2" req
     req="$("${_toml_get[@]}" --from "$ssot" --lines 'security.kargs.required?' | paste -sd' ')" \
         || { mios_err "cannot read [security.kargs].required from ${ssot}"; return 1; }
-    req="${req:-${MIOS_SECURITY_KARGS_REQUIRED:-enforcing=1 lockdown=integrity}}"
+    req="${req:-enforcing=1 lockdown=integrity}"
     local tok miss="" line
     line=" $(tr '\n' ' ' < "$cmdline_file") "
     for tok in $req; do

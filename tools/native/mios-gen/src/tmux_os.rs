@@ -1203,9 +1203,10 @@ fn app(merged: &Value, a: &Args) -> Result<String, String> {
         let created = tmux(&refs)?;
         // The tab name (-n) is not the pane title used by the shared
         // renderer. Name only the pane returned by this exact creation.
-        if !created.strip_prefix('%').is_some_and(|id| {
-            !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
-        }) {
+        if !created
+            .strip_prefix('%')
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        {
             return Err("application window created without a usable pane identity".into());
         }
         tmux(&["select-pane", "-t", &created, "-T", &t.label])?;

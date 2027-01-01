@@ -293,7 +293,7 @@ fn embed(url: &str, input: &str) -> Option<String> {
     let body = dict([
         (
             "model",
-            text(env("MIOS_RAG_EMBED_MODEL", "nomic-embed-text")),
+            text(env("MIOS_AI_EMBED_MODEL", "nomic-embed-text")),
         ),
         ("input", text(input.chars().take(4000).collect::<String>())),
     ])

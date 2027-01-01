@@ -75,7 +75,7 @@ def kb_embed(text: str, attempts: int = 3) -> list:
     """One OpenAI-compatible /v1/embeddings call; [] when every attempt fails."""
     base = _embed_endpoint()
     base = base if base.endswith("/v1") else base + "/v1"
-    model = os.environ.get("MIOS_RAG_EMBED_MODEL", "nomic-embed-text")
+    model = os.environ.get("MIOS_AI_EMBED_MODEL", "nomic-embed-text")
     for _ in range(attempts):
         try:
             req = urllib.request.Request(

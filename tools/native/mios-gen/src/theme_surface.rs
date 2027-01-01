@@ -56,10 +56,7 @@ impl HexColor {
     /// Validate and normalize a strict `#RRGGBB` hex color string.
     pub fn parse(raw: &str) -> Result<Self, String> {
         let bytes = raw.as_bytes();
-        if bytes.len() != 7
-            || bytes[0] != b'#'
-            || !bytes[1..].iter().all(u8::is_ascii_hexdigit)
-        {
+        if bytes.len() != 7 || bytes[0] != b'#' || !bytes[1..].iter().all(u8::is_ascii_hexdigit) {
             return Err(format!("invalid #RRGGBB hex color '{raw}'"));
         }
         Ok(Self(format!("#{}", raw[1..].to_ascii_uppercase())))
@@ -511,34 +508,85 @@ ansi_7_white = "#e7dfd3"
         assert_eq!(tokens.subtle.as_str(), "#B7C9D7");
         assert_eq!(tokens.info().as_str(), "#2B6CB0");
         assert_eq!(tokens.bg.rgb(), (0x28, 0x22, 0x62));
-        assert_eq!(tokens.token("ansi_0_black").map(HexColor::as_str), Some("#101018"));
+        assert_eq!(
+            tokens.token("ansi_0_black").map(HexColor::as_str),
+            Some("#101018")
+        );
 
         let projected = ThemeSurfaceProjection::from_tokens(&tokens);
 
         // Terminal surface
-        assert_eq!(projected.terminal.get("background").map(String::as_str), Some("#282262"));
-        assert_eq!(projected.terminal.get("foreground").map(String::as_str), Some("#E7DFD3"));
-        assert_eq!(projected.terminal.get("cursor").map(String::as_str), Some("#F35C15"));
-        assert_eq!(projected.terminal.get("info").map(String::as_str), Some("#2B6CB0"));
-        assert_eq!(projected.terminal.get("ansi_0_black").map(String::as_str), Some("#101018"));
-        assert_eq!(projected.terminal.get("ansi_7_white").map(String::as_str), Some("#E7DFD3"));
+        assert_eq!(
+            projected.terminal.get("background").map(String::as_str),
+            Some("#282262")
+        );
+        assert_eq!(
+            projected.terminal.get("foreground").map(String::as_str),
+            Some("#E7DFD3")
+        );
+        assert_eq!(
+            projected.terminal.get("cursor").map(String::as_str),
+            Some("#F35C15")
+        );
+        assert_eq!(
+            projected.terminal.get("info").map(String::as_str),
+            Some("#2B6CB0")
+        );
+        assert_eq!(
+            projected.terminal.get("ansi_0_black").map(String::as_str),
+            Some("#101018")
+        );
+        assert_eq!(
+            projected.terminal.get("ansi_7_white").map(String::as_str),
+            Some("#E7DFD3")
+        );
 
         // GTK surface
-        assert_eq!(projected.gtk.get("theme_bg_color").map(String::as_str), Some("#282262"));
-        assert_eq!(projected.gtk.get("theme_fg_color").map(String::as_str), Some("#E7DFD3"));
-        assert_eq!(projected.gtk.get("accent_bg_color").map(String::as_str), Some("#1A407F"));
-        assert_eq!(projected.gtk.get("borders").map(String::as_str), Some("#B7C9D7"));
-        assert_eq!(projected.gtk.get("error_color").map(String::as_str), Some("#DC271B"));
-
-        // Tmux surface
-        assert_eq!(projected.tmux.get("status_bg").map(String::as_str), Some("#282262"));
-        assert_eq!(projected.tmux.get("status_fg").map(String::as_str), Some("#E7DFD3"));
         assert_eq!(
-            projected.tmux.get("pane_active_border_fg").map(String::as_str),
+            projected.gtk.get("theme_bg_color").map(String::as_str),
+            Some("#282262")
+        );
+        assert_eq!(
+            projected.gtk.get("theme_fg_color").map(String::as_str),
+            Some("#E7DFD3")
+        );
+        assert_eq!(
+            projected.gtk.get("accent_bg_color").map(String::as_str),
             Some("#1A407F")
         );
-        assert_eq!(projected.tmux.get("mode_bg").map(String::as_str), Some("#F35C15"));
-        assert_eq!(projected.tmux.get("mode_fg").map(String::as_str), Some("#282262"));
+        assert_eq!(
+            projected.gtk.get("borders").map(String::as_str),
+            Some("#B7C9D7")
+        );
+        assert_eq!(
+            projected.gtk.get("error_color").map(String::as_str),
+            Some("#DC271B")
+        );
+
+        // Tmux surface
+        assert_eq!(
+            projected.tmux.get("status_bg").map(String::as_str),
+            Some("#282262")
+        );
+        assert_eq!(
+            projected.tmux.get("status_fg").map(String::as_str),
+            Some("#E7DFD3")
+        );
+        assert_eq!(
+            projected
+                .tmux
+                .get("pane_active_border_fg")
+                .map(String::as_str),
+            Some("#1A407F")
+        );
+        assert_eq!(
+            projected.tmux.get("mode_bg").map(String::as_str),
+            Some("#F35C15")
+        );
+        assert_eq!(
+            projected.tmux.get("mode_fg").map(String::as_str),
+            Some("#282262")
+        );
 
         // Btop surface includes every mandatory key checked by btop_theme.rs
         for mandatory in [
@@ -553,9 +601,15 @@ ansi_7_white = "#e7dfd3"
                 .btop
                 .get(mandatory)
                 .unwrap_or_else(|| panic!("missing btop key '{mandatory}'"));
-            assert!(HexColor::parse(value).is_ok(), "invalid hex for {mandatory}: {value}");
+            assert!(
+                HexColor::parse(value).is_ok(),
+                "invalid hex for {mandatory}: {value}"
+            );
         }
-        assert_eq!(projected.btop.get("net_box").map(String::as_str), Some("#2B6CB0"));
+        assert_eq!(
+            projected.btop.get("net_box").map(String::as_str),
+            Some("#2B6CB0")
+        );
 
         // Single-surface helper matches full projection
         for surface in ThemeSurface::ALL {
@@ -571,8 +625,14 @@ ansi_7_white = "#e7dfd3"
         let tokens = ColorTokens::from_map(&sample_raw_map()).expect("valid map should parse");
         assert_eq!(tokens.info(), &tokens.accent);
         let projected = ThemeSurfaceProjection::from_tokens(&tokens);
-        assert_eq!(projected.terminal.get("info").map(String::as_str), Some("#1A407F"));
-        assert_eq!(projected.btop.get("net_box").map(String::as_str), Some("#1A407F"));
+        assert_eq!(
+            projected.terminal.get("info").map(String::as_str),
+            Some("#1A407F")
+        );
+        assert_eq!(
+            projected.btop.get("net_box").map(String::as_str),
+            Some("#1A407F")
+        );
     }
 
     #[test]
