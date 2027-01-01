@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROFILE_KEYS: [&str; 8] = [
+pub(super) const PROFILE_KEYS: [&str; 8] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",

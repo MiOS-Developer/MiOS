@@ -54,8 +54,11 @@ pub fn monitor_ui_request() -> Res<Json> {
         .map(|row| row.clone().with(&obj! { "installed" => installed(row) }))
         .collect();
     let (python, server) = server_command();
+    let workspace = need(&data, "mcp.tmux.workspace")?.clone();
+    let layout = data.at("terminal.desktop.layout.workspace");
+    let workspace = layout.map_or(workspace.clone(), |layout| workspace.with(layout));
     Ok(obj! {
-        "workspace" => need(&data, "mcp.tmux.workspace")?,
+        "workspace" => workspace,
         "colors" => colors()?,
         "observation_request" => relay::agent_observation_request()?,
         "state" => relay::agent_relay_directory()?.to_string_lossy().as_ref(),

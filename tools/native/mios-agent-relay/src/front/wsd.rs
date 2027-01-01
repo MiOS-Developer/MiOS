@@ -126,7 +126,8 @@ trait Host {
     /// `-u`: without a UTF-8 locale tmux would print the glyphs these checks look for as "_".
     fn tmux(&self, socket: &str, args: &[&str]) -> Res<String> {
         let limit = Duration::from_secs(3);
-        output(&[&["tmux", "-u", "-L", socket], args].concat(), limit)
+        let at = if socket.starts_with('/') { "-S" } else { "-L" };
+        output(&[&["tmux", "-u", at, socket], args].concat(), limit)
     }
     /// The workspace binding of a pane.
     fn binding(&self, socket: &str, pane: &str) -> Res<Json> {
@@ -149,7 +150,7 @@ trait Host {
 struct Machine;
 impl Host for Machine {}
 
-struct Service {
+pub(super) struct Service {
     host: Box<dyn Host>,
     state: PathBuf,
     /// Where the clients keep their queue databases.
@@ -786,6 +787,16 @@ fn installed_client(pid: i64, kind: &str) -> Res<Option<PathBuf>> {
 }
 
 impl Service {
+    /// The checks and the journal, for one pane of the tmux server at the path SOCKET.
+    pub(super) fn at(data: &Json, socket: &str) -> Res<Service> {
+        let mut service = Service::open(data)?;
+        service.socket = socket.into();
+        Ok(service)
+    }
+    fn open(data: &Json) -> Res<Service> {
+        let state = env("XDG_STATE_HOME").map_or_else(|| home().join(".local/state"), PathBuf::from);
+        Service::new(data, &state)
+    }
     fn new(data: &Json, state_home: &Path) -> Res<Service> {
         let workspace = need(data, "mcp.tmux.workspace")?;
         let policy = need(workspace, "dispatch")?;
@@ -893,7 +904,7 @@ impl Service {
     fn journal(&self) -> PathBuf {
         self.state.join("workspace-delivery.jsonl")
     }
-    fn record(&self, event: Json) -> Res<()> {
+    pub(super) fn record(&self, event: Json) -> Res<()> {
         let mut file = OpenOptions::new()
             .append(true)
             .create(true)
@@ -1738,6 +1749,13 @@ impl Service {
             _ => "input-not-empty",
         }
     }
+    /// Why nothing may be put into PANE now; "" for this head's own live pane with one empty input.
+    pub(super) fn input_blocker(&self, pane: &str, head: &str, is_head: bool) -> Res<&'static str> {
+        match self.wake_owner(pane, head, is_head)?.0 {
+            "" => Ok(self.wake_blocker(&self.wake_capture(pane)?)),
+            reason => Ok(reason),
+        }
+    }
     /// The one input line holds the prompt plus exactly our text.
     fn wake_typed(&self, typed: &str, text: &str) -> bool {
         let lines = filled(typed);
@@ -2426,9 +2444,7 @@ pub fn main(args: &[String]) -> i32 {
         );
         return 2;
     }
-    let state_home =
-        env("XDG_STATE_HOME").map_or_else(|| home().join(".local/state"), PathBuf::from);
-    let done = config().and_then(|data| Service::new(&data, &state_home));
+    let done = config().and_then(|data| Service::open(&data));
     match done.and_then(|service| service.run(check, self_exit)) {
         Ok(()) => 0,
         Err(error) => {

@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod agy;
+
 type Got<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn until(what: &str, mut seen: impl FnMut() -> bool) -> Check {
@@ -1197,6 +1199,10 @@ fn only_a_bare_terminal_session_opts_out_of_the_workspace() -> Check {
 }
 
 const CASES: &[Case] = &[
+    (
+        "the first turn of a managed client waits for its own catalog",
+        agy::the_first_turn_waits_for_the_clients_own_catalog,
+    ),
     (
         "workers fill the column under the observer",
         workers_fill_the_column_under_the_observer,

@@ -39,7 +39,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// How long a member that close() terminates while it starts has before it is killed.
 const TERM_WAIT: Duration = Duration::from_secs(2);
 /// What a member inherits besides its declared env table; everything else stays in this process.
-const INHERITED: [&str; 6] = ["HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER"];
+pub(super) const INHERITED: [&str; 6] = ["HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER"];
 
 struct Policy {
     enabled: bool,
