@@ -47,6 +47,15 @@ pub enum FramerateCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Read-only: what the renderer would give one view of the running daemon for a render request (JSON, protocol 1 or
+    /// 2): the version both sides speak, the complete settings and a reason for every field that differs. Changes nothing
+    Negotiate {
+        /// e.g. '{"version":2,"scale":1.0,"reconstruction":"spatial"}'
+        request: String,
+        /// the output the view is on (default: the only one)
+        #[arg(long)]
+        output: Option<String>,
+    },
     /// Persist the unlocked opt-in ("at risk": no cap) in the user tier and tell the running daemon (SIGHUP)
     SetUnlocked {
         #[arg(value_parser = ["on", "off", "toggle"])]
@@ -85,6 +94,7 @@ pub async fn run(cmd: &FramerateCommand) -> Result<(), String> {
         FramerateCommand::Serve => serve().await,
         FramerateCommand::Status { json } => status(*json).await,
         FramerateCommand::Apply { dry_run } => apply_once(*dry_run).await,
+        FramerateCommand::Negotiate { request, output } => negotiate(request, output.as_deref()),
         FramerateCommand::SetUnlocked { state, no_reload } => set_unlocked(state, *no_reload),
         FramerateCommand::ConfirmMode { reset } => confirm_mode(*reset),
         FramerateCommand::Modeline {
@@ -962,6 +972,8 @@ struct Server {
     pressure: Pressure,
     applied: Option<(Plan, Consumers)>,
     views: RenderViews,
+    /// the last answer of the GPU timer probe (None: never answered)
+    gpu_timer: Option<bool>,
     load: Option<LoadThread>,
     seq: u64,
     wake: Option<Instant>,
@@ -1130,6 +1142,22 @@ impl LoadThread {
     }
 }
 
+/// Whether the driver can time GPU passes, from `hyprctl mios-pacing status`. None while nothing was probed: the timers
+/// are off, no frame was rendered yet, or the plugin is older.
+fn gpu_timer_probe(status: &Json) -> Option<bool> {
+    let timer = status.get("gpu")?.get("timer")?;
+    if timer.get("enabled")?.as_bool() != Some(true) {
+        return None;
+    }
+    if timer.get("supported")?.as_bool()? {
+        return Some(true);
+    }
+    match timer.get("reason")?.as_str()? {
+        "not-probed" | "no-context" => None,
+        _ => Some(false),
+    }
+}
+
 /// Stage what the plan asks of every enabled output, keyed by account, compositor instance, output and geometry. Views
 /// of unplugged outputs are dropped.
 fn stage_views(
@@ -1138,6 +1166,7 @@ fn stage_views(
     session: &str,
     mons: &[Monitor],
     p: &Plan,
+    gpu_timer: Option<bool>,
 ) -> Vec<ViewKey> {
     let policy = PolicyId {
         account: unsafe { libc::getuid() },
@@ -1171,6 +1200,7 @@ fn stage_views(
                 Viewport::of_mode(m.width, m.height, m.transform)?,
                 Capabilities {
                     format: (!m.format.is_empty()).then(|| m.format.clone()),
+                    gpu_timer,
                     ..Capabilities::default()
                 },
             );
@@ -1311,6 +1341,7 @@ impl Server {
             // No compositor: publish the tier anyway (Host.qml, the next login), nothing to apply (and nothing paces
             // the wallpaper: it keeps its own timer).
             self.views.retain(&[]);
+            self.gpu_timer = None;
             let p = plan::plan(&self.cfg.policy, &inputs, &[], &Env::default());
             self.publish(&p, &inputs, Consumers::default());
             return;
@@ -1382,7 +1413,21 @@ impl Server {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let keys = stage_views(&mut self.views, &self.cfg, &session, &mons, &p);
+        // Asked until it answers: a driver does not change under a running compositor.
+        if c.pacing && self.gpu_timer.is_none() {
+            self.gpu_timer = h
+                .json("mios-pacing status")
+                .ok()
+                .and_then(|s| gpu_timer_probe(&s));
+        }
+        let keys = stage_views(
+            &mut self.views,
+            &self.cfg,
+            &session,
+            &mons,
+            &p,
+            self.gpu_timer,
+        );
         let changed = self
             .applied
             .as_ref()
@@ -1759,6 +1804,7 @@ async fn serve() -> Result<(), String> {
         set: BTreeMap::new(),
         pressure: Pressure::default(),
         views: RenderViews::default(),
+        gpu_timer: None,
         load: None,
         applied: None,
         seq: 0,
@@ -2004,6 +2050,71 @@ async fn status(json: bool) -> Result<(), String> {
             src.profile, src.battery, src.gaming
         );
     }
+    Ok(())
+}
+
+/// The live windows (address, pid) of `hyprctl clients`.
+fn live_windows(clients: &Json) -> Vec<(String, i64)> {
+    clients
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c.get("mapped").and_then(Json::as_bool) != Some(false))
+        .filter_map(|c| {
+            Some((
+                c.get("address")?.as_str()?.to_owned(),
+                c.get("pid")?.as_i64()?,
+            ))
+        })
+        .collect()
+}
+
+/// The reply for one of `views`. `windows` is asked only for a request that names a window; without an answer the
+/// window counts as gone.
+fn answer(
+    views: &[render_view::ViewState],
+    output: Option<&str>,
+    request: &Json,
+    windows: impl FnOnce() -> Option<Vec<(String, i64)>>,
+) -> Result<render_view::Reply, String> {
+    let mut found = views
+        .iter()
+        .filter(|v| output.is_none_or(|o| v.key.output == o));
+    let view = match (found.next(), found.next()) {
+        (Some(v), None) => v,
+        (None, _) => return Err("no such view".into()),
+        _ => return Err("several views: name one with --output".into()),
+    };
+    let current = view.applied.clone().unwrap_or_default();
+    let mut reply = render_view::negotiate(request, &current, &view.capabilities)?;
+    if let Some(scope @ render_view::EffectScope::Window { .. }) = &reply.settings.scope {
+        let held = match windows() {
+            Some(live) => scope.resolve(&live),
+            None => Setting {
+                reason: Some("the live windows are unknown".into()),
+                ..scope.resolve(&[])
+            },
+        };
+        if let Some(why) = held.reason {
+            reply.reasons.insert("scope".into(), why);
+        }
+        reply.settings.scope = Some(held.effective);
+    }
+    Ok(reply)
+}
+
+fn negotiate(request: &str, output: Option<&str>) -> Result<(), String> {
+    let request: Json = serde_json::from_str(request).map_err(|e| format!("request: {e}"))?;
+    let cfg = Config::load()?.ok_or("[desktop.framerate] is absent or disabled")?;
+    let state = State::read_live(&cfg.policy.state_path(&runtime_dir()), Path::new("/"))
+        .ok_or("mios-framerate is not running: no view to negotiate for")?;
+    let reply = answer(&state.views, output, &request, || {
+        Some(live_windows(&Hypr::connect().ok()?.json("clients").ok()?))
+    })?;
+    println!(
+        "{}",
+        serde_json::to_string(&reply).map_err(|e| e.to_string())?
+    );
     Ok(())
 }
 
@@ -2329,6 +2440,109 @@ direct_scanout = "preserve"
     }
 
     #[test]
+    fn the_gpu_timer_counts_as_probed_only_once_the_driver_answered() {
+        let status = |timer: &str| {
+            gpu_timer_probe(
+                &serde_json::from_str(&format!(r#"{{"gpu":{{"timer":{timer}}}}}"#)).unwrap(),
+            )
+        };
+        assert_eq!(
+            status(r#"{"enabled":true,"supported":true,"reason":""}"#),
+            Some(true)
+        );
+        assert_eq!(
+            status(r#"{"enabled":true,"supported":false,"reason":"no-extension"}"#),
+            Some(false)
+        );
+        for unknown in [
+            r#"{"enabled":true,"supported":false,"reason":"not-probed"}"#,
+            r#"{"enabled":true,"supported":false,"reason":"no-context"}"#,
+            r#"{"enabled":false,"supported":true,"reason":""}"#,
+            "{}",
+        ] {
+            assert_eq!(status(unknown), None, "{unknown}");
+        }
+        assert_eq!(gpu_timer_probe(&serde_json::json!({"version": 1})), None);
+    }
+
+    #[test]
+    fn a_client_learns_what_its_view_would_get() {
+        let view = |output: &str| render_view::ViewState {
+            key: ViewKey {
+                policy: PolicyId {
+                    account: 1000,
+                    session: "seat-a".into(),
+                    view: "desktop".into(),
+                },
+                output: output.into(),
+                generation: 1,
+            },
+            transport: Transport::of_output(output, false),
+            viewport: Viewport::of_mode(1920, 1080, 0).unwrap(),
+            requested: Settings::default(),
+            applied: Some(Settings {
+                scale: 1.5,
+                ..Settings::default()
+            }),
+            reasons: BTreeMap::new(),
+            capabilities: Capabilities {
+                gpu_timer: Some(true),
+                ..Capabilities::default()
+            },
+        };
+        let none = || -> Option<Vec<(String, i64)>> { panic!("no window was named") };
+        let views = [view("DP-1"), view("DP-2")];
+        let want = serde_json::json!({"version": 2, "reconstruction": "spatial"});
+        assert!(answer(&views, None, &want, none)
+            .unwrap_err()
+            .contains("--output"));
+        assert!(answer(&views, Some("DP-9"), &want, none).is_err());
+        let got = answer(&views, Some("DP-2"), &want, none).unwrap();
+        assert_eq!(
+            got.settings.scale, 1.5,
+            "an absent field keeps what is applied"
+        );
+        assert_eq!(
+            got.settings.reconstruction,
+            render_view::Reconstruction::Native
+        );
+        let why = &got.reasons["reconstruction"];
+        assert!(
+            why.contains("shaders") && !why.contains("gpu_timer"),
+            "{why}"
+        );
+
+        let clients = serde_json::json!([
+            {"address": "0xa", "pid": 7, "mapped": true},
+            {"address": "0xb", "pid": 8, "mapped": false},
+        ]);
+        let live = live_windows(&clients);
+        assert_eq!(live, [("0xa".to_owned(), 7)]);
+        let scope = |address: &str, pid: i64, live: Option<Vec<(String, i64)>>| {
+            let ask = serde_json::json!({"version": 2, "scope": {"scope": "window", "address": address, "pid": pid}});
+            let r = answer(&views[..1], None, &ask, || live).unwrap();
+            (r.settings.scope.unwrap(), r.reasons.contains_key("scope"))
+        };
+        use render_view::EffectScope;
+        let held = EffectScope::Window {
+            address: "0xa".into(),
+            pid: 7,
+        };
+        assert_eq!(scope("0xa", 7, Some(live.clone())), (held, false));
+        for (address, pid, live) in [
+            ("0xa", 9, Some(live.clone())),
+            ("0xb", 8, Some(live)),
+            ("0xa", 7, None),
+        ] {
+            assert_eq!(
+                scope(address, pid, live),
+                (EffectScope::Off, true),
+                "never the canvas"
+            );
+        }
+    }
+
+    #[test]
     fn views_follow_the_framebuffer_and_report_only_what_is_confirmed() {
         let text = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -2345,7 +2559,7 @@ direct_scanout = "preserve"
         ]));
         let mut p = plan::plan(&cfg.policy, &Inputs::default(), &mons, &Env::default());
         let mut views = RenderViews::default();
-        let keys = stage_views(&mut views, &cfg, "seat-a", &mons, &p);
+        let keys = stage_views(&mut views, &cfg, "seat-a", &mons, &p, None);
         assert_eq!(keys.len(), 2, "a disabled output is no view");
         settle_views(&mut views, &keys, false);
         let v = views.get(&keys[0]).unwrap();
@@ -2361,7 +2575,7 @@ direct_scanout = "preserve"
             reason: None,
         };
         p.scene_scale = Some((0.75, true));
-        let again = stage_views(&mut views, &cfg, "seat-a", &mons, &p);
+        let again = stage_views(&mut views, &cfg, "seat-a", &mons, &p, None);
         assert_eq!(again, keys, "the same geometry keeps its generation");
         settle_views(&mut views, &again, true);
         let v = views.get(&keys[0]).unwrap();
@@ -2379,9 +2593,9 @@ direct_scanout = "preserve"
         );
 
         // a second compositor of the same account is another view; an unplugged output is none
-        let other = stage_views(&mut RenderViews::default(), &cfg, "seat-b", &mons, &p);
+        let other = stage_views(&mut RenderViews::default(), &cfg, "seat-b", &mons, &p, None);
         assert_ne!(other[0].policy, keys[0].policy);
-        let left = stage_views(&mut views, &cfg, "seat-a", &mons[1..], &p);
+        let left = stage_views(&mut views, &cfg, "seat-a", &mons[1..], &p, None);
         assert_eq!(left, keys[1..]);
         assert!(views.get(&keys[0]).is_none());
 
