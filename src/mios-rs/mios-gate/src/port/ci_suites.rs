@@ -1137,11 +1137,17 @@ fn devcontainer_check(root: &Path, ssot: &Table) -> Res<Vec<String>> {
         .map(|path| (path, "/build/args/MIOS_IMAGE_REF"));
     let run = surfaces("devcontainer", "image_surfaces")?;
     for (path, pointer) in built.chain(run.into_iter().map(|path| (path, "/image"))) {
-        let body = std::fs::read_to_string(root.join(&path)).ok();
-        let body = body.and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok());
-        let Some(body) = body else {
-            out.push(format!("{path} cannot be read as JSON"));
-            continue;
+        // The reasons as tools/ci-suites.py names them.
+        let body = std::fs::read_to_string(root.join(&path)).map_err(|_| "FileNotFoundError");
+        let body = body.and_then(|body| {
+            serde_json::from_str::<serde_json::Value>(&body).map_err(|_| "JSONDecodeError")
+        });
+        let body = match body {
+            Ok(body) => body,
+            Err(why) => {
+                out.push(format!("{path} cannot be read as JSON ({why})"));
+                continue;
+            }
         };
         let have = body.pointer(pointer).and_then(serde_json::Value::as_str);
         if have != Some(core_ref) {
@@ -1970,7 +1976,7 @@ ENV",
         (
             "devcontainer.json files that are no JSON or gone",
             &[Swap(".devcontainer/devcontainer.json", "}", ""), Del(".devcontainer/run/devcontainer.json")],
-            &[".devcontainer/devcontainer.json cannot be read as JSON", ".devcontainer/run/devcontainer.json cannot be read as JSON"],
+            &[".devcontainer/devcontainer.json cannot be read as JSON (JSONDecodeError)", ".devcontainer/run/devcontainer.json cannot be read as JSON (FileNotFoundError)"],
         ),
         // Job timeouts.
         (

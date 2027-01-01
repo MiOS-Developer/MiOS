@@ -1456,11 +1456,11 @@ fn resolve_name(
     Ok(final_name)
 }
 
-/// Lowest unused ordinal in `dest_dir`. The listing IS the allocation record,
-/// so it cannot drift the way a hand-bumped `name_prefix` did. Missing or empty
-/// yields 1. Twin of `next_ordinal` in usr/libexec/mios/mios-new.
+/// One more than the highest ordinal in `dest_dir`, so a withdrawn number is not
+/// given again. The listing IS the allocation record. Missing or empty yields 1.
+/// Twin of `next_ordinal` in mios-runtime's port/mios_new.rs.
 fn next_ordinal(dest_dir: &std::path::Path, width: usize) -> u32 {
-    let mut used = std::collections::HashSet::new();
+    let mut highest = 0;
     if let Ok(entries) = std::fs::read_dir(dest_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -1470,16 +1470,12 @@ fn next_ordinal(dest_dir: &std::path::Path, width: usize) -> u32 {
                 && name.chars().nth(width) == Some('-')
             {
                 if let Ok(n) = digits.parse::<u32>() {
-                    used.insert(n);
+                    highest = highest.max(n);
                 }
             }
         }
     }
-    let mut n = 1;
-    while used.contains(&n) {
-        n += 1;
-    }
-    n
+    highest + 1
 }
 
 fn run_scaffold(type_name: &str, name: &str) -> Result<(), Box<dyn std::error::Error>> {
