@@ -86,7 +86,7 @@ pub fn kb_embed(text: &str) -> Outcome<Vec<f64>> {
             runtime::require("MIOS_PORTS_LLM_LIGHT")?
         ),
     };
-    let model = std::env::var("MIOS_RAG_EMBED_MODEL").unwrap_or_else(|_| "nomic-embed-text".into());
+    let model = std::env::var("MIOS_AI_EMBED_MODEL").unwrap_or_else(|_| "nomic-embed-text".into());
     Ok(embed_at(&endpoint, &model, text, 3))
 }
 

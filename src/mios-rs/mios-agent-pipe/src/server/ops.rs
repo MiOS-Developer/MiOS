@@ -131,7 +131,7 @@ async fn system_psi(State(app): State<Arc<App>>) -> Response {
 // CephFS
 
 fn ceph_probe_timeout(app: &App) -> f64 {
-    py::float(&env_str(app, "MIOS_CEPH_PROBE_TIMEOUT", "5").into())
+    py::float(&env_str(app, "MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S", "5").into())
         .filter(|seconds| *seconds > 0.0)
         .unwrap_or(5.0)
 }
@@ -1285,7 +1285,7 @@ mod tests {
             ("PATH", path.as_str()),
             ("MIOS_STORAGE_CEPHFS_ENABLE", "Yes"),
             ("MIOS_STORAGE_CEPHFS_KEYRING_DIR", &keys),
-            ("MIOS_CEPH_PROBE_TIMEOUT", "2"),
+            ("MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S", "2"),
         ];
         App::for_test("", &env)
     }
@@ -1658,7 +1658,7 @@ mod tests {
         }
         same("with two engines no lane is asked", loads.load(SeqCst), 0);
         for (limit, want) in [("abc", 5.0), ("-1", 5.0), ("2.5", 2.5)] {
-            let app = App::for_test("", &[("MIOS_CEPH_PROBE_TIMEOUT", limit)]);
+            let app = App::for_test("", &[("MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S", limit)]);
             same(
                 &format!("ceph limit {limit}"),
                 ceph_probe_timeout(&app),

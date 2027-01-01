@@ -5,10 +5,25 @@ use crate::support::*;
 use std::{collections::HashMap, error::Error};
 use toml::Value;
 
+const QUIT_KEY: &str = "q";
+/// The alternate screen, entered before the first frame.
+const ENTER: &str = "\x1b[?1049h";
+/// Paste, mouse and focus reports off, the screen left, the cursor shown.
+const RESTORE: &str = "\x1b[?2004l\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1004l\x1b[?1049l\x1b[?25h";
+/// The keyboard protocol's release of the quit key.
+const KEY_RELEASE: &str = "\x1b[113;1:3u";
+/// Name, TERM, renderer, glyph class and size.
+const PROFILES: [(&str, &str, &str, &str, [i64; 2]); 5] = [
+    ("linux-vt-ascii", "linux", "ascii", "ascii", [80, 24]),
+    ("utf8-half-block", "xterm-256color", "half-block", "half-block", [100, 40]),
+    ("utf8-braille", "xterm-256color", "braille", "braille", [100, 40]),
+    ("short-wide-pane", "xterm-256color", "braille", "none", [120, 3]),
+    ("zero-size-pane", "xterm-256color", "braille", "none", [0, 0]),
+];
+
 /// Plays a sample game in a terminal of its own: waits for the first screen, types `keys`, then `quit`.
 fn play(term: &str, size: [i64; 2], options: &str, keys: &str) -> Result<Done, Box<dyn Error>> {
     let dir = tempfile::tempdir().unwrap();
-    let verify = |key| setting(&["mons_verify", key]).as_str().unwrap();
     let game = format!(
         "stty cols {} rows {}; exec bash tools/lib/native.sh mios-mons --sample {options}",
         size[0], size[1]
@@ -24,9 +39,9 @@ fn play(term: &str, size: [i64; 2], options: &str, keys: &str) -> Result<Done, B
         .env("SHELL", "/bin/sh")
         .env("TERM", term)
         .env("GAME", game)
-        .env("ENTER", verify("enter_sequence"))
+        .env("ENTER", ENTER)
         .env("KEYS", keys)
-        .env("QUIT", verify("quit_key"))
+        .env("QUIT", QUIT_KEY)
         .done()
 }
 
@@ -141,10 +156,8 @@ pub const CASES: &[Case] = &[
     }),
     ("the game draws, then gives the terminal back", || {
         needs(&["script"])?;
-        let verify = setting(&["mons_verify"]);
-        let of = |key| verify[key].as_str().unwrap();
         let install = |key| setting(&["mons_install", key]);
-        assert_eq!(install("quit_key"), &verify["quit_key"]);
+        assert_eq!(install("quit_key").as_str(), Some(QUIT_KEY));
         assert_eq!(install("launch_args"), &Value::from(vec!["--sample"]));
         let mut plays = vec![(
             "launch",
@@ -153,20 +166,7 @@ pub const CASES: &[Case] = &[
             "any",
             ["launch_cols", "launch_rows"].map(|key| install(key).as_integer().unwrap()),
         )];
-        for profile in verify["profiles"].as_array().unwrap() {
-            let of = |key| profile[key].as_str().unwrap();
-            let size = [0, 1].map(|i| profile["size"][i].as_integer().unwrap());
-            plays.push((of("name"), of("term"), of("renderer"), of("glyph"), size));
-        }
-        for name in [
-            "linux-vt-ascii",
-            "utf8-half-block",
-            "utf8-braille",
-            "short-wide-pane",
-            "zero-size-pane",
-        ] {
-            assert!(plays.iter().any(|play| play.0 == name), "no profile {name}");
-        }
+        plays.extend(PROFILES);
         std::thread::scope(|scope| {
             for (name, term, renderer, glyph, size) in plays {
                 scope.spawn(move || {
@@ -174,8 +174,8 @@ pub const CASES: &[Case] = &[
                     let done = play(term, size, &options, "").unwrap();
                     let out = &done.out;
                     assert_eq!(done.code, 0, "{name}: {done:?}");
-                    assert!(out.starts_with(of("enter_sequence")), "{name}: {out:?}");
-                    assert!(out.ends_with(of("restore_tail")), "{name}: {out:?}");
+                    assert!(out.starts_with(ENTER), "{name}: {out:?}");
+                    assert!(out.ends_with(RESTORE), "{name}: {out:?}");
                     let braille = out.contains(|c| ('\u{2800}'..'\u{2900}').contains(&c));
                     let half = out.contains(['▀', '▄']);
                     match glyph {
@@ -194,17 +194,16 @@ pub const CASES: &[Case] = &[
     }),
     ("releasing the quit key does not quit the game", || {
         needs(&["script"])?;
-        let of = |key| setting(&["mons_verify", key]).as_str().unwrap();
         let play = |keys| play("xterm-256color", [100, 40], "--renderer half-block", keys);
-        let released = play(of("key_release_sequence"))?;
+        let released = play(KEY_RELEASE)?;
         lacks(&released.err, &["quit by itself"])?;
         assert_eq!(released.code, 0, "{released:?}");
-        assert_eq!(released.out.matches(of("restore_tail")).count(), 1);
+        assert_eq!(released.out.matches(RESTORE).count(), 1);
         // Pressing it does quit, so the check above can fail.
-        has(&play(of("quit_key"))?.err, &["quit by itself"])
+        has(&play(QUIT_KEY)?.err, &["quit by itself"])
     }),
     ("dumb terminals and pipes get plain text", || {
-        let dumb = setting(&["mons_verify", "dumb_term"]).as_str().unwrap();
+        let dumb = "dumb";
         for term in ["xterm-256color", dumb] {
             let game = native("mios-mons").args(["--sample", "--renderer", "braille"]);
             let out = game.env("TERM", term).ok()?;

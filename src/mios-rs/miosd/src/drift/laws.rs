@@ -560,6 +560,7 @@ struct ClosureReads {
     python: regex::Regex,
     shell: regex::Regex,
     supplied: regex::Regex,
+    handed: regex::Regex,
 }
 
 impl ClosureReads {
@@ -570,6 +571,7 @@ impl ClosureReads {
             supplied: closure_regex(
                 r"EDGENAME\+?=|\$\{NAME:?[=-]|\b(?:read|local|declare|readonly|typeset|unset)\b[^\n;|&]*?\bNAMEEDGE",
             )?,
+            handed: closure_regex(r#"\.env\(SPACE*"NAME""#)?,
         })
     }
 
@@ -818,6 +820,14 @@ fn closure_env_names(printed: &str) -> Result<HashSet<String>, String> {
         .collect())
 }
 
+/// The names a native program puts in the environment of a child it starts:
+/// `.env("X", ..)` outside the file's own tests.
+fn closure_handed(reads: &ClosureReads, text: &str) -> HashSet<String> {
+    let code = text.split("\n#[cfg(test)]").next().unwrap_or("");
+    let found = reads.handed.captures_iter(code);
+    found.map(|name| name[1].to_owned()).collect()
+}
+
 /// Walks the tree as it is on disk, untracked files included. Returns each
 /// referenced-but-unemitted name with its first location, and the number of
 /// files read.
@@ -834,6 +844,7 @@ fn closure_referenced(
         .map(String::as_str)
         .collect();
     let mut missing = std::collections::BTreeMap::new();
+    let mut handed = HashSet::new();
     let mut scanned = 0;
     let mut pending = vec![(root.to_path_buf(), String::new())];
     while let Some((directory, relative)) = pending.pop() {
@@ -894,8 +905,10 @@ fn closure_referenced(
                 continue;
             }
             let path = join(name);
+            let is_rust = name.ends_with(".rs");
             if CLOSURE_EMITTERS.iter().any(|e| path.ends_with(e))
-                || !(name == "Justfile"
+                || !(is_rust
+                    || name == "Justfile"
                     || name == ".env.mios"
                     || CLOSURE_SUFFIXES.iter().any(|s| name.ends_with(s)))
             {
@@ -913,6 +926,10 @@ fn closure_referenced(
             let bytes = fs::read(&file).map_err(|e| format!("{path}: {e}"))?;
             scanned += 1;
             let text = closure_decode(&bytes);
+            if is_rust {
+                handed.extend(closure_handed(reads, &text));
+                continue;
+            }
             let is_python = name.ends_with(".py");
             let own = if is_python {
                 HashSet::new()
@@ -937,6 +954,7 @@ fn closure_referenced(
             }
         }
     }
+    missing.retain(|name, _| !handed.contains(name));
     Ok((missing, scanned))
 }
 
@@ -1416,6 +1434,11 @@ mod tests {
                 Put("probe-xx.sh", "$MIOS_NOT_PROBE\n"),
                 Put("a.ps1", "$MIOS_WINDOWS\n"),
             ], Err(&["probe-xx.sh:1: MIOS_NOT_PROBE ", "tests/a.sh:1: MIOS_TESTS ", "found 2"])),
+            ("a native program hands a name to the child it starts", &[
+                Put(PROBE, "echo $MIOS_A\necho $MIOS_B\necho $MIOS_C\n"),
+                Put("tools/a.rs", "fn main() {\n    run.env(\"MIOS_A\", \"1\").env(\"OTHER\", \"MIOS_B\");\n}\n#[cfg(test)]\nmod tests { fn t() { run.env(\"MIOS_B\", \"1\"); } }\n"),
+                Put("tools/tests/b.rs", "fn t() { run.env(\"MIOS_C\", \"1\"); }\n"),
+            ], Err(&[": MIOS_B referenced", ": MIOS_C referenced", "found 2"])),
             // A linked file is read, a linked directory is not entered.
             ("links", &[
                 Put(".git/x.sh", "echo $MIOS_THROUGH_DIR_LINK\n"),

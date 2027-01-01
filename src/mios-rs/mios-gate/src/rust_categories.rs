@@ -88,6 +88,29 @@ fn builds_binary(root: &Path, name: &str) -> bool {
     })
 }
 
+/// The programs a crate builds beside the one of its own name: its `[[bin]]`
+/// tables and the files in `src/bin/`.
+fn other_binaries(root: &Path, name: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for ws in ["tools/native", "src/mios-rs"] {
+        let home = root.join(ws).join(name);
+        let manifest = std::fs::read_to_string(home.join("Cargo.toml")).unwrap_or_default();
+        let manifest: toml::Table = manifest.parse().unwrap_or_default();
+        let tables = manifest.get("bin").and_then(|b| b.as_array());
+        found.extend(
+            tables
+                .into_iter()
+                .flatten()
+                .filter_map(|bin| bin.get("name")?.as_str().map(str::to_string)),
+        );
+        let files = std::fs::read_dir(home.join("src/bin"));
+        found.extend(files.into_iter().flatten().flatten().filter_map(|file| {
+            Some(file.path().file_stem()?.to_str()?.to_string())
+        }));
+    }
+    found
+}
+
 fn is_script(rel: &str) -> bool {
     ["sh", "ps1", "py"]
         .iter()
@@ -384,6 +407,7 @@ pub fn check(root: &Path) -> Report {
         let mut owned_crates = 0usize;
         if !is_exempt && !binary.trim().is_empty() && crate_exists(binary) {
             claimed_names.insert(binary.to_string());
+            claimed_names.extend(other_binaries(root, binary));
             if let Some(role) = role {
                 if builds_binary(root, binary) {
                     projected.push((cat_name.clone(), role.to_string(), binary.to_string()));
@@ -400,6 +424,7 @@ pub fn check(root: &Path) -> Report {
                 ));
             }
             claimed_names.insert(crate_name.to_string());
+            claimed_names.extend(other_binaries(root, crate_name));
             cataloged_crates.insert(crate_name.to_string());
             owned_crates += 1;
             if !crate_exists(crate_name) {
@@ -531,8 +556,14 @@ pub fn check(root: &Path) -> Report {
         }
     }
 
+    // A link under a script's old name runs a compiled program or a script
+    // counted at its own path.
+    let is_link = |rel: &str| {
+        std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.file_type().is_symlink())
+    };
     let in_universe = |rel: &str| {
         is_script(rel)
+            && !is_link(rel)
             && universe.iter().any(|p| {
                 if p == "." {
                     !rel.contains('/')
@@ -669,7 +700,10 @@ install_dir = "/usr/libexec/mios"
         }
         let shared = [
             (SSOT, toml.as_str()),
-            ("tools/native/mios-serve/Cargo.toml", "[package]\n"),
+            (
+                "tools/native/mios-serve/Cargo.toml",
+                "[package]\n[[bin]]\nname = \"mios-second\"\n",
+            ),
             ("usr/libexec/mios/db/backup.py", "x = 1\n"),
             ("usr/lib/mios/agent-pipe/server.py", "x = 1\n"),
         ];
@@ -786,6 +820,12 @@ install_dir = "/usr/libexec/mios"
                 &["[build.native.categories.services] lists 'mios-planted', which no [rust.categories] category claims -- claim it as binary/crates or list it in native_outside"],
             ),
             (
+                "the install table lists the other programs of a claimed crate",
+                &[(INSTALL, "install_dir = \"/x\"\nbinaries = [\"mios-serve\", \"mios-second\", \"mios-third\"]\n")],
+                &[MAIN, "tools/native/mios-serve/src/bin/mios-third.rs"],
+                &[],
+            ),
+            (
                 "an unclaimed binary recorded as outside",
                 &[
                     ("max_unowned = 0\n", "max_unowned = 0\nnative_outside = [\"mios-planted\"]\n"),
@@ -858,6 +898,19 @@ install_dir = "/usr/libexec/mios"
             got.sort();
             if got != *want || report.ok != want.is_empty() || report.could_not_run.is_some() {
                 failed.push(format!("{name}: {:?} {got:#?}", report.could_not_run));
+            }
+        }
+        #[cfg(unix)]
+        {
+            // A script's old name linked to the compiled program is no script; its neighbour still is.
+            let dir = repo(&[], &["usr/lib/mios/plain.py"]);
+            let link = dir.path().join("usr/lib/mios/ported.py");
+            std::os::unix::fs::symlink("../../bin/miosd", link).unwrap();
+            let add = ["-C", dir.path().to_str().unwrap(), "add", "-A"];
+            assert!(Command::new("git").args(add).status().unwrap().success());
+            let got = check(dir.path()).findings;
+            if got.len() != 1 || !got[0].starts_with("script 'usr/lib/mios/plain.py'") {
+                failed.push(format!("a linked old name: {got:#?}"));
             }
         }
         assert!(failed.is_empty(), "{}", failed.join("\n"));

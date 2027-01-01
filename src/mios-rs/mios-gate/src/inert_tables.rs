@@ -829,8 +829,9 @@ fn build_res() -> Option<Res> {
             .ok()?,
         value: Regex::new(r#"\bconfig_value\(\s*&?([A-Za-z_]\w*)\s*,\s*"root"\s*,\s*"(\w+)"\s*\)"#)
             .ok()?,
-        // the native accessors' `section(root, "table.key")` and `table(&ssot(root)?, "table.key")`
-        section: Regex::new(r#"\b(?:section|table)\(\s*&?([A-Za-z_]\w*|(?:ssot|toml_file)\((?:[^()]|\([^()]*\))*\)\?)\s*,\s*"([\w-]+)(?:\.[\w.-]+)?"\s*\)"#)
+        // the native accessors' `section(root, "table.key")`, `table(&ssot(root)?, "table.key")`
+        // and the runtime's `support::at(&config, "table.key")`
+        section: Regex::new(r#"\b(?:section|table|support::at)\(\s*&?([A-Za-z_]\w*|(?:ssot|toml_file)\((?:[^()]|\([^()]*\))*\)\?)\s*,\s*"([\w-]+)(?:\.[\w.-]+)?"\s*\)"#)
             .ok()?,
         // `root.and_then(|all| all.get("table")`
         closure: Regex::new(
@@ -839,7 +840,7 @@ fn build_res() -> Option<Res> {
         .ok()?,
         ctx: Regex::new(r"mios\.toml|mios_toml|_toml_section|(?:load|resolve)_merged|support::config\b|MIOS_TOML")
             .ok()?,
-        test_path: Regex::new(r"(^|/)tests?/|(^|/)test[-_]").ok()?,
+        test_path: Regex::new(r"(^|/)(mios-)?tests?/|(^|/)test[-_]").ok()?,
     })
 }
 
@@ -860,6 +861,8 @@ fn anywhere_patterns(table: &str, keys: &[String]) -> Vec<Regex> {
         format!(r#"_toml_section\(\s*["']{t}["']"#),
         format!(r#"toml[-_]get\s+["']?{t}[.\s"']"#),
         format!(r#"toml[-_]value\S*\s+["']?{t}["'.\s]"#),
+        // mios-toml-get's own modes, also behind a shell function that names the file to read
+        format!(r#"(?m)(?:toml[-_]get|TOML_GET|_get)\b[^\n]*\s--(?:value|lines|rows|count|dump|section|vendor)\s+["']?{t}[."'\s]"#),
         format!(r#"-Section\s+["']{t}(?:\.[a-z0-9_]+)?["']"#),
         format!(r#"startswith\(\s*["']{t}\."#),
         format!(r"\\\[{t}\\\]"),
@@ -1233,6 +1236,8 @@ mod tests {
             ("the native section accessor", "let doc: toml::Value = toml::from_str(ssot)?;\nlet a = section(&doc, \"template_exclude\")?;\nlet b = section(&doc, \"build.bake\")?;\n", &["build", "template_exclude"]),
             ("the gate's own loader and accessors", "let ssot = ssot(root)?;\nlet a = table(&ssot, \"editions\")?;\nlet here = toml_file(&root.join(SSOT))?;\nlet b = section(&here, \"templates_parity\")?;\n", &["editions", "templates_parity"]),
             ("an accessor around the load", "let a = table(&ssot(&ctx.root)?, \"snapshots\")?;\nlet b = section(&toml_file(&root.join(SSOT))?, \"build.bake\")?;\n", &["build", "snapshots"]),
+            ("the runtime's accessor by path", "let config = support::config()?;\nlet set = support::at(&config, \"diff_accrual\").and_then(|t| t.get(key));\n", &["diff_accrual"]),
+            ("the runtime's accessor on another value", "let config = unrelated();\nlet set = support::at(&config, \"diff_accrual\");\n", &[]),
             ("an accessor around another call", "let a = table(&other(root)?, \"snapshots\")?;\n", &[]),
             ("the table accessor on another value", "let other = unrelated();\nlet a = table(&other, \"editions\")?;\n", &[]),
             ("the section accessor on a sub-table", "let doc: toml::Value = toml::from_str(ssot)?;\nlet lg = doc.get(\"logging\");\nlet p = section(lg, \"pipeline\")?;\n", &["logging"]),
@@ -1249,6 +1254,7 @@ mod tests {
 
         // the pattern hits: whether a file is an SSOT reader, header comparisons, identifier boundaries
         let header = anywhere_patterns("namespace_census", &[]);
+        let getter = |line: &str| anywhere_patterns("sbom", &[]).iter().any(|p| p.is_match(line));
         for (name, hit, want) in [
             (
                 "the native resolver marks an SSOT reader",
@@ -1273,6 +1279,26 @@ mod tests {
                 header.iter().any(|p| {
                     p.is_match("eprintln!(\"list it in [namespace_census].allow_orphans\");")
                 }),
+                false,
+            ),
+            (
+                "the settings reader with a file and a mode",
+                getter("cfg() { \"$here/native.sh\" mios-toml-get --from \"$toml\" --value \"sbom.$1\" \"$2\"; }"),
+                true,
+            ),
+            (
+                "the settings reader behind a function",
+                getter("    _sbom_get \"$toml\" --lines sbom.publish_gate.tsvs"),
+                true,
+            ),
+            (
+                "the settings reader on a table of a longer name",
+                getter("mios-toml-get --from \"$toml\" --value sbom_extra.key"),
+                false,
+            ),
+            (
+                "another program's option",
+                getter("mios-db --value sbom.key"),
                 false,
             ),
             (
