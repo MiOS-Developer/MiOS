@@ -2486,7 +2486,6 @@ windows_shared = [
   "mios-browser",
   "mios-comment-lex",
   "mios-drift-runner",
-  "mios-diff-accrue",
   "mios-edge-status",
   "mios-hardcode-lint",
   "mios-render-quadlets",
@@ -2630,7 +2629,7 @@ compat_dirs = []
 
 [build.native.categories.services]
 # Service-facing programs; systemd Type= independently defines their lifecycle.
-binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec", "mios-diff-accrue"]
+binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec"]
 install_dir = "/usr/libexec/mios"
 expose_bin = false
 compat_dirs = []

@@ -588,7 +588,7 @@ mod round_trip {
         let scopes: BTreeSet<&str> = rows("config_kv")
             .filter_map(|row| row.get("scope")?.as_str())
             .collect();
-        let secret = mios_resolver::names::secret_projection(&doc).0;
+        let secret = mios_resolver::names::secret_paths(&doc);
         let mut errors = Vec::new();
         for (name, section) in sections {
             let place = locate(&text, name);
@@ -636,7 +636,7 @@ mod round_trip {
         let failed = |what: &str, error: &dyn std::fmt::Display| {
             format!("{TO_TOML}: {what} failed: {error}")
         };
-        let secret = mios_resolver::names::secret_projection(&doc).0;
+        let secret = mios_resolver::names::secret_paths(&doc);
         let held = from_database(&mut |sql| store.query(sql), None, None)
             .map_err(|e| failed("reading the seeded tables", &e))?;
         let mut errors: Vec<_> = registered(&doc, TO_TOML, &store).into_iter().collect();
@@ -1504,7 +1504,7 @@ db_tables = ["package_set", "build_phase", "debloat_policy", "debloat_profile", 
             "infinity", TOML, |r, _| add(r, "[apps]\nx = inf\n"), Err("seed-db-config.py: seeding the tables failed: apps.x: infinity and NaN have no JSON form");
             "a limit that is no number", TOML, |r, _| swap(r, "hint = \"no column\"", "parallel_limit = \"hunter2\""), Err("seed-db-config.py: seeding the tables failed: verbs.fetch.parallel_limit: not a whole number: invalid digit found in string");
             "a NUL character", TOML, |r, _| add(r, "[apps]\nx = \"\\u0000\"\n"), Err("seed-db-config.py: seeding the tables failed: the server stores no NUL character");
-            "a list of credentials that is none", TOML, |r, _| swap(r, "keys = [\"MIOS_PORTAL_PASSWORD\", \"MIOS_VERBS_FETCH_TOKEN\"]", "keys = \"MIOS_PORTAL_PASSWORD\""), Err("seed-db-config.py: seeding the tables failed: ROOT/usr/share/mios/mios.toml: [security.secret_keys].keys is not a list of names");
+            "a list of credentials that is none", TOML, |r, _| swap(r, "keys = [\"MIOS_PORTAL_PASSWORD\", \"MIOS_VERBS_FETCH_TOKEN\"]", "keys = \"MIOS_PORTAL_PASSWORD\""), Err("seed-db-config.py: seeding the tables failed: ROOT/usr/share/mios/mios.toml: [security.secret_keys].keys or .paths is not a list of names");
             "a mios.toml that does not parse is not quoted here either", TOML, |r, _| put(r, SSOT, "[portal]\npassword = hunter2\n"), Err("usr/share/mios/mios.toml: invalid TOML at byte range 20..21 (values withheld)");
             "a seeder that skips a section", TOML, |_, p| p.seed = seeder!("INSERT INTO config_kv", |v: &[_]| is_text(&v[0], "agents")), Err("usr/share/mios/mios.toml:4: drift in the materialized artifact at agents: SSOT table -> absent");
             "a seeder that skips a key", TOML, |_, p| p.seed = seeder!("INSERT INTO config_kv", |v: &[_]| v.len() > 1 && is_text(&v[1], "ratio")), Err("usr/share/mios/mios.toml:6: drift in the printed document at a2a.ratio: SSOT float -> absent\nusr/share/mios/mios.toml:6: drift in the materialized artifact at a2a.ratio: SSOT float -> absent");

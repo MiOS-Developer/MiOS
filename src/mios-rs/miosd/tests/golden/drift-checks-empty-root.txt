@@ -16,9 +16,6 @@
 [miosd:drift] [1/1 FAIL +0s] check_capability_manifest: usr/share/mios/mios.toml: No such file or directory (os error 2)
 [miosd:drift] Summary: 1/1 | PASS 0 FAIL 1 MISSING 0 SKIP 0 | elapsed 0s | INCOMPLETE/FAILED
 [98-drift-checks]   no curl|sh pipe-to-shell installer in automation/*.sh or usr/libexec
-[miosd:drift] Running native drift checks at root: <ROOT>
-[miosd:drift] [1/1 FAIL +0s] check_pod_quadlets: Native Quadlet check failed (exit status: 1):  Error: generate-pod-quadlets: cannot read <ROOT>/usr/share/mios/mios.toml: vendor SSOT is missing
-[miosd:drift] Summary: 1/1 | PASS 0 FAIL 1 MISSING 0 SKIP 0 | elapsed 0s | INCOMPLETE/FAILED
 [98-drift-checks] fapolicyd.conf carries integrity = sha256 on the /usr/lib and /etc copies (task_2134)
 [98-drift-checks] native libexec binaries are enrolled in the fapolicyd trust manifest
 [miosd:drift] Running native drift checks at root: <ROOT>
@@ -61,6 +58,7 @@
 [98-drift-checks]   check_exec_start_resolves
 [98-drift-checks]   no vendor cloud URL in active config
 [98-drift-checks] Checking langx shim retirement ([langx] vs [migration])
+[98-drift-checks]   check_shim_delegates
 [98-drift-checks]   check_doc_metric_derivation
 [98-drift-checks]   greenboot services and scripts are correctly configured
 [98-drift-checks]   greenboot health-coverage check
@@ -284,7 +282,7 @@ python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file 
 [98-drift-checks] VIOLATION: check_no_hardcode_version: usr/libexec/mios/mios-version-lint absent -- a tracked deliverable is missing, so this check cannot run
     <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_fetch_recorded: FETCH-RECORDED (task_2141, ADR-0003): unrecorded network fetch in automation/ -- record the resolved version (mios_record_resolved) or list the step with a reason in [security.binary_fetch_exempt]
-[98-drift-checks] VIOLATION: check_pod_quadlets: Quadlet unit(s) (.pod, .container, .network, .volume) STALE vs mios.toml SSOT, or neither tracked nor git-ignored -- regenerate with mios-gen pod-quadlets (early warning: cargo insta test -p mios-render-quadlets; review a lost @sha256 pin with cargo insta review)
+[98-drift-checks] VIOLATION: check_pod_quadlets: generated Quadlet inventory unavailable; render with: mios-gen pod-quadlets --root <ROOT>
 [98-drift-checks] VIOLATION: check_generated_templates could not read mios.toml [templates.*]: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_k3s_workloads: Error: generate-k3s: [k3s.manifests] is missing from mios.toml
 Error: generate-egress-firewall: Failed to read <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
@@ -330,13 +328,14 @@ Error: generate-render-globals: render-globals: <ROOT>/usr/share/mios/mios.toml 
 [98-drift-checks] VIOLATION: check_dag_integrity: DAG dependency ordering violation detected: consumer starts before producer (flatten check 29)
 [98-drift-checks] VIOLATION: check_names_registry: names-registry: [mios-gen names-registry] mios.toml not found at <ROOT>/usr/share/mios/mios.toml
 [98-drift-checks] VIOLATION: DB->TOML materialize round-trip drift detected (check 31) -- the database does not reproduce mios.toml, or its replace is not atomic and drift-gated; verify the seed and materialize mappings (miosd drift-check --only check_drift_projection)
+[98-drift-checks] VIOLATION: check_ratchet_ceilings_present: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: DB->/ctx materialize round-trip drift detected (check 32) -- verify the seed and materialize mappings (miosd drift-check --only check_drift_build_catalog)
     [canonical-bools] a required SSOT file is missing (<ROOT>/usr/share/mios/mios.toml), so nothing was compared
 [98-drift-checks] VIOLATION: check_canonical_bools: Non-canonical bool literal detected in mios.toml verbs (check 33)
 [98-drift-checks] VIOLATION: check_quadlet_privilege: mios.toml absent -- a tracked deliverable is missing, so this check cannot run
 [98-drift-checks] VIOLATION: check_unit_security:     [unit-security] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_units_verify: no unit found under usr/lib/systemd/system, so nothing was verified
-[98-drift-checks] VIOLATION: check_preset_roster_complete:     [preset-roster-complete] Missing preset file: <ROOT>/usr/lib/systemd/system-preset/90-mios.preset
+[98-drift-checks] VIOLATION: check_preset_roster_complete: generated Quadlet inventory unavailable; render with: mios-gen pod-quadlets --root <ROOT>
 [98-drift-checks] VIOLATION: check_var_closure: mios_var_closure.py absent -- a tracked deliverable is missing, so this check cannot run
 [98-drift-checks] VIOLATION: check_lint_is_final: a Containerfile's final instruction is invalid (Law 4 BOOTC-CONTAINER-LINT) -- bootc images must end with 'RUN bootc container lint', with or without --fatal-warnings; non-bootc images must not run it
 [98-drift-checks] VIOLATION: check_firstboot_degrade_open: [miosd:drift] Running native drift checks at root: <ROOT>
@@ -350,6 +349,7 @@ python3: can't open file '<ROOT>/tools/check-runtime.py': [Errno 2] No such file
 [98-drift-checks] VIOLATION: check_resolver_twin_equivalence: resolver twin equivalence check failed -- userenv.sh and mios_toml.py have drifted
 [98-drift-checks]   SKIP: resolver differential proptest needs cargo (interactive run)
 [98-drift-checks] VIOLATION: check_langx_shim_retirement: langx shim retirement: could not evaluate mios.toml [langx]: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_shim_delegates:     [shim-delegates] No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_template_conformance: check-template-conformance not found -- a tracked deliverable is missing, so this check cannot run
 [98-drift-checks] VIOLATION: check_doc_metric_derivation:     [check-doc-metrics] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 <SCRIPT>: <ROOT>/tools/lib/miosd.sh: No such file or directory
@@ -497,7 +497,7 @@ python3: can't open file '<ROOT>/tools/check-runtime.py': [Errno 2] No such file
 [98-drift-checks] VIOLATION: check_install_uninstall_symmetry:     [install-uninstall-symmetry] Uninstall-MiOS.ps1 is missing; the Windows install has no uninstaller
 [98-drift-checks] VIOLATION:     [ps-port-fallback-ssot] check_ps_port_fallback_ssot: a required SSOT file is missing, so nothing was compared
 [98-drift-checks] VIOLATION: check_github_slug_casing: cannot read the org from [image].name: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
-[98-drift-checks] VIOLATION: check_unit_dependency_closure:     [unit-dependency-closure] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_unit_dependency_closure: generated Quadlet inventory unavailable; render with: mios-gen pod-quadlets --root <ROOT>
 [98-drift-checks] VIOLATION: check_docs_ratchet:     [docs-ratchet] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_header_integrity:     [header-integrity] cannot enumerate the tree (git ls-files failed in <ROOT> (exit 128): fatal: not a git repository (or any of the parent directories): .git), so no file header was inspected
 [98-drift-checks] VIOLATION: check_condition_fidelity: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
@@ -541,7 +541,7 @@ python3: can't open file '<ROOT>/tools/check-docs.py': [Errno 2] No such file or
 [98-drift-checks] VIOLATION: check_negative_coverage: drift checks lacking negative test coverage
 [98-drift-checks] VIOLATION: check_verb_templates: verb templates compilation or placeholder validation failed
 [98-drift-checks] VIOLATION: check_pipe_boundaries: pipe-boundaries.manifest.json is missing
-Error: generate-standardize-docs: [standardize-docs] could not run: no Markdown files found under root '<ROOT>'
+[standardize-docs] could not run: no Markdown files found under root '<ROOT>'
 [98-drift-checks] VIOLATION: check_standardize_docs: specs/ markdown documentation is unstandardized -- run mios-gen standardize-docs
 [98-drift-checks] VIOLATION: check_vllm_name_canonical: found legacy MIOS_AI_VLLM_ or MIOS_AI_SGLANG_ long names in active code or automation
 python3: can't open file '<ROOT>/tools/pipe-parity-check.py': [Errno 2] No such file or directory
@@ -594,6 +594,7 @@ Error: generate-render-fastfetch: Missing SSOT toml file: <ROOT>/usr/share/mios/
 [98-drift-checks] VIOLATION: check_tasks_status_parity:     [status-parity] TASKS.md not found under <ROOT>, on disk or in tasks.jsonl
 [98-drift-checks] VIOLATION: check_agy_tasks:     [agy] VIOLATION: AGY-TASKS.md not found under <ROOT>, on disk or in tasks.jsonl
 [98-drift-checks] VIOLATION: check_mios_toml_integrity:     [toml-integrity] VIOLATION: usr/share/mios/mios.toml not found under <ROOT>
+[98-drift-checks] VIOLATION: check_mios_toml_integrity: Q17 vendor posture must keep all three prompt-injection modes in audit and provenance_taint=true
 [98-drift-checks] VIOLATION: check_privileged_quadlets_minimal:     [privileged-quadlets] VIOLATION: usr/share/mios/mios.toml not found under <ROOT>
 [98-drift-checks] VIOLATION: check_container_names:     [container-names] no [containers.*.Container] blocks found under <ROOT>
 [98-drift-checks] VIOLATION: check_service_urls:     [service-urls] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
@@ -655,7 +656,7 @@ Error: generate-render-ports: render-ports: <ROOT>/usr/share/mios/mios.toml coul
 Error: generate-render-globals: render-globals: <ROOT>/usr/share/mios/mios.toml does not exist
 [98-drift-checks] VIOLATION: check_globals_generated: automation/lib/globals.{sh,ps1} are stale -- they are GENERATED IN FULL from mios.toml; run mios-gen render-globals (never hand-edit them)
 [98-drift-checks] VIOLATION: check_ci_suite_coverage:     [ci-suites] mios.toml unreadable: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
-[98-drift-checks] VIOLATION: check_doc_near_duplicates: python3: can't open file '<ROOT>/tests/test-task-276-doc-near-duplicates.py': [Errno 2] No such file or directory
+[98-drift-checks] VIOLATION: check_doc_near_duplicates:     [doc-near-duplicates] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_manpages: Error: generate-render-manpages: render-manpages: <ROOT>/usr/share/mios/mios.toml could not be read: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_rust_test_coverage:     [rust-test-coverage] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
     [rust-categories] <ROOT>/usr/share/mios/mios.toml is missing
@@ -696,11 +697,12 @@ Error: generate-render-globals: render-globals: <ROOT>/usr/share/mios/mios.toml 
 FAIL: cannot read <ROOT>/llms.txt: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_llms_txt: mios-template-conform --llms-txt exited 1 without a result line, so llms.txt was not validated (output above; a binary older than --llms-txt needs a rebuild: cd tools/native && cargo build -p mios-template-conform)
 [98-drift-checks] VIOLATION: check_units_generated: IO error: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_units_generated: tools/check-unit-duplicates.sh is missing or not executable
 [98-drift-checks] VIOLATION: check_no_new_task_tests: [tests].max_task_test_files is missing or not a non-negative integer in mios.toml, so nothing bounds tests/test-task-* files
 [98-drift-checks] SKIPPED: 4 check(s) did not run:
 [98-drift-checks]   skipped: check_ps_env_parity (pwsh absent)
 [98-drift-checks]   skipped: check_resolver_differential_proptest (cargo missing)
 [98-drift-checks]   skipped: check_bake_ref_defaults (no git repository)
 [98-drift-checks]   skipped: check_target_languages (no git repository)
-[98-drift-checks] FAIL: 337 drift violation above
+[98-drift-checks] FAIL: 341 drift violation above
 ---- exit 1 ----

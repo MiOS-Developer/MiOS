@@ -963,7 +963,12 @@ required_ordered = ['[Unit]', '[Install]']
     fn from_test_task_1909_generative_end_end_conformance() {
         let config = shipped();
         let kinds = config["templates"].as_table().unwrap().keys();
-        let kinds: Vec<_> = kinds.filter(|kind| *kind != "placeholders").collect();
+        // A template with scaffold = false is only filled in by its generator.
+        let made = |kind: &&String| {
+            config["templates"][kind.as_str()].get("scaffold") != Some(&false.into())
+        };
+        let kinds = kinds.filter(|kind| *kind != "placeholders").filter(made);
+        let kinds: Vec<_> = kinds.collect();
         assert!(kinds.len() > 20, "{kinds:?}");
         let templates = checkout().join("usr/share/mios/templates");
         let mut unread = Vec::new();
