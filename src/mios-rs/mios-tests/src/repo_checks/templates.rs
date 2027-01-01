@@ -1,5 +1,6 @@
 // AI-hint: Tests of the file templates, their gate and the golden snapshots.
 // AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs
+use crate::repo_checks::faults::programs;
 use crate::support::*;
 use std::{fs, os::unix::fs::symlink, path::Path};
 
