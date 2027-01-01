@@ -518,15 +518,19 @@ pub const CASES: &[Case] = &[
         "check_template_conformance: a scaffold of every type, and one without its header",
         || {
             let templates = setting(&["templates"]).as_table().unwrap();
-            for name in templates.keys() {
-                if ["placeholders", "drift-check"].contains(&name.as_str()) {
+            // The check also looks for the program behind each generated type.
+            let generators = templates.values().filter_map(|kind| kind.get("generator"));
+            let generators: Vec<&str> = generators.map(|path| path.as_str().unwrap()).collect();
+            for (name, kind) in templates {
+                let made = kind.get("scaffold").and_then(toml::Value::as_bool);
+                if ["placeholders", "drift-check"].contains(&name.as_str()) || made == Some(false) {
                     continue;
                 }
                 let tree = Tree::new(
                     &Files(&[SSOT, "usr/libexec/mios/check-template-conformance"]),
                     &[],
                 )?;
-                for path in files(TEMPLATES) {
+                for path in files(TEMPLATES).iter().chain(&generators) {
                     copy(&repo().join(path), &tree.root().join(path))?;
                 }
                 let new = miosd("mios-new").args([name.as_str(), "gen-probe"]);
