@@ -112,6 +112,13 @@ def _section_task_1686():
             self.addCleanup(shutil.rmtree, d, True)
             os.makedirs(os.path.join(d, "usr/share/mios"))
             txt = open(TOML).read()
+            # Mirror existing golden fixtures in the isolated tree before injecting foo.
+            import tomllib
+            for entry in tomllib.loads(txt)["langx"].get("ported", {}).values():
+                fixture = entry["fixture"]
+                dest = os.path.join(d, fixture)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.copyfile(os.path.join(REPO, fixture), dest)
             if retired is not None:
                 txt = txt.replace("retired = []", "retired = %s" % retired, 1)
             open(os.path.join(d, "usr/share/mios/mios.toml"), "w").write(txt + extra)
@@ -1578,7 +1585,8 @@ standard library, no database and no network.
 
         def test_header_and_exactly_one_stamp(self):
             text = base_text()
-            self.assertTrue(text.startswith("# GENERATED FILE -- DO NOT EDIT."))
+            self.assertTrue(text.startswith("# AI-hint: "))
+            self.assertIn("\n# GENERATED FILE -- DO NOT EDIT.", text)
             self.assertEqual(text.count(mod.STAMP_PREFIX), 1)
 
         def test_stamp_shape_and_leaf_count(self):

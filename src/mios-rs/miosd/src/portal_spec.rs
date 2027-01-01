@@ -2,18 +2,25 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, usr/share/mios/mios.toml, usr/lib/systemd/system/mios-podman-ps.service, tests/test-task-3790-port-portal-spec-snapshot.py
 // AI-functions: run, write_spec, settings, bootc_block, git_dirty, private_index, count_dirty, span_s, merge
 
+use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const SPEC_SCHEMA: &str = "mios.status.spec.v1";
+pub const BOOTC_CACHE_TTL_S: u64 = 300;
+const BOOT_ID_PATH: &str = "/proc/sys/kernel/random/boot_id";
+const OSTREE_DEPLOY_PATH: &str = "/ostree/deploy";
 /// The throwaway account git runs as: never root, never the repo owner.
 const GIT_USER: &str = "nobody";
 const SERVICE: &str = "mios-podman-ps.service";
+static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub struct Settings {
     pub snapshot_dir: PathBuf,
@@ -117,7 +124,10 @@ pub fn settings(root: &Path) -> Option<Settings> {
     })
 }
 
+/// Display text without control and bidi characters, a home folder shown as ~; null when nothing is left.
 fn clean(value: Option<&Value>, limit: usize) -> Value {
+    static HOME: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"/(?:var/)?home/[^/\s]+").ok());
     let text: String = value
         .and_then(Value::as_str)
         .unwrap_or("")
@@ -128,9 +138,12 @@ fn clean(value: Option<&Value>, limit: usize) -> Value {
                 && !('\u{202a}'..='\u{202e}').contains(c)
                 && !('\u{2066}'..='\u{2069}').contains(c)
         })
-        .take(limit)
         .collect();
-    let text = text.trim();
+    let text = match &*HOME {
+        Some(home) => home.replace_all(&text, "~").into_owned(),
+        None => String::new(),
+    };
+    let text: String = text.trim().chars().take(limit).collect();
     if text.is_empty() {
         Value::Null
     } else {
@@ -404,6 +417,178 @@ fn bootc(exe: Option<&Path>, timeout: Duration) -> Value {
     bootc_block(text.as_deref())
 }
 
+fn bootc_cache_path(snapshot_dir: &Path) -> Option<PathBuf> {
+    snapshot_dir.parent().map(|p| p.join("bootc-cache.json"))
+}
+
+fn read_boot_id(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn ostree_mtime_ns(path: &Path) -> Option<i64> {
+    let meta = std::fs::metadata(path).ok()?;
+    meta.mtime()
+        .checked_mul(1_000_000_000)?
+        .checked_add(meta.mtime_nsec())
+}
+
+fn valid_cached_bootc(bootc: &Value) -> bool {
+    let Some(obj) = bootc.as_object() else {
+        return false;
+    };
+    if obj.len() != 5 {
+        return false;
+    }
+    let Some(state) = obj.get("state").and_then(Value::as_str) else {
+        return false;
+    };
+    if !matches!(state, "booted" | "not-bootc") {
+        return false;
+    }
+    [
+        "booted_image",
+        "booted_digest",
+        "staged_image",
+        "rollback_image",
+    ]
+    .iter()
+    .all(|k| obj.get(*k).is_some_and(|v| v.is_null() || v.is_string()))
+}
+
+fn read_bootc_cache(
+    cache_path: &Path,
+    now: u64,
+    boot_id: Option<&str>,
+    ostree_mtime_ns: Option<i64>,
+) -> Option<Value> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).custom_flags(libc::O_NOFOLLOW);
+    let mut f = opts.open(cache_path).ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > 65536 {
+        return None;
+    }
+    let mut buf = String::new();
+    f.read_to_string(&mut buf).ok()?;
+    let doc: Value = serde_json::from_str(&buf).ok()?;
+    let obj = doc.as_object()?;
+    let cached_ts = obj.get("ts")?.as_u64()?;
+    if now < cached_ts || now - cached_ts >= BOOTC_CACHE_TTL_S {
+        return None;
+    }
+    let bid_ok = match (obj.get("boot_id")?, boot_id) {
+        (Value::Null, None) => true,
+        (Value::String(a), Some(b)) => a == b,
+        _ => false,
+    };
+    if !bid_ok {
+        return None;
+    }
+    let mtime_ok = match (obj.get("ostree_mtime_ns")?, ostree_mtime_ns) {
+        (Value::Null, None) => true,
+        (Value::Number(n), Some(m)) => n.as_i64() == Some(m),
+        _ => false,
+    };
+    if !mtime_ok {
+        return None;
+    }
+    let bootc = obj.get("bootc")?;
+    valid_cached_bootc(bootc).then(|| bootc.clone())
+}
+
+fn write_bootc_cache(
+    cache_path: &Path,
+    ts: u64,
+    boot_id: Option<&str>,
+    ostree_mtime_ns: Option<i64>,
+    bootc: &Value,
+) {
+    use std::io::Write;
+    if !valid_cached_bootc(bootc) {
+        return;
+    }
+    let Some(parent) = cache_path.parent() else {
+        return;
+    };
+    let Ok(pmeta) = std::fs::symlink_metadata(parent) else {
+        return;
+    };
+    if !pmeta.is_dir() {
+        return;
+    }
+    // SAFETY: geteuid has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    if euid != 0 && pmeta.uid() != euid {
+        return;
+    }
+    let payload = json!({
+        "ts": ts,
+        "boot_id": boot_id,
+        "ostree_mtime_ns": ostree_mtime_ns,
+        "bootc": bootc,
+    });
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return;
+    };
+    let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".bootc-cache.json.{}.{}.tmp",
+        std::process::id(),
+        seq
+    ));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true).mode(0o600);
+    let res = (|| -> std::io::Result<()> {
+        let mut f = opts.open(&tmp)?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, cache_path)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn bootc_cached_with<F>(
+    snapshot_dir: &Path,
+    now: u64,
+    timeout: Duration,
+    boot_id_path: &Path,
+    ostree_path: &Path,
+    probe: &mut F,
+) -> Value
+where
+    F: FnMut(Duration) -> Value,
+{
+    let cache_path = bootc_cache_path(snapshot_dir);
+    let boot_id = read_boot_id(boot_id_path);
+    let ostree_ns = ostree_mtime_ns(ostree_path);
+    if let Some(ref cp) = cache_path {
+        if let Some(cached) = read_bootc_cache(cp, now, boot_id.as_deref(), ostree_ns) {
+            return cached;
+        }
+    }
+    let res = probe(timeout);
+    if let Some(ref cp) = cache_path {
+        write_bootc_cache(cp, now, boot_id.as_deref(), ostree_ns, &res);
+    }
+    res
+}
+
+fn bootc_cached(snapshot_dir: &Path, now: u64, timeout: Duration) -> Value {
+    bootc_cached_with(
+        snapshot_dir,
+        now,
+        timeout,
+        Path::new(BOOT_ID_PATH),
+        Path::new(OSTREE_DEPLOY_PATH),
+        &mut |timeout| bootc(which("bootc").as_deref(), timeout),
+    )
+}
+
 /// Write <snapshot_dir>/spec.json atomically (tmp in the same directory, fsync, rename), mode 0640.
 pub fn write_spec(s: &Settings, now: Option<u64>) -> std::io::Result<PathBuf> {
     use std::io::Write;
@@ -416,7 +601,7 @@ pub fn write_spec(s: &Settings, now: Option<u64>) -> std::io::Result<PathBuf> {
     let mut doc = Map::new();
     doc.insert("schema".into(), json!(SPEC_SCHEMA));
     doc.insert("ts".into(), json!(ts));
-    doc.insert("bootc".into(), bootc(which("bootc").as_deref(), timeout));
+    doc.insert("bootc".into(), bootc_cached(&s.snapshot_dir, ts, timeout));
     doc.insert(
         "git_dirty".into(),
         git_dirty(&s.repo_root, s.index_dir.as_deref(), timeout).map_or(Value::Null, |n| json!(n)),
@@ -763,15 +948,17 @@ mod tests {
             let bootc = bootc(which("bootc").as_deref(), LIMIT);
             assert_eq!(
                 text,
-                json!({"schema": "mios.status.spec.v1", "ts": ts, "bootc": bootc, "git_dirty": dirty}),
+                json!({"schema": "mios.status.spec.v1", "ts": ts, "bootc": &bootc, "git_dirty": dirty}),
                 "{root}"
             );
             assert_eq!((code, files), (0, 1), "{root}");
             assert_eq!(spec.metadata().unwrap().mode() & 0o7777, 0o640, "{root}");
+            let kept = repo.at("bootc-cache.json").exists();
+            assert_eq!(kept, valid_cached_bootc(&bootc), "{root}");
         }
         for (what, dir, timeout) in [
             ("two probes outlast the unit", &snap, 40),
-            ("no such directory", &snap.join("missing"), 20),
+            ("no such directory", &snap.join("missing/status"), 20),
         ] {
             assert_eq!(write(dir, "repo", timeout), (1, None, 0), "{what}");
         }
@@ -811,6 +998,83 @@ mod tests {
                 .status();
             assert!(write.unwrap().success());
             assert_eq!(bootc(Some(&exe), LIMIT), want, "{says}");
+        }
+    }
+
+    /// The bootc answer kept beside the snapshot directory: used within its time, asked again after a reboot, a new
+    /// deployment or a clock that went back.
+    #[test]
+    fn the_bootc_answer_is_kept_until_something_changed() {
+        let place = tempfile::tempdir().unwrap();
+        let at = |name: &str| place.path().join(name);
+        let (snap, boot, ostree) = (at("snap"), at("boot_id"), at("ostree"));
+        let cache = at("bootc-cache.json");
+        std::fs::create_dir(&snap).unwrap();
+        std::fs::create_dir(&ostree).unwrap();
+        let deployed = |secs| {
+            let dir = std::fs::File::open(&ostree).unwrap();
+            dir.set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+                .unwrap();
+        };
+        let booted = bootc_block(Some(
+            r#"{"status":{"booted":{"image":{"image":{"image":"ghcr.io/example/mios:latest"},"imageDigest":"sha256:abc"}},"staged":null,"rollback":null}}"#,
+        ));
+        // (the answer, whether bootc was asked)
+        let ask = |now, says: &Value| {
+            let mut asked = false;
+            let answer = bootc_cached_with(&snap, now, LIMIT, &boot, &ostree, &mut |_| {
+                asked = true;
+                says.clone()
+            });
+            (answer, asked)
+        };
+        let end = 1000 + BOOTC_CACHE_TTL_S;
+        for (what, id, dir, now, asked) in [
+            ("the first time", "a", 1, 1000, true),
+            ("within its time", "a", 1, end - 1, false),
+            ("its time is over", "a", 1, end, true),
+            ("the clock went back", "a", 1, end - 1, true),
+            ("after a reboot", "b", 1, end - 1, true),
+            ("a new deployment", "b", 2, end - 1, true),
+            ("nothing changed", "b", 2, end - 1, false),
+        ] {
+            std::fs::write(&boot, format!("{id}\n")).unwrap();
+            deployed(dir);
+            assert_eq!(ask(now, &booted), (booted.clone(), asked), "{what}");
+        }
+        assert_eq!(cache.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(&snap).unwrap().count(), 0);
+
+        // An answer that was not one is never kept, nor believed from the file.
+        let none = bootc_block(None);
+        std::fs::remove_file(&cache).unwrap();
+        assert_eq!(ask(1000, &none), (none.clone(), true));
+        assert!(!cache.exists());
+        let kept = json!({"ts": 1000, "boot_id": "b", "ostree_mtime_ns": ostree_mtime_ns(&ostree), "bootc": none});
+        for text in [kept.to_string(), "{corrupt".into()] {
+            std::fs::write(&cache, &text).unwrap();
+            assert_eq!(ask(1000, &booted), (booted.clone(), true), "{text}");
+        }
+
+        // A link is not followed; the file replaces it.
+        let other = at("other");
+        std::fs::write(&other, "keep").unwrap();
+        std::fs::remove_file(&cache).unwrap();
+        std::os::unix::fs::symlink(&other, &cache).unwrap();
+        assert_eq!(ask(1000, &booted), (booted.clone(), true));
+        assert_eq!(std::fs::read(&other).unwrap(), b"keep");
+        assert!(!std::fs::symlink_metadata(&cache).unwrap().is_symlink());
+
+        // A place this account may not write to only costs the cache.
+        if !is_root() {
+            let closed = at("closed");
+            std::fs::create_dir_all(closed.join("snap")).unwrap();
+            mode(&closed, 0o555);
+            let mut says = |_| booted.clone();
+            let got = bootc_cached_with(&closed.join("snap"), 1, LIMIT, &boot, &ostree, &mut says);
+            assert_eq!(got, booted);
+            assert!(!closed.join("bootc-cache.json").exists());
+            mode(&closed, 0o755);
         }
     }
 }

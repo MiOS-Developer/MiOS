@@ -15,6 +15,9 @@
 //          desktop rate). While mios-pacing holds this surface's frame callbacks to W, each window instead takes ONE
 //          step per frame, just before the frame's sync (afterAnimating), so every commit carries a new step and the
 //          wallpaper presents at W. A self-check falls back to the timer if steps run faster than 1.5 W (no pacing).
+//          Idle-output throttling: never exit or disable mios-wallpaper; pause stepping whenever no output
+//          window is mapped/visible (or the app is suspended), and avoid queuing extra steps on an in-flight
+//          Virtual-* (software virtio-gpu) output until its previous step finishes rendering.
 // AI-related: usr/share/mios/wallpaper/MeshGradient.qml, usr/share/mios/wallpaper/WebHost.qml, tools/native/mios-wallpaperd, [theme.wallpaper]
 import QtQuick
 import QtQml.Models
@@ -63,6 +66,36 @@ QtObject {
         const c = rgb(query["bg"] || query["a0"], defaultPalette[0])
         return Qt.vector4d(c[0], c[1], c[2], 1)
     }
+    // New supervisors pass the resolved SSOT value in the same URL. The
+    // exact canonical file fallback supports a live data-only update on the
+    // existing supervisor. Never use monitor SDR brightness as a driver.
+    property real hdrExposure: num("hdrExposure", 1.0, 0.5, 4.0)
+    function readHdrExposure() {
+        if (query["hdrExposure"] !== undefined) return
+        const xhr = new XMLHttpRequest()
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE) return
+            let section = ""
+            for (const line of xhr.responseText.split("\n")) {
+                const h = line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/)
+                if (h) { section = h[1]; continue }
+                if (section !== "theme.wallpaper") continue
+                const m = line.match(/^\s*hdr_exposure\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(?:#.*)?$/)
+                if (m) {
+                    const v = Number(m[1])
+                    if (v >= 0.5 && v <= 4.0) host.hdrExposure = v
+                    return
+                }
+            }
+        }
+        xhr.open("GET", "file:///usr/share/mios/mios.toml")
+        xhr.send()
+    }
+    onHdrExposureChanged: console.info("mios-wallpaper: HDR diffuse exposure", hdrExposure)
+    Component.onCompleted: {
+        console.info("mios-wallpaper: HDR diffuse exposure", hdrExposure)
+        readHdrExposure()
+    }
     readonly property real dark: (query["mode"] || "dark").toLowerCase() === "light" ? 0 : 1
     readonly property real refFps: num("ref", num("fps", 30, 1, 240), 1, 240)
     property real fps: num("fps", 30, 1, 240)
@@ -89,6 +122,17 @@ QtObject {
     readonly property string capture: query["capture"] || ""
     readonly property bool quitAfter: query["quit"] === "1"
 
+    // ---- idle-output throttling: pause frames while unmapped/suspended without stopping the host ----
+    readonly property bool appSuspended: Qt.application.state === Qt.ApplicationSuspended
+        || Qt.application.state === Qt.ApplicationHidden
+    property int activeOutputs: 0
+    readonly property bool hasActiveOutput: Qt.application.screens.length > 0 && host.activeOutputs > 0 && !host.appSuspended
+    function setOutputActive(wasActive, nowActive) {
+        if (wasActive === nowActive)
+            return
+        host.activeOutputs = Math.max(0, host.activeOutputs + (nowActive ? 1 : -1))
+    }
+
     // ---- ONE clock for every output ----
     readonly property double startedMs: Date.now()
     property int captured: 0
@@ -98,7 +142,7 @@ QtObject {
     property Timer clock: Timer {
         interval: Math.max(1, Math.round(1000 / host.rate))
         repeat: true
-        running: host.fixedSteps === 0 && !host.paced && (!host.still || host.settling)
+        running: host.fixedSteps === 0 && !host.paced && host.hasActiveOutput && (!host.still || host.settling)
         triggeredOnStart: true
         onTriggered: host.tick(host.simTime())
     }
@@ -177,7 +221,81 @@ QtObject {
             screen: modelData
             x: modelData.virtualX
             y: modelData.virtualY
-            Component.onCompleted: { win.screen = win.modelData; win.visible = true }
+            readonly property bool bridgeAvailable: typeof hdrBridge !== "undefined"
+            property bool hdrPending: false
+            property bool hdrReady: false
+            property real hdrReference: 0
+            property real hdrPeak: 0
+            readonly property bool isVirtualOutput: win.modelData !== null && win.modelData !== undefined
+                && String(win.modelData.name).startsWith("Virtual-")
+            readonly property bool outputActive: win.visible
+                && win.visibility !== Window.Hidden
+                && win.visibility !== Window.Minimized
+                && win.width > 0 && win.height > 0
+                && win.modelData !== null && win.modelData !== undefined
+            property bool countedActive: false
+            function syncOutputActive() {
+                const next = win.outputActive
+                if (next === win.countedActive)
+                    return
+                host.setOutputActive(win.countedActive, next)
+                win.countedActive = next
+            }
+            onOutputActiveChanged: {
+                win.syncOutputActive()
+                if (win.outputActive && host.paced && !host.appSuspended)
+                    win.update()
+            }
+            Component.onCompleted: {
+                win.screen = win.modelData
+                win.hdrPending = win.bridgeAvailable && hdrBridge.prepare(win)
+                win.visible = true
+                win.syncOutputActive()
+            }
+            Component.onDestruction: {
+                if (win.countedActive) {
+                    host.setOutputActive(true, false)
+                    win.countedActive = false
+                }
+            }
+            // Keep content black until actual swapchain format and output
+            // metadata are confirmed by the native bridge. Original legacy
+            // qml runner never supplies hdrBridge and is unaltered SDR.
+            Connections {
+                target: win.bridgeAvailable ? hdrBridge : null
+                function onSwapchainChecked(candidate, ok, reference, peak) {
+                    if (candidate !== win || !win.hdrPending) return
+                    if (ok) {
+                        win.hdrReference = reference
+                        win.hdrPeak = peak
+                        win.hdrReady = true
+                    } else {
+                        hdrBridge.fallback(win)
+                    }
+                    win.hdrPending = false
+                }
+                function onMetadataRechecked(candidate, valid) {
+                    if (candidate !== win || !win.hdrReady || valid) return
+                    win.hdrPending = true
+                    hdrBridge.fallback(win)
+                    win.hdrReady = false
+                    win.hdrPending = false
+                }
+            }
+            Timer {
+                interval: 5000
+                repeat: true
+                running: win.hdrReady
+                onTriggered: hdrBridge.revalidate(win, win.hdrReference, win.hdrPeak)
+            }
+            Timer {
+                interval: 3000
+                running: win.hdrPending
+                onTriggered: {
+                    hdrBridge.fallback(win)
+                    win.hdrPending = false
+                }
+            }
             width: modelData.width
             height: modelData.height
             color: "black"
@@ -195,6 +313,11 @@ QtObject {
             MeshGradient {
                 id: ocean
                 anchors.fill: parent
+                visible: !win.hdrPending
+                hdrEnabled: win.hdrReady
+                hdrReferenceNits: win.hdrReference
+                hdrPeakNits: win.hdrPeak
+                hdrExposure: host.hdrExposure
                 colors: host.colors
                 bg: host.bg
                 dark: host.dark
@@ -211,12 +334,20 @@ QtObject {
             Connections {
                 target: host
                 function onTick(t) {
+                    if (!win.outputActive || host.appSuspended)
+                        return
+                    if (win.isVirtualOutput && ocean.requested)
+                        return
                     ocean.intro = host.introMs > 0 ? Math.min(1, (Date.now() - win.shownMs) / host.introMs) : 1
                     ocean.step(t)
                 }
                 // entering paced mode: ask for the first frame (each paced frame then asks for the next)
                 function onPacedChanged() {
-                    if (host.paced)
+                    if (host.paced && win.outputActive && !host.appSuspended)
+                        win.update()
+                }
+                function onAppSuspendedChanged() {
+                    if (!host.appSuspended && host.paced && win.outputActive)
                         win.update()
                 }
             }
@@ -224,7 +355,7 @@ QtObject {
             // that frame at W, so commits = steps = W. update() keeps the loop when nothing else asks for a frame.
             property int pacedSteps: 0
             onAfterAnimating: {
-                if (!host.paced || !win.visible)
+                if (!host.paced || !win.outputActive || host.appSuspended)
                     return
                 win.pacedSteps++
                 ocean.intro = host.introMs > 0 ? Math.min(1, (Date.now() - win.shownMs) / host.introMs) : 1
@@ -234,7 +365,7 @@ QtObject {
             property Timer pacedCheck: Timer {
                 interval: 2000
                 repeat: true
-                running: host.paced
+                running: host.paced && win.outputActive && !host.appSuspended
                 onRunningChanged: win.pacedSteps = 0
                 onTriggered: {
                     const rate = win.pacedSteps / 2
@@ -270,7 +401,8 @@ QtObject {
             }
             onWidthChanged: host.settle()
             onHeightChanged: host.settle()
-            onVisibleChanged: if (visible && host.fixedSteps > 0) fixedStartTimer.start()
+            onVisibleChanged: if (visible && !hdrPending && host.fixedSteps > 0) fixedStartTimer.start()
+            onHdrPendingChanged: if (!hdrPending && visible && host.fixedSteps > 0) fixedStartTimer.start()
             property Timer fixedStartTimer: Timer { interval: 200; onTriggered: win.fixedStep() }
         }
     }

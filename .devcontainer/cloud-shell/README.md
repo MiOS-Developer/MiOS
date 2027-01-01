@@ -311,21 +311,36 @@ systemd *(GCE/AWS/Codespaces with systemd: user units or user Quadlets instead)*
 ## Codex Cloud environment
 
 The main [README's Codex Cloud section](../../README.md#codex-cloud-environment)
-contains paste blocks for every environment-editor field. `codex-cloud.sh`
-installs the Dev Containers CLI, starts the canonical MiOS Fedora devcontainer
-through Podman, applies its create/start lifecycle and installs `mios-dev`.
-The wrapper runs commands as the devcontainer user; it maps the primary checkout
-to `/workspaces/MiOS` and selected public sibling checkouts to their SSOT paths.
+contains the environment-editor fields. `codex-cloud.sh` starts the canonical
+MiOS Fedora devcontainer with the shared lifecycle and installs `mios-dev`.
+A root control host retains the Podman installation path. A non-root managed
+Codex host must already supply a working local rootless Docker or Podman runtime;
+the installer never requests host root, starts another daemon, or changes
+checkout ownership. Its entry point and wrapper install under `~/.local/bin`.
+The canonical UID 1000 inside the image must share writable checkouts with the
+host user. The lifecycle verifies this in both directions before post-create;
+if Docker's UID mapping prevents it, use a supported runtime with compatible
+mapping (Podman keep-id or a provider-managed equivalent).
 
-Installation requires a cloud control host that permits Podman containers. It
-fails when the runtime, build, lifecycle, Fedora check, required CLI execution
-or gateway readiness check fails. It does not replace the provider's host OS.
-The shared Containerfile owns package and agent installation from SSOT; this
-script installs only control-host prerequisites and the container launcher.
+The shared Containerfile owns package and agent installation from SSOT. The
+preflight requires sufficient actual runtime storage; the standard Core pull
+requires at least `[deployment.cloud].core_min_free_gb`. An authorized registry
+credential must already be configured for private images. The installer uses
+the runtime's normal pull without reading or exporting credential values. A
+registry 401, missing canonical registry digest, incompatible workspace mapping
+or failed Fedora, profile, CLI or gateway check means the environment is not
+ready. The check reports the observed registry digest and devcontainer ID; it
+does not prove an unpublished or newer image exists. Rootless mode never
+selects the privileged artifact-builder profile.
 
-Run `/usr/local/libexec/mios-codex-cloud start` at task startup; run its `check`
-mode to repeat readiness checks. A saved cloud filesystem does not imply that
-background services or containers survived a restart. No credentials are added
+From the actual MiOS checkout, run at task startup:
+```bash
+bash .devcontainer/cloud-shell/codex-cloud.sh start
+bash .devcontainer/cloud-shell/codex-cloud.sh check
+```
+For commands, use `mios-dev` or `"$HOME/.local/bin/mios-dev"` on a non-root host.
+A saved cloud configuration alone does not prove that installation ran or that
+its prepared filesystem and runtime image are usable. No credentials are added
 to images or automatically read from the private `.secrets` repository.
 
 ## Hosted agent sandbox without containers

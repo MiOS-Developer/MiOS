@@ -4,6 +4,118 @@
 # AI-functions: _log, _fail
 set -euo pipefail
 
+# Single engine boundary for Just, miosd image-build, CI and the local driver.
+# The caller owns signing secret mounts. Never put a credential in a label or ARG.
+_compose_image() (
+    set -euo pipefail
+    local stage="$1" engine="$2" output="$3"
+    shift 3
+    local getter=./usr/libexec/mios/mios-toml-get
+    local revision core base id layers result child tmp receipt expected="" digest="" i
+    local -a options=() from=()
+    local -a git=(git -c "safe.directory=$PWD")
+    revision="$("${git[@]}" rev-parse --verify 'HEAD^{commit}')"
+    "${git[@]}" diff --quiet --no-ext-diff HEAD -- || { echo "Composition requires a clean source revision" >&2; exit 1; }
+    receipt="${XDG_STATE_HOME:-$HOME/.local/state}/mios/build/core/$revision"
+    core="$("$getter" --vendor image core_local_tag)"
+    base="${MIOS_BASE_IMAGE:-$("$getter" --vendor image base)}"
+    [[ -n "$base" && -n "$core" && -n "$output" ]] || exit 2
+    case "$stage" in
+        core) [[ "$output" == "$core" ]] || exit 2 ;;
+        full|pair) [[ "$output" != "$core" ]] || exit 2 ;;
+        *) echo "Unknown MiOS image stage: $stage" >&2; exit 2 ;;
+    esac
+    while (( $# )); do
+        case "$1" in
+            --build-arg)
+                case "$2" in
+                    CORE_MANIFEST_DIGEST=*)
+                        digest="${2#*=}"
+                        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
+                        options+=("$1" "$2") ;;
+                    CORE_IMAGE=*) [[ "${2#*=}" == "$core" ]] || exit 2 ;;
+                    BASE_IMAGE=*|MIOS_SOURCE_REVISION=*|MIOS_PROFILES_DEFAULT=*)
+                        echo "Parent, revision and profile are selected by the driver" >&2; exit 2 ;;
+                    *) options+=("$1" "$2") ;;
+                esac
+                shift 2 ;;
+            -t|--tag|--target|--target=*|--iidfile*|--squash*|--build-arg=*)
+                echo "Reserved image composition option: ${1%%=*}" >&2; exit 2 ;;
+            *) options+=("$1"); shift ;;
+        esac
+    done
+    if [[ "$stage" == pair ]]; then
+        local -a floor_args=()
+        for ((i=0; i < ${#options[@]}; ++i)); do
+            if [[ "${options[i]}" == --build-arg && "${options[i+1]}" == MIOS_BAKE_BOUND_IMAGES=* ]]; then
+                i=$((i+1))
+            elif [[ "${options[i]}" == --secret && "${options[i+1]}" == id=mios_rpm_signing_key,* ]]; then
+                i=$((i+1))
+            else
+                floor_args+=("${options[i]}")
+            fi
+        done
+        _compose_image core "$engine" "$core" "${floor_args[@]}" --build-arg MIOS_BAKE_BOUND_IMAGES=0
+        stage=full
+    fi
+    tmp="$(mktemp -d)"
+    trap 'rm -f -- "$tmp/iid"; rmdir "$tmp"' EXIT
+    if [[ "$stage" == full ]]; then
+        # A mutable tag is only a lookup. Bind the actual FROM to the local
+        # content ID with no pull, then compare every inherited rootfs diff ID.
+        local parent
+        if [[ -n "$digest" ]]; then
+            # CI verified this exact manifest with the workflow identity before pull.
+            local ref
+            ref="$("$getter" --vendor image name)@$digest"
+            expected="$("$engine" image inspect --format '{{.ID}}' "$ref")"
+        else
+            [[ -s "$receipt" ]] || { echo "Missing local Core build receipt for $revision. Run just build-core." >&2; exit 1; }
+            expected="$(<"$receipt")"
+        fi
+        [[ "${expected#sha256:}" =~ ^[0-9a-f]{64}$ ]] || exit 1
+        parent="$("$engine" image inspect --format '{{.ID}}' "$core")"
+        id="${parent#sha256:}"
+        [[ "$id" =~ ^[0-9a-f]{64}$ ]] || { echo "Build Core for $revision first" >&2; exit 1; }
+        if [[ "${expected#sha256:}" != "$id" ]]; then
+            echo "Core tag no longer points at the verified manifest" >&2
+            exit 1
+        fi
+        local identity
+        identity="$("$engine" image inspect --format '{{index .Config.Labels "io.mios.profile"}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "containers.bootc"}}' "$id")"
+        [[ "$identity" == "core $revision 1" ]] || { echo "Wrong Core parent for $revision" >&2; exit 1; }
+        layers="$("$engine" image inspect --format '{{range .RootFS.Layers}}{{println .}}{{end}}' "$id")"
+        [[ -n "$layers" ]] || { echo "Core image has no layers" >&2; exit 1; }
+        from=(--pull=never --build-arg "CORE_IMAGE=$id")
+    fi
+    "$engine" build "${options[@]}" --layers --skip-unused-stages --target "$stage" \
+        --build-arg "BASE_IMAGE=$base" --build-arg "MIOS_PROFILES_DEFAULT=$stage" \
+        --build-arg "MIOS_SOURCE_REVISION=$revision" "${from[@]}" --iidfile "$tmp/iid" -f Containerfile .
+    result="$(<"$tmp/iid")"
+    [[ "${result#sha256:}" =~ ^[0-9a-f]{64}$ ]] || exit 1
+    if [[ "$stage" == full ]]; then
+        child="$("$engine" image inspect --format '{{range .RootFS.Layers}}{{println .}}{{end}}' "$result")"
+        [[ "$child" == "$layers"$'\n'* ]] || { echo "Full lost or rewrote Core layers" >&2; exit 1; }
+    fi
+    [[ "$("$engine" image inspect --format '{{index .Config.Labels "io.mios.profile"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$result")" == "$stage $revision" ]] || exit 1
+    "$engine" tag "$result" "$output"
+    if [[ "$stage" == core ]]; then
+        # Keep the immutable parent outside the checkout and never trust a tag alone.
+        umask 077
+        mkdir -p -- "${receipt%/*}"
+        local next
+        next="$(mktemp "${receipt}.XXXXXXXX")"
+        printf '%s\n' "$result" >"$next"
+        mv -fT -- "$next" "$receipt"
+    fi
+)
+
+if [[ "${1:-}" == --compose ]]; then
+    shift
+    _compose_image "$@"
+    exit 0
+fi
+
 if command -v mios-dashboard >/dev/null 2>&1; then
     mios-dashboard 2>/dev/null || true
 elif [[ -f /etc/motd ]]; then
@@ -438,14 +550,11 @@ fi
 unset _gh_tok
 python3 "$BUILD_CTX/usr/lib/mios/mios_access.py" image > "$_secret_dir/mios_people" || true
 [[ ! -s "$_secret_dir/mios_people" ]] || _gh_secret+=(--secret "id=mios_people,src=$_secret_dir/mios_people")
-if cd "$BUILD_CTX" && sudo podman build \
+if cd "$BUILD_CTX" && sudo MIOS_BASE_IMAGE="$_base_image" bash ./usr/libexec/mios/mios-build-driver --compose pair podman localhost/mios:latest \
         --network=host \
         "${_gh_secret[@]}" \
         --secret "id=mios_rpm_signing_key,src=$MIOS_RPM_SIGNING_KEY_FILE" \
-        --build-arg "BASE_IMAGE=$_base_image" \
-        -t localhost/mios:latest \
-        -f Containerfile \
-        . 2>&1 | tee -a "$LOG_FILE"; then
+        --device /dev/fuse --cap-add all 2>&1 | tee -a "$LOG_FILE"; then
     _log "podman build succeeded (image in rootful containers storage)"
 else
     _fail "podman build failed -- see $LOG_FILE"

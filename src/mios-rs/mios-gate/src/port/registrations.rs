@@ -120,6 +120,129 @@ fn base(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// The first group of every match.
+fn names(pattern: &str, text: &str) -> Result<BTreeSet<String>, String> {
+    let found = regex(pattern)?;
+    let found = found.captures_iter(text).map(|c| c[1].to_owned());
+    Ok(found.collect())
+}
+
+/// What the harness of negative tests holds.
+pub(super) struct Negatives {
+    pub defined: BTreeSet<String>,
+    pub invoked: BTreeSet<String>,
+    /// The checks that a test turns red.
+    pub covered: BTreeSet<String>,
+}
+
+/// A helper that plants a fault for the check it is given: its name, its brackets, how a test
+/// ends the call, and the steps without which it proves nothing, in their order.
+type Helper = (
+    &'static str,
+    [&'static str; 2],
+    &'static str,
+    &'static [&'static str],
+);
+const HELPERS: &[Helper] = &[
+    (
+        "_ssot_plant_case",
+        ["{", "}"],
+        " ",
+        &[
+            r#"local check="$1" "#,
+            r#"_neg_gate "$check" || die "#,
+            r#"sed -i -E "$sedexpr" "$toml""#,
+            r#"if _neg_gate "$check"; then"#,
+            "die ",
+            "fi",
+            r#"cp -p "$backup" "$toml" && "#,
+            r#"_neg_gate "$check" || die "#,
+        ],
+    ),
+    (
+        "_test_names_registry_readonly",
+        ["(", ")"],
+        " || die ",
+        &[
+            r#"local gate="$1" "#,
+            "_names_fixture_gate() {",
+            r#"MIOS_DRIFT_CHECK_ROOT="$fixture" bash "$ROOT/automation/98-drift-checks.sh" "$gate""#,
+            "_names_fixture_gate >/dev/null || die ",
+            r#"rm "$fixture/consumer.sh""#,
+            r#"if output="$(_names_fixture_gate 2>&1)"; then"#,
+            "die ",
+            "fi",
+            "printf ",
+            "_names_fixture_gate >/dev/null || die ",
+        ],
+    ),
+];
+
+impl Negatives {
+    pub fn read(harness: &str) -> Result<Negatives, String> {
+        let mut covered = names(
+            r#"(?:_neg_gate|\.sh"|"\$[A-Za-z_]\w*")[\s\\]+"?(check_[a-z0-9_]+)\b"#,
+            harness,
+        )?;
+        covered.extend(by_helper(harness)?);
+        Ok(Negatives {
+            defined: names(r"(?m)^(test_[a-z0-9_]+)\(\)", harness)?,
+            invoked: names(
+                r"(?m)^[ \t]*(?:_run_test[ \t]+)?(test_[a-z0-9_]+)[ \t]*$",
+                harness,
+            )?,
+            covered,
+        })
+    }
+}
+
+/// The checks that a test main() runs hands, by name, to a helper that still proves red and green.
+fn by_helper(harness: &str) -> Result<BTreeSet<String>, String> {
+    let none = Ok(BTreeSet::new());
+    // Earlier fixtures embed a main() of their own.
+    let Some((_, last)) = harness.rsplit_once("\nmain() {\n") else {
+        return none;
+    };
+    let (main, after) = last.split_once("\n}\n").unwrap_or((last, ""));
+    if !after.lines().any(|line| line == r#"main "$@""#) {
+        return none;
+    }
+    let body = |name: &str, [open, close]: [&str; 2]| -> Vec<&str> {
+        let start = format!("\n{name}() {open}\n");
+        let block = harness.split_once(&start).map_or("", |(_, rest)| rest);
+        let block = block.split_once(&format!("\n{close}"));
+        block.map_or(vec![], |(block, _)| block.lines().map(str::trim).collect())
+    };
+    let braces = ["{", "}"];
+    if !body("_run_test", braces).contains(&r#"( "$1" ) || rc=$?"#)
+        || !body("_neg_gate", braces)
+            .contains(&r#"bash "${ROOT}/automation/98-drift-checks.sh" "$1" 2>&1)""#)
+    {
+        return none;
+    }
+    let mut helpers = HELPERS.to_vec();
+    helpers.retain(|(name, brackets, _, steps)| {
+        let body = body(name, *brackets);
+        let mut lines = body.iter();
+        steps
+            .iter()
+            .all(|step| lines.any(|line| line.starts_with(step)))
+    });
+    let mut checks = names(r"(?m)^[ \t]*_run_test test_([a-z0-9_]+)[ \t]*$", main)?;
+    checks.retain(|name| {
+        let test = body(&format!("test_{name}"), braces);
+        let first = test
+            .iter()
+            .find(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("log "));
+        first.is_some_and(|line| {
+            helpers
+                .iter()
+                .any(|(helper, _, end, _)| line.starts_with(&format!("{helper} check_{name}{end}")))
+        })
+    });
+    Ok(checks.iter().map(|name| format!("check_{name}")).collect())
+}
+
 struct Snapshot {
     tools: BTreeSet<String>,
     /// Text of each file that may call a tool, without its comment lines.
@@ -127,17 +250,11 @@ struct Snapshot {
     defined: BTreeSet<String>,
     /// None when the gate has no main().
     dispatched: Option<BTreeSet<String>>,
-    neg_invoked: BTreeSet<String>,
-    neg_covered: BTreeSet<String>,
+    negatives: Negatives,
 }
 
 impl Snapshot {
     fn take(src: &Source, files: &BTreeSet<String>, cfg: &Settings) -> Result<Snapshot, String> {
-        let names = |pattern: &str, text: &str| -> Result<BTreeSet<String>, String> {
-            let found = regex(pattern)?;
-            let found = found.captures_iter(text).map(|c| c[1].to_owned());
-            Ok(found.collect())
-        };
         let any = |globs: &[Pattern], path: &str| globs.iter().any(|g| g.matches(path));
         let gate = src.read(&cfg.gate).unwrap_or_default();
         let harness = src.read(&cfg.harness).unwrap_or_default();
@@ -171,11 +288,7 @@ impl Snapshot {
                 .captures(&gate)
                 .map(|body| names(dispatch, &body[1]))
                 .transpose()?,
-            neg_invoked: names(r"(?m)^\s*(?:_run_test\s+)?(test_[a-z0-9_]+)\s*$", &harness)?,
-            neg_covered: names(
-                r#"(?:_neg_gate|\.sh"|"\$[A-Za-z_]\w*")[\s\\]+"?(check_[a-z0-9_]+)\b"#,
-                &harness,
-            )?,
+            negatives: Negatives::read(&harness)?,
         })
     }
 }
@@ -241,12 +354,12 @@ fn registrations(ctx: &Ctx, allow: &str) -> Result<Check, String> {
                 out.push(format!("{check} was dispatched at HEAD and is no longer"));
             }
         }
-        for check in prev.neg_covered.difference(&cur.neg_covered) {
+        for check in prev.negatives.covered.difference(&cur.negatives.covered) {
             if dispatched.contains(check) {
                 out.push(format!("negative test coverage of {check} was dropped"));
             }
         }
-        for test in prev.neg_invoked.difference(&cur.neg_invoked) {
+        for test in prev.negatives.invoked.difference(&cur.negatives.invoked) {
             out.push(format!("{test} was invoked at HEAD and is no longer"));
         }
         for tool in prev.tools.difference(&cur.tools) {
@@ -793,6 +906,97 @@ mod tests {
             ("tools/check-a.py", "# tools/check-b.py\n"),
         ];
         run(REGISTRATIONS, &base, "-A", registrations);
+    }
+
+    /// Two tests that reach their check through a helper, and all that makes the helpers prove it.
+    const BY_HELPER: &str = r#"
+_test_names_registry_readonly() (
+    local gate="$1" fixture
+    _names_fixture_gate() {
+        MIOS_DRIFT_CHECK_ROOT="$fixture" bash "$ROOT/automation/98-drift-checks.sh" "$gate"
+    }
+    _names_fixture_gate >/dev/null || die "red"
+    rm "$fixture/consumer.sh"
+    if output="$(_names_fixture_gate 2>&1)"; then
+        die "green"
+    fi
+    printf 'x' > "$fixture/consumer.sh"
+    _names_fixture_gate >/dev/null || die "red"
+)
+_neg_gate() {
+    _NEG_GATE_OUT="$(MIOS_DRIFT_ROOT="$ROOT" \
+        bash "${ROOT}/automation/98-drift-checks.sh" "$1" 2>&1)"
+}
+_run_test() {
+    ( "$1" ) || rc=$?
+}
+_ssot_plant_case() {
+    local check="$1" what="$2" sedexpr="$3"
+    _neg_gate "$check" || die "red"
+    sed -i -E "$sedexpr" "$toml"
+    if _neg_gate "$check"; then
+        die "green"
+    fi
+    cp -p "$backup" "$toml" && rm -f "$backup"
+    _neg_gate "$check" || die "red"
+}
+test_one() {
+    log "One"
+    # a comment
+    _ssot_plant_case check_one "a fault" 's/a/b/'
+}
+test_two() {
+    _test_names_registry_readonly check_two || die "two"
+}
+
+main() {
+    _run_test test_one
+    _run_test test_two
+}
+
+main "$@"
+"#;
+
+    #[test]
+    fn a_helper_covers_a_check_only_while_it_proves_red_and_green() -> Result<(), String> {
+        let covered = |harness: &str| -> Result<Vec<String>, String> {
+            Ok(Negatives::read(harness)?.covered.into_iter().collect())
+        };
+        assert_eq!(covered(BY_HELPER)?, ["check_one", "check_two"]);
+        for (old, new, left) in [
+            ("    _run_test test_one\n", "", "check_two"),
+            (
+                "    _run_test test_one\n",
+                "    # _run_test test_one\n",
+                "check_two",
+            ),
+            (" check_one ", " check_other ", "check_two"),
+            (
+                "    _ssot_plant_case check_one",
+                "    # _ssot_plant_case check_one",
+                "check_two",
+            ),
+            (
+                "    _ssot_plant_case check_one",
+                "    return 0\n    _ssot_plant_case check_one",
+                "check_two",
+            ),
+            ("    sed -i -E \"$sedexpr\" \"$toml\"\n", "", "check_two"),
+            (
+                "    if _neg_gate \"$check\"; then",
+                "    if true; then",
+                "check_two",
+            ),
+            ("    rm \"$fixture/consumer.sh\"\n", "", "check_one"),
+            ("check_two || die", "check_two; echo", "check_one"),
+            ("    ( \"$1\" ) || rc=$?\n", "", ""),
+            ("\nmain \"$@\"\n", "\n", ""),
+        ] {
+            let harness = BY_HELPER.replace(old, new);
+            assert_ne!(harness, BY_HELPER, "{old}");
+            assert_eq!(covered(&harness)?.join(" "), left, "{old} -> {new}");
+        }
+        Ok(())
     }
 
     #[test]

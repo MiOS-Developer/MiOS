@@ -7,16 +7,96 @@ import logging
 import math
 import os
 import re
-from typing import NamedTuple
+from typing import Any, Callable, NamedTuple, Optional, TypeVar
+
+from pydantic import BaseModel, ConfigDict
 
 from mios_pipe.errors import MiosConfigError, locate_key
 
 log = logging.getLogger("mios-agent-pipe")
 
+_T = TypeVar("_T")
+
+
+def _parse_bool_flag(raw: Any, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() in {"1", "true", "yes"}
+
+
+def _read_port(ports: dict[str, Any], env_key: str, key: str) -> Optional[int]:
+    raw = env_str(env_key) or ports.get(key)
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+class MiosKernelSettings(BaseModel):
+    """Typed settings model for kernel/config (ROADMAP #1765): defaults -> TOML -> env
+    precedence with deterministic MIOS_* env projection matching userenv.sh."""
+
+    model_config = ConfigDict(extra="allow")
+    ai_agent_model: str = ""
+    owui_model_id: str = ""
+    ports_agent_pipe: Optional[int] = None
+    ports_llm_light: Optional[int] = None
+    ports_llm_heavy: Optional[int] = None
+    ports_hermes: Optional[int] = None
+    security_api_require_auth: bool = False
+
+    @classmethod
+    def from_ssot(
+        cls,
+        section_loader: Callable[[str], dict[str, Any]] | None = None,
+    ) -> "MiosKernelSettings":
+        loader = section_loader or _toml_section
+        ai = loader("ai") or {}
+        owui = loader("owui") or {}
+        ports = loader("ports") or {}
+        sec = loader("security") or {}
+        auth_env = env_str("MIOS_API_REQUIRE_AUTH")
+        auth_val = (
+            _parse_bool_flag(auth_env, False)
+            if auth_env != ""
+            else _parse_bool_flag(sec.get("api_require_auth"), False)
+        )
+        return cls(
+            ai_agent_model=env_str("MIOS_AI_AGENT_MODEL") or str(ai.get("agent_model") or ""),
+            owui_model_id=env_str("MIOS_OWUI_MODEL_ID") or str(owui.get("model_id") or ""),
+            ports_agent_pipe=_read_port(ports, "MIOS_PORTS_AGENT_PIPE", "agent_pipe"),
+            ports_llm_light=_read_port(ports, "MIOS_PORTS_LLM_LIGHT", "llm_light"),
+            ports_llm_heavy=_read_port(ports, "MIOS_PORTS_LLM_HEAVY", "llm_heavy"),
+            ports_hermes=_read_port(ports, "MIOS_PORTS_HERMES", "hermes"),
+            security_api_require_auth=auth_val,
+        )
+
+    def to_mios_env(self) -> dict[str, str]:
+        out: dict[str, str] = {
+            "MIOS_API_REQUIRE_AUTH": "true" if self.security_api_require_auth else "false",
+        }
+        if self.ai_agent_model:
+            out["MIOS_AI_AGENT_MODEL"] = self.ai_agent_model
+        if self.owui_model_id:
+            out["MIOS_OWUI_MODEL_ID"] = self.owui_model_id
+        if self.ports_agent_pipe is not None:
+            out["MIOS_PORTS_AGENT_PIPE"] = str(self.ports_agent_pipe)
+        if self.ports_llm_light is not None:
+            out["MIOS_PORTS_LLM_LIGHT"] = str(self.ports_llm_light)
+        if self.ports_llm_heavy is not None:
+            out["MIOS_PORTS_LLM_HEAVY"] = str(self.ports_llm_heavy)
+        if self.ports_hermes is not None:
+            out["MIOS_PORTS_HERMES"] = str(self.ports_hermes)
+        return out
+
 _HEX_COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
 _UNEXPANDED_ENV = re.compile(r"^\$\{[^}]+\}$")
 
-def _validate_colors(table: dict, source: str = "", path: str = "", prefix: str = "") -> None:
+def _validate_colors(table: dict[str, Any], source: str = "", path: str = "", prefix: str = "") -> None:
     """Raise a spanned MiosConfigError for the first [colors] value that is not #RRGGBB."""
     for k, v in table.items():
         if isinstance(v, dict):
@@ -37,7 +117,7 @@ def env_str(key: str, default: str = "") -> str:
     return val.strip("'\"")
 
 
-def _toml_section(section: str) -> dict:
+def _toml_section(section: str) -> dict[str, Any]:
     """Layered <section> table from mios.toml (vendor <- /etc <- ~/.config)
     or from PostgreSQL config tables (behind the db_authoritative sentinel)."""
     try:
@@ -68,10 +148,10 @@ def _toml_section(section: str) -> dict:
         return v
     return _xpand(out)
 
-def _model_slug(name) -> str:
+def _model_slug(name: Any) -> str:
     return "-".join(str(name or "").replace("_", " ").replace("-", " ").split()).casefold()
 
-def is_agent_alias(requested, section=None) -> bool:
+def is_agent_alias(requested: Any, section: Optional[Callable[[str], dict[str, Any]]] = None) -> bool:
     """True when a client names the MiOS agent itself, not a model a lane serves.
 
     GET /v1/models advertises [owui].model_id ("mios-ai") under the display name
@@ -84,7 +164,7 @@ def is_agent_alias(requested, section=None) -> bool:
         _model_slug((section("ai") or {}).get("agent_model")),
         _model_slug((section("owui") or {}).get("model_id"))}
 
-def _cfg_num(table: dict, env: str, key: str, default, cast=int, section: str = ""):
+def _cfg_num(table: dict[str, Any], env: str, key: str, default: _T, cast: Callable[[Any], _T] = int, section: str = "") -> _T:
     """Resolve a numeric tunable: env override -> table[key] -> literal default.
     Preserves a legit 0 (unlike a bare `or` chain)."""
     v = env_str(env)

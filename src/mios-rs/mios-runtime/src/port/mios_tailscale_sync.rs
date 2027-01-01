@@ -43,7 +43,8 @@ node ([tailscale], [headscale]) and then publishes [tailscale.serve] and [tailsc
   --socket PATH        a tailscaled on its own socket
   --share-project FILE write the agent share's settings to FILE
   --share-serve        serve the agent share: --share-config FILE, or --bind ADDR --port N
-                       [--root DIR] [--prefix /share/]
+                       [--root DIR] [--prefix /share/] [--pod-network]; only --pod-network,
+                       for a pod with its own network, takes an ADDR that is not loopback
 
 A logged-out node is enrolled with a pre-auth key: [tailscale].auth_key_file, the credential
 mios.tailscale.authkey, MIOS_TAILSCALE_AUTHKEY or TS_AUTHKEY, or one minted for this enrollment
@@ -57,13 +58,14 @@ Only routes and services this program added, or found already matching, are ever
 are recorded in <[paths].var_tailscale_sync_dir>/serve-owned.json. A route that needs a sign-in is
 published only while every one of its auth_probe_paths asks for one."#;
 
-const FLAGS: [&str; 6] = [
+const FLAGS: [&str; 7] = [
     "--status",
     "--policy",
     "--share-serve",
     "--mesh-only",
     "--check",
     "--dry-run",
+    "--pod-network",
 ];
 #[rustfmt::skip]
 const OPTIONS: [&str; 7] =
@@ -2829,6 +2831,8 @@ struct Share {
     prefix: String,
     bind: String,
     port: i64,
+    /// The address may be any other than loopback: a pod's own network. No prepared file can say this.
+    pod: bool,
 }
 
 impl Share {
@@ -2854,6 +2858,7 @@ impl Share {
             prefix: word("prefix"),
             bind: word("bind"),
             port,
+            pod: false,
         };
         if keys != ["bind", "port", "prefix", "root"] {
             return Err("share projection has an invalid schema".into());
@@ -2944,11 +2949,12 @@ impl Share {
                 "refusing to serve as root (run it as mios-agent-share.service's DynamicUser)",
             );
         }
-        let ip = self.bind.parse().ok().filter(IpAddr::is_loopback);
+        let ip = self.bind.parse().ok();
+        let ip = ip.filter(|ip: &IpAddr| self.pod || ip.is_loopback());
         let port = u16::try_from(self.port).ok().filter(|port| *port > 0);
         ip.zip(port)
             .map(SocketAddr::from)
-            .ok_or("--bind must be a loopback address and --port a port")
+            .ok_or("--bind must be loopback unless --pod-network is given, and --port a port")
     }
 
     /// Serves until the listener ends; `uid` is who runs it.
@@ -3263,6 +3269,7 @@ fn sync(args: &[String], places: Places) -> i32 {
             prefix: option("--prefix"),
             bind: option("--bind"),
             port: option("--port").parse().unwrap_or(0),
+            pod: has("--pod-network"),
         };
         if share.root.is_empty() || share.prefix.is_empty() {
             let (root, prefix) = match base()
@@ -3567,6 +3574,7 @@ echo "$*" >>"$FAKE_DIR/log"
             prefix: "share".into(),
             bind: bind.into(),
             port: port.into(),
+            pod: false,
         };
         let gone = shared(&root.join("gone"), "127.0.0.1");
         for refused in [&gone, &shared(&share, "0.0.0.0")] {
@@ -4216,18 +4224,30 @@ cat "$FAKE_DIR/ping-$way"
 
     #[test]
     fn share_is_served_on_loopback_and_never_by_root() {
-        let share = |bind: &str, port| Share {
+        let share_in = |pod, bind: &str, port| Share {
             root: "/".into(),
             prefix: "/".into(),
             bind: bind.into(),
             port,
+            pod,
         };
+        let share = |bind: &str, port| share_in(false, bind, port);
         let v6 = share("::1", 8290).address(1000).unwrap();
         assert_eq!(v6.to_string(), "[::1]:8290");
         let refused = share("127.0.0.1", 8290).address(0).unwrap_err();
         assert!(refused.starts_with("refusing to serve as root"));
         for (bind, port) in [("0.0.0.0", 8290), ("127.0.0.1", 0), ("127.0.0.1", 65536)] {
             assert!(share(bind, port).address(1000).is_err(), "{bind} {port}");
+        }
+        // In a pod, whose listener only its own network reaches.
+        let pod = share_in(true, "0.0.0.0", 8290);
+        assert_eq!(pod.address(1000).unwrap().to_string(), "0.0.0.0:8290");
+        assert!(pod.address(0).is_err(), "root in a pod");
+        for (bind, port) in [("", 8290), ("0.0.0.0", 0)] {
+            assert!(
+                share_in(true, bind, port).address(1000).is_err(),
+                "{bind} {port}"
+            );
         }
     }
 

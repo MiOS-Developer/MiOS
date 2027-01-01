@@ -1,5 +1,5 @@
 // AI-hint: `mios-gen k3s` -- renders [k3s.workloads.<name>] (ADR-0031 decisions 3 and 5) into [k3s.manifests].output_dir, one YAML file per stateless K-class workload: a Deployment (topologySpreadConstraints over kubernetes.io/hostname, short not-ready/unreachable tolerationSeconds), a ClusterIP Service and a PodDisruptionBudget. The Service publishes the [ports] value; the container listens where its [containers.<c>] Quadlet makes it listen (the listen_env entry and Exec args, copied with only MIOS_PORTS_* expanded). Vendor tier only, deterministic, no secrets. It also holds the pods to the projection: every [pods.*] member is a [k3s.workloads] container (same image) or is declared in [k3s.pod_projection.not_projected], and a generated ledger of every member's image and ports makes a pod change without re-projection stale. --check regenerates and diffs, names the pod and member that changed, and also fails on an orphaned file. Supersedes the retired generate-k3s-manifests.{sh,ps1} (podman kube generate).
-// AI-related: usr/share/mios/mios.toml, usr/share/mios/k3s-manifests/README.md, usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md, docs/design/doc-k3s-fleet-conversion.md, usr/share/mios/mios.toml [generation.sync] (k3s.workloads; CI diffs the rendered tree)
+// AI-related: usr/share/mios/mios.toml, usr/share/mios/templates/k3s-manifest, usr/share/mios/k3s-manifests/README.md, usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md, docs/design/doc-k3s-fleet-conversion.md, usr/share/mios/mios.toml [generation.sync] (k3s.workloads; CI diffs the rendered tree)
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,9 +39,37 @@ pub struct Workload {
     pub env: Vec<(String, String)>,
     /// The Quadlet's Exec, expanded, as container args (empty: the image's CMD).
     pub args: Vec<String>,
+    /// An explicit image entrypoint, used when no Quadlet supplies one.
+    pub command: Vec<String>,
+    /// Additional containers in the same Pod, resolved from workload SSOT.
+    pub sidecars: Vec<Sidecar>,
+    /// Optional hostPath volume projected into the named container.
+    pub host_path: Option<HostPath>,
+    /// Optional Pod uid from SSOT (e.g. the unprivileged share server).
+    pub run_as_user: Option<i64>,
     /// Why a workload with no image is not rendered (empty for a rendered one).
     pub not_rendered: String,
     pub tailscale_service: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sidecar {
+    pub name: String,
+    pub container: String,
+    pub image: String,
+    pub port: i64,
+    pub memory_mib: i64,
+    pub env: Vec<(String, String)>,
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostPath {
+    pub name: String,
+    pub container: String,
+    pub path: String,
+    pub mount_path: String,
+    pub read_only: bool,
 }
 
 #[derive(Debug, Default)]
@@ -98,7 +126,7 @@ fn lookup<'a>(data: &'a Value, dotted: &str) -> Option<&'a Value> {
 
 /// Expand `${MIOS_PORTS_<KEY>}` / `${MIOS_PORTS_<KEY>:-n}` from [ports] (+ offset); any other
 /// variable is refused, because nothing would expand it inside a k3s Pod.
-fn expand(text: &str, ports: &toml::Table, offset: i64) -> Result<String, String> {
+fn expand(text: &str, data: &Value, ports: &toml::Table, offset: i64) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find("${") {
@@ -107,12 +135,27 @@ fn expand(text: &str, ports: &toml::Table, offset: i64) -> Result<String, String
             .find('}')
             .ok_or_else(|| format!("unterminated ${{ in {text:?}"))?;
         let var = rest[i + 2..i + end].split(":-").next().unwrap_or("");
-        let port = var
-            .strip_prefix("MIOS_PORTS_")
-            .and_then(|k| ports.get(&k.to_ascii_lowercase()))
-            .and_then(Value::as_integer)
-            .ok_or_else(|| format!("${{{var}}} in {text:?} is not a [ports] key"))?;
-        out.push_str(&(port + offset).to_string());
+        let expanded = if let Some(key) = var.strip_prefix("MIOS_PORTS_") {
+            ports
+                .get(&key.to_ascii_lowercase())
+                .and_then(Value::as_integer)
+                .map(|port| (port + offset).to_string())
+        } else if let Some(key) = var.strip_prefix("MIOS_PATHS_") {
+            lookup(data, &format!("paths.{}", key.to_ascii_lowercase()))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        } else {
+            None
+        }
+        .ok_or_else(|| {
+            let domain = if var.starts_with("MIOS_PATHS_") {
+                "[paths]"
+            } else {
+                "[ports]"
+            };
+            format!("${{{var}}} in {text:?} is not a {domain} key")
+        })?;
+        out.push_str(&expanded);
         rest = &rest[i + end + 1..];
     }
     out.push_str(rest);
@@ -120,6 +163,107 @@ fn expand(text: &str, ports: &toml::Table, offset: i64) -> Result<String, String
 }
 
 type Listen = (i64, Vec<(String, String)>, Vec<String>);
+
+fn string_list(t: &toml::Table, ctx: &str, key: &str) -> Result<Vec<String>, String> {
+    match t.get(key) {
+        None => Ok(Vec::new()),
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| format!("{ctx}.{key} must be an array of strings"))?
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("{ctx}.{key} must contain only strings"))
+            })
+            .collect(),
+    }
+}
+
+fn configured_env(
+    t: &toml::Table,
+    ctx: &str,
+    data: &Value,
+    ports: &toml::Table,
+    offset: i64,
+) -> Result<Vec<(String, String)>, String> {
+    let Some(env) = t.get("env") else {
+        return Ok(Vec::new());
+    };
+    let env = env
+        .as_table()
+        .ok_or_else(|| format!("{ctx}.env must be a table of string values"))?;
+    env.iter()
+        .map(|(name, value)| {
+            let value = value
+                .as_str()
+                .ok_or_else(|| format!("{ctx}.env.{name} must be a string"))?;
+            Ok((
+                name.clone(),
+                expand(value, data, ports, offset).map_err(|e| format!("{ctx}: {e}"))?,
+            ))
+        })
+        .collect()
+}
+
+fn resolve_image(data: &Value, ctx: &str, image_key: &str) -> Result<String, String> {
+    let image = lookup(data, image_key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{ctx}.image_key {image_key:?} names no string in mios.toml"))?;
+    if image.is_empty() || image.contains("${") || image.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "{ctx}: {image_key} = {image:?} is not a literal image reference"
+        ));
+    }
+    Ok(image.to_string())
+}
+
+fn host_path(data: &Value, t: &toml::Table, ctx: &str) -> Result<Option<HostPath>, String> {
+    let Some(value) = t.get("host_path") else {
+        return Ok(None);
+    };
+    let cfg = value
+        .as_table()
+        .ok_or_else(|| format!("{ctx}.host_path must be a table"))?;
+    let name = string(cfg, &format!("{ctx}.host_path"), "name")?;
+    let container = string(cfg, &format!("{ctx}.host_path"), "container")?;
+    let path_key = string(cfg, &format!("{ctx}.host_path"), "path_key")?;
+    let mount_path_key = string(cfg, &format!("{ctx}.host_path"), "mount_path_key")?;
+    let value_at = |key: &str| {
+        lookup(data, key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{ctx}.host_path key {key:?} names no string in mios.toml"))
+    };
+    let path_value = value_at(&path_key)?;
+    let prefix = cfg.get("host_prefix").and_then(Value::as_str).unwrap_or("");
+    let path = if prefix.is_empty() {
+        path_value.to_string()
+    } else {
+        format!(
+            "{}/{}",
+            prefix.trim_end_matches('/'),
+            path_value.trim_start_matches('/')
+        )
+    };
+    let mount_path = value_at(&mount_path_key)?.to_string();
+    if !Path::new(&path).is_absolute() || !Path::new(&mount_path).is_absolute() {
+        return Err(format!(
+            "{ctx}.host_path paths must resolve to absolute paths"
+        ));
+    }
+    let read_only = cfg
+        .get("read_only")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| format!("{ctx}.host_path.read_only must be a boolean"))?;
+    Ok(Some(HostPath {
+        name,
+        container,
+        path,
+        mount_path,
+        read_only,
+    }))
+}
 
 /// The listen port, listen env entry and args of [containers.<container>.Container].
 fn listen(
@@ -143,9 +287,9 @@ fn listen(
         .ok_or_else(|| {
             format!("{ctx}.listen_env: [containers.{container}.Container].Environment sets no {listen_env}")
         })?;
-    let value = expand(raw, ports, offset).map_err(|e| format!("{ctx}: {e}"))?;
+    let value = expand(raw, data, ports, offset).map_err(|e| format!("{ctx}: {e}"))?;
     let port = value
-        .rsplit(':')
+        .rsplit([':', '='])
         .next()
         .and_then(|p| p.parse::<i64>().ok())
         .filter(|p| (1..=65535).contains(p))
@@ -159,7 +303,7 @@ fn listen(
                 format!("{ctx}: [containers.{container}.Container].Exec must be an unquoted string")
             })?;
         for arg in exec.split_whitespace() {
-            args.push(expand(arg, ports, offset).map_err(|e| format!("{ctx}: {e}"))?);
+            args.push(expand(arg, data, ports, offset).map_err(|e| format!("{ctx}: {e}"))?);
         }
     }
     Ok((port, vec![(listen_env.to_string(), value)], args))
@@ -288,17 +432,7 @@ pub fn workloads(data: &Value, settings: &Settings) -> Result<Vec<Workload>, Str
         let image = if image_key.is_empty() {
             None
         } else {
-            let image = lookup(data, &image_key)
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    format!("{ctx}.image_key {image_key:?} names no string in mios.toml")
-                })?;
-            if image.is_empty() || image.contains("${") || image.chars().any(char::is_whitespace) {
-                return Err(format!(
-                    "{ctx}: {image_key} = {image:?} is not a literal image reference"
-                ));
-            }
-            Some(image.to_string())
+            Some(resolve_image(data, &ctx, &image_key)?)
         };
         let port_key = string(t, &ctx, "port_key")?;
         let base = ports
@@ -311,17 +445,88 @@ pub fn workloads(data: &Value, settings: &Settings) -> Result<Vec<Workload>, Str
                 "{ctx}: [ports].{port_key} resolves to {port}, out of range"
             ));
         }
-        let (listen_port, env, args) = match &image {
-            None => (port, Vec::new(), Vec::new()),
-            Some(_) => listen(
-                data,
-                &ctx,
-                &string(t, &ctx, "container")?,
-                &string(t, &ctx, "listen_env")?,
-                ports,
-                stack * 10000,
-            )?,
+        let (listen_port, mut env, args, command) = match &image {
+            None => (port, Vec::new(), Vec::new(), Vec::new()),
+            Some(_)
+                if t.get("container")
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.is_empty()) =>
+            {
+                let (listen_port, env, args) = listen(
+                    data,
+                    &ctx,
+                    &string(t, &ctx, "container")?,
+                    &string(t, &ctx, "listen_env")?,
+                    ports,
+                    stack * 10000,
+                )?;
+                (listen_port, env, args, Vec::new())
+            }
+            Some(_) => {
+                let mut command = string_list(t, &ctx, "command")?;
+                let args = string_list(t, &ctx, "args")?
+                    .iter()
+                    .map(|arg| expand(arg, data, ports, stack * 10000))
+                    .collect::<Result<Vec<_>, _>>()?;
+                for item in &mut command {
+                    *item = expand(item, data, ports, stack * 10000)?;
+                }
+                if command.is_empty() {
+                    return Err(format!(
+                        "{ctx}: a workload without a Quadlet container needs command"
+                    ));
+                }
+                (port, Vec::new(), args, command)
+            }
         };
+        env.extend(configured_env(t, &ctx, data, ports, stack * 10000)?);
+        let mut sidecars = Vec::new();
+        if let Some(configured) = t.get("sidecars") {
+            let configured = configured
+                .as_table()
+                .ok_or_else(|| format!("{ctx}.sidecars must be a table"))?;
+            for (sidecar_name, value) in configured {
+                if !dns_label(sidecar_name) {
+                    return Err(format!("{ctx}.sidecars.{sidecar_name} is not a DNS label"));
+                }
+                let sidecar_ctx = format!("{ctx}.sidecars.{sidecar_name}");
+                let sidecar = value
+                    .as_table()
+                    .ok_or_else(|| format!("[{sidecar_ctx}] must be a table"))?;
+                let sidecar_image = resolve_image(
+                    data,
+                    &sidecar_ctx,
+                    &string(sidecar, &sidecar_ctx, "image_key")?,
+                )?;
+                let sidecar_port_key = string(sidecar, &sidecar_ctx, "port_key")?;
+                let sidecar_port = ports
+                    .get(&sidecar_port_key)
+                    .and_then(Value::as_integer)
+                    .ok_or_else(|| format!("{sidecar_ctx}.port_key {sidecar_port_key:?} is not an integer in [ports]"))?
+                    + stack * 10000;
+                if !(1..=65535).contains(&sidecar_port) {
+                    return Err(format!("{sidecar_ctx}: [ports].{sidecar_port_key} resolves to {sidecar_port}, out of range"));
+                }
+                let sidecar_args = string_list(sidecar, &sidecar_ctx, "args")?
+                    .iter()
+                    .map(|arg| expand(arg, data, ports, stack * 10000))
+                    .collect::<Result<Vec<_>, _>>()?;
+                sidecars.push(Sidecar {
+                    name: sidecar_name.clone(),
+                    container: string(sidecar, &sidecar_ctx, "container")?,
+                    image: sidecar_image,
+                    port: sidecar_port,
+                    memory_mib: int(sidecar, &sidecar_ctx, "memory_mib", 1)?,
+                    env: configured_env(sidecar, &sidecar_ctx, data, ports, stack * 10000)?,
+                    args: sidecar_args,
+                });
+            }
+        }
+        let host_path = host_path(data, t, &ctx)?;
+        let run_as_user = t
+            .get("run_as_user")
+            .map(|_| int(t, &ctx, "run_as_user", 1))
+            .transpose()?;
         let tailscale_service = string(t, &ctx, "tailscale_service")?;
         if !services
             .get(&tailscale_service)
@@ -342,6 +547,10 @@ pub fn workloads(data: &Value, settings: &Settings) -> Result<Vec<Workload>, Str
             listen_port,
             env,
             args,
+            command,
+            sidecars,
+            host_path,
+            run_as_user,
             not_rendered,
             tailscale_service,
         });
@@ -349,115 +558,154 @@ pub fn workloads(data: &Value, settings: &Settings) -> Result<Vec<Workload>, Str
     Ok(out)
 }
 
-fn labels(name: &str) -> Json {
-    json!({
-        "app.kubernetes.io/name": name,
-        "app.kubernetes.io/part-of": "mios",
-        "app.kubernetes.io/managed-by": "mios-gen",
-    })
+const MANIFEST: &str = "usr/share/mios/templates/k3s-manifest";
+
+// Parse the shape before inserting data. Command arguments and environment
+// values are opaque strings, even if they contain YAML syntax or {{tokens}}.
+fn bind(node: &mut Json, values: &Json) -> Result<(), String> {
+    match node {
+        Json::String(text) if text.contains("{{") || text.contains("}}") => {
+            let value = text
+                .strip_prefix("{{")
+                .and_then(|s| s.strip_suffix("}}"))
+                .and_then(|key| values.get(key))
+                .ok_or_else(|| format!("{MANIFEST}: unknown or malformed placeholder {text:?}"))?;
+            *node = value.clone();
+        }
+        Json::Array(items) => {
+            for item in items {
+                bind(item, values)?;
+            }
+        }
+        Json::Object(fields) => {
+            // Omitting args preserves the image CMD. An explicit empty list
+            // would change the generated document.
+            if fields.get("args").and_then(Json::as_str) == Some("{{k3s_args}}")
+                && values["k3s_args"].is_null()
+            {
+                fields.remove("args");
+            }
+            for (key, item) in fields {
+                if key.contains("{{") || key.contains("}}") {
+                    return Err(format!("{MANIFEST}: placeholder in mapping key {key:?}"));
+                }
+                bind(item, values)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
-fn metadata(w: &Workload, s: &Settings) -> Json {
-    json!({
-        "name": w.name,
-        "namespace": s.namespace,
-        "labels": labels(&w.name),
-        "annotations": {
-            "mios.dev/class": w.class,
-            "mios.dev/data": w.data,
-            "mios.dev/tailscale-service": format!("svc:{}", w.tailscale_service),
-        },
-    })
-}
+fn render(w: &Workload, s: &Settings, template: &str) -> Result<String, String> {
+    use serde::Deserialize;
 
-/// The three objects of one workload, in apply order.
-pub fn objects(w: &Workload, s: &Settings) -> Result<Vec<Json>, String> {
     let image = w
         .image
         .as_ref()
         .ok_or_else(|| format!("{} has no image and cannot be rendered", w.name))?;
-    let selector = json!({ "app.kubernetes.io/name": w.name });
-    let memory = format!("{}Mi", w.memory_mib);
     let env: Vec<Json> = w
         .env
         .iter()
         .map(|(k, v)| json!({ "name": k, "value": v }))
         .collect();
-    let mut container = json!({
+    let mut primary = json!({
         "name": w.name,
         "image": image,
         "env": env,
         "ports": [{ "name": "http", "containerPort": w.listen_port, "protocol": "TCP" }],
         "resources": {
-            "requests": { "memory": memory },
-            "limits": { "memory": memory },
+            "requests": { "memory": format!("{}Mi", w.memory_mib) },
+            "limits": { "memory": format!("{}Mi", w.memory_mib) },
         },
     });
     if !w.args.is_empty() {
-        container["args"] = json!(w.args);
+        primary["args"] = json!(w.args);
     }
-    let deployment = json!({
-        "apiVersion": "apps/v1",
-        "kind": "Deployment",
-        "metadata": metadata(w, s),
-        "spec": {
-            "replicas": w.replicas,
-            "selector": { "matchLabels": selector },
-            "template": {
-                "metadata": { "labels": labels(&w.name) },
-                "spec": {
-                    "topologySpreadConstraints": [{
-                        "maxSkew": 1,
-                        "topologyKey": "kubernetes.io/hostname",
-                        "whenUnsatisfiable": s.spread_when_unsatisfiable,
-                        "labelSelector": { "matchLabels": selector },
-                    }],
-                    "tolerations": [
-                        {
-                            "key": "node.kubernetes.io/not-ready",
-                            "operator": "Exists",
-                            "effect": "NoExecute",
-                            "tolerationSeconds": s.not_ready_toleration_s,
-                        },
-                        {
-                            "key": "node.kubernetes.io/unreachable",
-                            "operator": "Exists",
-                            "effect": "NoExecute",
-                            "tolerationSeconds": s.unreachable_toleration_s,
-                        },
-                    ],
-                    "containers": [container],
-                },
+    if !w.command.is_empty() {
+        primary["command"] = json!(w.command);
+    }
+    if let Some(volume) = w.host_path.as_ref().filter(|v| v.container == w.name) {
+        primary["volumeMounts"] = json!([{
+            "name": volume.name,
+            "mountPath": volume.mount_path,
+            "readOnly": volume.read_only,
+        }]);
+    }
+    let mut containers = vec![primary];
+    for sidecar in &w.sidecars {
+        let env: Vec<Json> = sidecar
+            .env
+            .iter()
+            .map(|(k, v)| json!({ "name": k, "value": v }))
+            .collect();
+        let mut rendered = json!({
+            "name": sidecar.name,
+            "image": sidecar.image,
+            "env": env,
+            "ports": [{ "name": sidecar.name, "containerPort": sidecar.port, "protocol": "TCP" }],
+            "resources": {
+                "requests": { "memory": format!("{}Mi", sidecar.memory_mib) },
+                "limits": { "memory": format!("{}Mi", sidecar.memory_mib) },
             },
-        },
+        });
+        if !sidecar.args.is_empty() {
+            rendered["args"] = json!(sidecar.args);
+        }
+        if let Some(volume) = w.host_path.as_ref().filter(|v| v.container == sidecar.name) {
+            rendered["volumeMounts"] = json!([{
+                "name": volume.name,
+                "mountPath": volume.mount_path,
+                "readOnly": volume.read_only,
+            }]);
+        }
+        containers.push(rendered);
+    }
+    let volumes = w
+        .host_path
+        .as_ref()
+        .map(|v| {
+            vec![json!({
+                "name": v.name,
+                "hostPath": { "path": v.path, "type": "Directory" },
+            })]
+        })
+        .unwrap_or_default();
+    let values = json!({
+        "k3s_name": w.name,
+        "k3s_namespace": s.namespace,
+        "k3s_class": w.class,
+        "k3s_data": w.data,
+        "k3s_tailnet_service": format!("svc:{}", w.tailscale_service),
+        "k3s_replicas": w.replicas,
+        "k3s_spread": s.spread_when_unsatisfiable,
+        "k3s_not_ready_s": s.not_ready_toleration_s,
+        "k3s_unreachable_s": s.unreachable_toleration_s,
+        "k3s_containers": containers,
+        "k3s_volumes": volumes,
+        "k3s_security_context": w
+            .run_as_user
+            .map(|uid| json!({ "runAsUser": uid, "runAsNonRoot": true }))
+            .unwrap_or_else(|| json!({})),
+        "k3s_port": w.port,
+        "k3s_min_available": s.pdb_min_available,
     });
-    let service = json!({
-        "apiVersion": "v1",
-        "kind": "Service",
-        "metadata": metadata(w, s),
-        "spec": {
-            "type": "ClusterIP",
-            "selector": selector,
-            "ports": [{ "name": "http", "port": w.port, "targetPort": "http", "protocol": "TCP" }],
-        },
-    });
-    let pdb = json!({
-        "apiVersion": "policy/v1",
-        "kind": "PodDisruptionBudget",
-        "metadata": metadata(w, s),
-        "spec": {
-            "minAvailable": s.pdb_min_available,
-            "selector": { "matchLabels": selector },
-        },
-    });
-    Ok(vec![deployment, service, pdb])
-}
-
-pub fn render(w: &Workload, s: &Settings) -> Result<String, String> {
     let mut out = String::from(HEADER);
-    for object in objects(w, s)? {
+    let mut expected = ["Deployment", "Service", "PodDisruptionBudget"].into_iter();
+    for document in serde_yaml::Deserializer::from_str(template) {
+        let mut object = Json::deserialize(document).map_err(|e| format!("{MANIFEST}: {e}"))?;
+        let kind = expected
+            .next()
+            .ok_or_else(|| format!("{MANIFEST}: extra document"))?;
+        if object["kind"].as_str() != Some(kind) {
+            return Err(format!("{MANIFEST}: expected {kind}"));
+        }
+        bind(&mut object, &values)?;
         out.push_str("---\n");
         out.push_str(&serde_yaml::to_string(&object).map_err(|e| e.to_string())?);
+    }
+    if let Some(kind) = expected.next() {
+        return Err(format!("{MANIFEST}: missing {kind}"));
     }
     Ok(out)
 }
@@ -501,13 +749,21 @@ fn shared_names(data: &Value, workloads: &[Workload]) -> Result<(), String> {
             problems.push(format!("[{ctx}].{name} is not a [tailscale.services] name"));
         }
         if !reason.as_str().is_some_and(|r| !r.trim().is_empty()) {
-            problems.push(format!("[{ctx}].{name} must give the reason it stays on each Blade"));
+            problems.push(format!(
+                "[{ctx}].{name} must give the reason it stays on each Blade"
+            ));
         }
         if pinned.contains(&name.as_str()) {
-            problems.push(format!("[{ctx}].{name} is also pinned by a [k3s.stateful] record"));
+            problems.push(format!(
+                "[{ctx}].{name} is also pinned by a [k3s.stateful] record"
+            ));
         }
     }
-    for name in services.iter().filter(|(_, v)| v.is_table()).map(|(n, _)| n) {
+    for name in services
+        .iter()
+        .filter(|(_, v)| v.is_table())
+        .map(|(n, _)| n)
+    {
         let placed = per_blade.contains_key(name)
             || pinned.contains(&name.as_str())
             || workloads.iter().any(|w| w.tailscale_service == *name);
@@ -529,6 +785,20 @@ pub const NAMESPACE_FILE: &str = "00-namespace.yaml";
 
 /// Every file the SSOT renders, keyed by file name.
 pub fn plan(data: &Value) -> Result<(Settings, BTreeMap<String, String>, Outcome), String> {
+    plan_with_template(
+        data,
+        include_str!("../../../../usr/share/mios/templates/k3s-manifest"),
+    )
+}
+
+fn plan_with_template(
+    data: &Value,
+    template: &str,
+) -> Result<(Settings, BTreeMap<String, String>, Outcome), String> {
+    let romm_cfg = data.get("services").and_then(|v| v.get("romm"));
+    if let Some(cfg) = romm_cfg {
+        validate_romm_policy(cfg, false)?;
+    }
     let s = settings(data)?;
     let mut files = BTreeMap::new();
     let mut outcome = Outcome::default();
@@ -539,7 +809,19 @@ pub fn plan(data: &Value) -> Result<(Settings, BTreeMap<String, String>, Outcome
             outcome.skipped.push(w.name.clone());
             continue;
         }
-        files.insert(format!("{}.yaml", w.name), render(&w, &s)?);
+        if w.name == "romm" {
+            if let Some(cfg) = romm_cfg {
+                validate_romm_policy(cfg, true)?;
+            } else {
+                return Err(
+                    "k3s workload 'romm' cannot be emitted without verified [services.romm] provenance"
+                        .to_string(),
+                );
+            }
+        }
+        let name = format!("{}.yaml", w.name);
+        let yaml = render(&w, &s, template).map_err(|e| format!("{name}: {e}"))?;
+        files.insert(name, yaml);
         outcome.rendered.push(w.name);
     }
     if !files.is_empty() {
@@ -547,7 +829,9 @@ pub fn plan(data: &Value) -> Result<(Settings, BTreeMap<String, String>, Outcome
     }
     let (ledger, text) = pod_ledger(data)?;
     if files.insert(ledger.clone(), text).is_some() {
-        return Err(format!("k3s.pod_projection.ledger {ledger:?} is also a rendered manifest"));
+        return Err(format!(
+            "k3s.pod_projection.ledger {ledger:?} is also a rendered manifest"
+        ));
     }
     Ok((s, files, outcome))
 }
@@ -597,7 +881,10 @@ fn ledger_rows(text: &str) -> BTreeMap<(String, String), (String, String, String
         .filter_map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
             (f.len() == 6).then(|| -> Row {
-                ((f[0].into(), f[1].into()), (f[2].into(), f[3].into(), f[4].into(), f[5].into()))
+                (
+                    (f[0].into(), f[1].into()),
+                    (f[2].into(), f[3].into(), f[4].into(), f[5].into()),
+                )
             })
         })
         .collect()
@@ -614,13 +901,22 @@ fn ledger_changes(want: &str, have: &str) -> Vec<String> {
             continue;
         };
         if now.0 != was.0 {
-            out.push(format!("{who}: {} in mios.toml, {} projected", now.0, was.0));
+            out.push(format!(
+                "{who}: {} in mios.toml, {} projected",
+                now.0, was.0
+            ));
         }
         if now.1 != was.1 {
-            out.push(format!("{who}: {} in mios.toml, {} projected", now.1, was.1));
+            out.push(format!(
+                "{who}: {} in mios.toml, {} projected",
+                now.1, was.1
+            ));
         }
         if now.2 != was.2 {
-            out.push(format!("{who}: image is {} in mios.toml, {} projected", now.2, was.2));
+            out.push(format!(
+                "{who}: image is {} in mios.toml, {} projected",
+                now.2, was.2
+            ));
         }
         if now.3 != was.3 {
             let ports = |s: &str| -> BTreeMap<String, String> {
@@ -630,7 +926,11 @@ fn ledger_changes(want: &str, have: &str) -> Vec<String> {
                     .collect()
             };
             let (n, w) = (ports(&now.3), ports(&was.3));
-            for key in n.keys().chain(w.keys()).collect::<std::collections::BTreeSet<_>>() {
+            for key in n
+                .keys()
+                .chain(w.keys())
+                .collect::<std::collections::BTreeSet<_>>()
+            {
                 let (a, b) = (n.get(key), w.get(key));
                 if a != b {
                     let show = |v: Option<&String>| v.map_or("unused", String::as_str).to_string();
@@ -671,7 +971,9 @@ pub fn pod_ledger(data: &Value) -> Result<(String, String), String> {
     let file = string(cfg, ctx, "ledger")?;
     if file.is_empty()
         || file.contains(['/', '\\'])
-        || [".yaml", ".yml", ".json"].iter().any(|ext| file.ends_with(ext))
+        || [".yaml", ".yml", ".json"]
+            .iter()
+            .any(|ext| file.ends_with(ext))
     {
         return Err(format!(
             "{ctx}.ledger {file:?} must be a plain file name that k3s does not apply (not .yaml, .yml or .json)"
@@ -684,13 +986,32 @@ pub fn pod_ledger(data: &Value) -> Result<(String, String), String> {
     let pods = table(data, "pods")?;
     let containers = table(data, "containers")?;
     let ports = table(data, "ports")?;
-    let offset = ports.get("stack_id").and_then(Value::as_integer).unwrap_or(0) * 10000;
+    let offset = ports
+        .get("stack_id")
+        .and_then(Value::as_integer)
+        .unwrap_or(0)
+        * 10000;
     // container -> (workload, image_key) for every record that names one.
     let mut projected: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
     for (name, w) in table(data, "k3s.workloads")? {
         if let Some(c) = w.get("container").and_then(Value::as_str) {
             let key = w.get("image_key").and_then(Value::as_str).unwrap_or("");
             projected.insert(c, (name.as_str(), key));
+        }
+        if let Some(sidecars) = w.get("sidecars").and_then(Value::as_table) {
+            for sidecar in sidecars.values() {
+                if let Some(c) = sidecar.get("container").and_then(Value::as_str) {
+                    let key = sidecar
+                        .get("image_key")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if projected.insert(c, (name.as_str(), key)).is_some() {
+                        return Err(format!(
+                            "[k3s.workloads.{name}] projects container {c} more than once"
+                        ));
+                    }
+                }
+            }
         }
     }
     let pod_of = |c: &Value| {
@@ -730,7 +1051,9 @@ pub fn pod_ledger(data: &Value) -> Result<(String, String), String> {
         }
     }
     for (name, container) in containers {
-        let Some(pod) = pod_of(container) else { continue };
+        let Some(pod) = pod_of(container) else {
+            continue;
+        };
         if seen.contains_key(name.as_str()) {
             continue;
         }
@@ -761,7 +1084,9 @@ pub fn pod_ledger(data: &Value) -> Result<(String, String), String> {
                     ));
                 }
                 if !image_key.is_empty() {
-                    let rendered = lookup(data, image_key).and_then(Value::as_str).unwrap_or("");
+                    let rendered = lookup(data, image_key)
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     if literal_image(image) != Some(rendered) {
                         problems.push(format!(
                             "{who}: [containers.{member}.Container].Image is {image:?} but [k3s.workloads.{workload}] renders {rendered:?} ({image_key})"
@@ -813,7 +1138,9 @@ pub fn pod_ledger(data: &Value) -> Result<(String, String), String> {
         }
     }
     for name in declared.keys().filter(|n| !seen.contains_key(n.as_str())) {
-        problems.push(format!("[{ctx}.not_projected].{name} is not a member of any [pods.*]"));
+        problems.push(format!(
+            "[{ctx}.not_projected].{name} is not a member of any [pods.*]"
+        ));
     }
     if !problems.is_empty() {
         return Err(problems.join("; "));
@@ -844,7 +1171,19 @@ pub fn run(root: &Path, check: bool) -> Result<Outcome, String> {
 }
 
 pub fn run_with(root: &Path, data: &Value, check: bool) -> Result<Outcome, String> {
-    let (s, files, mut outcome) = plan(data)?;
+    // A source root must read the editable template even with an older binary.
+    // A standalone projection into an empty output root uses the compiled copy.
+    let path = root.join(MANIFEST);
+    let (s, files, mut outcome) = match fs::read_to_string(&path) {
+        Ok(template) => plan_with_template(data, &template)?,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && !root.join("usr/share/mios/mios.toml").exists() =>
+        {
+            plan(data)?
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
     let dir: PathBuf = root.join(&s.output_dir);
     let present = existing(&dir)?;
     let mut stale = Vec::new();
@@ -862,7 +1201,11 @@ pub fn run_with(root: &Path, data: &Value, check: bool) -> Result<Outcome, Strin
             if changes.is_empty() {
                 stale.push(format!("{}/{name} is stale or missing", s.output_dir));
             } else {
-                stale.extend(changes.into_iter().map(|c| format!("{c} ({}/{name})", s.output_dir)));
+                stale.extend(
+                    changes
+                        .into_iter()
+                        .map(|c| format!("{c} ({}/{name})", s.output_dir)),
+                );
             }
             continue;
         }
@@ -899,6 +1242,524 @@ pub fn run_with(root: &Path, data: &Value, check: bool) -> Result<Outcome, Strin
         return Err(format!("{} -- run mios-gen k3s", stale.join("; ")));
     }
     Ok(outcome)
+}
+
+pub const ROMM_PLACEHOLDER_DIGEST: &str =
+    "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+pub fn is_romm_placeholder_digest(image: &str) -> bool {
+    image
+        .strip_suffix(ROMM_PLACEHOLDER_DIGEST)
+        .is_some_and(|prefix| prefix.ends_with('@'))
+}
+
+fn valid_romm_digest(image: &str) -> bool {
+    let Some((name, hex)) = image.split_once("@sha256:") else {
+        return false;
+    };
+    !name.is_empty()
+        && !name.chars().any(|c| c == '@' || c.is_whitespace())
+        && hex.len() == 64
+        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn valid_romm_magicdns(dns: &str) -> bool {
+    if dns.len() > 253 {
+        return false;
+    }
+    let Some(prefix) = dns.strip_suffix(".ts.net") else {
+        return false;
+    };
+    let labels: Vec<&str> = prefix.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && l.bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+        })
+}
+
+fn valid_romm_account_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 32
+        && matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9')
+        && bytes[1..]
+            .iter()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
+fn valid_romm_game_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && !id.contains("..")
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn resolve_abs_path(path: &Path) -> Result<PathBuf, String> {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return Ok(canon);
+    }
+    let mut existing = path.to_path_buf();
+    let mut tail = Vec::new();
+    loop {
+        match fs::symlink_metadata(&existing) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!(
+                    "unresolved symlink alias not permitted in path: {}",
+                    existing.display()
+                ));
+            }
+            Ok(_) => break,
+            Err(_) => {
+                if let Some(name) = existing.file_name() {
+                    tail.push(name.to_os_string());
+                }
+                if !existing.pop() {
+                    break;
+                }
+            }
+        }
+    }
+    let mut out = fs::canonicalize(&existing).unwrap_or(existing);
+    for part in tail.into_iter().rev() {
+        if part == "." {
+            continue;
+        }
+        if part == ".." {
+            out.pop();
+        } else {
+            out.push(part);
+        }
+    }
+    Ok(out)
+}
+
+fn require_romm_abs_path(tbl: &toml::Table, key: &str) -> Result<PathBuf, String> {
+    let raw = tbl
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("RomM {key} must be a non-empty absolute path"))?;
+    let p = Path::new(raw);
+    if !p.is_absolute() {
+        return Err(format!("RomM {key} must be an absolute path, got {raw:?}"));
+    }
+    resolve_abs_path(p)
+}
+
+fn validate_romm_modes(tbl: &toml::Table) -> Result<Vec<String>, String> {
+    let arr = tbl
+        .get("modes")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| "RomM modes must be a non-empty list of valid play modes".to_string())?;
+    let mut seen = Vec::with_capacity(arr.len());
+    for item in arr {
+        let mode = item
+            .as_str()
+            .filter(|m| matches!(*m, "native_launch" | "web_stream"))
+            .ok_or_else(|| format!("unsupported RomM mode in SSOT: {item:?}"))?;
+        if seen.iter().any(|m| m == mode) {
+            return Err(format!("duplicate RomM mode in SSOT: {mode:?}"));
+        }
+        seen.push(mode.to_string());
+    }
+    Ok(seen)
+}
+
+pub fn validate_romm_policy(
+    cfg: &Value,
+    require_verified_digest: bool,
+) -> Result<&toml::Table, String> {
+    let tbl = cfg
+        .as_table()
+        .ok_or_else(|| "missing [services.romm] table in mios.toml".to_string())?;
+    let lic = tbl
+        .get("license")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !matches!(lic, "AGPL-3.0-only" | "AGPL-3.0-or-later") {
+        return Err(format!(
+            "RomM license must be strict AGPL-3.0 (AGPL-3.0-only or AGPL-3.0-or-later), got {lic:?}"
+        ));
+    }
+    let image = tbl.get("image").and_then(Value::as_str).unwrap_or("");
+    if !valid_romm_digest(image) {
+        return Err(format!(
+            "RomM image must be digest-pinned (@sha256:<64-hex>), got {image:?}"
+        ));
+    }
+    if require_verified_digest {
+        if is_romm_placeholder_digest(image) {
+            return Err(
+                "RomM image uses historic placeholder digest; live deployment is blocked"
+                    .to_string(),
+            );
+        }
+        return Err(
+            "RomM image digest is syntactically pinned but unverified: no authoritative image provenance/signature verification contract exists; live deployment is blocked"
+                .to_string(),
+        );
+    }
+    if tbl.get("public_ingress").and_then(Value::as_bool) != Some(false) {
+        return Err("RomM must not expose public_ingress".to_string());
+    }
+    if tbl.get("acl_expansion").and_then(Value::as_bool) != Some(false) {
+        return Err("RomM must not expand tailnet ACLs".to_string());
+    }
+    let dns = tbl
+        .get("tailscale_magicdns")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !valid_romm_magicdns(&dns) {
+        return Err(format!(
+            "RomM must bind to private Tailscale MagicDNS (<node>.<tailnet>.ts.net), got {dns:?}"
+        ));
+    }
+    if tbl.get("vault_mount_mode").and_then(Value::as_str) != Some("ro") {
+        return Err("RomM Vault collection mount must be strictly read-only ('ro')".to_string());
+    }
+    if tbl.get("topology").and_then(Value::as_str) != Some("k3s-gen-sync") {
+        return Err("RomM must target canonical 'k3s-gen-sync' topology".to_string());
+    }
+    validate_romm_modes(tbl)?;
+    let root = require_romm_abs_path(tbl, "saves_root")?;
+    let vault = require_romm_abs_path(tbl, "vault_mount")?;
+    if root.starts_with(&vault) || vault.starts_with(&root) {
+        return Err("RomM saves_root and vault_mount must be disjoint paths".to_string());
+    }
+    Ok(tbl)
+}
+
+pub fn resolve_romm_user_save_path(
+    cfg: &Value,
+    account_id: &str,
+    game_id: &str,
+    kind: &str,
+) -> Result<PathBuf, String> {
+    let tbl = validate_romm_policy(cfg, false)?;
+    if !valid_romm_account_id(account_id) {
+        return Err(format!("invalid account_id: {account_id:?}"));
+    }
+    if !valid_romm_game_id(game_id) {
+        return Err(format!("invalid game_id: {game_id:?}"));
+    }
+    if !matches!(kind, "saves" | "states") {
+        return Err(format!("invalid save kind: {kind:?}"));
+    }
+    let root = require_romm_abs_path(tbl, "saves_root")?;
+    let vault = require_romm_abs_path(tbl, "vault_mount")?;
+    let account_dir_raw = root.join(account_id);
+    let kind_dir_raw = account_dir_raw.join(kind);
+    let target_raw = kind_dir_raw.join(game_id);
+    for component in [&account_dir_raw, &kind_dir_raw, &target_raw] {
+        if fs::symlink_metadata(component)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err(format!(
+                "symlink alias not permitted in save path: {}",
+                component.display()
+            ));
+        }
+    }
+    let account_dir = resolve_abs_path(&account_dir_raw)?;
+    if account_dir != account_dir_raw {
+        return Err(format!(
+            "account save directory must not alias another path: {}",
+            account_dir_raw.display()
+        ));
+    }
+    let account_kind_dir = resolve_abs_path(&kind_dir_raw)?;
+    if account_kind_dir != kind_dir_raw || !account_kind_dir.starts_with(&account_dir) {
+        return Err(format!(
+            "save kind directory must not alias another path: {}",
+            kind_dir_raw.display()
+        ));
+    }
+    let target = resolve_abs_path(&target_raw)?;
+    if target != target_raw || !target.starts_with(&account_kind_dir) || target == account_kind_dir
+    {
+        return Err(format!(
+            "game save path must not alias another path: {}",
+            target_raw.display()
+        ));
+    }
+    if target.starts_with(&vault) {
+        return Err("user save path must never write into or replace VAULT files".to_string());
+    }
+    Ok(target)
+}
+
+pub fn build_romm_launch_descriptor(
+    cfg: &Value,
+    mode: &str,
+    account_id: &str,
+    game_id: &str,
+) -> Result<Json, String> {
+    let tbl = validate_romm_policy(cfg, false)?;
+    let enabled_modes = validate_romm_modes(tbl)?;
+    if !enabled_modes.iter().any(|m| m == mode) {
+        return Err(format!(
+            "unsupported or disabled RomM play mode: {mode:?} (enabled: {enabled_modes:?})"
+        ));
+    }
+    let vault = require_romm_abs_path(tbl, "vault_mount")?;
+    let save_dir = resolve_romm_user_save_path(cfg, account_id, game_id, "saves")?;
+    let state_dir = resolve_romm_user_save_path(cfg, account_id, game_id, "states")?;
+    let dns = tbl
+        .get("tailscale_magicdns")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    Ok(json!({
+        "mode": mode,
+        "uses_native_launcher": mode == "native_launch",
+        "uses_web_stream": mode == "web_stream",
+        "account_id": account_id,
+        "game_id": game_id,
+        "vault_mount": { "path": vault.to_string_lossy(), "mode": "ro" },
+        "save_dir": save_dir.to_string_lossy(),
+        "state_dir": state_dir.to_string_lossy(),
+        "endpoint": format!("https://{dns}"),
+        "public_ingress": false,
+        "acl_expansion": false,
+        "image_digest_verified": false,
+        "live_deploy_allowed": false,
+    }))
+}
+
+pub const ROMM_STDIN_JSON_MAX_BYTES: usize = 65_536;
+
+struct StrictJson(Json);
+
+impl<'de> serde::Deserialize<'de> for StrictJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StrictVisitor;
+        impl<'de> serde::de::Visitor<'de> for StrictVisitor {
+            type Value = Json;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Json, E> {
+                Ok(Json::Bool(v))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Json, E> {
+                Ok(Json::Number(v.into()))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Json, E> {
+                Ok(Json::Number(v.into()))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Json, E> {
+                serde_json::Number::from_f64(v)
+                    .map(Json::Number)
+                    .ok_or_else(|| E::custom("non-finite float in RomM JSON policy"))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Json, E> {
+                Ok(Json::String(v.to_owned()))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Json, E> {
+                Ok(Json::String(v))
+            }
+
+            fn visit_unit<E>(self) -> Result<Json, E> {
+                Ok(Json::Null)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
+                let mut vec = Vec::new();
+                while let Some(StrictJson(elem)) = seq.next_element()? {
+                    vec.push(elem);
+                }
+                Ok(Json::Array(vec))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut access: A,
+            ) -> Result<Json, A::Error> {
+                let mut map = serde_json::Map::new();
+                while let Some((key, StrictJson(val))) =
+                    access.next_entry::<String, StrictJson>()?
+                {
+                    if map.contains_key(&key) {
+                        return Err(serde::de::Error::custom(format!(
+                            "duplicate JSON key in RomM policy: {key:?}"
+                        )));
+                    }
+                    map.insert(key, val);
+                }
+                Ok(Json::Object(map))
+            }
+        }
+        deserializer.deserialize_any(StrictVisitor).map(StrictJson)
+    }
+}
+
+fn json_to_toml_value(val: &Json) -> Result<Value, String> {
+    match val {
+        Json::Bool(b) => Ok(Value::Boolean(*b)),
+        Json::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(Value::Integer(i))
+            } else if let Some(f) = n.as_f64() {
+                Ok(Value::Float(f))
+            } else {
+                Err("unsupported numeric value in RomM JSON policy".to_string())
+            }
+        }
+        Json::String(s) => Ok(Value::String(s.clone())),
+        Json::Array(arr) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                out.push(json_to_toml_value(item)?);
+            }
+            Ok(Value::Array(out))
+        }
+        Json::Object(map) => {
+            let mut tbl = toml::Table::new();
+            for (k, v) in map {
+                tbl.insert(k.clone(), json_to_toml_value(v)?);
+            }
+            Ok(Value::Table(tbl))
+        }
+        Json::Null => Err("null values are not permitted in RomM JSON policy".to_string()),
+    }
+}
+
+/// Callable native RomM preview surface using the established vendor SSOT projection.
+/// Preview-only: never emits deployment objects or activates live workloads.
+pub fn run_romm_preview(
+    root: &Path,
+    action: &str,
+    mode: Option<&str>,
+    account_id: Option<&str>,
+    game_id: Option<&str>,
+    kind: Option<&str>,
+) -> Result<Json, String> {
+    let data = mios_resolver::resolve_vendor_projection(root).map_err(|e| e.to_string())?;
+    run_romm_preview_with(&data, action, mode, account_id, game_id, kind)
+}
+
+pub fn run_romm_preview_with(
+    data: &Value,
+    action: &str,
+    mode: Option<&str>,
+    account_id: Option<&str>,
+    game_id: Option<&str>,
+    kind: Option<&str>,
+) -> Result<Json, String> {
+    let romm_cfg = data
+        .get("services")
+        .and_then(|v| v.get("romm"))
+        .ok_or_else(|| "missing [services.romm] in mios.toml".to_string())?;
+    run_romm_preview_cfg(romm_cfg, action, mode, account_id, game_id, kind)
+}
+
+/// Callable native RomM preview surface accepting a bounded JSON policy object on stdin
+/// for compatibility callers. Rejects empty, oversized, or ambiguous wrapper policy objects.
+pub fn run_romm_preview_stdin_json(
+    raw_json: &str,
+    action: &str,
+    mode: Option<&str>,
+    account_id: Option<&str>,
+    game_id: Option<&str>,
+    kind: Option<&str>,
+) -> Result<Json, String> {
+    if raw_json.trim().is_empty() {
+        return Err("RomM --stdin-json input must not be empty".to_string());
+    }
+    if raw_json.len() > ROMM_STDIN_JSON_MAX_BYTES {
+        return Err(format!(
+            "RomM --stdin-json input exceeds {ROMM_STDIN_JSON_MAX_BYTES} byte limit"
+        ));
+    }
+    let StrictJson(parsed) = serde_json::from_str::<StrictJson>(raw_json)
+        .map_err(|e| format!("invalid RomM JSON policy on stdin: {e}"))?;
+    let obj = parsed
+        .as_object()
+        .ok_or_else(|| "RomM --stdin-json policy must be a JSON object".to_string())?;
+    if obj.contains_key("services") {
+        return Err(
+            "ambiguous RomM --stdin-json policy: pass [services.romm] fields directly without a 'services' wrapper"
+                .to_string(),
+        );
+    }
+    let romm_cfg = json_to_toml_value(&parsed)?;
+    run_romm_preview_cfg(&romm_cfg, action, mode, account_id, game_id, kind)
+}
+
+fn run_romm_preview_cfg(
+    romm_cfg: &Value,
+    action: &str,
+    mode: Option<&str>,
+    account_id: Option<&str>,
+    game_id: Option<&str>,
+    kind: Option<&str>,
+) -> Result<Json, String> {
+    match action {
+        "validate" => {
+            let tbl = validate_romm_policy(romm_cfg, false)?;
+            let dns = tbl
+                .get("tailscale_magicdns")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            Ok(json!({
+                "topology": tbl.get("topology").and_then(Value::as_str).unwrap_or(""),
+                "license": tbl.get("license").and_then(Value::as_str).map(str::trim).unwrap_or(""),
+                "endpoint": format!("https://{dns}"),
+                "modes": validate_romm_modes(tbl)?,
+                "vault_mount": {
+                    "path": require_romm_abs_path(tbl, "vault_mount")?.to_string_lossy(),
+                    "mode": "ro",
+                },
+                "saves_root": require_romm_abs_path(tbl, "saves_root")?.to_string_lossy(),
+                "public_ingress": false,
+                "acl_expansion": false,
+                "image_digest_verified": false,
+                "live_deploy_allowed": false,
+            }))
+        }
+        "resolve-save" => {
+            let acct = account_id.ok_or_else(|| "missing --account-id".to_string())?;
+            let game = game_id.ok_or_else(|| "missing --game-id".to_string())?;
+            let k = kind.unwrap_or("saves");
+            let path = resolve_romm_user_save_path(romm_cfg, acct, game, k)?;
+            Ok(json!({ "path": path.to_string_lossy() }))
+        }
+        "descriptor" => {
+            let m = mode.ok_or_else(|| "missing --mode".to_string())?;
+            let acct = account_id.ok_or_else(|| "missing --account-id".to_string())?;
+            let game = game_id.ok_or_else(|| "missing --game-id".to_string())?;
+            build_romm_launch_descriptor(romm_cfg, m, acct, game)
+        }
+        "verify-digest" => {
+            validate_romm_policy(romm_cfg, true)?;
+            unreachable!("validate_romm_policy(..., true) always fails closed without authoritative provenance")
+        }
+        other => Err(format!(
+            "unsupported romm preview action: {other:?} (expected validate, resolve-save, descriptor, or verify-digest)"
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -1148,7 +2009,10 @@ service = "store"
                 "k3s.workloads.later: image_key is empty, so not_rendered must say why",
             ),
             (
-                ("listen_env = \"PORT\"", "listen_env = \"PORT\"\nnot_rendered = \"x\""),
+                (
+                    "listen_env = \"PORT\"",
+                    "listen_env = \"PORT\"\nnot_rendered = \"x\"",
+                ),
                 "k3s.workloads.web: not_rendered is set on a workload that has an image",
             ),
         ] {
@@ -1246,7 +2110,9 @@ service = "store"
                 "mios-app\tmios-side\tlisted-member\tnot-projected\texample.invalid/side:2\tside=8300",
             ]
         );
-        let shifted = pod_ledger(&with(("stack_id = 0", "stack_id = 1"))).unwrap().1;
+        let shifted = pod_ledger(&with(("stack_id = 0", "stack_id = 1")))
+            .unwrap()
+            .1;
         assert!(shifted.contains("side=18300"), "{shifted}");
     }
 
@@ -1307,7 +2173,9 @@ service = "store"
         // A member with no workload: only the ledger can notice its port moved.
         let err = run_with(d.path(), &with(("side = 8300", "side = 8301")), true).unwrap_err();
         assert!(
-            err.contains("pod mios-app member mios-side: port side is 8301 in mios.toml, 8300 projected"),
+            err.contains(
+                "pod mios-app member mios-side: port side is 8301 in mios.toml, 8300 projected"
+            ),
             "{err}"
         );
         assert!(!err.contains("web.yaml"), "{err}");
@@ -1315,12 +2183,17 @@ service = "store"
         let err = run_with(d.path(), &with(("web = 8200", "web = 8201")), true).unwrap_err();
         assert!(err.contains("out/k3s/web.yaml is stale"), "{err}");
         assert!(
-            err.contains("pod mios-app member mios-web: port web is 8201 in mios.toml, 8200 projected"),
+            err.contains(
+                "pod mios-app member mios-web: port web is 8201 in mios.toml, 8200 projected"
+            ),
             "{err}"
         );
         let err = run_with(
             d.path(),
-            &with(("Image = \"example.invalid/side:2\"", "Image = \"example.invalid/side:3\"")),
+            &with((
+                "Image = \"example.invalid/side:2\"",
+                "Image = \"example.invalid/side:3\"",
+            )),
             true,
         )
         .unwrap_err();
@@ -1330,16 +2203,27 @@ service = "store"
         );
         // A member taken off the list still joins the pod through its own Pod line: that is a
         // projected change, and it stays accounted for.
-        let unlisted = with(("members = [\"mios-web\", \"mios-side\"]", "members = [\"mios-side\"]"));
+        let unlisted = with((
+            "members = [\"mios-web\", \"mios-side\"]",
+            "members = [\"mios-side\"]",
+        ));
         let err = run_with(d.path(), &unlisted, true).unwrap_err();
         assert!(
-            err.contains("pod mios-app member mios-web: pod-only in mios.toml, listed-member projected"),
+            err.contains(
+                "pod mios-app member mios-web: pod-only in mios.toml, listed-member projected"
+            ),
             "{err}"
         );
         // A member that left the pod together with its container.
         let gone = SSOT
-            .replace("members = [\"mios-web\", \"mios-side\"]", "members = [\"mios-web\"]")
-            .replace("Pod = \"mios-app.pod\"\nImage = \"example.invalid/side:2\"", "Image = \"example.invalid/side:2\"")
+            .replace(
+                "members = [\"mios-web\", \"mios-side\"]",
+                "members = [\"mios-web\"]",
+            )
+            .replace(
+                "Pod = \"mios-app.pod\"\nImage = \"example.invalid/side:2\"",
+                "Image = \"example.invalid/side:2\"",
+            )
             .replace("mios-side = \"bound to the host\"", "");
         let err = run_with(d.path(), &parse(&gone), true).unwrap_err();
         assert!(
@@ -1362,7 +2246,10 @@ service = "store"
         assert_eq!(seen, records);
         // No per-Blade name has a record left behind.
         for name in table(&data, "k3s.per_blade").unwrap().keys() {
-            assert!(!records.contains(&name), "[k3s.workloads.{name}] is per-Blade");
+            assert!(
+                !records.contains(&name),
+                "[k3s.workloads.{name}] is per-Blade"
+            );
         }
         let s = settings(&data).unwrap();
         let ws = workloads(&data, &s).unwrap();
@@ -1380,13 +2267,76 @@ service = "store"
             c["ports"][0]["containerPort"].as_i64(),
             Some(webui.listen_port)
         );
-        for w in ws {
+        let second = plan(&data).unwrap().1;
+        let first = plan(&data).unwrap().1;
+        assert_eq!(first, second, "a second render must be byte-identical");
+        for w in &ws {
+            assert_eq!(w.class, "K", "{}", w.name);
+            assert_eq!(w.data, "replicate", "{}", w.name);
+            assert!(w.replicas > s.pdb_min_available, "{}", w.name);
+        }
+        for name in ["agent-share", "guacamole"] {
+            let w = ws.iter().find(|w| w.name == name).unwrap();
+            let text = &first[&format!("{name}.yaml")];
+            let objects = docs(text);
+            let pod = &objects[0]["spec"]["template"]["spec"];
+            let containers = pod["containers"].as_sequence().unwrap();
+            assert_eq!(containers.len(), w.sidecars.len() + 1, "{name}");
+            assert_eq!(objects[0]["spec"]["replicas"].as_i64(), Some(w.replicas));
             assert_eq!(
-                (w.class.as_str(), w.replicas, w.data.as_str()),
-                ("K", 2, "replicate"),
-                "{}",
-                w.name
+                objects[1]["spec"]["ports"][0]["port"].as_i64(),
+                Some(w.port)
             );
+            assert_eq!(
+                objects[2]["spec"]["minAvailable"].as_i64(),
+                Some(s.pdb_min_available)
+            );
+            assert_eq!(
+                pod["topologySpreadConstraints"][0]["topologyKey"].as_str(),
+                Some("kubernetes.io/hostname")
+            );
+            assert_eq!(containers[0]["image"].as_str(), w.image.as_deref());
+            assert_eq!(
+                containers[0]["ports"][0]["containerPort"].as_i64(),
+                Some(w.listen_port)
+            );
+            for (idx, sidecar) in w.sidecars.iter().enumerate() {
+                let rendered = &containers[idx + 1];
+                assert_eq!(rendered["image"].as_str(), Some(sidecar.image.as_str()));
+                assert_eq!(
+                    rendered["ports"][0]["containerPort"].as_i64(),
+                    Some(sidecar.port)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cockpit_and_rdp_gnome_per_blade_names_are_refused_as_workloads() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let base = mios_resolver::resolve_vendor_projection(&root).unwrap();
+        let source = table(&base, "k3s.workloads")
+            .unwrap()
+            .get("open-webui")
+            .unwrap()
+            .clone();
+        for name in ["cockpit", "rdp-gnome"] {
+            let mut data = base.clone();
+            let workload = data
+                .get_mut("k3s")
+                .and_then(Value::as_table_mut)
+                .and_then(|k3s| k3s.get_mut("workloads"))
+                .and_then(Value::as_table_mut)
+                .unwrap();
+            let mut record = source.clone();
+            record.as_table_mut().unwrap().insert(
+                "tailscale_service".to_string(),
+                Value::String(name.to_string()),
+            );
+            workload.insert(name.to_string(), record);
+            let err = plan(&data).unwrap_err();
+            assert!(err.contains("per-Blade"), "{name}: {err}");
+            assert!(err.contains(name), "{name}: {err}");
         }
     }
 }

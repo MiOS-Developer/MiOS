@@ -59,6 +59,17 @@ from `[ps5].kernel_image`, decompresses the `cyan_skillfish2` GPU firmware,
 replaces the base's PC kernel arguments with `[ps5].kargs`, adds the
 `/boot/efi` mount, regenerates the initramfs and ends with `bootc container lint`.
 
+The kernel provider must set `CONFIG_NETFILTER_XT_MATCH_NFACCT` and
+`CONFIG_NETFILTER_NETLINK_ACCT` to `m` or `y` and package both implementations.
+K3s kube-proxy uses the nfacct xtables match; the 7.3.3 provider that omitted
+it could not restore KUBE-FORWARD rules. MiOS rejects an incompatible provider
+rather than dropping accounting rules or changing the firewall. Rebuild the
+provider's bootc kernel config with `CONFIG_NETFILTER_XT_MATCH_NFACCT=m`,
+verify its resulting config and packaged modules, and select the verified
+kernel image through `[ps5].kernel_image` before a PS5 release build.
+The new kernel is activated only through a normal verified bootc deployment
+and reboot; do not copy an ABI-unverified module into an already running kernel.
+
 ## The USB stick
 
 On any Linux machine with podman (as root):
@@ -116,6 +127,41 @@ the SSD from the build host instead:
    and installs through a loop device at partition 1's offset.
 3. Put the SSD back in the PS5 and boot PS5 OS once (step 3 above), then send
    the loader with the stick in.
+
+### Transfer and progress
+
+`send <[user@]host> [--image REF] [--remote-tmp DIR]` checks free space on
+a trusted destination, transfers the local image over SSH and compares the
+loaded image ID. The destination needs non-interactive sudo for Podman and
+a temporary directory with 2.5 times the image size available. The writer
+still requires the signed registry digest, source revision and bound images.
+
+`watch <log> [dev]` follows a writer log. With a kernel block device name it
+also displays write counters from sysfs. Progress cannot establish read-back
+or successful boot.
+
+### Combined writer on the build host
+
+The checkout's `flash` command is for a USB stick and a PS5-prepared SSD
+in a USB enclosure together. Complete the PS5 OS recognition check above
+and prepare rollback before requesting separate authorization for the two
+physical targets. Review the full model names, stable device identifiers
+and capacities at the prompt. A refusal or EOF stops both writers.
+
+Supply `--stick`, `--stick-model`, `--disk`, `--disk-model`, `--image` and
+`--revision`. Models must each identify one disk. The build host needs the
+exact Linux amd64 image in root's Podman store, its bound images, the
+approved MiOS public key, cosign and the checkout's PS5 image verifier.
+Use the signed registry manifest digest and the complete reviewed Git
+revision. The signed SLSA v1 statement must identify both. The digest
+also pins the installed update target. No unsigned derivative is allowed.
+The stick carries the loader without a rescue deployment. Optional Wi-Fi
+and tailnet files are read locally and remain the operator's responsibility.
+
+The two writes are sequential. A failure after the first write can leave
+only the stick prepared. Record independent read-back of both devices,
+console boot on current firmware, and desktop, controller, audio and GPU
+health separately. A successful writer exit alone establishes none of these.
 
 ## Hotspot and tailnet
 

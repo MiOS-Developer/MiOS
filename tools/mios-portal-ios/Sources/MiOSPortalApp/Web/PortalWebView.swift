@@ -7,7 +7,7 @@ import WebKit
 
 /// Hardened native WKWebView host without JS message bridges, script evaluation, or TLS bypasses.
 /// Every navigation action and response is validated strictly through `PortalUriPolicy`.
-@MainActo
+@MainActor
 final class PortalWebViewSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     let tabId: Int
     let webView: WKWebView
@@ -16,11 +16,12 @@ final class PortalWebViewSession: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     init(tabId: Int, initialURL: String, controller: PortalBrowserController) {
         self.tabId = tabId
-        self.controller = controlle
+        self.controller = controller
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = true
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         // Explicitly register NO script message handlers and NO user scripts.
         config.userContentController = WKUserContentController()
@@ -29,7 +30,7 @@ final class PortalWebViewSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         wv.isOpaque = false
         wv.allowsBackForwardNavigationGestures = true
         wv.allowsLinkPreview = false
-        wv.scrollView.contentInsetAdjustmentBehavior = .neve
+        wv.scrollView.contentInsetAdjustmentBehavior = .never
         self.webView = wv
 
         super.init()
@@ -47,8 +48,8 @@ final class PortalWebViewSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func applyTheme(_ tokens: MiOSThemeTokens) {
-        webView.backgroundColor = tokens.palette.pageBg.uiColo
-        webView.scrollView.backgroundColor = tokens.palette.pageBg.uiColo
+        webView.backgroundColor = tokens.palette.pageBg.uiColor
+        webView.scrollView.backgroundColor = tokens.palette.pageBg.uiColor
     }
 
     func loadValidated(rawURL: String, userTyped: Bool) {
@@ -245,7 +246,7 @@ final class PortalWebViewSession: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     private func handleLoadError(_ error: Error) {
         guard let controller else { return }
-        let nsError = error as NSErro
+        let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
             return
         }

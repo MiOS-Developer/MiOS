@@ -3087,6 +3087,7 @@ dependencies = [
  "regex",
  "serde_json",
  "sha2 0.10.9",
+ "shlex 2.0.1",
  "signal-hook",
  "tempfile",
  "tiny_http",

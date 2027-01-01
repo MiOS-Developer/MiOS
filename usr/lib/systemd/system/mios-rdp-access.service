@@ -1,0 +1,15 @@
+# AI-hint: Oneshot running `mios-rdp access` at every boot: creates the RDP sign-in group and sets its members to the people [remote.rdp] admits. It has no firewalld condition, so a machine without firewalld still admits its operator.
+# AI-related: /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml, mios-rdp-priv.socket
+[Unit]
+Description=MiOS RDP sign-in group ([remote.rdp])
+Documentation=file:///usr/libexec/mios/mios-rdp
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/mios/mios-rdp access
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target

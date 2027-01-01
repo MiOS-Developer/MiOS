@@ -398,7 +398,9 @@ fn outside() -> Check {
     let loose = os.dir.path().join("loose");
     fs::create_dir(&loose)?;
     fs::set_permissions(&loose, fs::Permissions::from_mode(0o755))?;
-    let operator = setting(&["keybindings", "socket_name"]).as_str().unwrap();
+    let operator = setting(&["terminal", "desktop", "namespace"])
+        .as_str()
+        .unwrap();
     for (name, value) in [
         ("MIOS_TERMINAL_TEST_SOCKET", operator),
         ("MIOS_TERMINAL_TEST_SOCKET_DIR", loose.to_str().unwrap()),
@@ -459,7 +461,7 @@ fn reload() -> Check {
     assert!(survives()?, "this is not the human server");
     os.t(&format!("set -g @mios-conf-digest {current}"))?;
     let human = format!(
-        "[mcp.tmux.workspace]\nglobal_sessions = false\n[keybindings]\nsocket_name = \"{INNER}\"\n[terminal]\nsocket_root = \"{}\"\n",
+        "[mcp.tmux.workspace]\nglobal_sessions = false\n[terminal.desktop]\nnamespace = \"{INNER}\"\nsocket_root = \"{}\"\n",
         os.at("")
     );
     write(&os.dir.path().join("host.toml"), &human);

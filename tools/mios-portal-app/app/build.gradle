@@ -3,6 +3,10 @@ plugins {
 }
 
 def tvBrowser = providers.gradleProperty('miosTvBrowser').map { it == 'true' }.getOrElse(false)
+def appOnly = providers.gradleProperty('miosAppOnly').map { it == 'true' }.getOrElse(false)
+if (tvBrowser && appOnly) {
+    throw new GradleException("miosTvBrowser and miosAppOnly are mutually exclusive")
+}
 
 android {
     namespace 'io.mios.portal'
@@ -10,7 +14,11 @@ android {
 
     defaultConfig {
         applicationId(tvBrowser ? "io.mios.portal.tv" : "io.mios.portal")
+        if (appOnly) {
+            applicationId "io.mios.portal.app"
+        }
         buildConfigField "boolean", "MIOS_TV_BROWSER", tvBrowser.toString()
+        buildConfigField "boolean", "MIOS_APP_ONLY", appOnly.toString()
         minSdk 24
         targetSdk 34
         versionCode 29
@@ -25,6 +33,10 @@ android {
     if (tvBrowser) {
         sourceSets.debug.manifest.srcFile "src/tv/AndroidManifest.xml"
         sourceSets.release.manifest.srcFile "src/tv/AndroidManifest.xml"
+    }
+    if (appOnly) {
+        sourceSets.debug.manifest.srcFile "src/appOnly/AndroidManifest.xml"
+        sourceSets.release.manifest.srcFile "src/appOnly/AndroidManifest.xml"
     }
 
     buildTypes {

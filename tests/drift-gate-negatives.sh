@@ -2467,25 +2467,26 @@ test_sbom_metadata() {
     log "Test_sbom_metadata negative test passed"
 }
 
-test_negative_coverage() {
-    log "Testing check_negative_coverage"
-    local checks_sh="${ROOT}/automation/98-drift-checks.sh"
-    if [ -f "$checks_sh" ]; then
-        local orig_val
-        orig_val="$(cat "$checks_sh")"
-        echo "$orig_val" > "$checks_sh"
-        sed -i 's/check_pipe_extraction_parity/check_pipe_extraction_parity\n    check_bogus_uncovered_gate/' "$checks_sh"
-
-        if MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_negative_coverage >/dev/null 2>&1; then
-            echo "$orig_val" > "$checks_sh"
-            die "Check_negative_coverage passed despite uncovered gate"
-        fi
-
-        echo "$orig_val" > "$checks_sh"
-        _neg_gate check_negative_coverage || die "Check_negative_coverage failed after restoration"
-    fi
-    log "Test_negative_coverage negative test passed"
-}
+test_negative_coverage() (
+    # Use the same deletion for both checks. One audits dispatch and the
+    # other audits definitions, so the planted check must appear in both.
+    local d name=check_''bogus_uncovered_gate
+    d="$(mktemp -d)" || die "coverage scratch"
+    trap 'rm -rf -- "$d"' EXIT
+    mkdir -p "$d/automation" "$d/tests" "$d/usr/share/mios" "$d/tools"
+    _neg_scratch_copy "$d" tools/drift-checks.py || die "drift-checks.py missing"
+    printf '[testing.negative_coverage_exempt]\nmax_exempt = 0\nexempt = []\n' >"$d/usr/share/mios/mios.toml"
+    printf '%s() {\n    :\n}\nmain() {\n    %s\n}\n' "$name" "$name" >"$d/automation/98-drift-checks.sh"
+    local harness="$d/tests/drift-gate-negatives.sh"
+    printf '_neg_gate %s\n' "$name" >"$harness"
+    _neg_scratch_gate "$d" check_negative_coverage || die "$_NEG_GATE_OUT"
+    _neg_scratch_gate "$d" check_negative_test_coverage || die "$_NEG_GATE_OUT"
+    echo '# lost invocation' >"$harness"
+    if _neg_scratch_gate "$d" check_negative_coverage; then die "uncovered dispatch accepted"; fi
+    [[ "$_NEG_GATE_OUT" == *"$name"* ]] || die "$_NEG_GATE_OUT"
+    if _neg_scratch_gate "$d" check_negative_test_coverage; then die "uncovered definition accepted"; fi
+    [[ "$_NEG_GATE_OUT" == *"$name"* ]] || die "$_NEG_GATE_OUT"
+)
 
 # task_3813: every plant must make check_tailnet_publishers NAME what it planted.
 test_tailnet_publishers() {
@@ -4721,6 +4722,60 @@ EOF
     log "check_rust_test_coverage negative test passed"
 }
 
+test_ratchet_ceilings_present() (
+    log "Testing check_ratchet_ceilings_present"
+    local s; s="$(mktemp -d)" || die "ceiling scratch"
+    trap 'rm -rf -- "$s"' EXIT
+    _neg_scratch_copy "$s" usr/share/mios/mios.toml || die "mios.toml missing"
+    _neg_scratch_gate "$s" check_ratchet_ceilings_present || die "red on the shipped ceilings"
+    sed -i '/^max_tree_depth[[:space:]]*=/d' "$s/usr/share/mios/mios.toml"
+    if _neg_scratch_gate "$s" check_ratchet_ceilings_present; then die "a deleted ceiling was accepted"; fi
+    [[ "$_NEG_GATE_OUT" == *"[legibility].max_tree_depth is absent"* ]] || die "the deleted ceiling was not named"
+    log "check_ratchet_ceilings_present negative test passed"
+)
+
+test_shim_delegates() (
+    log "Testing check_shim_delegates"
+    local s shim; s="$(mktemp -d)" || die "shim scratch"
+    trap 'rm -rf -- "$s"' EXIT
+    shim="$s/usr/libexec/mios/foo"
+    mkdir -p "$s/usr/share/mios" "$s/usr/libexec/mios" "$s/tools/native/mios-foo/src"
+    printf '[langx.ported.foo]\nbash = "usr/libexec/mios/foo"\ncrate = "mios-foo"\n' > "$s/usr/share/mios/mios.toml"
+    printf '[workspace]\nresolver = "2"\nmembers = ["mios-foo"]\n' > "$s/tools/native/Cargo.toml"
+    printf '[package]\nname = "mios-foo"\n' > "$s/tools/native/mios-foo/Cargo.toml"
+    printf 'fn main() {}\n' > "$s/tools/native/mios-foo/src/main.rs"
+    printf '#!/usr/bin/env bash\nexec mios-foo "$@"\n' > "$shim"
+    _neg_scratch_gate "$s" check_shim_delegates || die "red on a thin shim"
+    printf '#!/usr/bin/env bash\n# exec mios-foo\nexec /usr/bin/true\n' > "$shim"
+    if _neg_scratch_gate "$s" check_shim_delegates; then die "a shim that runs another program was accepted"; fi
+    [[ "$_NEG_GATE_OUT" == *"has no \`exec\` line dispatching to mios-foo"* ]] || die "the shim was not named"
+    log "check_shim_delegates negative test passed"
+)
+
+test_native_workspace_gated() (
+    log "Testing check_native_workspace_gated"
+    local source="$ROOT" fixture workflow
+    fixture="$(mktemp -d)" || die "cannot isolate CI workflow"
+    trap 'rm -rf -- "$fixture"' EXIT
+    mkdir -p "$fixture/.github/workflows" || die "cannot stage workflow"
+    for path in automation src tools; do
+        ln -s "$source/$path" "$fixture/$path" || die "cannot link $path"
+    done
+    workflow="$fixture/.github/workflows/mios-ci.yml"
+    cp -p "$source/.github/workflows/mios-ci.yml" "$workflow" || die "cannot copy workflow"
+    local ROOT="$fixture"
+    _neg_gate check_native_workspace_gated || die "check_native_workspace_gated failed on the original workflow"
+
+    sed -i '0,/^[[:space:]]*cargo test --workspace /s//          cargo check --workspace /' "$workflow"
+    _neg_gate check_native_workspace_gated && die "check_native_workspace_gated passed with a missing workspace test"
+    grep -Fq 'CI workflows run cargo test --workspace 1 time(s) for 2 workspaces' <<<"$_NEG_GATE_OUT" \
+        || die "check_native_workspace_gated failed without naming the missing CI test"
+
+    cp -p "$source/.github/workflows/mios-ci.yml" "$workflow" || die "cannot restore workflow"
+    _neg_gate check_native_workspace_gated || die "check_native_workspace_gated failed after restoring the CI test"
+    log "check_native_workspace_gated negative test passed"
+)
+
 test_ci_suite_coverage() {
     log "Testing check_ci_suite_coverage"
     local toml="${ROOT}/usr/share/mios/mios.toml"
@@ -5986,9 +6041,9 @@ PY
         cp "$bak" "$toml"
     }
     _pi_plant '"cleanup", "ssot-lint"' '"cleanup", "devloop-planted-phase", "ssot-lint"' "devloop-planted-phase"
-    _pi_plant 'all     = true' 'all     = true
-extends = ["devloop-planted-profile"]' "devloop-planted-profile"
-    _pi_plant 'all     = true' 'all     = true
+    # The full profile is the one table whose key is spelled `extends = ["core"]` (the alias aligns its keys).
+    _pi_plant 'extends = ["core"]' 'extends = ["core", "devloop-planted-profile"]' "devloop-planted-profile"
+    _pi_plant 'extends = ["core"]' 'extends = ["core"]
 floor   = true' "more than one profile declares floor"
     _pi_plant '[profiles.full]' '[profiles.devloop-planted-partial]
 package_sections = ["devcontainer"]
@@ -6000,10 +6055,12 @@ package_sections = ["devcontainer"]
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-for old, new in (('[profiles.core]\n', '[packages.devloop-planted-section]\nenable = false\npkgs = ["devloop-planted-pkg"]\n\n[profiles.core]\n'),
-                 ('package_sections = ["repos", "base",', 'package_sections = ["devloop-planted-section", "repos", "base",')):
-    assert s.count(old) == 1, old
-    s = s.replace(old, new)
+old, new = '[profiles.core]\n', '[packages.devloop-planted-section]\nenable = false\npkgs = ["devloop-planted-pkg"]\n\n[profiles.core]\n'
+assert s.count(old) == 1, old
+s = s.replace(old, new)
+# The floor's own section list: the first one after its header.
+at = s.index('package_sections = [', s.index('[profiles.core]\n')) + len('package_sections = [')
+s = s[:at] + '"devloop-planted-section", ' + s[at:]
 open(p, "w", encoding="utf-8").write(s)
 PY
     if _neg_gate check_profile_integrity; then cp "$bak" "$toml"; rm -f "$bak"; die "check_profile_integrity passed with devloop-planted-pkg planted"; fi
@@ -7329,6 +7386,15 @@ test_dag_integrity() (
     printf '[Unit]\nAfter=network-online.target %s\n\n[Container]\nImage=localhost/negprobe:latest\n' "$fb" > "${s}/${probe}"
     _neg_scratch_gate "$s" check_dag_integrity || die "check_dag_integrity rejected a correctly ordered probe: ${_NEG_GATE_OUT}"
     rm -f "${s}/${probe}"
+    # (3) A systemd ordering cycle between two units must be rejected.
+    local cyc_a="usr/lib/systemd/system/mios-negprobe-cyc-a.service"
+    local cyc_b="usr/lib/systemd/system/mios-negprobe-cyc-b.service"
+    printf '[Unit]\nAfter=mios-negprobe-cyc-b.service\n' > "${s}/${cyc_a}"
+    printf '[Unit]\nAfter=mios-negprobe-cyc-a.service\n' > "${s}/${cyc_b}"
+    _neg_scratch_gate "$s" check_dag_integrity && die "check_dag_integrity accepted a systemd ordering cycle"
+    grep -qF "systemd ordering cycle detected:" <<<"$_NEG_GATE_OUT" \
+        || die "check_dag_integrity went red without naming the ordering cycle: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${cyc_a}" "${s}/${cyc_b}"
     _neg_scratch_gate "$s" check_dag_integrity || die "check_dag_integrity failed after removing the probe: ${_NEG_GATE_OUT}"
     log "check_dag_integrity negative test passed"
 )
@@ -7870,6 +7936,9 @@ main() {
     _run_test test_neg_gate_harness
     _run_test test_task_schema
 _run_test test_ci_suite_coverage
+    _run_test test_native_workspace_gated
+    _run_test test_ratchet_ceilings_present
+    _run_test test_shim_delegates
 _run_test test_cargo_manifest_generated
 _run_test test_ai_metadata_fresh
 _run_test test_sync_copies

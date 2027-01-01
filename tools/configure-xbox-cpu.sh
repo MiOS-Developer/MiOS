@@ -90,7 +90,8 @@ if [[ "$confirm" =~ ^[Yy]$ ]]; then
     echo "[OK] Configuration Applied"
     echo ""
     echo "Verification:"
-    sudo virsh dumpxml Xbox | grep -A 5 vcpupin
+    xbox_xml="$(sudo virsh dumpxml Xbox)" || { echo "Failed to dump Xbox XML" >&2; exit 1; }
+    printf '%s\n' "$xbox_xml" | grep -A 5 vcpupin || true
     echo ""
     echo "Backup saved to: /tmp/xbox-backup-*.xml"
     echo ""

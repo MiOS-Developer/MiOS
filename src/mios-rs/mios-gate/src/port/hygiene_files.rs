@@ -1,5 +1,6 @@
 // AI-hint: Tree hygiene checks: injected test fixtures left in tracked files, negative tests never invoked or never written, and tracked files that cannot be read.
 // AI-related: usr/share/mios/mios.toml, tests/drift-gate-negatives.sh, automation/98-drift-checks.sh, src/mios-rs/mios-build/src/lib.rs
+use super::registrations::Negatives;
 use super::support::{at, ssot, text_lossy, toml_file, tracked, tracked_modes, Check, Ctx, SSOT};
 use regex::Regex;
 use std::collections::{BTreeSet, VecDeque};
@@ -150,17 +151,17 @@ fn negatives_registered(root: &Path) -> Result<Check, String> {
         Ok(text) => text,
         Err(e) => return failed(vec![format!("{HARNESS} unreadable: {e}")]),
     };
-    let defined: BTreeSet<_> = captures(r"(?m)^(test_[a-z0-9_]+)\(\)", &harness)?
-        .into_iter()
-        .collect();
+    let Negatives {
+        defined,
+        invoked,
+        covered,
+    } = Negatives::read(&harness)?;
     if defined.is_empty() {
         return failed(vec![format!(
             "{HARNESS} defines no negative test -- the subject of this check is missing"
         )]);
     }
-    let mut invoked = captures(r"(?m)^\s*_run_test\s+(test_[a-z0-9_]+)\s*$", &harness)?;
-    invoked.extend(captures(r"(?m)^\s*(test_[a-z0-9_]+)\s*$", &harness)?);
-    let orphans: Vec<_> = defined.iter().filter(|t| !invoked.contains(t)).collect();
+    let orphans: Vec<_> = defined.difference(&invoked).collect();
     if !orphans.is_empty() {
         let mut out =
             vec!["negative test(s) defined but never invoked -- coverage that is not:".to_owned()];
@@ -206,11 +207,10 @@ fn negatives_registered(root: &Path) -> Result<Check, String> {
             dispatched.len()
         )]);
     }
-    let covered = captures(
-        r#"(?:_neg_gate|\.sh"|"\$[A-Za-z_]\w*")[\s\\]+"?(check_[a-z0-9_]+)\b"#,
-        &harness,
-    )?;
-    let uncovered: BTreeSet<_> = dispatched.iter().filter(|c| !covered.contains(c)).collect();
+    let uncovered: BTreeSet<_> = dispatched
+        .iter()
+        .filter(|c| !covered.contains(*c))
+        .collect();
     let count = uncovered.len();
     if count as i64 > ceiling {
         let mut out = vec![format!(

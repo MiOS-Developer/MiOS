@@ -2,6 +2,8 @@
 // AI-related: usr/share/mios/windows/mios-native-client-setup.ps1, usr/share/mios/mios.toml, usr/share/mios/windows/mios-pc-control.ps1
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+pub mod dispatch_table;
+
 #[cfg(windows)]
 mod headless;
 
@@ -532,7 +534,7 @@ mod desktop {
                 .filter(|n| *n > 0 && *n <= 30000)
                 .ok_or("Invalid SSOT terminal.windows.command_timeout_ms")?;
             let timeout = Duration::from_millis(timeout);
-            let mut sockets = vec![Some(text(&config["terminal"]["windows"], "socket_name")?)];
+            let mut sockets = vec![Some(text(&config["terminal"]["desktop"]["env"]["windows"], "namespace")?)];
             if legacy.iter().any(|p| owned.contains(p)) {
                 sockets.push(None);
             }

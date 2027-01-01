@@ -168,6 +168,22 @@ the private workspace. Plugin loading is disabled, package GPG and TLS
 verification stay enabled, skip_unavailable, skip_broken and every
 repository's skip_if_unavailable are forced off, and downloads are serialized.
 
+**Keep fapolicyd and fapolicyd-selinux out of live transactions.** Replacing
+the daemon can leave a gap in fanotify enforcement during both upgrade and
+downgrade, even with SELinux enforcing. Mutable planning refuses a version
+change, excludes both packages from unrelated solves and rejects stored
+transactions touching either package. Discard old plans and receipts. These
+checks apply to the MiOS installer. An independent root DNF command can
+still restart the daemon.
+
+Keep the signed pair together with the verified stock rollback pair for
+offline recovery. On bootc hosts, stage only a verified image containing
+the reviewed pair, retain the previous deployment and review a reboot
+separately. Before admitting users or workloads, require confirmed policy
+load, live fanotify marks and trusted and untrusted execution checks.
+A signed RPM pair alone provides neither an atomic update nor a boot
+readiness barrier. The mutable installer cannot perform this activation.
+
 For the same Fedora release, the solver requests exact package NEVRAs using
 dnf5 install --store=PATH. DNF supports explicitly specified versions and
 storing transactions for later replay. The receipt binds transaction and

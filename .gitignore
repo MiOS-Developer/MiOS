@@ -533,6 +533,7 @@ etc/sysctl.d/*
 !/usr/bin/mios-rebuild
 !/usr/bin/mios-update
 !/usr/bin/mios-camera-v4l2
+!/usr/bin/mios-lsfs
 !/usr/bin/iommu-groups
 !/usr/bin/@
 !/usr/bin/hermes
@@ -871,6 +872,8 @@ usr/lib/systemd/system-preset/*
 
 usr/lib/systemd/user/*
 !/usr/lib/systemd/user/mios-*.service
+!/usr/lib/systemd/user/default.target.wants/
+!/usr/lib/systemd/user/default.target.wants/mios-matugen-render.service
 !/usr/lib/systemd/user/mios-*.timer
 !/usr/lib/systemd/user/mios-*.target
 !/usr/lib/systemd/user/mios-*.path
@@ -1224,6 +1227,7 @@ usr/share/mios/virtio/*.iso
 !/tools/patches/tuigreet-login-account.patch
 
 !/usr/share/mios/quickshell/AppLaunch.qml
+!/usr/share/mios/quickshell/DockReturn.qml
 
 !/tests/test-app-launch-health.py
 
@@ -1590,3 +1594,11 @@ usr/share/mios/virtio/*.iso
 # Read-only Open WebUI consolidation planner and SQLite inventory (counts only).
 !/tools/mios-owui-migration/
 !/tools/mios-owui-migration/*.py
+!usr/lib/tmpfiles.d/mios-lsfs.conf
+
+# MiOS native two-step graphical boot assets
+!/usr/share/plymouth/
+!/usr/share/plymouth/themes/
+!/usr/share/plymouth/themes/mios/
+!/usr/share/plymouth/themes/mios/*.png
+!/usr/share/plymouth/themes/mios/mios.plymouth

@@ -17,6 +17,8 @@ mod compositor;
 mod console_session;
 #[cfg(target_os = "linux")]
 mod desktop;
+#[cfg(target_os = "linux")]
+mod doctor;
 mod drift;
 mod enable_wants;
 mod env;
@@ -33,6 +35,8 @@ mod headless;
 mod healthcheck;
 #[cfg(target_os = "linux")]
 mod ide;
+#[cfg(target_os = "linux")]
+mod lake;
 #[cfg(target_os = "linux")]
 mod launcher;
 #[cfg(target_os = "linux")]
@@ -337,14 +341,16 @@ mod terminal_runtime {
         let doc = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
         let base = doc
             .get("terminal")
+            .and_then(|v| v.get("desktop"))
             .and_then(|v| v.get("socket_root"))
             .and_then(toml::Value::as_str)
-            .ok_or("missing [terminal].socket_root")?;
+            .ok_or("missing [terminal.desktop].socket_root")?;
         let human = doc
-            .get("keybindings")
-            .and_then(|v| v.get("socket_name"))
+            .get("terminal")
+            .and_then(|v| v.get("desktop"))
+            .and_then(|v| v.get("namespace"))
             .and_then(toml::Value::as_str)
-            .ok_or("missing [keybindings].socket_name")?;
+            .ok_or("missing [terminal.desktop].namespace")?;
         if human.is_empty()
             || !human
                 .bytes()
@@ -403,6 +409,7 @@ mod topbar_runtime {
         "workspaces",
         "network",
         "sound",
+        "brightness",
         "batteries",
         "sysmon",
         "date",
@@ -545,7 +552,7 @@ enum Commands {
         /// sync only: show what the --global refresh would write
         #[arg(long)]
         check: bool,
-        /// Repo/system root for the native render|capture verbs (task 2014)
+        /// Repo/system root for the render|capture|check verbs
         #[arg(long, default_value = ".")]
         root: String,
     },
@@ -910,6 +917,17 @@ enum Commands {
         #[arg(long, default_value = "/")]
         root: std::path::PathBuf,
     },
+    /// Run the native 99-postcheck fitness-function invariant suite
+    Postcheck {
+        #[arg(long, default_value = "/")]
+        root: std::path::PathBuf,
+        #[arg(long = "check")]
+        checks: Vec<String>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        list: bool,
+    },
     /// Check every installed SSOT native artifact without requiring Cargo
     NativeRuntimeCheck {
         #[arg(long, default_value = "/")]
@@ -1036,6 +1054,9 @@ enum Commands {
         /// Select phases through a mios.toml [profiles] entry (ADR-0025)
         #[arg(long)]
         profile: Option<String>,
+        /// Select only this profile's additions to a verified parent image.
+        #[arg(long, requires = "profile", conflicts_with = "post_list")]
+        delta_from: Option<String>,
         /// Print the profile's package sections ("*" = every section) instead of phases
         #[arg(long)]
         sections: bool,
@@ -1258,6 +1279,9 @@ enum Commands {
         #[arg(long = "qdir")]
         qdirs: Vec<String>,
     },
+    /// Diagnose local workstation services and configuration
+    #[cfg(target_os = "linux")]
+    Doctor,
     /// Run native greenboot health check validation
     Greenboot,
     /// Security features on this running host: what is in force, container isolation, settings watch, GPU memory wipe
@@ -1351,6 +1375,12 @@ enum Commands {
         /// Resolve the SSOT from this checkout's vendor and host tiers instead of the live ones
         #[arg(long)]
         root: Option<String>,
+    },
+    /// Federated pgvector recall through the local Spice.ai SQL engine.
+    #[cfg(target_os = "linux")]
+    Lake {
+        #[command(subcommand)]
+        action: lake::Action,
     },
 }
 
@@ -2314,6 +2344,13 @@ async fn run(args: Vec<String>) {
                 );
                 std::process::exit(miosd::dotfiles::cmd::run(&a));
             }
+            if !*dry_run && verb == "check" {
+                let done = miosd::dotfiles::check(std::path::Path::new(root), names);
+                std::process::exit(done.unwrap_or_else(|error| {
+                    eprintln!("[miosd] dotfiles: {error}");
+                    2
+                }));
+            }
             // render|capture are ported natively (task 2014); the remaining
             // verbs still go through the engine facade (task 2009).
             if !*dry_run && matches!(verb.as_str(), "render" | "capture") {
@@ -2327,7 +2364,9 @@ async fn run(args: Vec<String>) {
                 std::process::exit(code);
             }
             if root != "." {
-                eprintln!("[miosd] dotfiles: --root only applies to the render and capture verbs");
+                eprintln!(
+                    "[miosd] dotfiles: --root only applies to the render, capture and check verbs"
+                );
                 std::process::exit(2);
             }
             match miosd::dotfiles::run(verb, names, *dry_run) {
@@ -2952,6 +2991,57 @@ async fn run(args: Vec<String>) {
                 std::process::exit(1);
             }
         },
+        Commands::Postcheck {
+            root,
+            checks,
+            json,
+            list,
+        } => {
+            if *list {
+                for spec in mios_build::postcheck::INVARIANTS {
+                    println!("{}\t{}", spec.id, spec.summary);
+                }
+            } else {
+                match mios_build::postcheck::run(root, checks) {
+                    Ok(report) => {
+                        if *json {
+                            match serde_json::to_string_pretty(&report) {
+                                Ok(s) => println!("{s}"),
+                                Err(e) => {
+                                    eprintln!("[miosd] postcheck json error: {e}");
+                                    std::process::exit(1);
+                                }
+                            }
+                        } else {
+                            for r in &report.results {
+                                let tag = match r.status {
+                                    mios_build::postcheck::CheckStatus::Pass => "PASS",
+                                    mios_build::postcheck::CheckStatus::Fail => "FAIL",
+                                    mios_build::postcheck::CheckStatus::Warn => "WARN",
+                                    mios_build::postcheck::CheckStatus::Skip => "SKIP",
+                                };
+                                if r.status == mios_build::postcheck::CheckStatus::Fail {
+                                    eprintln!("[miosd] postcheck [{tag}] {}: {}", r.id, r.detail);
+                                } else {
+                                    println!("[miosd] postcheck [{tag}] {}: {}", r.id, r.detail);
+                                }
+                            }
+                            println!(
+                                "[miosd] postcheck summary: {} passed, {} failed, {} warned, {} skipped",
+                                report.passed, report.failed, report.warned, report.skipped
+                            );
+                        }
+                        if !report.is_ok() {
+                            std::process::exit(1);
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("[miosd] postcheck: {error}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
         Commands::NativeRuntimeCheck {
             root,
             platform,
@@ -3031,6 +3121,7 @@ async fn run(args: Vec<String>) {
             plan,
             list,
             profile,
+            delta_from,
             sections,
             post_list,
         } => {
@@ -3051,9 +3142,14 @@ async fn run(args: Vec<String>) {
                 }
                 return;
             }
-            if let Err(e) =
-                mios_build::run_build_selected(phase, *plan, *list, *sections, profile.as_deref())
-            {
+            if let Err(e) = mios_build::run_build_composed(
+                phase,
+                *plan,
+                *list,
+                *sections,
+                profile.as_deref(),
+                delta_from.as_deref(),
+            ) {
                 eprintln!("[miosd] Build error: {}", e);
                 std::process::exit(1);
             }
@@ -3152,6 +3248,8 @@ async fn run(args: Vec<String>) {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        Commands::Doctor => std::process::exit(doctor::run()),
         Commands::Greenboot => {
             if let Err(e) = run_greenboot() {
                 eprintln!("[greenboot] Health check error: {}", e);
@@ -3330,9 +3428,13 @@ async fn run(args: Vec<String>) {
             output,
             vendored_dir,
         } => {
-            if let Err(e) =
-                run_render_repos(*online, fedora_version, output.as_deref(), vendored_dir)
-            {
+            if let Err(e) = run_render_repos(
+                *online,
+                fedora_version,
+                output.as_deref(),
+                vendored_dir,
+                &mios_resolver::layers::resolve_layer_paths(None),
+            ) {
                 eprintln!("[miosd] Render repos error: {}", e);
                 std::process::exit(1);
             }
@@ -3579,6 +3681,13 @@ async fn run(args: Vec<String>) {
             let root_path = root.as_deref().map(std::path::Path::new);
             std::process::exit(workspace::dispatch(action, root_path));
         }
+        #[cfg(target_os = "linux")]
+        Commands::Lake { action } => {
+            if let Err(error) = lake::run(action).await {
+                eprintln!("[miosd] lake: {error}");
+                std::process::exit(1);
+            }
+        }
     }
 }
 
@@ -3739,6 +3848,7 @@ fn run_render_repos(
     fedora_version: &str,
     output_path: Option<&str>,
     vendored_dir: &str,
+    layers: &[std::path::PathBuf],
 ) -> Result<(), Box<dyn std::error::Error>> {
     // An empty version used to fall back to the literal "44", which would have
     // written /etc/yum.repos.d/fedora-44.repo on a tree whose SSOT had moved on
@@ -3749,70 +3859,89 @@ fn run_render_repos(
             "render-repos: --fedora-version is empty; pass mios.toml [versions].fedora".into(),
         );
     }
+    use std::fmt::Write as _;
+
     let ver = fedora_version;
-    let vendored = std::path::Path::new(vendored_dir).exists() && !online;
-
-    let content = if vendored {
-        format!(
-            r#"[fedora-{ver}]
-name=Fedora {ver} - $basearch
-baseurl=file:///usr/share/mios/vendored/rpms/fedora-{ver}/$basearch
-enabled=1
-repo_gpgcheck=0
-type=rpm
-gpgcheck=1
-gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-{ver}-x86_64
-skip_if_unavailable=True
-priority=95
-
-[fedora-{ver}-updates]
-name=Fedora {ver} Updates - $basearch
-baseurl=file:///usr/share/mios/vendored/rpms/updates-released-f{ver}/$basearch
-enabled=1
-repo_gpgcheck=0
-type=rpm
-gpgcheck=1
-gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-{ver}-x86_64
-skip_if_unavailable=True
-priority=95
-"#,
-            ver = ver
-        )
-    } else {
-        format!(
-            r#"[fedora-{ver}]
-name=Fedora {ver} - $basearch
-metalink=https://mirrors.fedoraproject.org/metalink?repo=fedora-{ver}&arch=$basearch
-enabled=1
-repo_gpgcheck=0
-type=rpm
-gpgcheck=1
-gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-{ver}-x86_64
-skip_if_unavailable=True
-priority=95
-timeout=10
-minrate=1k
-max_parallel_downloads=10
-ip_resolve=4
-
-[fedora-{ver}-updates]
-name=Fedora {ver} Updates - $basearch
-metalink=https://mirrors.fedoraproject.org/metalink?repo=updates-released-f{ver}&arch=$basearch
-enabled=1
-repo_gpgcheck=0
-type=rpm
-gpgcheck=1
-gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-{ver}-x86_64
-skip_if_unavailable=True
-priority=95
-timeout=10
-minrate=1k
-max_parallel_downloads=10
-ip_resolve=4
-"#,
-            ver = ver
-        )
-    };
+    if !ver.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("render-repos: expected a numeric Fedora release".into());
+    }
+    let vendored = !online && std::path::Path::new(vendored_dir).exists();
+    // Only local files, even if the runtime database is authoritative.
+    let doc = mios_resolver::layers::merge_layer_files(layers)?;
+    let repos = doc.get("repos").ok_or("render-repos: missing [repos]")?;
+    let mut content = String::new();
+    for (section, suffix, mirror) in [
+        ("fedora", "", format!("fedora-{ver}")),
+        (
+            "fedora-updates",
+            "-updates",
+            format!("updates-released-f{ver}"),
+        ),
+    ] {
+        let repo = repos
+            .get(section)
+            .ok_or_else(|| format!("missing [repos.{section}]"))?;
+        let invalid =
+            |key: &str| format!("render-repos: missing or invalid [repos.{section}].{key}");
+        let string = |key: &str| {
+            repo.get(key)
+                .and_then(toml::Value::as_str)
+                .filter(|s| !s.trim().is_empty() && !s.contains(['\r', '\n', '\0']))
+                .map(|s| s.replace("{ver}", ver))
+                .ok_or_else(|| invalid(key))
+        };
+        let flag = |key: &str| {
+            repo.get(key)
+                .and_then(toml::Value::as_bool)
+                .ok_or_else(|| invalid(key))
+        };
+        let number = |key: &str| {
+            repo.get(key)
+                .and_then(toml::Value::as_integer)
+                .ok_or_else(|| invalid(key))
+        };
+        let key = string("gpgkey")?;
+        if !key.starts_with("file:///") || key.contains(char::is_whitespace) {
+            return Err(invalid("gpgkey").into());
+        }
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        writeln!(content, "[fedora-{ver}{suffix}]")?;
+        writeln!(content, "name={}", string("name")?)?;
+        if vendored {
+            // --vendored-dir probes availability. The installed URL stays canonical.
+            writeln!(
+                content,
+                "baseurl=file:///usr/share/mios/vendored/rpms/{mirror}/$basearch"
+            )?;
+        } else {
+            writeln!(content, "metalink={}", string("metalink")?)?;
+        }
+        writeln!(content, "enabled={}", u8::from(flag("enabled")?))?;
+        writeln!(
+            content,
+            "repo_gpgcheck={}",
+            u8::from(flag("repo_gpgcheck")?)
+        )?;
+        writeln!(content, "type={}", string("repo_type")?)?;
+        writeln!(content, "gpgcheck={}", u8::from(flag("gpgcheck")?))?;
+        writeln!(content, "gpgkey={key}")?;
+        let skip = if flag("skip_if_unavailable")? {
+            "True"
+        } else {
+            "False"
+        };
+        writeln!(content, "skip_if_unavailable={skip}")?;
+        writeln!(content, "priority={}", number("priority")?)?;
+        if !vendored {
+            writeln!(content, "timeout={}", number("timeout")?)?;
+            writeln!(content, "minrate={}", string("minrate")?)?;
+            for field in ["max_parallel_downloads", "ip_resolve"] {
+                writeln!(content, "{field}={}", number(field)?)?;
+            }
+        }
+    }
 
     let target_file = match output_path {
         Some(p) => p.to_string(),
@@ -4182,9 +4311,10 @@ fn parent_dir(recipe: &str) -> Result<String, Box<dyn std::error::Error>> {
 }
 
 /// The IDE's two local images, in order ([ide]): the devcontainer -- the deployed tree's
-/// [build.images.devcontainer] recipe FROM [image].ref (the FULL MiOS image), tagged as that
-/// target's tag_key names -- and the IDE layer ([ide].containerfile) FROM it, rebuilt whenever
-/// the devcontainer is newer. Both are required: a host that cannot build them reports why.
+/// [build.images.devcontainer] recipe FROM the core image (`ide_base`: the one image every
+/// devcontainer, Codespace and cloud environment runs), tagged [ide].devcontainer_tag -- and
+/// the IDE layer ([ide].containerfile) FROM it, rebuilt whenever the devcontainer is newer.
+/// Both are required: a host that cannot build them reports why.
 /// The IDE's base: the image at `[ide].base_local_key` (the local core-profile build) when
 /// `present` finds it in the store, else the registry ref at `[ide].base_ref_key`. Returns the
 /// ref and whether it is local (a local base newer than the devcontainer stage rebuilds it).
@@ -6339,6 +6469,8 @@ mod render_repos_tests {
             "45",
             Some(out.to_str().unwrap()),
             missing.to_str().unwrap(),
+            &[std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../usr/share/mios/mios.toml")],
         )
         .unwrap();
         let text = std::fs::read_to_string(&out).unwrap();
@@ -6356,7 +6488,9 @@ mod render_repos_tests {
     fn an_empty_release_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("x.repo");
-        assert!(run_render_repos(true, " ", Some(out.to_str().unwrap()), "/nonexistent").is_err());
+        assert!(
+            run_render_repos(true, " ", Some(out.to_str().unwrap()), "/nonexistent", &[]).is_err()
+        );
         assert!(!out.exists());
     }
 }

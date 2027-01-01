@@ -153,6 +153,7 @@ pub mod mios_translate;
 pub mod mios_unit_presets;
 pub mod mios_usbguard;
 pub mod mios_user_cephfs;
+pub mod mios_venv_images;
 pub mod mios_version_lint;
 pub mod mios_vscode_custom_css;
 pub mod mios_web_extract;
@@ -341,6 +342,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_unit_presets::TOOLS,
     mios_usbguard::TOOLS,
     mios_user_cephfs::TOOLS,
+    mios_venv_images::TOOLS,
     mios_version_lint::TOOLS,
     mios_vscode_custom_css::TOOLS,
     mios_web_extract::TOOLS,

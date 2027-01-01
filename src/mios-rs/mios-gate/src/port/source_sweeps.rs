@@ -43,6 +43,9 @@ fn regex(pattern: &str) -> Result<Regex, String> {
     Regex::new(pattern).map_err(|e| e.to_string())
 }
 
+/// The one list of models that the image carries; [cat].models names it.
+const BAKED: &str = "ai.bake_models";
+
 /// Operand: `[TOML]`, read in place of the vendor mios.toml.
 fn cat(ctx: &Ctx) -> Result<Check, String> {
     let default = ctx.root.join(SSOT);
@@ -74,6 +77,9 @@ fn cat(ctx: &Ctx) -> Result<Check, String> {
         }
         if let Some(models) = models {
             let name = models.as_str().ok_or("[cat].models is not a key name")?;
+            if name != BAKED {
+                bad.push(format!("[cat].models must reference {BAKED}"));
+            }
             if !at(&ssot, name).is_some_and(truthy) {
                 bad.push(format!("[cat].models -> {name} does not resolve"));
             }
@@ -654,6 +660,12 @@ source_exempt = ["old.exe"]
                 CAT,
                 &[Swap(SSOT, "models = \"ai.bake_models\"", "")],
                 &["[cat].models missing"],
+            ),
+            (
+                "another list of models",
+                CAT,
+                &[Swap(SSOT, "models = \"ai.bake_models\"", "models = \"cat.drivepath\"")],
+                &["[cat].models must reference ai.bake_models"],
             ),
             (
                 "neither table",

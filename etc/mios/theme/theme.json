@@ -106,6 +106,7 @@
     "notification_opacity_pct": 92,
     "notification_width_px": 310,
     "outline_opacity_pct": 14,
+    "scrim_color": "#000000",
     "scrim_opacity_pct": 60,
     "selection_opacity_pct": 65,
     "title_font_step_px": 4,

@@ -241,7 +241,7 @@ fn pick(world: World, steps: &[(&str, &str)], last: &str, wanted: Value) -> Chec
         });
     }
     let user = format!(
-        "[desktop.launch]\napplication_dirs=['{0}/apps']\n[terminal]\nsocket_root='{0}'\n\
+        "[desktop.launch]\napplication_dirs=['{0}/apps']\n[terminal.desktop]\nsocket_root='{0}'\n\
         [terminal.sessions]\nssh_timeout_s=1\n[terminal.sessions.menu]\ninventory_program='{0}/usr/bin/mios-gen'\n\
         probe_program='{0}/bin/probe'\n[os_control.nodes.fixture-windows]\nendpoint='http://127.0.0.1:1'\n\
         [[terminal.tuis]]\nid='fixture-tui'\nlabel='Fixture TUI'\nsection='mios'\nmode='window'\nvt_ok=true\n\
@@ -337,8 +337,8 @@ fn starts_app(clients: usize, other: bool, refusal: Option<&str>) -> Check {
         .out
         .contains("[-T");
     let user = format!(
-        "[terminal.popups]\nenabled=true\n[keybindings]\nsocket_name='mios-elsewhere'\n[keybindings.tmux.desktop]\nbinary='{}'\n\
-        [terminal]\nsocket_root='{}'\n[[terminal.tuis]]\nid='fixture-game'\nlabel='Private game'\n\
+        "[terminal.popups]\nenabled=true\n[keybindings.tmux.desktop]\nbinary='{}'\n\
+        [terminal.desktop]\nnamespace='mios-elsewhere'\nsocket_root='{}'\n[[terminal.tuis]]\nid='fixture-game'\nlabel='Private game'\n\
         section='mios'\nmode='window'\nvt_ok=true\nargv=['{game}']\n",
         real.trim(),
         tmux.dir.path().display()
@@ -531,7 +531,7 @@ const SELECTOR: &[Case] = &[
 // The agent workspace with twelve workers.
 
 fn workspace(tmux: &Tmux, head: Option<&str>, action: &str, view: Option<&str>) -> Run {
-    let mut settings = json!(setting(&["mcp", "tmux", "workspace"]));
+    let mut settings = json!(workspace_policy());
     settings["resource_command"] = json!("exec /usr/bin/sleep 3600");
     let mut request = json!({
         "action": action, "view": view, "head": head, "workspace": settings,
@@ -586,7 +586,7 @@ fn panes(tmux: &Tmux) -> Got<HashMap<String, Pane>> {
 }
 
 fn twelve_workers() -> Check {
-    let layout = setting(&["mcp", "tmux", "workspace", "layout"]);
+    let layout = &workspace_policy()["layout"];
     let least = |key: &str| layout[key].as_integer().unwrap();
     assert!(layout.get("spiral_depth").is_none());
     let tmux = Tmux::new();

@@ -109,6 +109,7 @@ source: miosd/tests/dotfiles_golden.rs
     "notification_opacity_pct": 92,
     "notification_width_px": 310,
     "outline_opacity_pct": 14,
+    "scrim_color": "#000000",
     "scrim_opacity_pct": 60,
     "selection_opacity_pct": 65,
     "title_font_step_px": 4,
@@ -263,13 +264,14 @@ source: miosd/tests/dotfiles_golden.rs
     "visibility": {
       "app_menu": true,
       "batteries": true,
+      "brightness": true,
       "clock": true,
       "date": false,
       "fps": false,
       "network": false,
       "notifications": true,
       "power": true,
-      "sound": false,
+      "sound": true,
       "sysmon": false,
       "workspaces": false
     },

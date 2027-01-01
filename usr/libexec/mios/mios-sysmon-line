@@ -24,8 +24,23 @@ done
 
 uid="${UID:-$(id -u)}"
 rdir="${XDG_RUNTIME_DIR:-/run/user/$uid}"
-[[ -d "$rdir" && -w "$rdir" ]] || rdir="/tmp/mios-sysmon-$uid"
-cache="$rdir/mios-sysmon.line"
+cache_ok=0
+if [[ -d "$rdir" && ! -L "$rdir" && -O "$rdir" && -w "$rdir" ]]; then
+    cache_ok=1
+else
+    rdir=""
+fi
+cache="${rdir:+$rdir/mios-sysmon.line}"
+
+atomic_write() {
+    local target="$1" content="$2" tmp=""
+    (( cache_ok )) || return 0
+    tmp="$(mktemp "$rdir/.mios-sysmon.XXXXXX" 2>/dev/null)" || return 0
+    if printf '%s\n' "$content" > "$tmp" 2>/dev/null && mv -f "$tmp" "$target" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp" 2>/dev/null || true
+}
 
 to_ascii() {
     sed -e 's/󰻠 /CPU /g' -e 's/󰍛 /RAM /g' -e 's/󰢮 /GPU /g' -e 's/󰔏 //g' -e 's/°/C/g' -e 's/󰁅 /D:/g' -e 's/󰁝/U:/g'
@@ -74,7 +89,7 @@ emit() {
 # "EPOCH<TAB>LINE"): read it with builtins only. Split by hand: read's IFS would merge an empty field's tabs.
 now=${EPOCHSECONDS:-0}   # builtin: no strftime / timezone load, no process spawn (each costs ~25 ms here)
 rec=""
-if [[ -r "$cache" ]] && { IFS= read -r rec < "$cache" 2>/dev/null || [[ -n "$rec" ]]; } && [[ "$rec" == *$'\t'* ]]; then
+if (( cache_ok )) && [[ -r "$cache" ]] && { IFS= read -r rec < "$cache" 2>/dev/null || [[ -n "$rec" ]]; } && [[ "$rec" == *$'\t'* ]]; then
     ts=${rec%%$'\t'*} rest=${rec#*$'\t'}
     line=${rest%%$'\t'*} have_compact=0 compact_line=""
     [[ "$rest" == *$'\t'* ]] && { have_compact=1; compact_line=${rest#*$'\t'}; }
@@ -85,16 +100,15 @@ if [[ -r "$cache" ]] && { IFS= read -r rec < "$cache" 2>/dev/null || [[ -n "$rec
 fi
 
 # Fallback when mios-shell is not running
-mkdir -p "$rdir" 2>/dev/null || true  # read /proc and /sys directly
 read -r _ u n s idle iow irq sirq st _ < /proc/stat 2>/dev/null || exit 0
 tot=$(( u + n + s + idle + iow + irq + sirq + st ))
 idl=$(( idle + iow ))
-prev_file="$rdir/mios-sysmon.prev"
+prev_file="${rdir:+$rdir/mios-sysmon.prev}"
 rapl_e=0   # RAPL energy_uj stays root-only (PLATYPUS): CPU watts come from the root sampler's coarse value
 now_ms=$(date +%s%3N)
 cpu_pct=0
 cpu_w=""
-if [[ -r "$prev_file" ]]; then
+if (( cache_ok )) && [[ -r "$prev_file" ]]; then
     read -r p_tot p_idl p_rapl p_ms < "$prev_file" 2>/dev/null || true
     dtot=$(( tot - ${p_tot:-0} ))
     didl=$(( idl - ${p_idl:-0} ))
@@ -107,7 +121,7 @@ if [[ "$uw" =~ ^[0-9]+$ ]]; then
     w=$(( (uw + 500000) / 1000000 ))
     (( w > 0 && w < 2000 )) && cpu_w=" ${w}W"
 fi
-printf '%s %s %s %s\n' "$tot" "$idl" "$rapl_e" "$now_ms" > "$prev_file.tmp.$$" 2>/dev/null && mv -f "$prev_file.tmp.$$" "$prev_file" 2>/dev/null || true
+atomic_write "$prev_file" "$tot $idl $rapl_e $now_ms"
 
 ram_pct=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if(t>0) printf "%d", 100*(t-a)/t}' /proc/meminfo 2>/dev/null || echo 0)
 gpu_str=""
@@ -134,5 +148,5 @@ for c in /sys/class/drm/card*; do
     break
 done
 line="󰻠 ${cpu_pct}%${cpu_w}  󰍛 ${ram_pct}%${gpu_str}"
-printf '%s\n' "$line" > "$cache.tmp.$$" 2>/dev/null && mv -f "$cache.tmp.$$" "$cache" 2>/dev/null || true
+atomic_write "$cache" "$line"
 emit "$line" "" 0

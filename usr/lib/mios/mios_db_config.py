@@ -61,7 +61,7 @@ def is_db_authoritative() -> bool:
         res = val.lower() in ("true", "1", "yes")
     else:
         file_data = mios_toml.load_merged(layers=mios_toml.layer_paths())
-        res = bool(mios_toml.get("ai", "db_authoritative", default=False, data=file_data))
+        res = bool(mios_toml.get("ai", "db_authoritative", default=True, data=file_data))
     _IS_DB_AUTHORITATIVE_CACHE = res
     return res
 

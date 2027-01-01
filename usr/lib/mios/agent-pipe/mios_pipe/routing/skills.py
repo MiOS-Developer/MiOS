@@ -681,7 +681,7 @@ def _write_skill_md_fire(*, query: str, answer: str,
         ts = time.strftime("%Y-%m-%dT%H-%M-%S")
         fname = f"{ts}-{slug}.md"
         path = os.path.join(_SKILLS_EPISODIC_DIR, fname)
-        with open(path, "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(_render_skill_md(q, a, tool_history, session_id))
         log.info("skill md: wrote %s", path)
     except Exception as e:  # noqa: BLE001

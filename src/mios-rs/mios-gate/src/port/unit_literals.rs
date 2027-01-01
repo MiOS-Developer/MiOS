@@ -1,6 +1,8 @@
 // AI-hint: Literal ports, addresses and leftover placeholders in units, and the values that rendered files must carry.
 // AI-related: automation/98-drift-checks.sh, usr/share/mios/mios.toml, src/mios-rs/mios-gate/src/port/support.rs
-use super::support::{at, native_bin, ssot, strings, text, toml_file, try_walk, under, walk};
+use super::support::{
+    at, native_bin, repr, repr_str, ssot, strings, text, toml_file, try_walk, under, walk,
+};
 use super::support::{executable, Check, Ctx, Walk, SSOT};
 use super::tasks::lines;
 use super::unit_files::{read, regex, string};
@@ -260,30 +262,59 @@ fn residual(root: &Path, deployed: bool) -> Result<Check, String> {
     Ok(Check::of(findings, format!("no residual un-allowlisted ${{MIOS_*}} placeholders ({scanned} unit/Quadlet files checked)")))
 }
 
-/// No internal port equals the published port of the same service.
+/// Every pair names two declared TCP ports, and no internal port equals its published sibling.
 fn internal_ports(root: &Path) -> Result<Check, String> {
     let ssot = ssot(root)?;
-    let mut pairs: Vec<_> = table(&ssot, "ports.internal_pairs").unwrap_or_default();
+    let Some(ports) = ssot.get("ports").and_then(Value::as_table) else {
+        let missing = "[ports] is missing or not a table in mios.toml".to_owned();
+        return Ok(Check::of(vec![missing], ""));
+    };
+    let pairs = ports.get("internal_pairs").and_then(Value::as_table);
+    let mut pairs: Vec<_> = pairs.into_iter().flatten().collect();
     pairs.sort_by_key(|(internal, _)| *internal);
     let mut findings = Vec::new();
     if pairs.is_empty() {
         findings.push("[ports.internal_pairs] is missing or empty in mios.toml".to_owned());
     }
-    let port = |name: &str| ssot.get("ports").and_then(|ports| ports.get(name));
-    // 8120 and 8120.0 are one port.
-    let number = |v: &Value| v.as_float().or(v.as_integer().map(|i| i as f64));
-    let same = |a: &Value, b: &Value| a == b || number(a).is_some_and(|n| Some(n) == number(b));
     for (internal, published) in &pairs {
-        let published = string(published);
-        match (port(internal), port(&published)) {
-            (_, None) => findings.push(format!(
+        if internal.trim().is_empty() {
+            findings.push(format!(
+                "[ports.internal_pairs] has invalid internal key {}: expected nonempty string",
+                repr_str(internal)
+            ));
+            continue;
+        }
+        let Some(published) = published.as_str().filter(|name| !name.trim().is_empty()) else {
+            findings.push(format!("[ports.internal_pairs].{internal} has invalid published sibling {}: expected nonempty string", repr(published)));
+            continue;
+        };
+        let Some(outer) = ports.get(published) else {
+            findings.push(format!(
                 "[ports].{published} (published sibling of {internal}) is not defined"
-            )),
-            (Some(own), Some(sibling)) if same(own, sibling) => findings.push(format!(
+            ));
+            continue;
+        };
+        let Some(inner) = ports.get(*internal) else {
+            findings.push(format!(
+                "[ports].{internal} (internal sibling of {published}) is not defined"
+            ));
+            continue;
+        };
+        let mut valid = true;
+        for (name, port) in [(internal.as_str(), inner), (published, outer)] {
+            if !port.as_integer().is_some_and(|n| (1..=65535).contains(&n)) {
+                valid = false;
+                findings.push(format!(
+                    "[ports].{name} = {} is not a valid TCP port",
+                    repr(port)
+                ));
+            }
+        }
+        if valid && inner == outer {
+            findings.push(format!(
                 "[ports].{internal} = {} equals its published sibling {published}",
-                string(own)
-            )),
-            _ => {}
+                repr(inner)
+            ));
         }
     }
     let summary = format!("{} internal/published pairs distinct", pairs.len());
@@ -837,10 +868,20 @@ ConditionVirtualization = "wsl"
                 &["[ports].web_internal = 8120 equals its published sibling web"],
             ),
             (
-                "an equal port written as a float",
+                "ports that are no TCP port",
                 PAIRS,
-                &[Swap(SSOT, "3000", "8120.0")],
-                &["[ports].web_internal = 8120.0 equals its published sibling web"],
+                &[Swap(SSOT, "web = 8120\nweb_internal = 3000", "web = 65536\nweb_internal = 8120.0")],
+                &["[ports].web_internal = 8120.0 is not a valid TCP port", "[ports].web = 65536 is not a valid TCP port"],
+            ),
+            (
+                "names that are no name",
+                PAIRS,
+                &[Swap(SSOT, "web_internal = \"web\"", "\" \" = \"web\"\nweb_internal = 7\nsmall = \" \"")],
+                &[
+                    "[ports.internal_pairs] has invalid internal key ' ': expected nonempty string",
+                    "[ports.internal_pairs].small has invalid published sibling ' ': expected nonempty string",
+                    "[ports.internal_pairs].web_internal has invalid published sibling 7: expected nonempty string",
+                ],
             ),
             (
                 "a published port that is not declared",
@@ -852,7 +893,7 @@ ConditionVirtualization = "wsl"
                 "an internal port that is not declared",
                 PAIRS,
                 &[Swap(SSOT, "web_internal = 3000", "")],
-                &["clean: 1 internal/published pairs distinct"],
+                &["[ports].web_internal (internal sibling of web) is not defined"],
             ),
             (
                 "an empty map",
@@ -865,6 +906,12 @@ ConditionVirtualization = "wsl"
                 PAIRS,
                 &[Swap(SSOT, "[ports.internal_pairs]", "[other]")],
                 &["[ports.internal_pairs] is missing or empty in mios.toml"],
+            ),
+            (
+                "no ports",
+                PAIRS,
+                &[Write(SSOT, "ports = 7\n")],
+                &["[ports] is missing or not a table in mios.toml"],
             ),
             ("no SSOT", PAIRS, &[Without(SSOT)], &[ABSENT]),
             ("no bare port", BARE, &[], BARE_OK),

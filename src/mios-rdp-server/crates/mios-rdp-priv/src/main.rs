@@ -4,7 +4,7 @@
 //!   AUTH user password peer -> "OK" | "DENY <reason>"   PAM service "mios-rdp" (password-auth, so
 //!                                pam_faillock applies) + membership of group "mios-rdp"; uid 0 never
 //!   TLS-KEY                 -> "OK" + SCM_RIGHTS [cert.pem fd, key.pem fd] from [remote.rdp].cert_dir
-//!   FALLBACK reason         -> writes /run/mios/rdp/fallback and starts xrdp.service (no-block)
+//!   FALLBACK                -> denied: never automatically open an unverified backend
 //! The password is zeroised after use; every AUTH is logged with user, peer and result.
 //!
 //! `--usb` (mios-rdp-usb.socket, its own unit with a writable /sys and no module loading): one
@@ -366,14 +366,9 @@ fn serve(fd: RawFd) -> i32 {
             }
         }
         b"FALLBACK" => {
-            let why = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
-            let _ = std::fs::create_dir_all("/run/mios/rdp");
-            let tmp = "/run/mios/rdp/.fallback.tmp";
-            let ok = std::fs::write(tmp, format!("{why}\n")).and_then(|()| std::fs::rename(tmp, "/run/mios/rdp/fallback")).is_ok();
-            let st = std::process::Command::new("systemctl").args(["start", "--no-block", "xrdp.service", "xrdp-sesman.service"]).status();
-            log(&format!("FALLBACK ({why}): marker {ok}, xrdp start {st:?}"));
-            send(fd, if ok { b"OK" } else { b"DENY marker" }, &[]);
-            0
+            log("automatic RDP fallback denied; explicit administrator selection required");
+            send(fd, b"DENY automatic fallback disabled", &[]);
+            1
         }
         _ => {
             send(fd, b"DENY unknown op", &[]);

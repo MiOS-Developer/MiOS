@@ -556,25 +556,46 @@ pub const CASES: &[Case] = &[
             };
             let own = text("VERSION").trim();
             for (package, found) in [
-                ("version = \"9.9.9\"\n", "new/Cargo.toml version = [9.9.9]"),
+                (
+                    "version = \"9.9.9\"\n",
+                    "tools/native/deep/down/new/Cargo.toml version = [9.9.9]",
+                ),
                 ("version.workspace = true\n", ""),
                 (
                     &format!("version = \"{own}\"\n[dependencies]\nz = {{ version = \"1\" }}\n"),
                     "",
                 ),
-                ("[dependencies]\nversion = \"7\"\n", ""),
+                (
+                    "version.workspace = true\n[dependencies]\nversion = \"7\"\n",
+                    "",
+                ),
+                (
+                    "version = {}\n",
+                    "tools/native/Cargo.toml: cargo metadata failed",
+                ),
             ] {
                 let dir = tempfile::tempdir()?;
-                let native = dir.path().join("tools/native");
-                let shared = format!("[workspace.package]\nversion = \"{own}\"\n");
-                write(&native.join("Cargo.toml"), &shared);
-                write(
-                    &native.join("new/Cargo.toml"),
-                    &format!("[package]\nname = \"x\"\n{package}"),
-                );
+                let workspace = |at: &str, member: &str, version: &str, package: &str| {
+                    let at = dir.path().join(at);
+                    write(&at.join("Cargo.toml"), &format!("[workspace]\nresolver = \"2\"\nmembers = [\"{member}\"]\n[workspace.package]\nversion = \"{version}\"\n"));
+                    write(
+                        &at.join(member).join("Cargo.toml"),
+                        &format!("[package]\nname = \"x\"\nedition = \"2021\"\n{package}"),
+                    );
+                    write(&at.join(member).join("src/lib.rs"), "");
+                };
+                workspace("tools/native", "deep/down/new", own, package);
                 let said = drift(dir.path())?;
                 assert_eq!(said.is_empty(), found.is_empty(), "{package}: {said}");
                 has(&said, &[found])?;
+                workspace("src/mios-rs", "miosd", "7.7.7", "version = \"8.8.8\"\n");
+                has(
+                    &drift(dir.path())?,
+                    &[
+                        "src/mios-rs/Cargo.toml version = [7.7.7]",
+                        "src/mios-rs/miosd/Cargo.toml version = [8.8.8]",
+                    ],
+                )?;
             }
             assert_eq!(drift(repo())?, "");
             assert_eq!(files(r"^(tools/native|src/mios-rs)/Cargo\.lock$").len(), 2);

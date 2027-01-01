@@ -89,7 +89,7 @@ def main(argv=None):
     path = a.sbom or os.path.join(a.root, cfg["sbom"])
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
-    with os.fdopen(fd, "w") as fh:
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("image\tdigest\n" + "".join(f"{i}\t{d}\n" for i, d in rows))
     os.replace(tmp, path)
     say(f"bake registry proof: {len(rows)} resolved, {len(failed)} failed; SBOM {path}")

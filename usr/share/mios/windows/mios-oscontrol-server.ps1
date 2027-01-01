@@ -117,7 +117,6 @@ if (-not $Uninstall) {
     if (-not $PSBoundParameters.ContainsKey('Port')) { $Port = Read-MiosOscontrolPort $ConfigPath }
     if ($Port -lt 1 -or $Port -gt 65535) { throw 'Invalid OS-control port' }
 }
-if (-not $Uninstall) { Import-MiosOscontrolPolicy $ConfigPath }
 $taskName = 'MiOS-OSControl-Server'
 $fwName   = "MiOS - oscontrol ($Port/tcp)"
 $logDir   = Join-Path $env:LOCALAPPDATA 'mios\oscontrol\logs'
@@ -162,6 +161,8 @@ function Import-MiosOscontrolPolicy([string]$Path) {
         }
     } catch { }
 }
+if (-not $Uninstall) { Import-MiosOscontrolPolicy $ConfigPath }
+
 function Test-MiosAddressInCidr([System.Net.IPAddress]$Ip, [string]$Cidr) {
     $parts = $Cidr -split '/'
     $net = $null
@@ -1483,12 +1484,35 @@ function Get-QueryValue($rawUrl, $key) {
 }
 
 function Read-JsonBody($ctx) {
-    $body = ''
-    $reader = New-Object System.IO.StreamReader($ctx.Request.InputStream, $ctx.Request.ContentEncoding)
-    try { $body = $reader.ReadToEnd() } finally { $reader.Close() }
-    if ($body.Length -gt $script:OscPolicy.max_body_bytes) { return $null }
-    if (-not $body) { return $null }
-    try { return ($body | ConvertFrom-Json) } catch { return $null }
+    # ContentLength64 can be -1 for chunked requests. Probe at most one byte
+    # beyond the policy limit, even if the stream returns short reads.
+    $limit = [long]$script:OscPolicy.max_body_bytes
+    $stream = $ctx.Request.InputStream
+    $buffer = [byte[]]::new(8192)
+    $body = [System.IO.MemoryStream]::new()
+    try {
+        while ($true) {
+            $remaining = $limit - $body.Length
+            $count = $stream.Read($buffer, 0, [Math]::Min([long]$buffer.Length, $remaining + 1))
+            if ($count -eq 0) { break }
+            if ($count -gt $remaining) {
+                throw [System.IO.InvalidDataException]::new('request body too large')
+            }
+            $body.Write($buffer, 0, $count)
+        }
+        $declared = $ctx.Request.ContentLength64
+        if ($declared -ge 0 -and $body.Length -ne $declared) { throw 'incomplete request body' }
+
+        $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
+        $json = $utf8.GetString($body.GetBuffer(), 0, [int]$body.Length)
+        if ($json.Length -and $json[0] -eq [char]0xFEFF) { $json = $json.Substring(1) }
+        # Require an object before ConvertFrom-Json can unwrap a one-item array.
+        if ($json -notmatch '^\s*\{') { throw 'expected a JSON object' }
+        return (ConvertFrom-Json -InputObject $json -ErrorAction Stop)
+    } finally {
+        $body.Dispose()
+        $stream.Close()
+    }
 }
 
 function Write-JsonResponse($ctx, $code, $obj) {
@@ -1537,8 +1561,22 @@ while ($listener.IsListening) {
         # A web page reaches a loopback port too. Its browser always says so, and no program of the owner sends these.
         if ($ctx.Request.Headers['Origin'] -or $ctx.Request.Headers['Sec-Fetch-Site']) {
             Write-JsonResponse $ctx 403 @{ ok = $false; error = 'a web page may not use this service' }
+            continue
         }
-        elseif ($method -eq 'GET' -and $path -eq '/health') {
+
+        $b = $null
+        if ($method -eq 'POST' -or $ctx.Request.HasEntityBody) {
+            try { $b = Read-JsonBody $ctx }
+            catch [System.IO.InvalidDataException] {
+                Write-JsonResponse $ctx 413 @{ ok = $false; error = 'request body too large' }
+                continue
+            }
+            catch {
+                Write-JsonResponse $ctx 400 @{ ok = $false; error = 'invalid JSON body' }
+                continue
+            }
+        }
+        if ($method -eq 'GET' -and $path -eq '/health') {
             Write-JsonResponse $ctx 200 @{ ok = $true; implementation = 'powershell-win32'; capabilities = @('windows','launch','window','input','screenshot','screen-layout','ui'); host = $env:COMPUTERNAME;
                                            ts = [int][double]::Parse((Get-Date -UFormat %s)) }
         }
@@ -1552,30 +1590,23 @@ while ($listener.IsListening) {
             }
         }
         elseif ($method -eq 'POST' -and $path -eq '/launch') {
-            $body = ''
-            $reader = New-Object System.IO.StreamReader($ctx.Request.InputStream, $ctx.Request.ContentEncoding)
-            try { $body = $reader.ReadToEnd() } finally { $reader.Close() }
-            if ($body.Length -gt $script:OscPolicy.max_body_bytes) { $body = '' }
             $app = ''; $args = ''; $position = 'default'; $verify = ''
-            if ($body) {
-                try {
-                    $j = $body | ConvertFrom-Json
-                    $app = ([string]$j.app).Trim()
-                    if ($j.PSObject.Properties.Name -contains 'args') {
-                        $args = ([string]$j.args)
+            try {
+                $app = ([string]$b.app).Trim()
+                if ($b.PSObject.Properties.Name -contains 'args') {
+                    $args = ([string]$b.args)
+                }
+                if ($b.PSObject.Properties.Name -contains 'position') {
+                    $position = ([string]$b.position).Trim().ToLower()
+                } elseif ($b.PSObject.Properties.Name -contains 'center') {
+                    if (-not [bool]$b.center) {
+                        $position = 'as-is'
                     }
-                    if ($j.PSObject.Properties.Name -contains 'position') {
-                        $position = ([string]$j.position).Trim().ToLower()
-                    } elseif ($j.PSObject.Properties.Name -contains 'center') {
-                        if (-not [bool]$j.center) {
-                            $position = 'as-is'
-                        }
-                    }
-                    if ($j.PSObject.Properties.Name -contains 'verify') {
-                        $verify = ([string]$j.verify).Trim()
-                    }
-                } catch { $app = ''; $args = ''; $position = 'default' }
-            }
+                }
+                if ($b.PSObject.Properties.Name -contains 'verify') {
+                    $verify = ([string]$b.verify).Trim()
+                }
+            } catch { $app = ''; $args = ''; $position = 'default' }
             if (-not $app) { Write-JsonResponse $ctx 400 @{ error = "missing 'app' in JSON body" } }
             else {
                 $r = Invoke-LaunchAndVerify $app $args $position $verify
@@ -1593,7 +1624,6 @@ while ($listener.IsListening) {
         }
         elseif ($method -eq 'POST' -and $path -like '/window/*') {
             $op = $path.Substring('/window/'.Length)
-            $b  = Read-JsonBody $ctx
             $hwnd  = $null; $title = ''; $x = 0; $y = 0; $ww = 0; $hh = 0; $state = 'restore'; $monitor = -1; $force = $false
             if ($b) {
                 if ($b.PSObject.Properties.Name -contains 'hwnd'  -and $b.hwnd)  { $hwnd = [int64]$b.hwnd }
@@ -1628,7 +1658,6 @@ while ($listener.IsListening) {
         }
         elseif ($method -eq 'POST' -and $path -like '/input/*') {
             $op = $path.Substring('/input/'.Length)
-            $b  = Read-JsonBody $ctx
             $x = 0; $y = 0; $text = ''; $name = ''; $combo = ''; $button = 'left'; $hwnd = $null
             if ($b) {
                 if ($b.PSObject.Properties.Name -contains 'x')      { $x = [int]$b.x }
@@ -1662,7 +1691,6 @@ while ($listener.IsListening) {
             # UIA semantic targeting: /ui/find lists matching controls in the
             # foreground window; /ui/click finds the first match + clicks its
             # center. Element-targeting only -- no arbitrary code execution.
-            $b = Read-JsonBody $ctx
             $name = ''
             if ($b -and ($b.PSObject.Properties.Name -contains 'name')) { $name = "$($b.name)" }
             if (-not $name.Trim()) {
@@ -1723,7 +1751,6 @@ while ($listener.IsListening) {
             }
         }
         elseif ($method -eq 'POST' -and $path -eq '/ui/set-value') {
-            $b = Read-JsonBody $ctx
             $name = ''; $text = ''
             if ($b) {
                 if ($b.PSObject.Properties.Name -contains 'name') { $name = "$($b.name)" }

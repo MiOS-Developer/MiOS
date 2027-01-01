@@ -295,6 +295,48 @@ pub fn validate_units_schema(ssot_toml: &str) -> Result<usize, UnitGenError> {
                 ));
             }
         }
+        // The upstream package supplies triggers for external preset-only rows.
+        let preset_only = def.external == Some(true) && !table.values().any(toml::Value::is_table);
+        if ty == "path" && !preset_only {
+            let path_sec = table.get("Path").and_then(|v| v.as_table()).ok_or_else(|| {
+                at("Path", None, "a .path unit must define a [Path] section".to_string())
+            })?;
+            const PATH_TRIGGERS: &[&str] = &[
+                "PathExists",
+                "PathExistsGlob",
+                "PathChanged",
+                "PathModified",
+                "DirectoryNotEmpty",
+            ];
+            let mut has_trigger = false;
+            for &trigger in PATH_TRIGGERS {
+                if let Some(val) = path_sec.get(trigger) {
+                    let entries: Vec<&str> = match val {
+                        toml::Value::String(s) => vec![s.as_str()],
+                        toml::Value::Array(arr) => arr.iter().filter_map(toml::Value::as_str).collect(),
+                        _ => Vec::new(),
+                    };
+                    for entry in entries {
+                        let trimmed = entry.trim();
+                        if trimmed.is_empty() || (!trimmed.starts_with('/') && !trimmed.starts_with('%')) {
+                            return Err(at(
+                                "Path",
+                                Some(trigger),
+                                format!("[Path] {trigger} must be an absolute or systemd-specifier path, got '{entry}'"),
+                            ));
+                        }
+                        has_trigger = true;
+                    }
+                }
+            }
+            if !has_trigger {
+                return Err(at(
+                    "Path",
+                    None,
+                    "a .path unit [Path] section must declare at least one PathExists/PathExistsGlob/PathChanged/PathModified/DirectoryNotEmpty trigger".to_string(),
+                ));
+            }
+        }
         // `${MIOS_PORT_*}` placeholders stay text here: they are baked at deploy.
         for (sec, tbl) in table {
             if let Some(t) = tbl.as_table() {

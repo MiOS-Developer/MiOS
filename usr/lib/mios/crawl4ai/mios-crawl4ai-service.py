@@ -170,15 +170,40 @@ async def _crawl_cdp(url: str, private_hosts=()) -> dict:
         "external_links": 0,
     }
 
+async def _crawl_playwright_firefox(url: str, private_hosts=()) -> tuple[str, str]:
+    """Non-x86_64 fallback when camoufox lacks a prebuild; preserves SSRF _open guard."""
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as pw:
+        browser = await pw.firefox.launch(headless=True)
+        try:
+            return await _open(await browser.new_page(), url, private_hosts, 45000)
+        finally:
+            await browser.close()
+
 async def _crawl_camoufox(url: str, private_hosts=()) -> dict:
     """FAIL-RETRY: stealth Firefox via camoufox -> rendered HTML -> markdown.
     camoufox is imported lazily so the service runs even before
-    `python -m camoufox fetch` has pulled its Firefox (CDP-only mode)."""
-    from camoufox.async_api import AsyncCamoufox
+    `python -m camoufox fetch` has pulled its Firefox (CDP-only mode).
+    On non-x86_64 hosts lacking a camoufox prebuild (e.g. aarch64), fall back
+    to Playwright Firefox while keeping _open()'s private_hosts SSRF guard."""
+    import platform
     from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
 
-    async with AsyncCamoufox(headless=True, geoip=True) as browser:
-        html, title = await _open(await browser.new_page(), url, private_hosts, 45000)
+    try:
+        from camoufox.async_api import AsyncCamoufox
+        async with AsyncCamoufox(headless=True, geoip=True) as browser:
+            html, title = await _open(await browser.new_page(), url, private_hosts, 45000)
+    except Exception as cam_exc:
+        machine = platform.machine().lower()
+        if machine in ("x86_64", "amd64"):
+            raise
+        log.warning(
+            "Camoufox unavailable on %s (%s); falling back to Playwright Firefox",
+            machine,
+            cam_exc,
+        )
+        html, title = await _crawl_playwright_firefox(url, private_hosts)
     gen = DefaultMarkdownGenerator()
     md_res = gen.generate_markdown(input_html=html, base_url=url)
     markdown = (getattr(md_res, "raw_markdown", None) or "").strip()

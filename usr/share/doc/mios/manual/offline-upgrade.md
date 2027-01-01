@@ -102,12 +102,20 @@ sudo skopeo copy \
 #### Step 2: Transactional Deployment Staging via `bootc switch`
 ```bash
 # Stage the local container image into a new transactional OSTree deployment
-sudo bootc switch --transport containers-storage localhost/mios:offline-update
+sudo bootc switch --transport containers-storage --download-only localhost/mios:offline-update
 
 # Alternatively, if direct OCI transport is supported:
-sudo bootc switch --transport oci /run/media/admin/USB-DRIVE/mios-oci
+sudo bootc switch --transport oci --download-only /run/media/admin/USB-DRIVE/mios-oci
 ```
-The `bootc switch` command stages the target root filesystem in an atomic OSTree deployment without disturbing the currently booted and running system.
+`--download-only` stages the target deployment without applying it or contacting a registry. Apply it after kernel comparison:
+
+```bash
+# Userspace-only deployment; fail rather than silently doing a full reboot if soft reboot is unavailable.
+sudo bootc upgrade --from-downloaded --apply --soft-reboot=required
+
+# Kernel deployment; a full reboot loads the new kernel/UKI.
+sudo bootc upgrade --from-downloaded --apply
+```
 
 ---
 
@@ -115,7 +123,7 @@ The `bootc switch` command stages the target root filesystem in an atomic OSTree
 
 Traditional operating system updates require a full system power cycle or BIOS/UEFI reboot, incurring hardware initialization delays (RAM training, PCIe link enumeration, IPMI handshakes) that can take several minutes on server blades.
 
-MiOS differentiates between **kernel updates** and **userspace-only updates**, leveraging `systemctl soft-reboot` to apply non-kernel updates in seconds without a BIOS/hardware reboot.
+MiOS differentiates between **kernel updates** and **userspace-only updates**. `bootc upgrade --from-downloaded --apply --soft-reboot=required` applies a userspace-only deployment without a BIOS/hardware reboot; kernel updates use `bootc upgrade --from-downloaded --apply` and a full reboot.
 
 ### Differentiation Algorithm
 1. **Running Kernel Identification**:

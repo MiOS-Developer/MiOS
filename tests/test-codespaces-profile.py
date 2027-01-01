@@ -1,4 +1,4 @@
-"""Check that the Fedora source profile does not replace the local MiOS IDE."""
+"""Check that the Codespace profile runs the MiOS core image and does not replace the local MiOS IDE."""
 import json
 import os
 from pathlib import Path
@@ -25,15 +25,27 @@ class TestCodespacesProfile(unittest.TestCase):
         local = json.loads((ROOT / ws["devcontainer"]).read_text())
         self.assertEqual(local["build"]["dockerfile"], "Containerfile")
         self.assertEqual(local["build"]["args"]["MIOS_IDENTITY_USERNAME"], self.vendor["identity"]["username"])
+        self.assertEqual(local["build"]["args"]["MIOS_IMAGE_REF"], self.core_ref())
         self.assertEqual(local["workspaceFolder"], ws["root"])
         self.assertNotIn("remoteUser", local)
         self.assertIn("boot-mios-systems.sh start", local["postStartCommand"])
 
-    def test_codespaces_selection_resolves_fedora_image_and_hook(self):
+    def core_ref(self):
+        """The core image reference: the key [dotfiles.devcontainer].image_key names, which is the IDE's base."""
+        key = self.vendor["dotfiles"]["devcontainer"]["image_key"]
+        self.assertEqual(key, self.vendor["ide"]["base_ref_key"])
+        section, name = key.rsplit(".", 1)
+        return self.vendor[section][name]
+
+    def test_codespaces_selection_resolves_core_image_and_hook(self):
         self.assertNotIn("build", self.config)
         self.assertNotIn("features", self.config)
         self.assertFalse(self.config["updateRemoteUserUID"])
-        self.assertRegex(self.config["image"], r"^ghcr[.]io/mios-developer/mios-base@sha256:[a-f0-9]{64}$")
+        self.assertIn(".devcontainer/codespaces/devcontainer.json", self.vendor["dotfiles"]["devcontainer"]["image_surfaces"])
+        # The projected SSOT reference: no digest pin and no image of its own.
+        self.assertEqual(self.config["image"], self.core_ref())
+        self.assertNotEqual(self.config["image"], self.vendor["image"]["ref"])
+        self.assertNotIn("@sha256:", self.config["image"])
         self.assertIn("runuser -u user", self.startup)
         self.assertIn("workspace-tools.sh", self.startup)
         workspace = "/workspaces/MiOS"

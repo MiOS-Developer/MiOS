@@ -447,11 +447,18 @@ pub const FAULTS: &[Fault] = &[
         check: "check_mios_toml_integrity",
         base: Files(&[SSOT]),
         setup: &[],
-        rows: &[(
-            "a truncated file",
-            &[Write(SSOT, "[versions]\na = 1\n")],
-            &["usr/share/mios/mios.toml line count (2) is below minimum baseline (9000)"],
-        )],
+        rows: &[
+            (
+                "a truncated file",
+                &[Write(SSOT, "[versions]\na = 1\n")],
+                &["usr/share/mios/mios.toml line count (2) is below minimum baseline (9000)"],
+            ),
+            (
+                "a control against prompt injection that ships switched off",
+                &[Swap(SSOT, "\nquarantine_mode", "\n# quarantine_mode")],
+                &["Q17 vendor posture must keep all three prompt-injection modes in audit and provenance_taint=true"],
+            ),
+        ],
     },
 ];
 

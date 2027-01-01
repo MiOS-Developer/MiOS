@@ -132,7 +132,7 @@ class KVCompactEngine:
             os.makedirs(self.episode_dir, exist_ok=True)
             safe_session = re.sub(r'[^a-zA-Z0-9_\.-]', '_', session_id)
             target_path = os.path.join(self.episode_dir, f"{safe_session}_{digest[:8]}.json")
-            with open(target_path, "w", encoding="utf-8") as f:
+            with open(target_path, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(episode_record, f, indent=2)
             return {
                 "archived": True,
@@ -318,7 +318,7 @@ def main() -> int:
 
     if args.output and result.get("compacted"):
         try:
-            with open(args.output, "w", encoding="utf-8") as f:
+            with open(args.output, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(result["messages"], f, indent=2)
         except Exception as exc:
             sys.stderr.write(f"Error writing output JSON: {exc}\n")

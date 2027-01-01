@@ -35,7 +35,9 @@ _toml_get() { # <file> <section> <key> -> value of a "quoted" key inside exactly
                     if (r ~ /^[[:space:]]*=/ && match(r, /"[^"]*"/)) { print substr(r, RSTART + 1, RLENGTH - 2); exit } } }' "$1"
 }
 if [ -z "$MIOS_USER" ] || [ -z "$_mios_sysrescue_password" ]; then
-    for _t in /run/archiso/bootmnt/mios.toml /run/archiso/bootmnt/Documents/mios.toml /mnt/*/mios.toml /root/mios.toml; do
+    _autorun_toml=""
+    [ "$(basename "$(dirname "$0")")" = "autorun" ] && _autorun_toml="$(dirname "$0")/../mios.toml"
+    for _t in $_autorun_toml /run/archiso/bootmnt/mios.toml /run/archiso/bootmnt/Documents/mios.toml /mnt/*/mios.toml /root/mios.toml; do
         [ -r "$_t" ] || continue
         _u=$(_toml_get "$_t" field.sysrescue username); [ -n "$_u" ] || _u=$(_toml_get "$_t" identity username)
         _p=$(_toml_get "$_t" field.sysrescue password); [ -n "$_p" ] || _p=$(_toml_get "$_t" identity default_password)
@@ -113,16 +115,17 @@ printf '  %sRAM%s      : %s\n' "\$y" "\$r" "\$RAM"
 printf '%s\n' "\${b}=======================================================================\${r}"
 HDR
 
-# 6. Print on EVERY login (interactive shells) + every SSH session
-cat > /etc/profile.d/00-mios-connect-header.sh <<'EOF'
+if [ "${MIOS_HEADER:-1}" != "0" ]; then
+    # 6. Print on EVERY login (interactive shells) + every SSH session
+    cat > /etc/profile.d/00-mios-connect-header.sh <<'EOF'
 # MiOS: show the live connection + hardware header on every login.
 if [ -x /usr/local/bin/mios-connect-header ] && [ -t 1 ]; then /usr/local/bin/mios-connect-header; fi
 EOF
-chmod 644 /etc/profile.d/00-mios-connect-header.sh
+    chmod 644 /etc/profile.d/00-mios-connect-header.sh
 
-# 7. Print on the CONSOLE at every boot (after the network is up) so a headless box shows
-#    its own IP without anyone logging in. Re-runs each boot = always the current IP.
-cat > /etc/systemd/system/mios-connect-header.service <<'EOF'
+    # 7. Print on the CONSOLE at every boot (after the network is up) so a headless box shows
+    #    its own IP without anyone logging in. Re-runs each boot = always the current IP.
+    cat > /etc/systemd/system/mios-connect-header.service <<'EOF'
 [Unit]
 Description=MiOS live connection + hardware header on the console
 After=network-online.target sshd.service
@@ -134,11 +137,12 @@ ExecStart=/bin/bash -c '/usr/local/bin/mios-connect-header > /dev/tty1 2>&1 || t
 [Install]
 WantedBy=multi-user.target
 EOF
-systemctl daemon-reload 2>/dev/null || true
-systemctl enable mios-connect-header.service 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl enable mios-connect-header.service 2>/dev/null || true
 
-# 8. Print it NOW (this boot), and refresh the static /etc/issue + /etc/motd as a fallback.
-/usr/local/bin/mios-connect-header > /dev/tty1 2>/dev/null || true
-/usr/local/bin/mios-connect-header > /etc/motd 2>/dev/null || true
+    # 8. Print it NOW (this boot), and refresh the static /etc/issue + /etc/motd as a fallback.
+    /usr/local/bin/mios-connect-header > /dev/tty1 2>/dev/null || true
+    /usr/local/bin/mios-connect-header > /etc/motd 2>/dev/null || true
+fi
 
 echo "[MiOS SystemRescue Firstboot] SSH + remote access enabled; live connection header installed (prints on every boot + every login)."

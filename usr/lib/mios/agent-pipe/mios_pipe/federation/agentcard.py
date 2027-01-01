@@ -77,7 +77,8 @@ def build_agent_card(*, base: str, protocol_version: str, name: str,
                      agent_skill_tags: Callable, verb_catalog_size: int,
                      security_schemes: dict, require_auth: bool,
                      reasoning_profile: Optional[dict] = None,
-                     semantic_frame: bool = False) -> dict:
+                     semantic_frame: bool = False,
+                     identity_profile: Optional[dict] = None) -> dict:
     """Render the unsigned card dict; one A2A skill per registry entry.
 
     `reasoning_profile` / `semantic_frame` publish the payload-negotiation
@@ -124,6 +125,7 @@ def build_agent_card(*, base: str, protocol_version: str, name: str,
             "verb_catalog_size": verb_catalog_size,
             "stateTransitionHistory": True,
             "contextSharing": True,
+            "identity": dict(identity_profile or {}),
             "discovery": {
                 "tools": f"{base}/v1/verbs",
                 "tool_search": f"{base}/v1/tool-search",

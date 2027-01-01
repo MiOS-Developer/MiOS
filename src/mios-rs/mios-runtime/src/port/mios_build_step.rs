@@ -7,6 +7,7 @@ mod devcontainer;
 mod early;
 mod firmware;
 mod hermes;
+mod media;
 mod tools;
 
 pub const TOOLS: &[crate::Tool] = &[("mios-build-step", main)];
@@ -21,6 +22,7 @@ const STEPS: &[&[Step]] = &[
     early::STEPS,
     firmware::STEPS,
     hermes::STEPS,
+    media::STEPS,
     tools::STEPS,
 ];
 

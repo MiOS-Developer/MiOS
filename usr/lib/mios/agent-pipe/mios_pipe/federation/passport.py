@@ -9,13 +9,54 @@ import logging
 import os
 from mios_pipe.kernel.config import env_str
 import time
+from typing import Any
 
 from mios_config import PORT, MCP_SERVER_PORT, _toml_section
+from mios_pipe.federation import payload_negotiation as _pn
 
 log = logging.getLogger("mios-agent-pipe")
 
 AGENT_PASSPORT_VERSION = "0.1.0"
 AGNTCY_OASF_SCHEMA_VERSION = "0.7.0"
+
+
+def build_agent_identity_profile() -> dict:
+    """Return the signed, non-secret routing and trust profile shared by the
+    AgentCard and Open Agent Passport. Quality is deliberately absent: peers
+    cannot self-publish the score used to route work to them."""
+    ap = _toml_section("agent_passport") or {}
+    a2a = _toml_section("a2a") or {}
+    domain = str(env_str("MIOS_PUBLIC_DOMAIN") or ap.get("domain")
+                 or a2a.get("public_domain") or "localhost")
+    scopes = ap.get("scope") or ["assist.local", "tools.invoke", "web.search"]
+    regions = ap.get("regions") or ["US"]
+    subprocessors = ap.get("subprocessors") or []
+    def clean_list(value: Any) -> list[str]:
+        if not isinstance(value, (list, tuple)):
+            return []
+        return [v.strip() for v in value
+                if isinstance(v, str) and v.strip()][:64]
+    reasoning = _pn.build_reasoning_profile({
+        "effort": a2a.get("reasoning_effort"),
+        "style": a2a.get("reasoning_style"),
+        "max_output_tokens": a2a.get("reasoning_max_output_tokens"),
+        "context_window": a2a.get("reasoning_context_window"),
+        "model_tier": a2a.get("reasoning_model_tier"),
+        "cost_hint": a2a.get("reasoning_cost_hint"),
+        "capabilities": a2a.get("reasoning_capabilities"),
+    })
+    return {
+        "trust_domain": str(ap.get("trust_domain") or domain),
+        "max_permission": str(ap.get("max_permission") or "interactive"),
+        "capability_scopes": clean_list(scopes),
+        "reasoning_profile": reasoning,
+        "data_handling": {
+            "classification": str(ap.get("data_classification") or "local-only"),
+            "regions": clean_list(regions),
+            "subprocessors": clean_list(subprocessors),
+            "human_review_log": bool(ap.get("human_review_log", True)),
+        },
+    }
 
 def build_agent_passport(canonical_json) -> dict:
     """Render the Open Agent Passport (v0.1.0) from MiOS SSOT, Ed25519-signed when
@@ -27,6 +68,8 @@ def build_agent_passport(canonical_json) -> dict:
     base = f"http://localhost:{PORT}"
     domain = str(env_str("MIOS_PUBLIC_DOMAIN") or ap.get("domain") or (_toml_section("a2a") or {}).get("public_domain") or "localhost")
     agent_id = str((_toml_section("ai") or {}).get("agent_model") or "MiOS AI")
+    identity_profile = build_agent_identity_profile()
+    reasoning_profile = identity_profile["reasoning_profile"]
     cur = str(ap.get("spend_currency") or "USD")
     now = int(time.time())
     ttl_days = int(ap.get("validity_days", 90))
@@ -50,9 +93,13 @@ def build_agent_passport(canonical_json) -> dict:
                            or "Local agentic operating-system assistant (MiOS)."),
             "model": agent_id,
             "endpoints": {"rest": f"{base}/v1", "a2a": f"{base}/a2a"},
+            "reasoningProfile": reasoning_profile,
+            "capabilities": reasoning_profile.get("capabilities", []),
         },
         "authority": {
-            "scope": list(ap.get("scope") or ["assist.local", "tools.invoke", "web.search"]),
+            "scope": identity_profile["capability_scopes"],
+            "max_permission": identity_profile["max_permission"],
+            "trust_domain": identity_profile["trust_domain"],
             "spendCeiling": {
                 "amount": float(ap.get("spend_ceiling_amount", 0)),
                 "currency": cur,
@@ -69,10 +116,11 @@ def build_agent_passport(canonical_json) -> dict:
         },
         "counterparties": {"openTo": str(ap.get("open_to") or "allowlist")},
         "compliance": {
-            "dataClassification": str(ap.get("data_classification") or "local-only"),
-            "regions": list(ap.get("regions") or ["US"]),
-            "subprocessors": list(ap.get("subprocessors") or []),
-            "humanReviewLog": bool(ap.get("human_review_log", True)),
+            "dataClassification": identity_profile["data_handling"]["classification"],
+            "regions": identity_profile["data_handling"]["regions"],
+            "subprocessors": identity_profile["data_handling"]["subprocessors"],
+            "humanReviewLog": identity_profile["data_handling"]["human_review_log"],
+            "dataHandling": identity_profile["data_handling"],
         },
         "issuedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
         "expiresAt": time.strftime("%Y-%m-%dT%H:%M:%SZ",

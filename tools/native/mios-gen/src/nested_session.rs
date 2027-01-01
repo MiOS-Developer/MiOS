@@ -861,7 +861,7 @@ pub fn user_patch(
     };
     let selector = flag("selector", false)?;
     let mut patch = Value::Table(
-        toml::toml! { [keybindings] socket_name=socket_name terminal_session=terminal_session [terminal] socket_root=socket_root default_action="terminal" [terminal.sessions] selector=selector new_session_name=terminal_session },
+        toml::toml! { [terminal.desktop] namespace=socket_name session=terminal_session socket_root=socket_root default_action="terminal" [terminal.sessions] selector=selector new_session_name=terminal_session },
     );
     if selector && !flag("selector_tailnet", false)? {
         if let Some(t) = patch
@@ -2588,8 +2588,8 @@ mod tests {
         );
         assert_eq!(
             (
-                p["keybindings"]["socket_name"].as_str(),
-                p["terminal"]["socket_root"].as_str()
+                p["terminal"]["desktop"]["namespace"].as_str(),
+                p["terminal"]["desktop"]["socket_root"].as_str()
             ),
             (Some("mios-nested"), Some("/run/x/tmux"))
         );

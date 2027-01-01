@@ -340,6 +340,8 @@ class NestedMatrixTests(unittest.TestCase):
         profile = self.session.runtime / "chrome-profile"
         profile.mkdir()
         html = FIX / "chrome_fields.html"
+        im = self.session.start_im(INPUTD)
+        self._apps.append(im)
         proc = self._launch(
             [
                 "flatpak",
@@ -352,6 +354,8 @@ class NestedMatrixTests(unittest.TestCase):
                 f"--env=XDG_RUNTIME_DIR={self.session.runtime}",
                 "com.google.ChromeDev",
                 "--ozone-platform=wayland",
+                "--enable-wayland-ime",
+                "--wayland-text-input-version=3",
                 f"--user-data-dir={profile}",
                 "--no-first-run",
                 "--force-renderer-accessibility",
@@ -362,11 +366,26 @@ class NestedMatrixTests(unittest.TestCase):
                 html.as_uri(),
             ]
         )
-        self.session.wait_client("mios-osk-qa-chrome - Google Chrome", timeout=12)
+        client = self.session.wait_client("mios-osk-qa-chrome - Google Chrome", timeout=12)
+        self.assertFalse(client["xwayland"])
         app = self.session.find_app(name_substr="Chrome", timeout=8)
         self.assertIsNotNone(_has(app, states=("EDITABLE",)), f"Chrome exposed no editable field: {app}")
         focused = _has(app, states=("FOCUSED", "EDITABLE"))
         self.assertIsNotNone(focused, f"Chrome editable field is not FOCUSED: {app}")
+        # Exercise the native commit_string path in a Chromium rich editor.
+        # The fixture transfers focus to a password field after the second event.
+        states = self.session.im_states(im, wait_s=1)
+        self.assertTrue(states and states[-1]["active"] and not states[-1]["sensitive"], states)
+        generation = states[-1]["activation_generation"]
+        for index, chunk in enumerate(("one", " two"), 1):
+            self.assertEqual(self.session.activewindow().get("address"), client["address"])
+            self.assertEqual(states[-1]["activation_generation"], generation)
+            self.assertTrue(states[-1]["active"] and not states[-1]["sensitive"])
+            os.write(self.session._im_hold, (json.dumps({"commit": chunk}) + "\n").encode())
+            self.session.wait_client(f"mios-osk-qa-commits-{index} - Google Chrome")
+            states.extend(self.session.im_states(im))
+        self.assertNotEqual(states[-1]["activation_generation"], generation)
+        self.assertTrue(states[-1]["sensitive"], states)
         proc.terminate()
         self.session._kill_runtime_processes()
         time.sleep(0.4)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Asserts both halves of the agents/IDE split run what they claim: the mios-agents war-room image's final ENTRYPOINT is the foreground tmux server with an empty CMD and mios-agents.service passes nothing after the image (no code-server flag, no port), while the IDE image's ENTRYPOINT is code-server and the generated mios-ide user Quadlet hands it only code-server flags and the workspace -- so podman never execs a flag (exit 127) in either.
+# AI-hint: Asserts both halves of the agents/IDE split run what they claim: the mios-agents war-room image's final ENTRYPOINT is the foreground tmux server with an empty CMD and mios-agents.service passes nothing after the image (no code-server flag, no port), while the IDE image starts code-server under the base image's subreaper and the generated mios-ide user Quadlet hands it only code-server flags and the workspace -- so podman never execs a flag (exit 127) in either.
 # AI-related: usr/share/mios/agents/Containerfile, usr/lib/systemd/system/mios-agents.service, usr/share/mios/ide/Containerfile, usr/share/mios/mios.toml
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import json
@@ -60,9 +60,10 @@ class AgentsWarRoom(unittest.TestCase):
 
 
 class IdeEditor(unittest.TestCase):
-    def test_final_stage_entrypoint_is_code_server(self):
+    def test_final_stage_runs_code_server_under_tini(self):
         stage = final_stage(IDE_CF.read_text(encoding="utf-8"))
-        self.assertEqual(json.loads(instruction(stage, "ENTRYPOINT")), ["/usr/bin/code-server"])
+        self.assertEqual(json.loads(instruction(stage, "ENTRYPOINT")),
+                         ["/usr/bin/tini-static", "-s", "--", "/usr/bin/code-server"])
         self.assertEqual(json.loads(instruction(stage, "CMD") or "null"), [])
 
     def test_quadlet_passes_only_editor_arguments(self):

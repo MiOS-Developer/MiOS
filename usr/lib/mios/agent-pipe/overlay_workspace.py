@@ -78,7 +78,7 @@ class OverlayWorkspaceManager:
             raise KeyError(f"No active workspace for agent {agent_id}")
         target_path = os.path.join(mount.merged_mountpoint, relative_path)
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
-        with open(target_path, "w", encoding="utf-8") as f:
+        with open(target_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
         return target_path
 

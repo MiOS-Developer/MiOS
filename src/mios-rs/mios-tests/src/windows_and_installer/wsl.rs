@@ -197,11 +197,11 @@ fn windows_host(settings: &Value) -> Check {
     let features = prereqs["features"].as_table();
     let named = features.is_some_and(|all| all.values().any(Value::is_str));
     must(named, "no Windows feature")?;
-    let mut packages = values(settings, "packages.windows.pkgs");
     let needed = prereqs.as_table().unwrap().iter();
     let needed = needed.filter(|(key, value)| key.ends_with("_pkg") && value.is_str());
-    packages.extend(needed.map(|(_, value)| value.as_str().unwrap().into()));
-    let mut packages: Vec<_> = packages.iter().map(|p| p.to_lowercase()).collect();
+    let mut packages: Vec<_> = needed
+        .map(|(_, value)| value.as_str().unwrap().to_lowercase())
+        .collect();
     packages.sort();
     let twice = packages.windows(2).find(|pair| pair[0] == pair[1]);
     must(
@@ -421,14 +421,13 @@ const CASES: &[Case] = &[
                 bootstrap.oneliner.steps.2.gate | Nope | runtime names no phase: Nope")
     }),
     ("the Windows host declares packages once", || {
-        let first = &values(setting(&["packages", "windows"]), "pkgs")[0].to_uppercase();
+        let first = &values(setting(&["bootstrap", "prereqs"]), "podman_pkg")[0].to_uppercase();
         let planted = format!(
             "
                 windows.dsc.schema |  | no schema
                 windows.dsc.set_cmd | winget | missing: dsc config set
                 windows.dsc.registry | HKLM\\SOFTWARE\\MiOS|Managed|yes | a registry line
                 bootstrap.prereqs.features |  | no Windows feature
-                packages.windows.pkgs.1 | {first} | declared twice
                 bootstrap.prereqs.x_pkg | {first} | declared twice"
         );
         two_sided(windows_host, &planted)

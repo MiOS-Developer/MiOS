@@ -6,7 +6,7 @@ const SHELL: &str = "/bin/bash --noprofile --norc";
 const NOTHING: &str = "exec /usr/bin/sleep infinity";
 
 fn number(key: &str) -> usize {
-    let value = setting(&["mcp", "tmux", "workspace", key]).as_integer();
+    let value = workspace_policy()[key].as_integer();
     value.unwrap() as usize
 }
 
@@ -20,18 +20,21 @@ struct Desk {
 }
 impl Desk {
     fn new(home: Home) -> Res<Desk> {
-        let name = setting(&["keybindings", "socket_name"]).as_str().unwrap();
+        let name = setting(&["terminal", "desktop", "namespace"])
+            .as_str()
+            .unwrap();
         Desk::sized(home, name, 180, 48)
     }
     fn sized(home: Home, socket: &str, width: u16, height: u16) -> Res<Desk> {
         // The shipped metrics program may be missing here, and its pane would close at once.
         let host = home.at("host.toml");
-        let quiet = format!("[mcp.tmux.workspace]\nresource_command = {NOTHING:?}\n");
+        let quiet =
+            format!("[terminal.desktop.layout.workspace]\nresource_command = {NOTHING:?}\n");
         fs::write(&host, fs::read_to_string(&host)? + &quiet)?;
         let mut desk = Desk {
             socket: home.at(socket),
             home,
-            session: setting(&["keybindings", "terminal_session"])
+            session: setting(&["terminal", "desktop", "session"])
                 .as_str()
                 .unwrap(),
             own: String::new(),
@@ -122,8 +125,8 @@ impl Desk {
         let server = repo().canonicalize()?.join("tools/lib/native.sh");
         let server = format!("{} mios-agent-relay run mios-mcp-server", server.display());
         let mut request = json!({"action": action, "adapter": server, "adapter_python": "/usr/bin/env",
-            "workspace": setting(&["mcp", "tmux", "workspace"]),
-            "human_socket": setting(&["keybindings", "socket_name"]),
+            "workspace": workspace_policy(),
+            "human_socket": setting(&["terminal", "desktop", "namespace"]),
             "session": self.session, "directory": self.home.dir.path(), "socket": self.socket});
         request["workspace"]["resource_command"] = NOTHING.into();
         if let Some(head) = head {
@@ -404,7 +407,9 @@ pub const CASES: &[Case] = &[
     (
         "a small terminal shows the head and the monitor, and one workspace is reused",
         || {
-            let name = setting(&["keybindings", "socket_name"]).as_str().unwrap();
+            let name = setting(&["terminal", "desktop", "namespace"])
+                .as_str()
+                .unwrap();
             let desk = Desk::sized(home!(), name, 80, 20)?;
             let head = desk.head()?;
             assert_eq!(desk.panes(&head)?.len(), 2);
@@ -516,7 +521,7 @@ pub const CASES: &[Case] = &[
                 // A title above the panes takes one line.
                 let title = ["compact_border_status", "desktop_border_status"]
                     [usize::from(layout == "desktop")];
-                let title = setting(&["mcp", "tmux", "workspace", title]).as_str();
+                let title = workspace_policy()[title].as_str();
                 let top = usize::from(title == Some("top"));
                 let role = |name: &str| cells[made[name].as_str().unwrap()];
                 assert_eq!(desk.windows()?.lines().count(), 2, "{size}");
@@ -538,7 +543,7 @@ pub const CASES: &[Case] = &[
                     assert_eq!(cells.len(), 3 + count, "{size}");
                     let (chat, metrics, monitor) =
                         (cells[&head], role("resource"), role("observer"));
-                    let left = setting(&["mcp", "tmux", "workspace", "layout", "left_roles"]);
+                    let left = &workspace_policy()["layout"]["left_roles"];
                     let chat_first = left[0].as_str() == Some("chat");
                     let (above, below) = if chat_first {
                         (chat, metrics)
@@ -656,7 +661,7 @@ pub const CASES: &[Case] = &[
             let agent =
                 |n: i32| json!({"name": format!("client{n}"), "installed": false, "mcp": true});
             let agents: Vec<_> = (1..8).map(agent).collect();
-            let menu = json!({"workspace": setting(&["mcp", "tmux", "workspace"]),
+            let menu = json!({"workspace": workspace_policy(),
             "colors": setting(&["colors"]), "agents": agents});
             fs::write(desk.home.at("menu.json"), menu.to_string())?;
             let own = &*desk.own;

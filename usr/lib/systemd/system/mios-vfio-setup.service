@@ -3,7 +3,7 @@
 [Unit]
 Description=MiOS VFIO & Looking Glass B6 IVSHMEM Setup
 ConditionVirtualization=!container
-After=systemd-modules-load.service mios-kvmfr-load.service
+After=systemd-modules-load.service mios-hw-modules-load.service mios-kvmfr-load.service
 Before=libvirtd.service
 
 [Service]

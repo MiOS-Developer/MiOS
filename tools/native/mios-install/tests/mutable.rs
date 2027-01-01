@@ -668,6 +668,42 @@ fn protected_kernel_names_and_transaction_validation() {
         rpm::check_transaction(&t, &p).unwrap()["protected_untouched"],
         true
     );
+    for name in ["fapolicyd", "fapolicyd-selinux"] {
+        let mut plan = p.clone();
+        let mut transaction = t.clone();
+        for i in 0..2 {
+            plan[["installed", "required"][i]][0]["name"] = json!(name);
+            transaction["rpms"][i]["nevra"] = json!(t["rpms"][i]["nevra"]
+                .as_str()
+                .unwrap()
+                .replace("bash", name));
+        }
+        for action in [
+            "Upgrade",
+            "Downgrade",
+            "Reinstall",
+            "Install",
+            "Remove",
+            "Replaced",
+        ] {
+            transaction["rpms"][1]["action"] = json!(action);
+            let inbound = json!({"version":"1.0", "rpms":[transaction["rpms"][1]]});
+            assert!(rpm::check_transaction(&inbound, &plan)
+                .unwrap_err()
+                .to_string()
+                .contains("offline"));
+        }
+        let image = json!({"scope":"full-image-owned-files-and-rpm","packages":plan["required"],"files":{}});
+        let live = json!({"packages":plan["installed"]});
+        let dir = Path::new("/unused");
+        assert!(rpm::plan(&image, &live, dir, dir, dir)
+            .unwrap_err()
+            .to_string()
+            .contains("offline"));
+        let blocked = m::plan(&image, &live, &json!({}), &json!({})).unwrap();
+        assert_eq!(blocked["ready"], false);
+        assert!(blocked["blockers"].to_string().contains("offline"));
+    }
     let mut bad = t.clone();
     bad["rpms"][0]["action"] = json!("Remove");
     assert!(rpm::check_transaction(&bad, &p).is_err());
@@ -856,7 +892,7 @@ fn rpm_plan_exact_store_major_supported_path_and_hardware_exclusion() {
     let args = p["solve_command"].to_string();
     assert!(args.contains("install"));
     assert!(args.contains("--store="));
-    assert!(args.contains("--exclude=gpg-pubkey,linux-ps5"));
+    assert!(args.contains("--exclude=fapolicyd,fapolicyd-selinux,gpg-pubkey,linux-ps5"));
     assert!(!args.contains("--allowerasing"));
     assert!(!args.contains("--skip"));
     let g = Fixture::new();

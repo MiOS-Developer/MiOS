@@ -664,7 +664,7 @@ esac
         script(&dir.join("cli/native/agy"), agy);
         let overlay = format!(
             "[agent_cli]\nlinux_prefix=\"{0}/cli\"\n[mcp.agents]\nbinary=\"{0}/relay\"\n\
-             [keybindings]\nsocket_name=\"mios-human\"\n\
+             [terminal.desktop]\nnamespace=\"mios-human\"\n\
              [mcp.tmux.workspace.dispatch]\nremote_control_owner_opt_in=true\n",
             dir.display()
         );

@@ -66,8 +66,7 @@ impl Desk {
             skip("no tmux")?;
         }
         let folder = private();
-        let mut config =
-            serde_json::to_value(setting(&["mcp", "tmux", "workspace"]).clone()).unwrap();
+        let mut config = serde_json::to_value(workspace_policy()).unwrap();
         let relay = folder.path().join("relay");
         let mut layer = format!(
             "[mcp.agents]\nbinary = {:?}\n[mcp.tmux.workspace]\n",

@@ -19,6 +19,18 @@ pub const APPLIED_OPTION: &str = mios_service_core::tmux_theme::WORKSPACE_APPLIE
 pub fn spawn_guard() -> String {
     mios_service_core::tmux_theme::workspace_spawn_guard()
 }
+
+fn workspace_config(merged: &toml::Value, workspace: &toml::Value) -> Result<Value, String> {
+    let layout = get(merged, "terminal.desktop.layout.workspace")
+        .and_then(toml::Value::as_table)
+        .ok_or("missing [terminal.desktop.layout.workspace]")?;
+    let mut config = serde_json::to_value(workspace).map_err(|e| e.to_string())?;
+    let config = config.as_object_mut().ok_or("workspace config is not a table")?;
+    for (key, value) in layout {
+        config.insert(key.clone(), serde_json::to_value(value).map_err(|e| e.to_string())?);
+    }
+    Ok(Value::Object(config.clone()))
+}
 /// A pass plus at most this many coalesced reruns per invocation.
 const MAX_PASSES: usize = 3;
 
@@ -337,10 +349,10 @@ pub fn run(event: &str, head: Option<&str>, socket: Option<&str>) -> Result<&'st
             .unwrap_or("")
             .to_owned()
     };
-    let human_socket = str_at("keybindings.socket_name");
-    let terminal_session = str_at("keybindings.terminal_session");
-    let ws_json = serde_json::to_value(ws).map_err(|e| e.to_string())?;
-    let start = get(&merged, "terminal.start_directory")
+    let human_socket = str_at("terminal.desktop.namespace");
+    let terminal_session = str_at("terminal.desktop.session");
+    let ws_json = workspace_config(&merged, ws)?;
+    let start = get(&merged, "terminal.desktop.start_directory")
         .and_then(toml::Value::as_str)
         .filter(|d| Path::new(d).is_dir())
         .unwrap_or("/")
@@ -522,8 +534,8 @@ pub fn key(action: &str, value: &str) -> Result<&'static str, String> {
     let ui = context(
         &socket,
         &pane,
-        &str_at("keybindings.socket_name"),
-        &str_at("keybindings.terminal_session"),
+        &str_at("terminal.desktop.namespace"),
+        &str_at("terminal.desktop.session"),
     )?;
     let marks: Vec<String> = tmux(&[
         "display-message",
@@ -548,8 +560,8 @@ pub fn key(action: &str, value: &str) -> Result<&'static str, String> {
         return Err("This pane is not in a native AI workspace".into());
     }
     let ws = get(&merged, "mcp.tmux.workspace").ok_or("missing [mcp.tmux.workspace]")?;
-    let ws_json = serde_json::to_value(ws).map_err(|e| e.to_string())?;
-    let start = get(&merged, "terminal.start_directory")
+    let ws_json = workspace_config(&merged, ws)?;
+    let start = get(&merged, "terminal.desktop.start_directory")
         .and_then(toml::Value::as_str)
         .filter(|d| Path::new(d).is_dir())
         .unwrap_or("/")
@@ -563,7 +575,7 @@ pub fn key(action: &str, value: &str) -> Result<&'static str, String> {
         "workspace": ws_json,
         "adapter": "/usr/libexec/mios/mios-mcp-server",
         "adapter_python": str_at("mcp.python"),
-        "human_socket": str_at("keybindings.socket_name"),
+        "human_socket": str_at("terminal.desktop.namespace"),
         "session": ui.session,
         "socket": ui.socket,
         "head": head,

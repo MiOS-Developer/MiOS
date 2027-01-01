@@ -994,6 +994,13 @@ pub enum Mode {
     Check(PathBuf),
 }
 
+/// Read-only native glass review projection, deliberately not a new
+/// compositor launcher. The normal greeter continues to be Cage.
+pub fn native_glass_review(root: &Path) -> Result<String, String> {
+    let doc = mios_resolver::resolve_projection(root).map_err(|e| e.to_string())?;
+    crate::render::render_hyprland::project_greeter_native_glass(&doc)
+}
+
 /// `mios-gen render-greetd`: resolve vendor+host SSOT under `root`, render, then print / write / check.
 pub fn run(root: &Path, sysroot: &Path, mode: Mode) -> Result<Rendered, String> {
     let doc = mios_resolver::resolve_projection(root).map_err(|e| e.to_string())?;

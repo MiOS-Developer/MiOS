@@ -216,7 +216,7 @@ QS.Scope {
         const outName = screen ? screen.name : ""
         const isBad = !Array.isArray(iconRect) || iconRect.length !== 4 || (iconRect[0] === 0 && iconRect[1] === 0 && iconRect[2] <= 48 && iconRect[3] <= 48)
         const rect = isBad ? dock.rectForEntry(entry) : iconRect
-        DockLamp.recordLaunch(entry, outName, rect)
+        // AppLaunch records once, after preflight and immediately before spawning.
         AppLaunch.launch(entry, outName, rect)
         shellState.drawerOpen = false
     }
@@ -355,12 +355,15 @@ QS.Scope {
     }
     // The dock's keyboard is the MiOS glass keyboard (VirtualKeyboard, KeyboardLayout.qml): one keyboard for the dock
     // toggle, mobile outputs and a focused text field, with the same layout and glass as the Portal Android app's.
-    function openAppMenu(entry, item) {
+    function openAppMenu(entry, item, drawerRect) {
+        const fromDrawer = Array.isArray(drawerRect) && drawerRect.length === 4
+            && drawerRect.every(v => Number.isFinite(v)) && drawerRect[2] > 0 && drawerRect[3] > 0
         const pt = item.mapToItem(null, item.width / 2, 0)
         const winLeft = Math.round((dock.screen.width - dock.width) / 2)
         const winTop = Math.round(dock.screen.height - dock.margins.bottom - dock.height)
         dockPopups.openContextMenu({ entry: entry, appId: entry.id, title: entry.name, icon: entry.icon,
-                                     windows: root.windowsForEntry(entry), rect: dock.rectForEntry(entry), sourceKind: "icon",
+                                     windows: root.windowsForEntry(entry), rect: fromDrawer ? drawerRect : dock.rectForEntry(entry),
+                                     sourceKind: fromDrawer ? "drawer" : "icon",
                                      screenX: winLeft + pt.x, screenY: winTop + pt.y })
     }
 
@@ -405,22 +408,123 @@ QS.Scope {
                 ? Math.max(0, Math.min(DockConfig.oskHeight + theme.dockHeight,
                     Math.floor((screenH - theme.topHeight - theme.dockHeight - 4 * Glass.gap) * (screenW > screenH ? 0.6 : 0.5)))) : 0
         readonly property real compactHeight: theme.dockHeight + keyboardHeight
-        // The keyboard slides out of the bar (and back) over [desktop.dock].expand_ms; the reserved zone takes the
-        // target height at once, so windows reflow once rather than every frame.
+        // The keyboard and drawer own only their visual progress. Keep the zone at the target height so windows
+        // reflow once, not at animation cadence. Qt Behavior retargets from the current drawn value.
         property real keyboardReveal: keyboardHeight
         Behavior on keyboardReveal {
-            NumberAnimation { duration: DockConfig.expandMs; easing.type: Easing.OutCubic }
+            NumberAnimation {
+                duration: DockConfig.motionDuration(dock.keyboardHeight > 0 ? DockConfig.expandMs : DockConfig.collapseMs)
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: dock.keyboardHeight > 0 ? DockConfig.expandSpline : DockConfig.collapseSpline
+            }
         }
         property int keyboardHeldHeight: 0
         onKeyboardHeightChanged: if (keyboardHeight > 0) keyboardHeldHeight = keyboardHeight
-        readonly property real compactVisualHeight: theme.dockHeight + keyboardReveal
         readonly property bool reserveNone: (root.autohide && !keyboardOpen) || !visible || root.fullscreen
-        readonly property real tileWidth: {
-            const usual = theme.dockHeight - Glass.gap
-            if (!root.mobile) return usual
-            const count = 1 + (keyboardSeat ? 1 : 0) + dockApps.length + minimizedTiles.length
-            return Math.max(Glass.control, Math.min(usual, Math.floor((screenW - 3 * Glass.gap) / count - Glass.gap)))
+        readonly property var rowPlan: {
+            const ids = DockLamp.displayedPins(theme.dockPinned).map(id => DockLamp.canonAppId(id).toLowerCase())
+            const ranks = {}
+            const pinned = dockApps.map((entry, index) => {
+                const rank = entry.runtimeOnly ? -1 : ids.indexOf(DockLamp.canonAppId(entry).toLowerCase())
+                ranks["app" + index] = rank
+                return rank >= 0
+            })
+            return DockLamp.arrangeTiles(DockLamp.activeLayout.dock, pinned, minimizedTiles.length,
+                keyboardSeat, provision.visible ? provision.implicitWidth : 0, theme.dockHeight - Glass.gap,
+                Glass.gap, screenW - 4 * Glass.gap, ranks)
         }
+        // Reorder only the painted row. A single clock interpolates the same delegates between
+        // two permutations. A second drag takes its starting points from the visible positions.
+        property var drawnRow: null
+        property var rowStarts: ({})
+        property real rowProgress: 1
+        property bool longSlide: false
+        property var passingTiles: ({})
+        readonly property bool reordering: rowProgress < 1
+        function tileX(key) {
+            const target = (drawnRow || rowPlan).x[key] || 0
+            if (rowProgress >= 1 || rowStarts[key] === undefined) return target
+            return rowStarts[key] + (target - rowStarts[key]) * rowProgress
+        }
+        // Duck under the row before the first crossing. The same position clock
+        // governs depth, scale and baseline, including a reversal in mid-slide.
+        property var rowDepths: ({})
+        property real entryFraction: 0.5
+        function blendDepth(t) {
+            const v = Math.max(0, Math.min(1, t))
+            return v * v * (3 - 2 * v)
+        }
+        function tileDepth(key) {
+            if (!reordering) return 0
+            const start = rowDepths[key] || 0
+            if (!passingTiles[key]) return start * (1 - blendDepth(rowProgress / entryFraction))
+            const into = start + (1 - start) * blendDepth(rowProgress / entryFraction)
+            return into * blendDepth((1 - rowProgress) / entryFraction)
+        }
+        function tileScale(depth) {
+            return 1 - depth * Math.min(0.5, 2 * Glass.inset / Math.max(1, theme.appIcon))
+        }
+        // A one-slot swap moves both icons equally far. Follow the selected
+        // pin or section explicitly, independent of direction and model order.
+        function crossingTiles(next, starts, fallback) {
+            const move = DockLamp.activeLayout.move
+            const below = {}
+            function mark(key) {
+                if (starts[key] !== undefined && Math.abs(starts[key] - next.x[key]) > 0)
+                    below[key] = true
+            }
+            if (move && move.pin) {
+                const pin = DockLamp.canonAppId(move.pin).toLowerCase()
+                for (const key of next.parts.pins) {
+                    const entry = dockApps[Number(key.slice(3))]
+                    if (DockLamp.canonAppId(entry).toLowerCase() === pin) mark(key)
+                }
+            } else if (move && move.sections) {
+                for (const section of move.sections) for (const key of next.parts[section] || []) mark(key)
+            }
+            if (fallback && !Object.keys(below).length) mark(fallback)
+            return below
+        }
+        function slideToPlan() {
+            const next = rowPlan, old = drawnRow
+            if (old && old.row === next.row && old.width === next.width && old.widget === next.widget
+                    && old.order.length === next.order.length && next.order.every(k => old.x[k] === next.x[k])) return
+            const compatible = old && old.row === next.row && old.width === next.width && old.widget === next.widget
+                && old.order.length === next.order.length && next.order.every(k => old.x[k] !== undefined)
+            const span = DockConfig.motionDuration(DockConfig.expandMs)
+            const starts = {}, depths = {}
+            let leader = "", farthest = 0
+            if (compatible && visible && span > 0 && !expanded && !keyboardOpen) {
+                for (const key of next.order) {
+                    const start = tileX(key), distance = Math.abs(start - next.x[key])
+                    starts[key] = start
+                    depths[key] = tileDepth(key)
+                    if (distance > farthest) { leader = key; farthest = distance }
+                }
+            }
+            rowMotion.stop()
+            rowStarts = starts
+            rowDepths = depths
+            entryFraction = Math.min(0.5, (next.width + next.gap) / Math.max(1, farthest))
+            passingTiles = crossingTiles(next, starts, leader)
+            drawnRow = next
+            if (farthest < Glass.hairline) { rowProgress = 1; return }
+            // A long crossing needs room to accelerate. A single step retains the normal dock response.
+            longSlide = farthest > next.width + next.gap
+            rowProgress = 0
+            rowMotion.duration = Math.max(1, Math.round(span * Math.min(1, Math.sqrt(farthest / (next.width + next.gap)))))
+            rowMotion.start()
+        }
+        onRowPlanChanged: Qt.callLater(dock.slideToPlan)
+        NumberAnimation {
+            id: rowMotion
+            target: dock
+            property: "rowProgress"
+            from: 0; to: 1
+            easing.type: dock.longSlide ? Easing.InOutSine : Easing.BezierSpline
+            easing.bezierCurve: DockConfig.expandSpline
+        }
+        readonly property real tileWidth: rowPlan.width
         property int hoveredAppIndex: -1
         property int hoveredMinIndex: -1
         // Hover grows the ICON only ([desktop.dock].hover_scale). The tile, its hit area and the rect published to
@@ -479,7 +583,11 @@ QS.Scope {
         // [theme.shell] drawer_fill_opacity_pct as it opens.
         property real fillOpacity: Glass.fillAlpha + ((root.paneDrawer ? theme.drawerOpacity : Glass.fillAlpha) - Glass.fillAlpha) * drawerProgress
         Behavior on drawerProgress {
-            NumberAnimation { duration: DockConfig.expandMs; easing.type: Easing.OutCubic }
+            NumberAnimation {
+                duration: DockConfig.motionDuration(dock.expanded ? DockConfig.expandMs : DockConfig.collapseMs)
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: dock.expanded ? DockConfig.expandSpline : DockConfig.collapseSpline
+            }
         }
         // "mios-dock-remote" where [desktop.mobile.remote_effects] applies (cheaper hyprglass preset, same look).
         WlrLayershell.namespace: Mobile.layerNamespace("mios-dock", root.screen ? root.screen.name : "")
@@ -491,19 +599,63 @@ QS.Scope {
         margins.bottom: Math.round(Glass.gap * ui)
         visible: !reserveRebuild && ((root.revealed && (!root.fullscreen || root.fullscreenReveal)) || expanded || drawerProgress > 0
                                      || keyboardReveal > 0)
-        // Expanding keeps the bar's width ([desktop.dock].expand_min_width_px floor) and grows the panel upward from the
-        // bar to DockConfig.expandedHeight (an SSOT fraction of the output, clamped, never past the top bar).
-        readonly property real barWidth: keyboardReveal > 0 ? screenW - 2 * Glass.gap : Math.min(screenW - 2 * Glass.gap, tiles.implicitWidth + 2 * Glass.gap)
+        // The layer geometry has one semantic target for each axis; animated drawer/keyboard values only draw content.
+        // In particular, keyboardReveal > 0 switched the bar to fullscreen on the first animation tick, then changed
+        // the drawer's own width and height targets again on every tick. Keep the two transitions independent.
+        readonly property real barWidth: keyboardOpen ? screenW - 2 * Glass.gap : Math.min(screenW - 2 * Glass.gap, tiles.implicitWidth + 2 * Glass.gap)
         readonly property real expandedWidth: Math.min(screenW - 2 * Glass.gap, Math.max(barWidth, DockConfig.expandMinWidth))
         readonly property real expandedReserved: theme.topHeight + 4 * Glass.gap
         readonly property real expandedHeight: DockConfig.expandedHeight(screenH, expandedReserved)
         // An open keyboard adds its height to the expanded dock, still never past the top bar, so the panel's rows (search,
         // targets, windows, the Apps / Services / Swarm / Terminals tabs) stay above the keyboard instead of under it.
         readonly property bool toggleKeyboardShown: root.oskWanted && !keyboardHeight
-        readonly property real expandedTarget: Math.min(expandedHeight + keyboardReveal + (toggleKeyboardShown ? DockConfig.oskHeight : 0),
+        readonly property real expandedTarget: Math.min(expandedHeight + keyboardHeight + (toggleKeyboardShown ? DockConfig.oskHeight : 0),
                                                         Math.max(expandedHeight, screenH - expandedReserved))
-        implicitWidth: Math.round(ui * (barWidth + (expandedWidth - barWidth) * drawerProgress))
-        implicitHeight: Math.round(ui * (compactVisualHeight + Math.max(0, expandedTarget - compactVisualHeight) * drawerProgress))
+        readonly property real targetWidth: expanded ? expandedWidth : barWidth
+        readonly property real targetHeight: expanded ? Math.max(compactHeight, expandedTarget) : compactHeight
+        property real visualWidth: targetWidth
+        property real visualHeight: targetHeight
+        // Qt retargets from the current value on an interruption. No target reads either animated progress; the
+        // compositor receives one width/height trajectory even while focus opens or dismisses the dock's keyboard.
+        Behavior on visualWidth {
+            id: widthMotion
+            readonly property bool entering: widthMotion.targetValue > dock.visualWidth
+            NumberAnimation {
+                duration: DockConfig.motionDuration(widthMotion.entering ? DockConfig.expandMs : DockConfig.collapseMs)
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: widthMotion.entering ? DockConfig.expandSpline : DockConfig.collapseSpline
+            }
+        }
+        Behavior on visualHeight {
+            id: heightMotion
+            readonly property bool entering: heightMotion.targetValue > dock.visualHeight
+            NumberAnimation {
+                duration: DockConfig.motionDuration(heightMotion.entering ? DockConfig.expandMs : DockConfig.collapseMs)
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: heightMotion.entering ? DockConfig.expandSpline : DockConfig.collapseSpline
+            }
+        }
+        // Hold the largest requested extent through a reversal. Never configure a
+        // Wayland buffer for each interpolated size. Release after both axes settle.
+        property real heldWidth: 0
+        property real heldHeight: 0
+        readonly property bool atTarget: visualWidth === targetWidth && visualHeight === targetHeight
+        function holdExtent() {
+            heldWidth = Math.max(heldWidth, visualWidth, targetWidth)
+            heldHeight = Math.max(heldHeight, visualHeight, targetHeight)
+            Qt.callLater(settleExtent)
+        }
+        function settleExtent() {
+            if (!atTarget) return
+            heldWidth = targetWidth
+            heldHeight = targetHeight
+        }
+        onTargetWidthChanged: holdExtent()
+        onTargetHeightChanged: holdExtent()
+        onAtTargetChanged: if (atTarget) Qt.callLater(settleExtent)
+        implicitWidth: Math.round(ui * Math.max(heldWidth, targetWidth))
+        implicitHeight: Math.round(ui * Math.max(heldHeight, targetHeight))
+        mask: QS.Region { item: visualRect }
         // Windows sit above the dock; the drawer morph overlays them (the drawer never grows the zone). The keyboard
         // does: while it is open the zone covers it, auto-hide included, so tiled windows shrink above it.
         // Auto-hide otherwise reserves nothing here: DockHotZone holds one edge margin so windows stop where the top gap does.
@@ -518,7 +670,13 @@ QS.Scope {
             return z > 0 ? z + Math.round(Glass.gap * ui) : 0
         }
         function reserveDiag() {
-            return { zone: exclusiveZone, mode: exclusionMode, layer: WlrLayershell.layer, visible: visible, nudge: reserveNudge,
+            return { visual: [visualRect.width, visualRect.height], target: [Math.round(ui * targetWidth), Math.round(ui * targetHeight)],
+                     row: { width: rowPlan.row, drawer: rowPlan.x.drawer, count: rowPlan.order.length,
+                         moving: reordering, drawn: drawerSlot.x,
+                         underneath: drawerSlot.z < 0, depth: drawerSlot.depth,
+                         gentle: longSlide && rowMotion.easing.type === Easing.InOutSine,
+                         preview: !!DockLamp.layoutOwner, positions: rowPlan.order.map(k => rowPlan.x[k]) },
+                     surface: [dock.width, dock.height], settled: atTarget, zone: exclusiveZone, mode: exclusionMode, layer: WlrLayershell.layer, visible: visible, nudge: reserveNudge,
                      fullscreen: root.fullscreen, autohide: root.autohide, ui: ui, height: compactHeight, margin: Glass.gap }
         }
         function nudgeReserve() { reserveNudge = 1; reserveNudgeBack.restart() }
@@ -532,11 +690,9 @@ QS.Scope {
 
         // ---- Magic-lamp geometry publication (contract (a): global layout coordinates) ------------------------------
         function buildTileDescriptors() {
-            // The same tiles, in the same order, as the Row draws (drawer, keyboard seat, apps, minimized windows): an
-            // undrawn tile here shifted every published icon rect by half a tile, so previews, menus and the minimize
-            // animation opened 28 px beside their icon.
-            const list = [{ kind: "drawer", scale: 1 }]
-            if (dock.keyboardSeat) list.push({ kind: "keyboard", scale: 1 })
+            // Reorder the descriptors with the very same map that positions their live delegates.
+            const descriptors = { drawer:{kind:"drawer",scale:1}, keyboard:{kind:"keyboard",scale:1},
+                                  provision:{kind:"provision",scale:1} }
             const apps = dock.dockApps || []
             for (let i = 0; i < apps.length; i++) {
                 const e = apps[i]
@@ -554,25 +710,21 @@ QS.Scope {
                         if (m.initialClass) extra.push(m.initialClass)
                     }
                 })
-                list.push({
+                descriptors["app" + i] = {
                     kind: "icon",
                     app_id: appId,
                     desktop_id: desktopId,
                     classes: DockLamp.classesForEntry(e, extra),
                     scale: 1
-                })
+                }
             }
             const mins = dock.minimizedTiles || []
             for (let j = 0; j < mins.length; j++) {
                 const m = mins[j]
                 if (!m || !m.address) continue
-                list.push({
-                    kind: "minimized",
-                    address: m.address,
-                    scale: 1
-                })
+                descriptors["min" + j] = {kind:"minimized", address:m.address, scale:1}
             }
-            return list
+            return dock.rowPlan.order.map(key => descriptors[key])
         }
 
         property var lampGeometry: DockLamp.computeOutputGeometry({
@@ -586,6 +738,7 @@ QS.Scope {
             dockRevealPx: dock.theme.dockRevealPx,
             visible: dock.visible,
             edge: "bottom",
+            rowPlan: dock.rowPlan,
             tiles: dock.buildTileDescriptors()
         })
 
@@ -656,7 +809,7 @@ QS.Scope {
         }
 
         onLampGeometryChanged: publishLampGeometry()
-        Component.onCompleted: { publishLampGeometry(); if (root.reveal) root.reveal.bottomSurface = dock }
+        Component.onCompleted: { holdExtent(); publishLampGeometry(); if (root.reveal) root.reveal.bottomSurface = dock }
         Component.onDestruction: {
             if (root.reveal && root.reveal.bottomSurface === dock) root.reveal.bottomSurface = null
             if (root.screen && root.screen.name) DockLamp.removeOutput(root.screen.name)
@@ -672,9 +825,18 @@ QS.Scope {
         }
 
         Item {
+            id: visualRect
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            width: Math.round(dock.visualWidth * dock.ui)
+            height: Math.round(dock.visualHeight * dock.ui)
+        }
+        Item {
             id: content
-            width: dock.width / dock.ui
-            height: dock.height / dock.ui
+            x: visualRect.x
+            y: visualRect.y
+            width: visualRect.width / dock.ui
+            height: visualRect.height / dock.ui
             scale: dock.ui
             transformOrigin: Item.TopLeft
             GlassSurface {
@@ -690,16 +852,14 @@ QS.Scope {
                 // Expanded: the panel grows upward out of the bar at the bar's width (DockExpanded.qml).
                 DockExpanded {
                     id: expandedPanel
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    // Above the text-field keyboard while it shows. Not anchored to the keyboard item: that keeps its last
-                    // height after it closes, which left a keyboard-sized gap under the panel.
+                    // Lay out the grid and live previews at target dimensions, not every intermediate layer configure.
+                    // The expanding glass clips that stable layout. The keyboard may move it, but never reflows it at
+                    // animation cadence. Keep the settled geometry and bottom attachment identical to the old layout.
+                    anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: tiles.top
                     anchors.bottomMargin: dock.keyboardReveal
-                    anchors.leftMargin: Glass.gap
-                    anchors.rightMargin: Glass.gap
-                    anchors.topMargin: Glass.gap
+                    width: Math.max(0, dock.expandedWidth - 2 * Glass.gap)
+                    height: Math.max(0, Math.max(dock.compactHeight, dock.expandedTarget) - dock.compactHeight - Glass.gap)
                     visible: dock.drawerProgress > 0
                     opacity: dock.drawerProgress
                     theme: dock.theme
@@ -714,8 +874,9 @@ QS.Scope {
 
                 VirtualKeyboard {
                     id: mobileKeys
-                    anchors.left: parent.left
-                    anchors.right: parent.right
+                    // Keep key geometry stable while the dock reveals it; the visual glass clips the keyboard.
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: Math.max(0, dock.screenW - 2 * Glass.gap)
                     anchors.bottom: tiles.top
                     height: dock.keyboardHeldHeight
                     visible: dock.keyboardReveal > 0
@@ -726,14 +887,27 @@ QS.Scope {
                     navActive: dock.keyboardOpen && !!root.oskBridge && root.oskBridge.routed
                 }
 
-                Row {
+                Item {
                     id: tiles
                     anchors.bottom: parent.bottom
                     anchors.horizontalCenter: parent.horizontalCenter
                     height: dock.theme.dockHeight
-                    spacing: Glass.gap
+                    implicitWidth: dock.rowPlan.row
+                    enabled: !dock.reordering
 
                     Item {
+                        id: drawerSlot
+                        readonly property string slotKey: "drawer"
+                        x: dock.tileX(slotKey)
+                        readonly property real depth: dock.tileDepth(slotKey)
+                        z: depth > 0 ? -1 : 0
+                        y: Glass.gap * depth
+                        transform: Scale {
+                            origin.x: drawerSlot.width / 2
+                            origin.y: drawerSlot.height / 2
+                            xScale: dock.tileScale(drawerSlot.depth)
+                            yScale: xScale
+                        }
                         width: dock.tileWidth
                         height: dock.theme.dockHeight
                         GlassSurface {
@@ -759,6 +933,18 @@ QS.Scope {
                         }
                     }
                     Item {
+                        id: keyboardSlot
+                        readonly property string slotKey: "keyboard"
+                        x: dock.tileX(slotKey)
+                        readonly property real depth: dock.tileDepth(slotKey)
+                        z: depth > 0 ? -1 : 0
+                        y: Glass.gap * depth
+                        transform: Scale {
+                            origin.x: keyboardSlot.width / 2
+                            origin.y: keyboardSlot.height / 2
+                            xScale: dock.tileScale(keyboardSlot.depth)
+                            yScale: xScale
+                        }
                         visible: dock.keyboardSeat
                         width: dock.tileWidth
                         height: dock.theme.dockHeight
@@ -775,6 +961,20 @@ QS.Scope {
                         }
                     }
                     ModelProvision {
+                        id: provision
+                        readonly property string slotKey: "provision"
+                        x: dock.tileX(slotKey)
+                        readonly property real depth: dock.tileDepth(slotKey)
+                        z: depth > 0 ? -1 : 0
+                        y: Glass.gap * depth
+                        transform: Scale {
+                            origin.x: provision.width / 2
+                            origin.y: provision.height / 2
+                            xScale: dock.tileScale(provision.depth)
+                            yScale: xScale
+                        }
+                        transformOrigin: Item.Left
+                        scale: implicitWidth > 0 && visible ? dock.rowPlan.widget / implicitWidth : 1
                         theme: dock.theme
                     }
                     Repeater {
@@ -782,6 +982,17 @@ QS.Scope {
                         model: dock.dockApps
                         delegate: Item {
                             id: appTile
+                            readonly property string slotKey: "app" + index
+                            x: dock.tileX(slotKey)
+                            readonly property real depth: dock.tileDepth(slotKey)
+                            z: depth > 0 ? -1 : 0
+                            y: Glass.gap * depth
+                            transform: Scale {
+                                origin.x: appTile.width / 2
+                                origin.y: appTile.height / 2
+                                xScale: dock.tileScale(appTile.depth)
+                                yScale: xScale
+                            }
                             required property var modelData
                             required property int index
                             property var running: root.runningWindow(modelData)
@@ -809,7 +1020,13 @@ QS.Scope {
                                 opacity: modelData.meshService && modelData.meshState !== "online" ? 0.45 : 1
                                 fillMode: Image.PreserveAspectFit
                                 scale: tileMouse.containsMouse ? dock.hoverMagScale : 1.0
-                                Behavior on scale { NumberAnimation { duration: DockConfig.hoverMs; easing.type: Easing.OutCubic } }
+                                Behavior on scale {
+                                    NumberAnimation {
+                                        duration: DockConfig.motionDuration(tileMouse.containsMouse ? DockConfig.hoverMs : DockConfig.hoverOutMs)
+                                        easing.type: Easing.BezierSpline
+                                        easing.bezierCurve: tileMouse.containsMouse ? DockConfig.expandSpline : DockConfig.collapseSpline
+                                    }
+                                }
                             }
                             // Star badge on dock icon when starred/favourited
                             Text {
@@ -836,7 +1053,12 @@ QS.Scope {
                                 height: Glass.inset / 2
                                 color: appTile.running && appTile.running.activated ? dock.theme.cursor
                                      : (appTile.running ? dock.theme.subtle : dock.theme.warning)
-                                Behavior on width { NumberAnimation { duration: DockConfig.hoverMs; easing.type: Easing.OutCubic } }
+                                Behavior on width {
+                                    NumberAnimation {
+                                        duration: DockConfig.motionDuration(DockConfig.hoverMs)
+                                        easing.type: Easing.InOutCubic
+                                    }
+                                }
                             }
                             // Long-highlight (hover >= 400ms) live window preview timer
                             Timer {
@@ -921,19 +1143,7 @@ QS.Scope {
                                     }
                                     if (mouse.button === Qt.RightButton) {
                                         hoverPreviewTimer.stop()
-                                        const r = dock.rectForEntry(modelData)
-                                        const localCx = (r[0] - root.monX) + r[2] / 2
-                                        dockPopups.openContextMenu({
-                                            entry: modelData,
-                                            appId: modelData.id || modelData.appId,
-                                            title: modelData.name,
-                                            icon: modelData.icon,
-                                            windows: appTile.allWindows,
-                                            rect: r,
-                                            sourceKind: "icon",
-                                            screenX: localCx,
-                                            screenY: (r[1] - root.monY) - 12
-                                        })
+                                        root.openAppMenu(modelData, appTile)
                                         return
                                     }
                                     if (DockLamp.reorderMode) return
@@ -994,6 +1204,17 @@ QS.Scope {
                         model: dock.minimizedTiles
                         delegate: Item {
                             id: minTile
+                            readonly property string slotKey: "min" + index
+                            x: dock.tileX(slotKey)
+                            readonly property real depth: dock.tileDepth(slotKey)
+                            z: depth > 0 ? -1 : 0
+                            y: Glass.gap * depth
+                            transform: Scale {
+                                origin.x: minTile.width / 2
+                                origin.y: minTile.height / 2
+                                xScale: dock.tileScale(minTile.depth)
+                                yScale: xScale
+                            }
                             required property var modelData
                             required property int index
                             readonly property var entry: modelData.appId ? QS.DesktopEntries.heuristicLookup(modelData.appId) : null
@@ -1019,7 +1240,13 @@ QS.Scope {
                                 height: width
                                 opacity: 0.85
                                 scale: minMouse.containsMouse ? dock.hoverMagScale : 1.0
-                                Behavior on scale { NumberAnimation { duration: DockConfig.hoverMs; easing.type: Easing.OutCubic } }
+                                Behavior on scale {
+                                    NumberAnimation {
+                                        duration: DockConfig.motionDuration(minMouse.containsMouse ? DockConfig.hoverMs : DockConfig.hoverOutMs)
+                                        easing.type: Easing.BezierSpline
+                                        easing.bezierCurve: minMouse.containsMouse ? DockConfig.expandSpline : DockConfig.collapseSpline
+                                    }
+                                }
                                 source: minTile.iconSource
                                 fillMode: Image.PreserveAspectFit
                             }

@@ -552,7 +552,30 @@ check_surface_parity() {
     fi
 }
 
+_require_rendered_quadlets() {
+    # The checks of units read the rendered Quadlets; without them they would report the wrong fault.
+    local nb listing rel path missing=""
+    nb="$(native_bin mios-gen "${MIOS_GEN_BIN:-}")" || nb=""
+    [[ -n "$nb" ]] || { _violation "generated Quadlet inputs unavailable; build mios-gen and render with: mios-gen pod-quadlets --root $ROOT"; return 1; }
+    if ! listing="$(env -i PATH="$PATH" HOME="${HOME:-/}" "$nb" pod-quadlets --root "$ROOT" --list 2>&1)"; then
+        _violation "generated Quadlet inventory unavailable; render with: mios-gen pod-quadlets --root $ROOT"
+        return 1
+    fi
+    [[ -n "$listing" ]] || { _violation "generated Quadlet inventory is empty; render with: mios-gen pod-quadlets --root $ROOT"; return 1; }
+    while IFS= read -r rel; do
+        [[ -n "$rel" ]] || continue
+        path="$ROOT/usr/share/containers/systemd/$rel"
+        [[ -f "$path" ]] || missing+=" $rel"
+    done <<< "$listing"
+    if [[ -n "$missing" ]]; then
+        _violation "generated Quadlet inputs absent:$missing -- render with: mios-gen pod-quadlets --root $ROOT"
+        return 1
+    fi
+    return 0
+}
+
 check_pod_quadlets() {
+    _require_rendered_quadlets || return 0
     if _native_check miosd check_pod_quadlets
     then
         echo "[98-drift-checks]   Quadlet units in sync with mios.toml SSOT, each one tracked or git-ignored"
@@ -896,7 +919,7 @@ check_dotfiles_projection() {
     fi
     if MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_HOST_TOML=/nonexistent.toml MIOS_USER_TOML=/nonexistent.toml "$ROOT/tools/lib/miosd.sh" mios-dotfiles-render check >/dev/null 2>"$ROOT/.dotfiles.err"; then
         rm -f "$ROOT/.dotfiles.err" 2>/dev/null || true
-        echo "[98-drift-checks]   every committed theme + settings surface projects from mios.toml [colors]/[btop]/[gitconfig]/[identity]/[dotfiles] SSOT"
+        echo "[98-drift-checks]   every committed theme + settings surface projects from mios.toml [colors]/[terminal.desktop.views.system.btop]/[gitconfig]/[identity]/[dotfiles] SSOT"
     else
         sed 's/^/    /' "$ROOT/.dotfiles.err" >&2 2>/dev/null || true
         rm -f "$ROOT/.dotfiles.err" 2>/dev/null || true
@@ -1046,6 +1069,10 @@ check_names_registry() {
         _violations_from "names-registry: " "$out"
     fi
 }
+check_ratchet_ceilings_present() {
+    local out; out="$(_gate_check ratchet-ceilings-present)" || { _violations_from "" "$out"; return; }
+    echo "[98-drift-checks]   $out"
+}
 check_drift_projection() {
     if _native_check miosd check_drift_projection
     then
@@ -1176,6 +1203,10 @@ check_quadlet_privilege() {
             if [[ -z "$user" || "$user" == "root" || "$user" == "0" ]]; then
                 if ! printf '%s\n' "$root_allow" | grep -qxF "$base"; then
                     bad+="    $base: implicitly/explicitly root (User=$user) but NOT in [security.privileged_quadlets].root"$'\n'
+                fi
+            elif grep -qE '^[[:space:]]*(PodmanArgs=.*--privileged([[:space:]]|$)|SecurityLabelDisable[[:space:]]*=[[:space:]]*true([[:space:]]|$))' "$f"; then
+                if ! printf '%s\n' "$root_allow" | grep -qxF "$base"; then
+                    bad+="    $base: declares privileged directive (--privileged or SecurityLabelDisable=true) but NOT in [security.privileged_quadlets].root (task_2421)"$'\n'
                 fi
             fi
             if ! printf '%s\n' "$ngd_allow" | grep -qxF "$base"; then
@@ -1748,17 +1779,42 @@ check_deploy_plane() {
     fi
 }
 
-# Every workspace root and member manifest under tools/native and src/mios-rs
-# must inherit the version (version.workspace = true) or carry the SSOT literal;
-# a new crate is covered by the glob, not by a hand-listed name.
+# Every Cargo member in the MiOS native workspaces must inherit the version
+# (version.workspace = true) or carry the SSOT literal.
 _cargo_manifest_version_drift() {
-    local root="$1" ssot="$2" m v
-    for m in "$root"/tools/native/Cargo.toml "$root"/tools/native/*/Cargo.toml \
-             "$root"/src/mios-rs/Cargo.toml "$root"/src/mios-rs/*/Cargo.toml; do
-        [[ -f "$m" ]] || continue
-        v="$(awk '/^\[/{s=($0=="[package]"||$0=="[workspace.package]")} s && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"/{sub(/[^"]*"/,""); sub(/".*/,""); print; exit}' "$m")"
-        [[ -n "$v" && "$v" != "$ssot" ]] && printf '    %s version = [%s], expected [%s]\n' "${m#$root/}" "$v" "$ssot"
-    done
+    local root="$1" ssot="$2" workspace_manifest metadata members m v cargo_bin
+    cargo_bin="$(command -v cargo 2>/dev/null || true)"
+    if [[ -z "$cargo_bin" ]]; then
+        printf '    cargo is unavailable, so workspace member versions could not be checked\n'
+        return 0
+    fi
+    if ! command -v jq >/dev/null 2>&1; then
+        printf '    jq is unavailable, so workspace member versions could not be checked\n'
+        return 0
+    fi
+
+    while IFS= read -r workspace_manifest; do
+        grep -qs '^\[workspace\][[:space:]]*$' "$workspace_manifest" || continue
+        v="$(awk '/^\[/{s=($0=="[package]"||$0=="[workspace.package]")} s && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"/{sub(/[^"]*"/,""); sub(/".*/,""); print; exit}' "$workspace_manifest")"
+        if [[ -n "$v" && "$v" != "$ssot" ]]; then
+            printf '    %s version = [%s], expected [%s]\n' "${workspace_manifest#$root/}" "$v" "$ssot"
+        fi
+
+        if ! metadata="$("$cargo_bin" metadata --quiet --no-deps --offline --format-version 1 \
+                              --manifest-path "$workspace_manifest" 2>&1)"; then
+            printf '    %s: cargo metadata failed: %s\n' "${workspace_manifest#$root/}" "${metadata##*$'\n'}"
+            continue
+        fi
+        if ! members="$(jq -r '.workspace_members as $m | .packages[] | select(.id | IN($m[]))
+                               | "\(.manifest_path)\t\(.version)"' <<<"$metadata")"; then
+            printf '    %s: could not read Cargo workspace member metadata\n' "${workspace_manifest#$root/}"
+            continue
+        fi
+        while IFS=$'\t' read -r m v; do
+            [[ -n "$m" && "$m" != "$workspace_manifest" && -n "$v" && "$v" != "$ssot" ]] || continue
+            printf '    %s version = [%s], expected [%s]\n' "${m#$root/}" "$v" "$ssot"
+        done <<< "$members"
+    done < <(printf '%s\n' "$root/tools/native/Cargo.toml" "$root/src/mios-rs/Cargo.toml")
     return 0
 }
 
@@ -4048,6 +4104,9 @@ main() {
             _skip_summary
             set -e
             if [[ "$VIOLATIONS" -eq 0 ]]; then
+                if [[ ${#SKIPPED_CHECKS[@]} -gt 0 ]]; then
+                    echo "[98-drift-checks] PASS-WITH-SKIPS: $1 skipped (${#SKIPPED_CHECKS[@]} check(s) did not run; see SKIPPED above)"
+                fi
                 exit 0
             fi
             exit 1
@@ -4114,6 +4173,7 @@ main() {
     _run_check check_dag_integrity
     _run_check check_names_registry
     _run_check check_drift_projection
+    _run_check check_ratchet_ceilings_present
     _run_check check_drift_build_catalog
     _run_check check_canonical_bools
     _run_check check_etc_duplicates
@@ -4132,6 +4192,7 @@ main() {
     _run_check check_resolver_twin_equivalence
     _run_check check_resolver_differential_proptest
     _run_check check_langx_shim_retirement
+    _run_check check_shim_delegates
     _run_check check_template_conformance
     _run_check check_doc_metric_derivation
     _run_check check_template_registry
@@ -4819,6 +4880,7 @@ check_unit_security() {
 # --- systemd preset roster declares explicit enable/disable policy for every MiOS unit ---
 check_preset_roster_complete() {
     echo "[98-drift-checks] systemd preset roster declares explicit enable/disable policy for every MiOS unit"
+    _require_rendered_quadlets || return 0
     local out; out="$(_native_check mios-gate preset-roster-complete)" || {
         _violations_from "check_preset_roster_complete: " "$out"; return; }
     echo "[98-drift-checks]   systemd preset roster is complete (no orphans, all units declared)"
@@ -4827,6 +4889,7 @@ check_preset_roster_complete() {
 # --- systemd units form complete dependency closure without missing targets ---
 check_unit_dependency_closure() {
     echo "[98-drift-checks] systemd units form complete dependency closure without missing targets"
+    _require_rendered_quadlets || return 0
     local out; out="$(_native_check mios-gate unit-dependency-closure)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   All systemd unit and Quadlet dependency references resolved cleanly"
@@ -4891,6 +4954,12 @@ check_units_generated() {
         echo "[98-drift-checks]   systemd units in sync with mios.toml [units.*] SSOT"
     else
         _violations_from "check_units_generated: " "$out"
+    fi
+    local dup_out
+    if [[ ! -x "$ROOT/tools/check-unit-duplicates.sh" ]]; then
+        _violation "check_units_generated: tools/check-unit-duplicates.sh is missing or not executable"
+    elif ! dup_out="$(MIOS_DRIFT_ROOT="$ROOT" bash "$ROOT/tools/check-unit-duplicates.sh" 2>&1)"; then
+        _violations_from "check_units_generated: " "$dup_out"
     fi
 }
 
@@ -5155,9 +5224,26 @@ _run_py_check() {
     echo "[98-drift-checks]   $out"
 }
 
+check_shim_delegates() { _run_native_check check_shim_delegates "mios-gate shim-delegates"; }
 check_tasks_status_parity() { _run_native_check check_tasks_status_parity "mios-gate status-parity"; }
 check_agy_tasks() { _run_native_check check_agy_tasks "mios-gate agy"; }
-check_mios_toml_integrity() { _run_native_check check_mios_toml_integrity "mios-gate toml-integrity"; }
+check_mios_toml_integrity() {
+    _run_native_check check_mios_toml_integrity "mios-gate toml-integrity"
+    local q17_toml="$ROOT/usr/share/mios/mios.toml"
+    if [[ ! -r "$q17_toml" ]] || ! awk '
+        /^\[/ { security = ($0 == "[security]"); next }
+        !security { next }
+        /^[[:space:]]*rule_of_two_mode[[:space:]]*=[[:space:]]*"audit"[[:space:]]*$/ { rule = 1 }
+        /^[[:space:]]*quarantine_mode[[:space:]]*=[[:space:]]*"audit"[[:space:]]*$/ { quarantine = 1 }
+        /^[[:space:]]*principal_bind_mode[[:space:]]*=[[:space:]]*"audit"[[:space:]]*$/ { principal = 1 }
+        /^[[:space:]]*provenance_taint[[:space:]]*=[[:space:]]*true[[:space:]]*$/ { taint = 1 }
+        END { exit !(rule && quarantine && principal && taint) }
+    ' "$q17_toml"; then
+        _violation "Q17 vendor posture must keep all three prompt-injection modes in audit and provenance_taint=true"
+    else
+        echo "[98-drift-checks]   Q17 prompt-injection controls ship audit-first with provenance taint"
+    fi
+}
 check_privileged_quadlets_minimal() { _run_native_check check_privileged_quadlets_minimal "mios-gate privileged-quadlets"; }
 check_container_names() { _run_native_check check_container_names "mios-gate container-names"; }
 check_doc_metric_derivation() { _run_native_check check_doc_metric_derivation "mios-gate check-doc-metrics"; }

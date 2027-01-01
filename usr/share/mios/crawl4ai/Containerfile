@@ -21,7 +21,11 @@ RUN pip install --no-cache-dir \
 
 RUN playwright install firefox
 
-RUN python -m camoufox fetch
+RUN if [ "$(uname -m)" = "x86_64" ]; then \
+        python -m camoufox fetch; \
+    else \
+        python -m camoufox fetch || echo "WARN: camoufox prebuild unavailable on $(uname -m); Playwright Firefox fallback active"; \
+    fi
 
 WORKDIR /app
 EXPOSE 11235

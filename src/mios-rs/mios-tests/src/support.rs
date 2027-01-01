@@ -180,6 +180,17 @@ pub fn setting(path: &[&str]) -> &'static toml::Value {
     here.unwrap_or_else(|| panic!("mios.toml has no {}", path.join(".")))
 }
 
+/// The shipped workspace policy: [mcp.tmux.workspace] with the desktop layout's own table over it.
+pub fn workspace_policy() -> &'static toml::Value {
+    static POLICY: OnceLock<toml::Value> = OnceLock::new();
+    POLICY.get_or_init(|| {
+        let table = |path: &[&str]| setting(path).as_table().unwrap().clone();
+        let mut policy = table(&["mcp", "tmux", "workspace"]);
+        policy.extend(table(&["terminal", "desktop", "layout", "workspace"]));
+        policy.into()
+    })
+}
+
 /// The values of KEY in [SECTION] of a unit, Quadlet or desktop file, in order.
 pub fn unit_values<'a>(file: &'a str, section: &str, key: &str) -> Vec<&'a str> {
     let (mut inside, mut found) = (false, Vec::new());

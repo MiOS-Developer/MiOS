@@ -25,6 +25,9 @@ enum Operation {
         #[arg(long)]
         greeter: bool,
     },
+    /// Run the minimal system-identity broker that passes approved physical event descriptors to the user service.
+    #[cfg(target_os = "linux")]
+    BrokerServe,
     Dispatch {
         action: String,
     },
@@ -149,6 +152,11 @@ enum Operation {
         /// The hidraw node's sysfs path (/sys/class/hidraw/hidrawN or the /sys/devices path udev passes as %S%p).
         syspath: PathBuf,
     },
+    /// udev: identify an approved gamepad event node and its same-controller touch/motion siblings.
+    #[cfg(target_os = "linux")]
+    EventClaim {
+        syspath: PathBuf,
+    },
     /// The glass keyboard's input-method link (zwp_input_method_v2): `serve` runs under the shell's keyboard (JSON lines
     /// on stdin/stdout); `check` prints the seat and keyboard inventory serve would see; `route <control>` asks a
     /// running bridge whether a press belongs to the keyboard (prints routed or pass).
@@ -227,6 +235,10 @@ struct VpadArgs {
 }
 fn run() -> Result<(), String> {
     let args = Cli::parse();
+    #[cfg(target_os = "linux")]
+    if matches!(&args.command, Operation::BrokerServe) {
+        return mios_inputd::broker::serve();
+    }
     if let Operation::Normalize { chord, separator } = args.command {
         println!("{}", mios_inputd::normalize_chord(&chord, &separator)?);
         return Ok(());
@@ -256,18 +268,23 @@ fn run() -> Result<(), String> {
         println!("{vt}");
         return Ok(());
     }
-    let (global, legacy) = GlobalConfig::load(args.root.as_deref())?;
     #[cfg(target_os = "linux")]
     if let Operation::HidrawClaim { syspath } = &args.command {
-        if global.enabled && global.controller.enabled && global.controller.exclusive_grab {
-            if let Some(why) = mios_inputd::linux::hidraw_claim(&syspath.join("device")) {
-                // udev reads KEY=value lines; the reason is for `udevadm info`, so keep it on one line.
-                println!("MIOS_INPUTD_HIDRAW=owned");
-                println!("MIOS_INPUTD_HIDRAW_REASON={}", why.replace(['\n', '"', '\''], " "));
-            }
+        if let Some(why) = mios_inputd::linux::hidraw_claim(&syspath.join("device")) {
+            println!("MIOS_INPUTD_HIDRAW=owned");
+            println!("MIOS_INPUTD_HIDRAW_REASON={}", why.replace(['\n', '"', '\''], " "));
         }
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    if let Operation::EventClaim { syspath } = &args.command {
+        if let Some(why) = mios_inputd::linux::event_claim(syspath) {
+            println!("MIOS_INPUTD_EVENT=owned");
+            println!("MIOS_INPUTD_EVENT_REASON={}", why.replace(['\n', '"', '\''], " "));
+        }
+        return Ok(());
+    }
+    let (global, legacy) = GlobalConfig::load(args.root.as_deref())?;
     #[cfg(target_os = "linux")]
     if let Operation::Osk { op, control, release } = &args.command {
         use mios_inputd::osk;
@@ -323,10 +340,8 @@ fn run() -> Result<(), String> {
         let c = &global.controller.console;
         let gpm_socket = gpm_socket.clone().unwrap_or_else(|| c.gpm_socket.clone());
         let mouse = match mouse.as_deref().unwrap_or(&c.mouse) {
-            "auto" if gpm_socket.exists() => "gpm".to_owned(),
-            "auto" => "evdev".to_owned(),
-            m @ ("gpm" | "evdev" | "off") => m.to_owned(),
-            m => return Err(format!("--mouse {m}: gpm, evdev or off")),
+            m @ ("auto" | "gpm" | "evdev" | "off") => m.to_owned(),
+            m => return Err(format!("--mouse {m}: auto, gpm, evdev or off")),
         };
         let code = mios_inputd::console::run(mios_inputd::console::Options {
             argv: argv.clone(),
@@ -487,6 +502,10 @@ fn run() -> Result<(), String> {
                 .to_string());
         }
         Operation::Serve { greeter } => return mios_inputd::runtime::serve(global, legacy, args.root, greeter),
+        #[cfg(target_os = "linux")]
+        Operation::BrokerServe => return mios_inputd::broker::serve(),
+        #[cfg(target_os = "linux")]
+        Operation::EventClaim { .. } => unreachable!("event-claim returns before dispatch"),
         Operation::VmAction { action } => mios_inputd::runtime::vm_action(&action, &global)?,
         #[cfg(target_os = "linux")]
         Operation::ResolveAction {

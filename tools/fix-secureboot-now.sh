@@ -118,6 +118,11 @@ case $choice in
                 bsdtar -xf ovmf.rpm
             elif command -v rpm2cpio &>/dev/null; then
                 rpm2cpio ovmf.rpm | cpio -idmv 2>&1 | grep OVMF
+                rc=("${PIPESTATUS[@]}")
+                if [ "${rc[0]}" -ne 0 ] || [ "${rc[1]}" -ne 0 ]; then
+                    echo -e "${RED}Failed to extract ovmf.rpm (rpm2cpio=${rc[0]}, cpio=${rc[1]})${NC}" >&2
+                    exit 1
+                fi
             fi
 
             VARS=$(find . -name "*VARS*.fd" | head -1)

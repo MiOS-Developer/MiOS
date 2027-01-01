@@ -178,7 +178,7 @@ fn missing_python_is_named() -> Check {
                 &(done.out.clone() + &done.err),
                 &["VIOLATION", "it ran", "PASS: "],
             )?;
-            assert_eq!(done.out.contains("PASS-WITH-SKIPS"), full);
+            has(&done.out, &["PASS-WITH-SKIPS: "])?;
         }
         stand_in(bin.path(), "python3", "#!/bin/sh\n");
         let done = bare("CI", "true").done()?;
@@ -191,6 +191,15 @@ fn missing_python_is_named() -> Check {
 
 fn native_checks_fail_closed() -> Check {
     let dir = tempfile::tempdir()?;
+    // Two of the checks first ask mios-gen for the Quadlets that must be there.
+    for check in &UNIT_CHECKS[1..] {
+        gate(dir.path(), check)
+            .env("MIOS_NATIVE_BIN_DIR", dir.path())
+            .refused("generated Quadlet inputs unavailable; build mios-gen")?;
+    }
+    stand_in(dir.path(), "mios-gen", "#!/bin/sh\necho a.container\n");
+    let quadlet = dir.path().join("usr/share/containers/systemd/a.container");
+    write(&quadlet, "");
     for check in UNIT_CHECKS {
         let run = || gate(dir.path(), check).env("MIOS_NATIVE_BIN_DIR", dir.path());
         fs::remove_file(dir.path().join("mios-gate")).ok();

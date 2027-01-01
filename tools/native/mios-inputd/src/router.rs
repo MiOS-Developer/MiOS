@@ -2458,6 +2458,22 @@ impl Router {
         o.actions.push(action.to_owned());
     }
     fn nav_fire(&mut self, input: Input, action: &str, o: &mut Output) {
+        if self.global.controller.nav.start_options && input == Input::Button(0x13b) {
+            if let Some(app) = self.nav.app.as_deref() {
+                if let Some(start_action) = self
+                    .global
+                    .controller
+                    .nav
+                    .apps
+                    .get(app)
+                    .and_then(|profile| profile.start_action.as_deref())
+                {
+                    // Start's app-owned pause/options action is separate from the shared cursor/capture contract.
+                    o.actions.push(format!("input:app-key {app} {start_action}"));
+                    return;
+                }
+            }
+        }
         if self.global.controller.nav.start_options
             && matches!(input, Input::Button(0x13a | 0x13b))
             && action.starts_with("key:")

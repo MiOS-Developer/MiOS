@@ -98,8 +98,125 @@ fn random_cookie() -> ServerAutoReconnect {
     ServerAutoReconnect { logon_id: r.next_u32(), random_bits: bits }
 }
 
+fn configured_device(cfg: &Config) -> Option<&str> {
+    if cfg.allow_loopback { None } else { cfg.bind_device.as_deref().filter(|d| !d.is_empty()) }
+}
+
 #[allow(unsafe_code)]
-fn create_listener(cfg: &Config) -> Result<tokio::net::TcpListener> {
+fn device_index(dev: &str) -> Option<u32> {
+    let name = std::ffi::CString::new(dev).ok()?;
+    let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+    (index != 0).then_some(index)
+}
+
+fn binding_matches(expected: Option<u32>, current: Option<u32>, restricted: bool) -> bool {
+    if restricted { expected.is_some() && expected == current } else { expected.is_none() }
+}
+
+#[allow(unsafe_code)]
+fn device_addresses(dev: &str) -> Option<Vec<std::net::IpAddr>> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut head) } != 0 { return None; }
+    let mut cur = head;
+    let mut addresses = Vec::new();
+    while !cur.is_null() {
+        let entry = unsafe { &*cur };
+        if entry.ifa_flags & (libc::IFF_UP as u32) != 0 && !entry.ifa_name.is_null() && !entry.ifa_addr.is_null()
+            && unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }.to_bytes() == dev.as_bytes() {
+            let family = unsafe { (*entry.ifa_addr).sa_family as libc::c_int };
+            if family == libc::AF_INET {
+                let addr = unsafe { &*(entry.ifa_addr.cast::<libc::sockaddr_in>()) };
+                addresses.push(IpAddr::V4(Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr))));
+            } else if family == libc::AF_INET6 {
+                let addr = unsafe { &*(entry.ifa_addr.cast::<libc::sockaddr_in6>()) };
+                addresses.push(IpAddr::V6(Ipv6Addr::from(addr.sin6_addr.s6_addr)));
+            }
+        }
+        cur = entry.ifa_next;
+    }
+    unsafe { libc::freeifaddrs(head) };
+    Some(addresses)
+}
+
+fn addresses_match(expected: &[std::net::IpAddr], actual: &[std::net::IpAddr]) -> bool {
+    // Exact authorized identity sets; raw local addresses may include link-local.
+    let a: std::collections::BTreeSet<_> = expected.iter().collect();
+    let b: std::collections::BTreeSet<_> = actual.iter().collect();
+    !a.is_empty() && a == b
+}
+
+fn addresses_present(expected: &[std::net::IpAddr], actual: &[std::net::IpAddr]) -> bool {
+    !expected.is_empty() && expected.iter().all(|ip| actual.contains(ip))
+}
+
+#[derive(Clone, serde::Deserialize)]
+struct BindIdentity {
+    device: String,
+    addresses: Vec<std::net::IpAddr>,
+}
+type Authority = Option<(BindIdentity, Instant)>;
+
+/// An answer that names another identity ends the binding at once; no answer (a slow or busy resolver)
+/// only does after this long. The kernel's own view of the interface is checked every second meanwhile.
+const AUTHORITY_GRACE: Duration = Duration::from_secs(120);
+/// Each resolution runs the config reader and, on WSL, the Windows Tailscale CLI: seldom while bound,
+/// often while there is nothing to bind to.
+const AUTHORITY_POLL: Duration = Duration::from_secs(30);
+const AUTHORITY_RETRY: Duration = Duration::from_secs(3);
+
+fn next_authority(current: Authority, resolved: Option<BindIdentity>, now: Instant) -> Authority {
+    match resolved {
+        Some(id) => Some((id, now)),
+        None => current.filter(|(_, at)| now.duration_since(*at) <= AUTHORITY_GRACE),
+    }
+}
+
+fn resolve_authority() -> Option<BindIdentity> {
+    // Fixed read-only resolver entry point. Timeout bounds a stuck Windows CLI.
+    let out = std::process::Command::new("/usr/bin/timeout")
+        .args(["-k", "1", "12s", "/usr/libexec/mios/mios-rdp", "bind-identity"])
+        .output().ok()?;
+    if !out.status.success() || out.stdout.len() > 8192 { return None; }
+    let identity: BindIdentity = serde_json::from_slice(&out.stdout).ok()?;
+    if identity.device.is_empty() || identity.addresses.is_empty() { return None; }
+    Some(identity)
+}
+
+fn authority_matches(cfg: &Config, authority: &Authority) -> bool {
+    if !cfg.bind_authority { return true; }
+    authority.as_ref().is_some_and(|(id, at)| at.elapsed() <= AUTHORITY_GRACE
+        && configured_device(cfg) == Some(id.device.as_str())
+        && addresses_match(&cfg.bind_addresses, &id.addresses))
+}
+
+fn publish_binding(cfg: &Config, state: &str, index: Option<u32>) {
+    let path = cfg.stats_path.with_file_name("binding.json");
+    stats::write_atomic(&path, &json!({"state":state,"pid":std::process::id(),
+        "device":cfg.bind_device,"addresses":cfg.bind_addresses,"ifindex":index,
+        "authority":cfg.bind_authority,"listen":cfg.listen,
+        "mode":if cfg.allow_loopback {"loopback"} else if cfg.allow_lan {"lan"} else {"restricted"}}));
+}
+
+fn binding_current(cfg: &Config, bound: Option<u32>) -> bool {
+    let dev = configured_device(cfg);
+    if !binding_matches(bound, dev.and_then(device_index), dev.is_some()) { return false; }
+    match dev {
+        Some(name) => device_addresses(name).is_some_and(|actual| addresses_present(&cfg.bind_addresses, &actual)),
+        None => cfg.allow_loopback || cfg.allow_lan || cfg!(feature = "test-auth"),
+    }
+}
+
+fn local_address_allowed(cfg: &Config, local: std::net::IpAddr) -> bool {
+    let canonical = match local {
+        std::net::IpAddr::V6(v) => v.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(local),
+        _ => local,
+    };
+    configured_device(cfg).is_none() || cfg.bind_addresses.contains(&canonical)
+}
+
+#[allow(unsafe_code)]
+fn create_listener(cfg: &Config) -> Result<(tokio::net::TcpListener, Option<u32>)> {
     use std::net::ToSocketAddrs;
     use std::os::fd::FromRawFd;
 
@@ -150,30 +267,36 @@ fn create_listener(cfg: &Config) -> Result<tokio::net::TcpListener> {
         }
     }
 
-    if !cfg.allow_loopback {
-        if let Some(ref dev) = cfg.bind_device {
-            if !dev.is_empty() {
-                if let Ok(c_dev) = std::ffi::CString::new(dev.as_str()) {
-                    let r = unsafe {
-                        libc::setsockopt(
-                            fd,
-                            libc::SOL_SOCKET,
-                            libc::SO_BINDTODEVICE,
-                            c_dev.as_ptr().cast(),
-                            c_dev.to_bytes_with_nul().len() as libc::socklen_t,
-                        )
-                    };
-                    if r != 0 {
-                        let err = std::io::Error::last_os_error();
-                        warn!(dev = %dev, err = %err, "SO_BINDTODEVICE returned error");
-                        #[cfg(not(feature = "test-auth"))]
-                        return Err(err).with_context(|| format!("SO_BINDTODEVICE to {dev}"));
-                    } else {
-                        info!(dev = %dev, "bound listener to device");
-                    }
-                }
-            }
+    if !cfg.allow_loopback && !cfg.allow_lan && !cfg!(feature = "test-auth") && (configured_device(cfg).is_none() || cfg.bind_addresses.is_empty() || !cfg.bind_authority) {
+        bail!("missing authorized bind identity");
+    }
+    let mut bound = None;
+    if let Some(dev) = configured_device(cfg) {
+        let c_dev = std::ffi::CString::new(dev).context("invalid bind device")?;
+        let index = device_index(dev).context("configured bind device is absent")?;
+        let r = unsafe {
+            libc::setsockopt(
+                fd, libc::SOL_SOCKET, libc::SO_BINDTODEVICE, c_dev.as_ptr().cast(),
+                c_dev.to_bytes_with_nul().len() as libc::socklen_t,
+            )
+        };
+        if r != 0 {
+            return Err(std::io::Error::last_os_error()).with_context(|| format!("SO_BINDTODEVICE to {dev}"));
         }
+        // Linux UAPI asm-generic/socket.h: SO_BINDTOIFINDEX=62, Linux 5.7+.
+        // Verify the kernel socket identity, not just a name lookup.
+        const SO_BINDTOIFINDEX: libc::c_int = 62;
+        let mut actual: libc::c_int = 0;
+        let mut len = std::mem::size_of_val(&actual) as libc::socklen_t;
+        let r = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, SO_BINDTOIFINDEX,
+            (&raw mut actual).cast(), &mut len) };
+        if r != 0 { return Err(std::io::Error::last_os_error()).context("SO_BINDTOIFINDEX"); }
+        if len as usize != std::mem::size_of_val(&actual) || actual <= 0
+            || actual as u32 != index || device_index(dev) != Some(index) {
+            bail!("configured bind device changed during socket creation");
+        }
+        bound = Some(index);
+        info!(dev = %dev, ifindex = index, "bound listener to device");
     }
 
     let bind_res = match addr {
@@ -220,7 +343,8 @@ fn create_listener(cfg: &Config) -> Result<tokio::net::TcpListener> {
     guard.0 = -1;
     let std_listener = unsafe { std::net::TcpListener::from_raw_fd(raw) };
     let listener = tokio::net::TcpListener::from_std(std_listener)?;
-    Ok(listener)
+    if !binding_current(cfg, bound) { bail!("configured bind device changed before listen"); }
+    Ok((listener, bound))
 }
 
 fn control_request(action: &str, socket: Option<PathBuf>) -> Result<()> {
@@ -304,22 +428,50 @@ async fn session_controls(s: Arc<Session>) -> Result<()> {
     }
 }
 
-async fn serve(cfg: Config) -> Result<()> {
+async fn read_tls(cfg: &Config) -> Result<(Vec<u8>, Vec<u8>)> {
+    if cfg.tls_source == "priv" {
+        let sock = cfg.priv_socket.clone();
+        tokio::task::spawn_blocking(move || auth::priv_tls(&sock)).await?
+    } else {
+        Ok((std::fs::read(&cfg.cert_file).context("cert_file")?, std::fs::read(&cfg.key_file).context("key_file")?))
+    }
+}
+
+fn wipe(mut key: Vec<u8>) {
+    key.iter_mut().for_each(|b| *b = 0);
+    std::hint::black_box(&key);
+}
+
+/// Picks up a certificate mios-rdp-cert.service renewed on disk. A failed read or an unmatched pair
+/// (the two files are replaced one after the other) keeps the current certificate until the next round.
+async fn refresh_tls(cfg: Config, live: Arc<tls::LiveCert>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(cfg.native.tls_refresh_minutes * 60)).await;
+        let outcome = match read_tls(&cfg).await {
+            Ok((cert, key)) => {
+                let replaced = live.replace(&cert, &key);
+                wipe(key);
+                replaced
+            }
+            Err(e) => Err(e),
+        };
+        match outcome {
+            Ok(true) => info!(sha256 = %live.fingerprint(), "renewed TLS certificate loaded for new connections"),
+            Ok(false) => {}
+            Err(e) => warn!("TLS certificate not refreshed, keeping the current one: {e:#}"),
+        }
+    }
+}
+
+async fn serve(mut cfg: Config) -> Result<()> {
     if cfg.auth == "test" && !cfg!(feature = "test-auth") {
         bail!("auth = \"test\" exists only in test-auth builds");
     }
     // TLS: the existing certificate; the key comes from mios-rdp-priv as a descriptor
-    let (cert, mut key) = if cfg.tls_source == "priv" {
-        let sock = cfg.priv_socket.clone();
-        tokio::task::spawn_blocking(move || auth::priv_tls(&sock)).await??
-    } else {
-        (std::fs::read(&cfg.cert_file).context("cert_file")?, std::fs::read(&cfg.key_file).context("key_file")?)
-    };
-    let (acceptor, fingerprint) = tls::acceptor(&cert, &key, &cfg.tls_protocols)?;
-    key.iter_mut().for_each(|b| *b = 0);
-    std::hint::black_box(&key);
-    drop(key);
-    info!(sha256 = %fingerprint, protocols = %cfg.tls_protocols, "TLS certificate loaded");
+    let (cert, key) = read_tls(&cfg).await?;
+    let (acceptor, live_cert) = tls::acceptor(&cert, &key, &cfg.tls_protocols)?;
+    wipe(key);
+    info!(sha256 = %live_cert.fingerprint(), protocols = %cfg.tls_protocols, "TLS certificate loaded");
 
     let display = display::DisplayClient::spawn(&cfg.display_service, &cfg.display_config)?;
     let bitmap = Arc::new(pipeline::BitmapSlot::default());
@@ -483,73 +635,171 @@ async fn serve(cfg: Config) -> Result<()> {
         touch = cfg.redirect.touch,
         pen = cfg.redirect.pen,
         auth = %cfg.auth,
-        "mios-rdp-server listening"
+        "mios-rdp-server starting"
     );
-    let listener = create_listener(&cfg)?;
 
+    let (authority_tx, mut authority_rx) = tokio::sync::watch::channel::<Authority>(None);
+    let authority_wanted = Arc::new(tokio::sync::Notify::new());
+    let authority_task = if cfg.bind_authority {
+        let wanted = Arc::clone(&authority_wanted);
+        Some(tokio::spawn(async move {
+            loop {
+                let resolved = tokio::task::spawn_blocking(resolve_authority).await.ok().flatten();
+                let answered = resolved.is_some();
+                let current = authority_tx.borrow().clone();
+                if authority_tx.send(next_authority(current, resolved, Instant::now())).is_err() { break; }
+                if answered {
+                    tokio::select! {
+                        _ = tokio::time::sleep(AUTHORITY_POLL) => {},
+                        _ = wanted.notified() => {},
+                    }
+                } else {
+                    tokio::time::sleep(AUTHORITY_RETRY).await;
+                }
+            }
+        }))
+    } else { None };
     let stats_task = tokio::task::spawn_local(stats_loop(Arc::clone(&s)));
+    let tls_task = (cfg.native.tls_refresh_minutes > 0).then(|| tokio::spawn(refresh_tls(cfg.clone(), live_cert)));
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut last_drop: Option<Instant> = None;
     let mut shutdown_requested = false;
     let res: Result<()> = async {
-        loop {
-            let (stream, peer_addr) = tokio::select! {
-                a = listener.accept() => a?,
-                _ = term.recv() => break Ok(()),
-                _ = tokio::signal::ctrl_c() => break Ok(()),
-            };
-            if !session::peer_ok(&cfg, peer_addr.ip()) {
-                info!(peer = %peer_addr, "refused before X.224: source outside the tailnet/LAN/loopback allow-list");
-                drop(stream);
-                continue;
-            }
-        session::tune_socket(&stream, &cfg.native);
-            if cfg.native.auto_reconnect {
-                if let Some(t) = last_drop {
-                    if t.elapsed() > Duration::from_secs(cfg.native.auto_reconnect_seconds) {
-                        server.set_auto_reconnect_cookie(Some(random_cookie())); // expired: the old cookie no longer resumes
-                    }
-                }
-            }
-            s.begin_connection(peer_addr);
-            server.set_connection_local_addr(stream.local_addr().ok());
-            info!(peer = %peer_addr, "connection");
-            let r = {
-                let fut = server.run_connection(session::WireStream::new(stream, Arc::clone(&s.stats)));
-                tokio::pin!(fut);
-                loop {
-                    tokio::select! {
-                        r = &mut fut => break r,
-                        _ = term.recv() => { shutdown_requested = true; break Ok(()); },
-                        _ = tokio::signal::ctrl_c() => { shutdown_requested = true; break Ok(()); },
-                        a = listener.accept() => {
-                            if let Ok((s2, p2)) = a {
-                                info!(peer = %p2, "refused: a session is live (ConnectionPolicy::Reject)");
-                                drop(s2);
+        'rebind: loop {
+            publish_binding(&cfg, "waiting", None);
+            // Topology changes wait/re-resolve inside this invocation, not through
+            // systemd's crash limiter. Genuine server errors still exit normally.
+            let (listener, bound) = loop {
+                if cfg.bind_authority {
+                    let identity = authority_rx.borrow().clone();
+                    if let Some((id, at)) = identity {
+                        if at.elapsed() <= AUTHORITY_GRACE {
+                            cfg.bind_device = Some(id.device);
+                            cfg.bind_addresses = id.addresses;
+                            let local = configured_device(&cfg).and_then(device_index);
+                            if local.is_some() && binding_current(&cfg, local) {
+                                match create_listener(&cfg) {
+                                    Ok(pair) => break pair,
+                                    Err(e) if !binding_current(&cfg, local) => warn!("RDP topology changed during bind: {e:#}"),
+                                    Err(e) => return Err(e),
+                                }
                             }
                         }
                     }
+                } else {
+                    break create_listener(&cfg)?;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(AUTHORITY_RETRY) => authority_wanted.notify_one(),
+                    a = authority_rx.changed() => { if a.is_err() { bail!("RDP authority monitor stopped"); } },
+                    _ = term.recv() => break 'rebind Ok(()),
+                    _ = tokio::signal::ctrl_c() => break 'rebind Ok(()),
                 }
             };
-            let s2 = Arc::clone(&s);
-            let rr = r.as_ref().map(|_| ()).map_err(|e| ironrdp_server::ServerError::reason("connection", format!("{e:#}")));
-            tokio::task::spawn_blocking(move || s2.end_connection(&rr)).await?;
-            if shutdown_requested { break Ok(()); }
-            if cfg.native.auto_reconnect {
-                if r.is_ok() || s.arc_rejected.load(Ordering::SeqCst) {
-                    server.set_auto_reconnect_cookie(Some(random_cookie())); // clean logoff or rejected ARC: cookie invalidated
-                    last_drop = None;
-                } else {
-                    if let Some(c) = s.next_cookie.lock().expect("cookie").take() {
-                        // Single-use ARC enforcement: install only the rotated cookie and clear previous_auto_reconnect_cookie
-                        server.set_auto_reconnect_cookie(Some(c));
+            publish_binding(&cfg, "listening", bound);
+            info!(listen = %cfg.listen, "mios-rdp-server listening");
+            let mut check = tokio::time::interval(Duration::from_secs(1));
+            check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                let (stream, peer_addr) = tokio::select! {
+                    a = listener.accept() => match a {
+                        Ok(pair) => pair,
+                        Err(_) if (!binding_current(&cfg, bound) || !authority_matches(&cfg, &authority_rx.borrow())) => continue 'rebind,
+                        Err(e) => return Err(e.into()),
+                    },
+                    _ = term.recv() => break 'rebind Ok(()),
+                    _ = tokio::signal::ctrl_c() => break 'rebind Ok(()),
+                    a = authority_rx.changed(), if cfg.bind_authority => {
+                        if a.is_err() { bail!("RDP authority monitor stopped"); }
+                        if !authority_matches(&cfg, &authority_rx.borrow()) { continue 'rebind; }
+                        continue;
+                    },
+                    _ = check.tick() => {
+                        if (!binding_current(&cfg, bound) || !authority_matches(&cfg, &authority_rx.borrow())) { continue 'rebind; }
+                        continue;
+                    },
+                };
+                if (!binding_current(&cfg, bound) || !authority_matches(&cfg, &authority_rx.borrow())) { drop(stream); continue 'rebind; }
+                if !stream.local_addr().is_ok_and(|a| local_address_allowed(&cfg, a.ip())) { drop(stream); continue; }
+                if !session::peer_ok(&cfg, peer_addr.ip()) {
+                    info!(peer = %peer_addr, "refused before X.224: source outside the tailnet/LAN/loopback allow-list");
+                    drop(stream);
+                    continue;
+                }
+            session::tune_socket(&stream, &cfg.native);
+                if cfg.native.auto_reconnect {
+                    if let Some(t) = last_drop {
+                        if t.elapsed() > Duration::from_secs(cfg.native.auto_reconnect_seconds) {
+                            server.set_auto_reconnect_cookie(Some(random_cookie())); // expired: the old cookie no longer resumes
+                        }
                     }
-                    last_drop = Some(Instant::now());
+                }
+                s.begin_connection(peer_addr);
+                server.set_connection_local_addr(stream.local_addr().ok());
+                info!(peer = %peer_addr, "connection");
+                let mut binding_lost = false;
+                let r = {
+                    let fut = server.run_connection(session::WireStream::new(stream, Arc::clone(&s.stats)));
+                    tokio::pin!(fut);
+                    loop {
+                        tokio::select! {
+                            r = &mut fut => break r,
+                            _ = term.recv() => { shutdown_requested = true; break Ok(()); },
+                            _ = tokio::signal::ctrl_c() => { shutdown_requested = true; break Ok(()); },
+                            a = authority_rx.changed(), if cfg.bind_authority => {
+                                if a.is_err() { binding_lost = true; break Ok(()); }
+                                if !authority_matches(&cfg, &authority_rx.borrow()) { binding_lost = true; break Ok(()); }
+                            },
+                            _ = check.tick() => {
+                                if (!binding_current(&cfg, bound) || !authority_matches(&cfg, &authority_rx.borrow())) { binding_lost = true; break Ok(()); }
+                            },
+                            a = listener.accept() => {
+                                if (!binding_current(&cfg, bound) || !authority_matches(&cfg, &authority_rx.borrow())) { binding_lost = true; break Ok(()); }
+                                if let Ok((s2, p2)) = a {
+                                    info!(peer = %p2, "refused: a session is live (ConnectionPolicy::Reject)");
+                                    drop(s2);
+                                }
+                            }
+                        }
+                    }
+                };
+                if binding_lost {
+                    // Stop accepting immediately, before potentially blocking display teardown.
+                    drop(listener);
+                    publish_binding(&cfg, "waiting", None);
+                    let s2 = Arc::clone(&s);
+                    let rr = r.as_ref().map(|_| ()).map_err(|e| ironrdp_server::ServerError::reason("connection", format!("{e:#}")));
+                    tokio::task::spawn_blocking(move || s2.end_connection(&rr)).await?;
+                    if cfg.native.auto_reconnect {
+                        server.set_auto_reconnect_cookie(Some(random_cookie()));
+                        last_drop = None;
+                    }
+                    warn!("RDP bind identity changed; re-resolving authority");
+                    continue 'rebind;
+                }
+                let s2 = Arc::clone(&s);
+                let rr = r.as_ref().map(|_| ()).map_err(|e| ironrdp_server::ServerError::reason("connection", format!("{e:#}")));
+                tokio::task::spawn_blocking(move || s2.end_connection(&rr)).await?;
+                if shutdown_requested { break 'rebind Ok(()); }
+                if cfg.native.auto_reconnect {
+                    if r.is_ok() || s.arc_rejected.load(Ordering::SeqCst) {
+                        server.set_auto_reconnect_cookie(Some(random_cookie())); // clean logoff or rejected ARC: cookie invalidated
+                        last_drop = None;
+                    } else {
+                        if let Some(c) = s.next_cookie.lock().expect("cookie").take() {
+                            // Single-use ARC enforcement: install only the rotated cookie and clear previous_auto_reconnect_cookie
+                            server.set_auto_reconnect_cookie(Some(c));
+                        }
+                        last_drop = Some(Instant::now());
+                    }
                 }
             }
         }
     }
     .await;
+    if let Some(task) = authority_task { task.abort(); }
+    if let Some(task) = tls_task { task.abort(); }
+    publish_binding(&cfg, "stopped", None);
     stats_task.abort();
     info!("stopping");
     drop(server);
@@ -1193,4 +1443,59 @@ fn bench_capture(output: &str, secs: u64, hz: u32, with_encode: bool, bitmap: bo
         }))?
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod binding_identity_tests {
+    use super::{AUTHORITY_GRACE, BindIdentity, addresses_match, authority_matches, binding_matches, local_address_allowed, next_authority};
+    use crate::config::Config;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_silent_resolver_keeps_the_binding_only_for_the_grace_and_another_identity_ends_it() {
+        let id = |dev: &str, ip: &str| BindIdentity { device: dev.into(), addresses: vec![ip.parse().unwrap()] };
+        let cfg = Config {
+            bind_authority: true,
+            bind_device: Some("eth2".into()),
+            bind_addresses: vec!["100.64.1.1".parse().unwrap()],
+            ..Config::default()
+        };
+        let t0 = Instant::now();
+        let first = next_authority(None, Some(id("eth2", "100.64.1.1")), t0);
+        assert!(authority_matches(&cfg, &first));
+        let silent = next_authority(first.clone(), None, t0 + Duration::from_secs(30));
+        assert!(authority_matches(&cfg, &silent));
+        assert!(next_authority(silent, None, t0 + AUTHORITY_GRACE + Duration::from_secs(1)).is_none());
+        assert!(!authority_matches(&cfg, &None));
+        for other in [id("eth3", "100.64.1.1"), id("eth2", "100.64.1.2")] {
+            assert!(!authority_matches(&cfg, &next_authority(first.clone(), Some(other), t0)));
+        }
+    }
+
+    #[test]
+    fn exact_local_addresses_are_required() {
+        let v4 = "100.64.1.1".parse().unwrap();
+        let v6 = "fd7a:115c:a1e0::1".parse().unwrap();
+        let other = "192.168.2.1".parse().unwrap();
+        assert!(addresses_match(&[v4,v6], &[v6,v4]));
+        assert!(!addresses_match(&[v4,v6], &[other,v6,v4]));
+        assert!(!addresses_match(&[v4,v6], &[v4]));
+        assert!(!addresses_match(&[], &[v4]));
+        let mut cfg = Config::default();
+        cfg.bind_device = Some("eth2".into());
+        cfg.bind_addresses = vec![v4,v6];
+        assert!(local_address_allowed(&cfg,v4));
+        assert!(local_address_allowed(&cfg,"::ffff:100.64.1.1".parse().unwrap()));
+        assert!(!local_address_allowed(&cfg,other));
+    }
+    #[test]
+    fn only_current_configured_interface_is_admitted() {
+        assert!(binding_matches(Some(8), Some(8), true));
+        assert!(!binding_matches(Some(8), Some(22), true));
+        assert!(!binding_matches(Some(8), None, true));
+        assert!(!binding_matches(None, None, true));
+        assert!(!binding_matches(None, Some(22), true));
+        assert!(binding_matches(None, None, false));
+        assert!(!binding_matches(Some(8), None, false));
+    }
 }
