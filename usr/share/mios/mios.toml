@@ -29525,6 +29525,8 @@ ai_hint = "Desktop entry for the SearXNG metasearch proxy; used by agents to ide
 mirror_files = [
   "Get-MiOS.ps1",
   "LICENSE",
+  # The settings reader that each PowerShell entry imports from its own checkout.
+  "automation/lib/MiOS.Toml.psm1",
   "build-mios.ps1",
   "installation/UNIFY.md",
   "installation/mios-common.ps1",
