@@ -1,5 +1,5 @@
 // AI-hint: Tests of signed images (cosign publish, the local registry unit, image build phase 49 and pulls through its policy) and of signed kernel modules and lockdown, as one table of cases.
-// AI-related: src/mios-rs/mios-tests/src/support.rs, src/mios-rs/mios-tests/src/security_accounts.rs, usr/libexec/mios/mios-cosign-publish, automation/49-cosign-policy.sh, automation/76-uki-render.sh, usr/libexec/mios/mios-livepatch, usr/libexec/mios/sec/lockdown_probe.py
+// AI-related: src/mios-rs/mios-tests/src/support.rs, src/mios-rs/mios-tests/src/security_accounts.rs, src/mios-rs/mios-runtime/src/port/mios_cosign_publish.rs, automation/49-cosign-policy.sh, automation/76-uki-render.sh, usr/libexec/mios/mios-livepatch, usr/libexec/mios/sec/lockdown_probe.py
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{
@@ -47,13 +47,6 @@ struct Published {
 impl Publish {
     fn new() -> Publish {
         let dir = tempfile::tempdir().unwrap();
-        let path = std::env::var_os("PATH").unwrap();
-        let python = std::env::split_paths(&path)
-            .map(|folder| folder.join("python3"))
-            .find(|python| python.is_file())
-            .expect("python3 on PATH");
-        let python = format!("#!/bin/sh\nexec '{}' \"$@\"\n", python.display());
-        stand_in(dir.path(), "bin/python3", &python);
         stand_in(dir.path(), "bin/cosign", COSIGN);
         for key in ["key", "pub"] {
             write(&dir.path().join(key), "a stand-in key\n");
@@ -68,7 +61,8 @@ impl Publish {
     fn run(&self, args: &[&str]) -> Result<Published, Box<dyn Error>> {
         let at = |name: &str| self.dir.path().join(name);
         fs::write(at("calls"), "")?;
-        let done = run(repo().join("usr/libexec/mios/mios-cosign-publish"))
+        let done = run(native_path("miosd")?)
+            .args(["run", "mios-cosign-publish"])
             .args(["--json", "--image", &self.image])
             .args([Path::new("--key"), &at("key")])
             .args([Path::new("--pubkey"), &at("pub")])
@@ -405,6 +399,23 @@ const CASES: &[Case] = &[
             publish.refused(args, "exit 7", ran)?;
         }
         publish.fail = "";
+        // No simulation makes a release for the Field stick, and no image without its digest.
+        let release = ["--field-release", "no-repo", "no-archive", "no-output"];
+        let release = |flags: &[&str]| {
+            run(native_path("miosd")?)
+                .args(["run", "mios-cosign-publish"])
+                .args(release)
+                .args(flags)
+                .done()
+        };
+        for flag in ["--mock", "--dry-run", CHECK[0]] {
+            let done = release(&[flag])?;
+            assert_eq!(done.code, 2, "{flag}");
+            has(&done.err, &["--field-release requires explicit publication"])?;
+        }
+        let done = release(&["--image", IMAGE])?;
+        assert_eq!((done.code, &*done.out), (1, ""));
+        has(&done.err, &["Field release rejected."])?;
         let (one, other) = (digest("a"), digest("b"));
         for output in ["", "not-json", "null", "{}", "[]", "[null]", "[7]", "[{}]"]
             .map(String::from)

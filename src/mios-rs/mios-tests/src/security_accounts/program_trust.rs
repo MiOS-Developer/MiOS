@@ -7,6 +7,18 @@ use std::{
     path::Path,
 };
 
+/// Of four rules, one of each severity, all but the low one failed.
+const REPORT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<arf:asset-report-collection xmlns:arf="http://scap.nist.gov/schema/asset-reporting-format/1.1" xmlns:xccdf="http://checklists.nist.gov/xccdf/1.2">
+<xccdf:Benchmark><xccdf:Rule id="crit" severity="critical"/><xccdf:Rule id="high" severity="high"/>
+<xccdf:Rule id="med" severity="medium"/><xccdf:Rule id="low" severity="low"/></xccdf:Benchmark>
+<xccdf:TestResult><xccdf:rule-result idref="crit"><xccdf:result>fail</xccdf:result></xccdf:rule-result>
+<xccdf:rule-result idref="high"><xccdf:result>fail</xccdf:result></xccdf:rule-result>
+<xccdf:rule-result idref="med"><xccdf:result>fail</xccdf:result></xccdf:rule-result>
+<xccdf:rule-result idref="low"><xccdf:result>pass</xccdf:result></xccdf:rule-result></xccdf:TestResult>
+</arf:asset-report-collection>
+"#;
+
 /// What `semanage import` gets from [selinux], in order.
 const SELINUX: &str = r"boolean -m --on container_manage_cgroup
 boolean -m --on container_use_cephfs
@@ -287,6 +299,167 @@ const CASES: &[Case] = &[
                 fs::copy(at(name), at("scanned"))?;
                 assert_eq!(gate(&on, &system)?, want, "scan: {name}");
             }
+            Ok(())
+        },
+    ),
+    (
+        "the finished image is scanned as the settings say, and failed rules refuse it",
+        || {
+            let dir = tempfile::tempdir()?;
+            let here = dir.path().display().to_string();
+            let at = |name: &str| format!("{here}/{name}");
+            let put = |name: &str, body: &str| write(&dir.path().join(name), body);
+            let gate = |settings: &str, args: &[&str]| {
+                put("mios.toml", settings);
+                miosd("mios-build-step")
+                    .args(["oscap-im-gate", "--root", &here, "--toml", &at("mios.toml")])
+                    .args(args)
+            };
+            // The verdict alone: how many rules refuse, of how many failed, and how many the settings skip.
+            put("report.xml", REPORT);
+            let skip = |rules: &str| format!("[compliance]\noscap_skip_rules = [{rules}]\n");
+            for (severity, skipped, gating, skips) in [
+                ("high", "", 2, 0),
+                ("critical", "", 2, 0),
+                ("medium", "", 3, 0),
+                ("any", "", 3, 0),
+                ("high", "'high'", 1, 1),
+                ("high", "'high', 'crit', 'high'", 0, 2),
+            ] {
+                let report = ["--arf", &at("report.xml"), "--severity", severity];
+                let done = gate(&skip(skipped), &report).done()?;
+                let told = format!("(total=3, skipped_by_ssot={skips})");
+                has(&done.err, &[&told])?;
+                let printed = (done.code, done.out);
+                let wanted = (i32::from(gating > 0), format!("{gating}\n"));
+                assert_eq!(printed, wanted, "{severity} {skipped}");
+            }
+            for (report, why) in [
+                ("<!DOCTYPE foo [<!ENTITY x 'y'>]><a/>", "declarations are forbidden"),
+                ("<a><b></a>", "malformed XML report"),
+                ("<a/><a/>", "malformed XML report"),
+                ("", "malformed XML report"),
+            ] {
+                put("bad.xml", report);
+                let done = gate("", &["--arf", &at("bad.xml")]).done()?;
+                assert_eq!((done.code, &*done.out), (2, ""), "{report}");
+                has(&done.err, &[why])?;
+            }
+            for (settings, why) in [
+                ("oscap_skip_rules = ['bad\"id']", "unsafe rule ID"),
+                ("oscap_skip_rules = [1]", "unsafe rule ID"),
+                ("oscap_skip_rules = 'high'", "must be an array"),
+                ("profile = 'a b'", "invalid [compliance].profile: 'a b'"),
+                ("severity_gate = 'hihg'", "invalid [compliance].severity_gate: 'hihg'"),
+                ("enabled = ", "cannot read SSOT"),
+            ] {
+                let settings = format!("[compliance]\n{settings}\n");
+                assert_eq!(gate(&settings, &[]).done()?.code, 2, "{settings}");
+                gate(&settings, &[]).refused(why)?;
+            }
+
+            // A scan. The stand-in notes its words and its tailoring, and gives the report and the exit status set here.
+            let scanner = r#"#!/bin/sh
+cd "${0%/*}"; printf '%s\n' "$@" >words; rm -f tailored
+while [ $# -gt 0 ]; do case $1 in
+--results-arf) [ ! -e scanned ] || cp scanned "$2" ;;
+--tailoring-file) cp "$2" tailored ;;
+esac; shift; done
+exit "$(cat status)"
+"#;
+            let scanner = stand_in(dir.path(), "scanner", scanner);
+            let scanner = ["--scanner-bin", scanner.to_str().unwrap()];
+            put("etc/os-release", "NAME=x\nID=mios\nID_LIKE=\"other fedora\"\n");
+            let rules = "usr/share/xml/scap/ssg/content/ssg-fedora-ds.xml";
+            put(rules, "<ds/>");
+            put("scanned", REPORT);
+            put("status", "2");
+            let on = "[compliance]\nenabled = true\nreport_path = '/out'\n";
+            let skips = "oscap_skip_rules = ['crit', 'high']\n";
+            let tailored = "xccdf_org.mios.tailored_profile_standard";
+            let standard = "xccdf_org.ssgproject.content_profile_standard";
+            for (more, code, before, profile) in [
+                ("", 1, &["xccdf", "eval"][..], standard),
+                (skips, 0, &["xccdf", "eval"], tailored),
+                // oscap-im has no such subcommand.
+                ("remediate = true\n", 1, &[], standard),
+                ("fetch_remote_resources = true\n", 1, &["xccdf", "eval"], standard),
+            ] {
+                let done = gate(&format!("{on}{more}"), &scanner).done()?;
+                let wanted = (code, if code == 0 { "0\n" } else { "2\n" });
+                assert_eq!((done.code, &*done.out), wanted, "{more}{}", done.err);
+                let (arf, html, rules) = (at("out/oscap-arf.xml"), at("out/oscap-report.html"), at(rules));
+                let words = fs::read_to_string(at("words"))?;
+                let words: Vec<&str> = words.lines().collect();
+                let first = [before, &["--profile", profile, "--results-arf", &arf, "--report", &html]];
+                assert!(words.starts_with(&first.concat()), "{words:?}");
+                let rest = &words[first.concat().len()..];
+                match rest {
+                    [last] => assert!(*last == rules && !more.contains("skip") && !more.contains("fetch")),
+                    ["--fetch-remote-resources", last] => assert!(*last == rules && more.contains("fetch")),
+                    ["--tailoring-file", _, last] => assert!(*last == rules && more == skips),
+                    _ => panic!("{words:?}"),
+                }
+            }
+            gate(&format!("{on}{skips}"), &scanner).ok()?;
+            has(
+                &fs::read_to_string(at("tailored"))?,
+                &[
+                    &format!("<xccdf:Profile id=\"{tailored}\" extends=\"{standard}\">"),
+                    "<xccdf:select idref=\"crit\" selected=\"false\"/>",
+                    "<xccdf:select idref=\"high\" selected=\"false\"/>",
+                ],
+            )?;
+            let error = |settings: &str, args: &[&str], why: &str| {
+                assert_eq!(gate(settings, args).done()?.code, 2, "{why}");
+                gate(settings, args).refused(why).map(drop)
+            };
+            // No answer of the scanner is a refusal too, also when an older report lies there.
+            put("status", "4");
+            error(on, &scanner, "scanner failed with exit status: 4")?;
+            put("status", "0");
+            fs::remove_file(at("scanned"))?;
+            error(on, &scanner, "scanner produced no ARF")?;
+
+            // Only a build without a network may go on without the scanner or its rules.
+            let absent = ["--scanner-bin", "/nonexistent/oscap"];
+            let elsewhere = format!("{on}datastream = 'missing-ds.xml'\n");
+            for (settings, args, why) in [
+                (on, absent, "scanner '/nonexistent/oscap' unavailable"),
+                (&elsewhere, scanner, "SCAP datastream unavailable"),
+            ] {
+                error(settings, &args, why)?;
+                let offline = [&args[..], &["--allow-missing-scap"]].concat();
+                let done = gate(settings, &offline).done()?;
+                assert_eq!((done.code, &*done.out), (0, ""), "{why}");
+                has(&done.err, &[why, "scan deferred"])?;
+            }
+            let off = gate("[compliance]\nenabled = false\n", &absent).done()?;
+            assert_eq!(off.code, 0);
+            has(&off.err, &["scan inert"])?;
+
+            // The last step of the image build, as it stands there.
+            let image = text("Containerfile");
+            has(image, &["\nARG MIOS_COMPLIANCE_OFFLINE=1\n"])?;
+            let (_, step) = image.rsplit_once("\nRUN ").unwrap();
+            let step = step.replace("/usr/bin/miosd run ", "tools/lib/miosd.sh ");
+            let step = step.replace("/usr/share/mios/mios.toml", &at("mios.toml"));
+            let step = step.replace("--root / ", &format!("--root {here} "));
+            put("mios.toml", &elsewhere);
+            let build = |offline| {
+                let run = run("sh").args(["-c", &step]);
+                run.env("MIOS_COMPLIANCE_OFFLINE", offline)
+            };
+            has(&build("1").done()?.err, &["scan deferred"])?;
+            build("1").ok()?;
+            build("0").refused("unavailable")?;
+            // Which rules to skip is the settings' choice alone.
+            lacks(image, &["content_rule_", "--skip-rule"])?;
+            for name in ["enabled", "remediate", "fetch_remote_resources"] {
+                assert_eq!(setting(&["compliance", name]).as_bool(), Some(false));
+            }
+            assert_eq!(setting(&["compliance", "severity_gate"]).as_str(), Some("high"));
+            assert_eq!(list(&["compliance", "oscap_skip_rules"]).count(), 0);
             Ok(())
         },
     ),

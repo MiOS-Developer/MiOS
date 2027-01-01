@@ -49,6 +49,7 @@ pub mod mios_compact;
 pub mod mios_computer_use;
 pub mod mios_computer_use_server;
 pub mod mios_core_sched;
+pub mod mios_cosign_publish;
 pub mod mios_crash_parse;
 pub mod mios_credential;
 pub mod mios_cron_director;
@@ -96,6 +97,7 @@ pub mod mios_lsfs;
 pub mod mios_luks_enroll;
 pub mod mios_luks_rotate;
 pub mod mios_manual;
+pub mod mios_matugen_render;
 pub mod mios_mcp_gateway;
 pub mod mios_mesh_lanes;
 pub mod mios_model_router;
@@ -238,6 +240,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_computer_use::TOOLS,
     mios_computer_use_server::TOOLS,
     mios_core_sched::TOOLS,
+    mios_cosign_publish::TOOLS,
     mios_crash_parse::TOOLS,
     mios_credential::TOOLS,
     mios_cron_director::TOOLS,
@@ -285,6 +288,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_luks_enroll::TOOLS,
     mios_luks_rotate::TOOLS,
     mios_manual::TOOLS,
+    mios_matugen_render::TOOLS,
     mios_mcp_gateway::TOOLS,
     mios_mesh_lanes::TOOLS,
     mios_model_router::TOOLS,

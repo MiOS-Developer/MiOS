@@ -3528,6 +3528,7 @@ dependencies = [
  "hmac 0.12.1",
  "image",
  "libc",
+ "mios-oscap-gate",
  "mios-resolver",
  "postgres",
  "regex",

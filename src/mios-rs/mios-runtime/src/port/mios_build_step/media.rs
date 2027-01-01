@@ -437,7 +437,7 @@ impl<'de> Deserialize<'de> for Unique {
     }
 }
 
-fn stage(
+pub(in crate::port) fn stage(
     [archive, root, target]: [&Path; 3],
     label: &str,
     repo: &Path,

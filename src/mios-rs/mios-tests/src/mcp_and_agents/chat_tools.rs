@@ -134,7 +134,7 @@ from unittest import mock
 web = mock.MagicMock()
 web.BaseModel, web.FastAPI.return_value.post = object, lambda _path: lambda f: f
 sys.modules.update(crawl4ai=web, fastapi=web, pydantic=web)
-sys.modules["crawl4ai.markdown_generation_strategy"] = sys.modules["camoufox"] = sys.modules["camoufox.async_api"] = web
+for name in ["crawl4ai.markdown_generation_strategy", "camoufox", "camoufox.async_api", "playwright", "playwright.async_api"]: sys.modules[name] = web
 web.DefaultMarkdownGenerator.return_value.generate_markdown.return_value.raw_markdown = "text " * 200
 spec = importlib.util.spec_from_file_location("service", sys.argv[1])
 service = importlib.util.module_from_spec(spec)
@@ -150,11 +150,17 @@ class Page:
                          request=Of(is_navigation_request=lambda: True)))
     async def content(self): return "<p>page</p>"
     async def title(self): return "t"
-async def opens(steps, hosts):
-    browser = web.AsyncCamoufox.return_value.__aenter__.return_value
-    browser.new_page = mock.AsyncMock(return_value=Page(steps))
-    page = await service.crawl(Of(url="https://a.example/", force_camoufox=True, private_hosts=hosts))
-    return page["success"]
+# machine: the kind of computer, for which camoufox has no browser; empty when it has one.
+async def opens(steps, hosts, machine):
+    camoufox = web.AsyncCamoufox.return_value.__aenter__
+    camoufox.side_effect = RuntimeError("no browser") if machine else None
+    browser = mock.AsyncMock()
+    browser.new_page.return_value = Page(steps)
+    camoufox.return_value = browser
+    web.async_playwright.return_value.__aenter__.return_value.firefox.launch = mock.AsyncMock(return_value=browser)
+    with mock.patch("platform.machine", return_value=machine):
+        page = await service.crawl(Of(url="https://a.example/", force_camoufox=True, private_hosts=hosts))
+    return page["success"], page["title"], browser.close.await_count
 print(json.dumps([asyncio.run(opens(*case)) for case in json.load(sys.stdin)]))
 "#;
 
@@ -745,35 +751,43 @@ const CASES: &[Case] = &[
         },
     ),
     (
-        "the crawl service gives no page that led the browser inside",
+        "the crawl service gives no page that led the browser inside, with any browser",
         || {
             let public = json!(["https://a.example/", "1.1.1.1", true]);
             let inside = json!(["http://b.example/", "127.0.0.1", true]);
             let cases = [
-                (json!([public]), json!([]), true),
-                (json!([public, inside]), json!([]), false),
-                (json!([public, inside]), json!(["b.example"]), true),
+                (json!([public]), json!([]), "", true),
+                (json!([public, inside]), json!([]), "", false),
+                (json!([public, inside]), json!(["b.example"]), "", true),
+                // Firefox stands in where camoufox has no browser, never on the usual kind of computer.
+                (json!([public]), json!([]), "aarch64", true),
+                (json!([public, inside]), json!([]), "aarch64", false),
+                (json!([public, inside]), json!(["b.example"]), "aarch64", true),
+                (json!([public]), json!([]), "x86_64", false),
                 (
                     json!([public, ["http://[::1]/", "::ffff:10.0.0.1", true]]),
                     json!([]),
+                    "",
                     false,
                 ),
                 // From the browser's cache, so without an address.
                 (
                     json!([public, ["http://127.0.0.1/", "", true]]),
                     json!([]),
+                    "",
                     false,
                 ),
                 // Only a frame of the page.
                 (
                     json!([public, ["http://ad.example/", "10.0.0.1", false]]),
                     json!([]),
+                    "",
                     true,
                 ),
             ];
             let steps: Vec<_> = cases
                 .iter()
-                .map(|(steps, hosts, _)| (steps, hosts))
+                .map(|(steps, hosts, machine, _)| (steps, hosts, machine))
                 .collect();
             let opened = run("python3")
                 .args([
@@ -783,9 +797,41 @@ const CASES: &[Case] = &[
                 ])
                 .input(&json!(steps).to_string())
                 .ok()?;
-            let opened: Vec<bool> = serde_json::from_str(&opened)?;
-            for ((steps, hosts, wanted), opened) in cases.iter().zip(opened) {
-                assert_eq!(opened, *wanted, "{steps} {hosts}");
+            let opened: Vec<(bool, String, u32)> = serde_json::from_str(&opened)?;
+            for ((steps, hosts, machine, wanted), opened) in cases.iter().zip(opened) {
+                let title = if *wanted { "t" } else { "" };
+                let closed = u32::from(*machine == "aarch64");
+                let wanted = (*wanted, title.to_owned(), closed);
+                assert_eq!(opened, wanted, "{steps} {hosts} {machine}");
+            }
+            Ok(())
+        },
+    ),
+    (
+        "the crawl image must have camoufox's browser on the usual kind of computer",
+        || {
+            let image = text("usr/share/mios/crawl4ai/Containerfile");
+            let (_, step) = image.split_once("\nRUN if ").unwrap();
+            let step = format!("if {}", step.split("\n\n").next().unwrap());
+            let dir = tempfile::tempdir()?;
+            stand_in(dir.path(), "uname", "#!/bin/sh\necho $MACHINE\n");
+            stand_in(dir.path(), "python", "#!/bin/sh\necho \"$*\"\nexit $CODE\n");
+            for (machine, code, builds) in [
+                ("x86_64", "0", true),
+                ("x86_64", "1", false),
+                ("aarch64", "0", true),
+                ("aarch64", "1", true),
+            ] {
+                let done = run("sh")
+                    .args(["-c", &step])
+                    .env("MACHINE", machine)
+                    .env("CODE", code)
+                    .path_first(dir.path())
+                    .done()?;
+                assert_eq!(done.code == 0, builds, "{machine} {code}: {}", done.err);
+                has(&done.out, &["-m camoufox fetch"])?;
+                let warned = done.out.contains("WARN: camoufox");
+                assert_eq!(warned, builds && code == "1", "{machine} {code}");
             }
             Ok(())
         },

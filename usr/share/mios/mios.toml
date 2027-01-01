@@ -30458,8 +30458,6 @@ unit = [
     "tests/test-portal-terminal-init.py",
     "tests/test-android-app-only-browser.py",
     "tests/test-notify-island.py",
-    "tests/test-crawl4ai-arch-fallback.py",
-    "tests/test-boot02-oscap-im-gate.py",
     "tests/test-native-builder-target.py",
     "tests/test-account-identity.py",
     "tests/test-dock-catalog.py",

@@ -2,7 +2,11 @@
 // AI-related: usr/libexec/mios/mios_cli.py, usr/lib/mios/mios_toml.py
 use std::{
     io::{Read, Write},
-    os::{fd::AsRawFd, unix::process::CommandExt},
+    os::{
+        fd::AsRawFd,
+        unix::{fs::PermissionsExt, process::CommandExt},
+    },
+    path::PathBuf,
     process::{Command, Stdio},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -316,6 +320,24 @@ impl<'de> serde::Deserialize<'de> for Json {
         }
         from.deserialize_any(Visit)
     }
+}
+
+/// `shutil.which(program)`: the file that runs, or None.
+pub fn which(program: &str) -> Option<PathBuf> {
+    let runnable = |path: &PathBuf| {
+        path.metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    };
+    if program.contains('/') {
+        return Some(PathBuf::from(program)).filter(runnable);
+    }
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
+    if path.is_empty() {
+        return None;
+    }
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(runnable)
 }
 
 pub struct Finished {

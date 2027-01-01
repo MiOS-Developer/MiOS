@@ -351,13 +351,13 @@ prepare_release_repo() {
 cmd_publish() (
     (( $# == 5 && DRY_RUN == 0 )) || die "publish needs a real image, archive, fresh output and both local repositories"
     [[ -f "$2" && ! -e "$3" && ! -L "$3" && -d "$4" && -d "$5" ]] || die "invalid Field release inputs"
-    need git python3 cosign
+    need git cosign
     work="$(mktemp -d "${TMPDIR:-/tmp}/mios-publish.XXXXXXXX")" || exit 1
     [[ -d "$work" && "$work" == */mios-publish.???????? ]] || die "invalid release scratch"
     readonly work
     trap 'rm -rf -- "$work"' EXIT
     prepare_release_repo "$work" "$4" "$5"
-    python3 -I "$ROOT/usr/libexec/mios/mios-cosign-publish" --image "$1" --field-release "$work" "$2" "$3"
+    "$ROOT/tools/lib/miosd.sh" mios-cosign-publish --image "$1" --field-release "$work" "$2" "$3"
 )
 
 installer() { # what a person runs on a fresh Fedora Server

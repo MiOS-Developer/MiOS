@@ -6,6 +6,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+mios-oscap-gate = { path = "../../../tools/native/mios-oscap-gate" }
 mios-resolver = { path = "../../../tools/native/mios-resolver" }
 base64 = "0.22"
 bcrypt = "0.17"
