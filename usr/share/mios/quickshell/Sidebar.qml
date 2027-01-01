@@ -16,7 +16,7 @@
 // AI-related: usr/share/mios/mios.toml [theme.shell] [desktop.mobile] [desktop.hyprland.lamp], usr/share/mios/quickshell/Theme.qml,
 // usr/share/mios/quickshell/Mobile.qml, usr/share/mios/quickshell/Glass.qml, usr/share/mios/quickshell/DockLamp.qml,
 // usr/share/mios/quickshell/DockHotZone.qml, usr/share/mios/quickshell/DockExpanded.qml, usr/share/mios/quickshell/DockConfig.qml,
-// usr/share/mios/mios.toml [desktop.dock], tools/native/mios-gen/src/dock.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/lamp.rs, tests/test-dock-hud.py
+// usr/share/mios/mios.toml [desktop.dock], tools/native/mios-gen/src/dock.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/lamp.rs, src/mios-rs/mios-tests/src/dock_and_shell_qml/dock.rs
 // Touchscreen: a swipe up from the bottom edge (registry gesture touch:edge:bottom:up) is sensed by DockHotZone and
 // handed to the compositor's input policy; the sensor exists only while a registry row binds that gesture.
 import QtQuick

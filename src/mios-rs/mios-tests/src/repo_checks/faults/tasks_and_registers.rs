@@ -438,6 +438,11 @@ pub const FAULTS: &[Fault] = &[
                 &[DEAD_SAID],
             ),
             (
+                "a Rust test is no reader",
+                &[DEAD, Write("src/mios-rs/mios-tests/src/a.rs", "fn a() {\n    at(&config, \"dead_tbl\");\n}\n")],
+                &[DEAD_SAID],
+            ),
+            (
                 "a raised ceiling does not cover it",
                 &[DEAD, Swap(SSOT, "max_unconsumed = 1", "max_unconsumed = 999")],
                 &[DEAD_SAID, "[ssot_tables].max_unconsumed = 999 exceeds"],

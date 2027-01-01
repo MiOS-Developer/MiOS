@@ -153,7 +153,7 @@ retired service cannot renumber its neighbours. Every other port is byte-identic
 
 ### 1. A service's canonical address is the key its consumers already read, and offload is an overlay
 
-**The overlay half is proven.** `tests/test-offload-overlay.py` writes an `/etc/mios` overlay,
+**The overlay half is proven.** `src/mios-rs/mios-tests/src/ssot_and_config/endpoints.rs` writes an `/etc/mios` overlay,
 resolves the SSOT in a child process exactly as a booted host does, and asserts that the named
 services move to the remote blade, that the unnamed ones stay local, that an empty override never
 wins (Law 1), and that **no file under `usr/` changes**. Sabotaging the host tier turns it red.
@@ -208,7 +208,7 @@ names every key `MIOS_<TABLE>_<KEY>` (`[urls].searxng` is `MIOS_URLS_SEARXNG`) a
 `MIOS_<KEY>_URL` spelling only as an accepted input alias. The searxng and forge consumers moved to
 the canonical spelling, so "every `MIOS_URLS_*` has 0 readers" is no longer true and is no longer
 the point. The invariant is unchanged: each address is read under exactly one name.
-`tests/test-offload-overlay.py` now pins that for every `[urls]` key, plus the direction of the move.
+`src/mios-rs/mios-tests/src/ssot_and_config/endpoints.rs` now pins that for every `[urls]` key, plus the direction of the move.
 
 ### 2. A blade is a machine; a node is a lane on a blade
 
@@ -337,7 +337,7 @@ were not what they looked like.
   There is no fifth tier and **no archetype name anywhere in the blade code**. When the SSOT will
   not parse, `[blade].type` is empty, so any `mios.blade=` token differs from it and tier 1 claims
   it: the generated karg *is* the Law-12 floor. With neither, the resolver returns nothing rather
-  than inventing an archetype. `tests/test-role-apply-precedence.sh` drives the real functions
+  than inventing an archetype. `src/mios-rs/mios-tests/src/units_and_boot/roles_and_seats.rs` drives the real functions
   against fixtures; restoring the old presence test turns it red.
 
   Two smaller repairs fell out of the same reading. `role.conf` is now **parsed, not sourced** —
@@ -418,7 +418,7 @@ seat/serving line this ADR already draws — *a seat runs the UX and consumes ad
 
 The gate now classifies **40 units** — containers and native units share one namespace, since a
 Quadlet named `x` generates `x.service` — into exactly one of gated / seat-side / ungated-debt.
-`tests/test-seat-activates-nothing.py` is the executable definition and runs in CI; returning one
+`src/mios-rs/mios-tests/src/units_and_boot/roles_and_seats.rs` is the executable definition and runs in CI; returning one
 container *or one native unit* to ungated turns it red.
 
 **Hand-classification is not enough, and one derived rule proves it.** A unit that *activates* a
@@ -459,7 +459,7 @@ itself (power, thermals, fans and the FHS overlay) rather than the person's I/O.
 on them by the invariant that the Blade owns the hardware: `mios-thermald`, `mios-powerd`,
 `mios-power-sampler`, `ventulusd` (fan control) and `mios-fhs-sync` are each gated on
 `service-plane`, so an endpoint seat runs none of them. None is seat-side, none is ungated debt,
-and `tests/test-seat-activates-nothing.py` pins all five.
+and `src/mios-rs/mios-tests/src/units_and_boot/roles_and_seats.rs` pins all five.
 
 The rule is mechanical, and the mechanism is why it was missed. **The AI plane couples over
 ADDRESSES, not unit dependencies**, so the `Requires=`/`Wants=` walk that found the eleven

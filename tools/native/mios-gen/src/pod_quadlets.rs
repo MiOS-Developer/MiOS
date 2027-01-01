@@ -2034,7 +2034,9 @@ mod tests {
         assert!(k3s.contains("After=network-online.target mios-k3s-cluster-config.service\n"));
         assert!(k3s.contains("Wants=network-online.target mios-k3s-cluster-config.service\n"));
         assert!(k3s.contains("ExecStartPre=/usr/libexec/mios/mios-k3s-cluster-config\n"));
-        assert!(render("mios-webtools-crawl4ai").contains("After=mios-webtools-firstboot.service\n"));
+        assert!(
+            render("mios-webtools-crawl4ai").contains("After=mios-webtools-firstboot.service\n")
+        );
     }
 
     #[test]

@@ -175,7 +175,7 @@ def configure(*, verb_catalog: Optional[dict[str, Any]] = None,
 
 
 def _verb_annotations(permission: str, destructive: bool) -> dict[str, bool]:
-    """MCP 2025-11-25 ToolAnnotations for a verb: read -> readOnlyHint; any
+    """MCP ToolAnnotations for a verb: read -> readOnlyHint; any
     other tier is a non-read-only write, destructive only when declared."""
     if permission == "read" and not destructive:
         return {"readOnlyHint": True}

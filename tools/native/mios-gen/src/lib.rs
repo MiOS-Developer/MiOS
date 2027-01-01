@@ -500,8 +500,9 @@ pub mod names_registry {
         let doc = root.join(crate::naming_doc::DOC);
         if doc.exists() {
             let text = fs::read_to_string(&doc)?;
-            let spliced = crate::naming_doc::splice(&text, &names_content)
-                .ok_or_else(|| format!("{} has no generated block markers", crate::naming_doc::DOC))?;
+            let spliced = crate::naming_doc::splice(&text, &names_content).ok_or_else(|| {
+                format!("{} has no generated block markers", crate::naming_doc::DOC)
+            })?;
             if spliced != text {
                 write_atomic(&doc, spliced.as_bytes())?;
             }

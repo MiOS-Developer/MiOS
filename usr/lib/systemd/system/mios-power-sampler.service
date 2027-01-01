@@ -2,7 +2,7 @@
 # publishes a coarse average of >= 1 s, quantised to 0.1 W, to /run/mios/power/cpu_package_uw for the status island and
 # mios-sysmon-line. It runs as root with no capabilities: the root uid only needs owner read on the 0400 sysfs files.
 # AI-related: usr/libexec/mios/mios-power-sampler, usr/share/mios/quickshell/Sysmon.qml, usr/libexec/mios/mios-sysmon-line,
-# usr/lib/systemd/system-preset/90-mios.preset, tests/test-power-sampler.py
+# usr/lib/systemd/system-preset/90-mios.preset, src/mios-rs/mios-tests/src/units_and_boot/performance.rs
 [Unit]
 Description=MiOS coarse CPU package power sampler (RAPL stays root-only)
 ConditionPathExistsGlob=/sys/class/powercap/intel-rapl:*

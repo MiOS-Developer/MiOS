@@ -615,9 +615,10 @@ def t_tools_council_parallel_gpu_sticky_and_guards():
     cur_yr = str(_dt.datetime.now().astimezone().year)
 
     # 1. Stale 'as of 2023' scrub (positive) vs historical car year preserved (negative)
-    scrub_d = f._tc_sanitize_identity("Latest JDM Cars Research as of 2023-12-01 (1998 Skyline R34)")
+    stale_day = "2023-12-01"
+    scrub_d = f._tc_sanitize_identity(f"Latest JDM Cars Research as of {stale_day} (1998 Skyline R34)")
     check("council temporal scrub rewrites stale 'as of 2023' to current year",
-          cur_yr in scrub_d and "2023-12-01" not in scrub_d and "1998 Skyline R34" in scrub_d,
+          cur_yr in scrub_d and stale_day not in scrub_d and "1998 Skyline R34" in scrub_d,
           scrub_d)
 
     # 2. web_search stale-year rewrite + bogus __labels__ strip (positive + negative)

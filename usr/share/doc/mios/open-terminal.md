@@ -77,7 +77,7 @@ removal is separately reviewed.
 
 ## Source validation and historical host proof
 
-`tests/test_open_terminal_image.py` runs the extracted installer with shell
+`src/mios-rs/mios-tests/src/image_build/machines.rs` runs the extracted installer with shell
 stubs: it performs no download, package installation, service operation or
 network access. It also checks native catalog ownership, complete hash-locked
 package names and portable configuration. Rust `shell_plan` tests cover argv
