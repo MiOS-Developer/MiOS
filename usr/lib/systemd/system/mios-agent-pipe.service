@@ -1,10 +1,10 @@
-# AI-hint: Systemd unit defining the agent-pipe FastAPI service which acts as a router, refiner, and critic for the Hermes gateway, routing inference requests to the llama.cpp light lane (mios-llm-light); the lane port is the single SSOT key [ports].llm_light (MIOS_PORTS_LLM_LIGHT), composed in server.py via _LIGHT_BASE.
-# AI-related: /usr/lib/mios/agent-pipe/server.py, /etc/mios/install.env, /etc/mios/agent-pipe.env, mios-pgvector, mios-passport-provision, mios-ai, mios-hermes
+# AI-hint: Systemd unit defining the agent-pipe service which acts as a router, refiner, and critic for the Hermes gateway, routing inference requests to the llama.cpp light lane (mios-llm-light); the lane port is the single SSOT key [ports].llm_light (MIOS_PORTS_LLM_LIGHT), composed in the server's settings.
+# AI-related: /usr/libexec/mios/mios-agent-relay, src/mios-rs/mios-agent-pipe/src/server/run.rs, /etc/mios/install.env, /etc/mios/agent-pipe.env, mios-pgvector, mios-passport-provision, mios-ai, mios-hermes
 [Unit]
-Description='MiOS' Agent Pipe (router + refine + critic FastAPI; fronts hermes for every gateway)
-Documentation=file:///usr/lib/mios/agent-pipe/server.py
-# R8: NOT ordered After=mios-ai-firstboot.service. The plane needs the VENV (baked
-# into the image) + pgvector, NOT the boot-time model fetch; ordering behind
+Description='MiOS' Agent Pipe (router + refine + critic; fronts hermes for every gateway)
+Documentation=file:///usr/share/doc/mios/manual/agent-pipe.md
+# R8: NOT ordered After=mios-ai-firstboot.service. The plane needs only its own
+# program and pgvector, NOT the boot-time model fetch; ordering behind
 # firstboot's multi-GB download blocked the router for the whole download. firstboot
 # `systemctl restart --no-block`s this unit once models land, so the edge is redundant.
 After=mios-agent-pipe.socket network-online.target mios-pgvector.service mios-passport-provision.service mios-credential-apply.service
@@ -16,9 +16,8 @@ Requires=mios-pgvector.service mios-agent-pipe.socket
 # restarts) can't trip the default 5/10s start limit and land permanently failed.
 StartLimitIntervalSec=300
 StartLimitBurst=5
-# The venv python is baked into the FINAL image, but on the podman-MiOS-DEV substrate it is
-# built at first boot by mios-ai-firstboot. Skip (rather than 203/EXEC-fail) until it exists.
-ConditionPathExists=/usr/lib/mios/agents/.venv/bin/python3
+# A build profile without the agent programs has no server: skip the unit instead of failing it.
+ConditionFileIsExecutable=/usr/libexec/mios/mios-agent-relay
 
 [Service]
 Type=simple
@@ -52,11 +51,11 @@ Environment=MIOS_AGENT_PIPE_SOCKET=/run/mios-agent-pipe/agent-pipe.sock
 # preserve its pathname while the service restarts (systemd retains the listener).
 RuntimeDirectory=mios-agent-pipe
 RuntimeDirectoryMode=0750
-ExecStart=/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/server.py
+ExecStart=/usr/libexec/mios/mios-agent-relay run mios-agent-pipe
 Restart=on-failure
 RestartSec=5s
 TimeoutStartSec=60s
-# server.py drains open streams for [agent_pipe].shutdown_grace_s (20 s), then exits; leave headroom so a stop never ends in SIGABRT.
+# The server drains open streams for [agent_pipe].shutdown_grace_s (20 s), then exits; leave headroom so a stop never ends in SIGABRT.
 TimeoutStopSec=35s
 NoNewPrivileges=yes
 PrivateTmp=yes

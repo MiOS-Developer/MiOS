@@ -2,7 +2,7 @@
 # AI-related: /usr/lib/systemd/system/mios-portal-person@.service, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/libexec/mios/mios-account-sync, /usr/share/mios/mios.toml [desktop.portal.person]
 [Unit]
 Description='MiOS' Portal socket of %i
-Documentation=file:///usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py
+Documentation=file:///usr/share/doc/mios/manual/agent-pipe.md
 
 [Socket]
 # [desktop.portal.person].socket with {user} = %i
