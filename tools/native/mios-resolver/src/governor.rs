@@ -150,6 +150,9 @@ fn stalled(load: Option<&Reading>) -> Option<Resource> {
 }
 
 pub fn classify(a: &Adaptive, b: &Budget, e: &Evidence, load: Option<&Reading>) -> Pressure {
+    // The timeline judges a frame against the next refresh. A view paced below the refresh may miss that and still be
+    // on time for its own rate, so there only the GPU time costs quality.
+    let at_refresh = b.frame_ms * b.refresh_hz <= 1000.0 * 1.05;
     let share = |n: u64| {
         if e.judged == 0 {
             0.0
@@ -157,14 +160,14 @@ pub fn classify(a: &Adaptive, b: &Budget, e: &Evidence, load: Option<&Reading>) 
             n as f64 / e.judged as f64
         }
     };
-    if e.gpu_p95_ms > b.frame_ms || share(e.gpu_late) >= a.miss_fraction {
+    if e.gpu_p95_ms > b.frame_ms || (at_refresh && share(e.gpu_late) >= a.miss_fraction) {
         return Pressure::Gpu;
     }
     if share(e.other_late) >= a.miss_fraction {
         return stalled(load).map_or(Pressure::Other, Pressure::Host);
     }
     if e.gpu_p95_ms <= b.frame_ms * a.gpu_budget_fraction
-        && share(e.gpu_late + e.other_late) <= a.recover_fraction
+        && (!at_refresh || share(e.gpu_late + e.other_late) <= a.recover_fraction)
     {
         Pressure::Healthy
     } else {
@@ -655,6 +658,27 @@ mod tests {
     }
 
     #[test]
+    fn missing_a_faster_refresh_is_no_pressure_on_a_slower_view() {
+        // as measured: 90 asked for on a 144 Hz display, 11% of frames behind its refresh, the GPU inside 11.1 ms
+        let mut r = Run::new();
+        for _ in 0..40 {
+            let d = r.see(9.953, (20, 8), None);
+            assert_eq!((d.pressure, d.step), (Pressure::Tight, 0));
+        }
+        let mut r = Run::new();
+        for _ in 0..3 {
+            r.serial += 45;
+            let at_rate = output("DP-1", 90.0, r.serial, 9.953, (20, 8));
+            let d = r.raw(json!({"outputs": [at_rate]}), None);
+            assert_eq!(
+                d.pressure,
+                Pressure::Gpu,
+                "at its own rate a late frame counts"
+            );
+        }
+    }
+
+    #[test]
     fn only_new_evidence_decides() {
         let mut r = Run::new();
         r.seconds(6, 20.0);
@@ -705,9 +729,11 @@ mod tests {
         assert_eq!(r.see(20.0, (0, 0), None).step, 1);
         assert_eq!(r.seconds(4, 2.0), 1);
         assert_eq!(r.seconds(2, 2.0), 0);
-        // late frames count as pressure even when p95 fits
+        // at the display's own rate late frames count as pressure even when p95 fits
         for _ in 0..3 {
-            r.see(5.0, (30, 0), None);
+            r.serial += 45;
+            let late = output("DP-1", 90.0, r.serial, 5.0, (30, 0));
+            r.raw(json!({"outputs": [late]}), None);
         }
         assert_eq!(r.g.decisions[0].step, 1);
     }
