@@ -15,7 +15,7 @@ impl Check for BoundImagesCheck {
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
         audit::verdict(bound_images(&ctx.root).and_then(|(count, mut errors)| {
-            // Only the image build makes bindings; the postcheck judges every image, mark or not.
+            // Only the image build makes bindings. 99-postcheck.sh asks this of the image, which has no .git.
             if is_source_tree(&ctx.root) {
                 errors.clear();
             }
@@ -44,12 +44,14 @@ mod tests {
             Put(LATE, "[Container]\nImage=host/late:1\n"),
             Link(A, "/usr/share/containers/systemd/a.container"),
             Put(KEEP, ""),
+            Put(".git", "gitdir: x\n"),
         ];
         run(&[(&BoundImagesCheck, &base, &[
             ("bound, and pulled at first boot", &[], Ok("Bound-image coverage: 2 subject")),
             ("etc unit through a relative link", &[Put("etc/containers/systemd/e.container", ""), Link("usr/lib/bootc/bound-images.d/e.container", "../../../../etc/containers/systemd/e.container")], Ok("3 subject")),
             ("a source tree, where the build has bound nothing yet", &[Gone(A)], Ok("2 subject")),
-            ("an image that bound nothing", &[Gone(A), Gone(KEEP)], Err(&["a.container: no symlink in usr/lib/bootc/bound-images.d/"])),
+            ("an image that bound nothing, still with its .gitkeep", &[Gone(A), Gone(".git")], Err(&["a.container: no symlink in usr/lib/bootc/bound-images.d/"])),
+            ("a checkout whose .gitkeep is gone", &[Gone(A), Gone(KEEP)], Err(&["a.container: no symlink in usr/lib/bootc/bound-images.d/"])),
             ("a source tree with one binding", &[Gone(A), Link("usr/lib/bootc/bound-images.d/late.container", "/usr/share/containers/systemd/users/late.container")], Err(&["a.container: no symlink in usr/lib/bootc/bound-images.d/"])),
             ("no symlink for a nested unit", &[Sub(LATE, "late:1", "x")], Err(&["late.container: no symlink"])),
             ("no symlink for a unit in a linked directory", &[Put("opt/units/far.container", "[Container]\nImage=x\n"), Link("etc/containers/systemd/linked", "../../../opt/units"), Link("etc/containers/systemd/loop", ".")], Err(&["far.container: no symlink"])),
