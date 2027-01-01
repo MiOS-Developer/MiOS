@@ -74,6 +74,8 @@ struct AppConfig {
     /// A screen wider and taller than these shows every button, and one above `phone_max` floats the keyboard.
     phone_max: i64,
     short_at: i64,
+    /// The least logical px the short side of a phone's desktop keeps.
+    logical_short: i64,
 }
 
 /// The text without markup and control characters, cut to `limit`.
@@ -113,6 +115,12 @@ impl AppConfig {
                 .or_else(|| numbers(&shipped[key], safe.len(), low, high))
                 .unwrap_or_else(|| safe.to_vec())
         };
+        let layered = |at: &str, low: i64| {
+            [merged, vendor]
+                .into_iter()
+                .filter_map(|tier| tier.pointer(at)?.as_i64())
+                .find(|n| (low..=4096).contains(n))
+        };
         let mut short_name = plain(&own["short_name"], 24);
         if short_name.is_empty() {
             short_name = plain(&merged["portal"]["home"]["title"], 24);
@@ -135,15 +143,12 @@ impl AppConfig {
             osk_dvh: osk("osk_dvh", 10, 100, &[38, 22, 72]),
             osk_px: osk("osk_px", 240, 4096, &[980, 420, 1680]),
             repeat_ms: osk("repeat_ms", 10, 2000, &[450, 45]),
-            phone_max: [merged, vendor]
-                .into_iter()
-                .filter_map(|tier| tier["portal"]["home"]["phone_max_px"].as_i64())
-                .find(|n| (240..=4096).contains(n))
-                .unwrap_or(760),
+            phone_max: layered("/portal/home/phone_max_px", 240).unwrap_or(760),
             short_at: style["short_at_px"]
                 .as_f64()
                 .filter(|n| *n > 0.0)
                 .map_or(520, |n| n as i64),
+            logical_short: layered("/desktop/scaling/min_logical_short_px", 1).unwrap_or(360),
         }
     }
 
@@ -271,6 +276,8 @@ const CONTROLS: &str = concat!(
     r#"<button type="button" id="menu" aria-label="Guacamole menu: clipboard, files to download, input">Menu</button>"#,
     r#"<button type="button" id="again" aria-label="Reconnect">Reconnect</button>"#,
     r#"<button type="button" id="layout" aria-pressed="false">Fill screen (crop)</button>"#,
+    r#"<button type="button" id="touchsize" aria-pressed="false" hidden>Larger controls</button>"#,
+    r#"<button type="button" id="pip" aria-pressed="false" hidden>Picture in picture</button>"#,
     r#"<button type="button" id="full" hidden>Full screen</button></div>"#,
     r#"<span id="mic" hidden role="status">"#,
 );
@@ -341,6 +348,10 @@ impl Page {
             "mode": cfg.touch_mode,
             "reconnectS": cfg.reconnect_s,
             "firstFrameS": cfg.first_frame_s,
+            // For the Android app, which checks the stream's size itself on pages that do not say they do.
+            "nativeGrid": 1,
+            "validatedGrid": 2,
+            "logicalShort": cfg.logical_short,
             "phoneMax": cfg.phone_max,
             "shortAt": cfg.short_at,
             "signedIn": signed_in,
@@ -357,7 +368,7 @@ impl Page {
                 "<body data-embed>",
                 r#""autoplay""#,
                 String::new(),
-                EMBED_JS,
+                [EMBED_JS, ""],
             )
         } else {
             (
@@ -367,16 +378,17 @@ impl Page {
                     r#"<nav id="bar" data-place="{}{CONTROLS}{MIC_ACTIVE_GLYPH}{FIELDS}"#,
                     cfg.toolbar
                 ),
-                CONTROLS_JS,
+                [CONTROLS_JS, PIP_JS],
             )
         };
+        let [script, pip] = script;
         format!(
             "{}:root{{{}}}{PAGE_CSS}</style></head>{body}<div id=\"view\">\
              <iframe id=\"stream\" title=\"{}\" allow={frame}></iframe></div>\
              <div id=\"state\" role=\"status\" aria-live=\"polite\" hidden><p id=\"statetext\"></p>\
              <button type=\"button\" id=\"retry\" hidden>Retry</button></div>{controls}\
              <script type=\"application/json\" id=\"cfg\">{data}</script>\
-             <script>(function(){{\"use strict\";\n{FIT_JS}\n{KEYS_JS}\n{STAGE_JS}\n{GUAC_JS}{PAGE_JS}{script}}})();</script></body></html>",
+             <script>(function(){{\"use strict\";\n{FIT_JS}\n{KEYS_JS}\n{STAGE_JS}\n{GUAC_JS}{PAGE_JS}{script}{pip}}})();</script></body></html>",
             self.head(&title, ", interactive-widget=resizes-visual"),
             palette_vars(&self.merged),
             escape(&title),
@@ -671,19 +683,112 @@ pub fn router() -> axum::Router<Arc<App>> {
 /// even in both directions: a desktop can only draw at scale 2 when both divide by 2, so 735 px wide would leave its
 /// apps at 1.5. Then where the canvas lies on a phone, how the desktop's own picture fills it, and whether the page
 /// starts without its controls.
-const FIT_JS: &str = r##"function fit(w,h,dpr,maxW,maxH){
+const FIT_JS: &str = r##"function phoneGrid(w,h,dpr,maxW,maxH,minShort,previous){
+  // The client truncates the child viewport times DPR before sending the
+  // resize. Test both resulting axes against the compositor's 1/120 grid.
+  if(![w,h,dpr,minShort].every(function(n){return Number.isFinite(n)&&n>0;})||
+      minShort>4096||dpr>8||Math.max(w,h)>16384)return null;
+  var portrait=h>=w,short=Math.min(w,h),long=Math.max(w,h);
+  var capW=Math.min(w,(maxW>0?maxW:4096)/dpr),capH=Math.min(h,(maxH>0?maxH:4096)/dpr);
+  var end=Math.floor(Math.min(portrait?capW:capH,(portrait?capH:capW)*short/long));
+  var target=Math.max(minShort,Math.min(short*7/8,minShort*1.25)),best=null,score=Infinity;
+  function divides(n,k){return n*120%k===0;}
+  function candidate(a,b){
+    var iw=portrait?a:b,ih=portrait?b:a;
+    if(iw<1||ih<1||iw>capW||ih>capH)return;
+    var rw=Math.floor(iw*dpr),rh=Math.floor(ih*dpr),small=Math.min(rw,rh);
+    if(small<2||rw%2||rh%2||Math.max(rw,rh)>4096)return;
+    var k=Math.max(120,Math.min(300,Math.floor(small*120/minShort)));
+    while(k>120&&(!divides(rw,k)||!divides(rh,k)))k--;
+    if(k%60!==0||!divides(rw,k)||!divides(rh,k))return;
+    // The head may still be at the previous client's scale when this mode
+    // arrives. Prefer sizes also clean at 1.5x and 2x. Never send a mode
+    // incompatible with the previous scale in this session.
+    if(previous&&(!divides(rw,previous)||!divides(rh,previous)))return;
+    var logical=small*120/k,scale=Math.min(w/iw,h/ih);
+    var gap=Math.max(w-iw*scale,h-ih*scale),error=Math.abs(rw*h-rh*w)/small;
+    var penalty=(!divides(rw,180)||!divides(rh,180)?2:0)+
+      (logical<minShort?2*short:0)+(logical>short*1.1?short:0);
+    var cost=penalty+Math.abs(logical-target)+gap*16+error*4+(k===120?short/6:Math.abs(k-180)/12);
+    if(cost>=score)return;
+    score=cost;
+    best={width:iw,height:ih,scale:scale,left:(w-iw*scale)/2,top:(h-ih*scale)/2,
+      pixels:[rw,rh],scale120:k};
+  }
+  for(var a=end;a>0;a--){
+    var b=Math.round(a*long/short);
+    candidate(a,b);
+    if(!best||score>short/2){
+      candidate(a,b-1);candidate(a,b+1);candidate(a,b-2);candidate(a,b+2);
+    }
+  }
+  // If no common raster exists for a transient window, callers retain
+  // their last checked frame until the resize settles.
+  return best;
+}
+// Rotation can cross the phone breakpoint for one layout (both sides
+// report the old long side). Leave the mobile grid only on a stable resize.
+function phoneWindow(state,notify,limit){
+  if(Math.min(window.innerWidth,window.innerHeight)<=limit){
+    clearTimeout(state.leave);state.leave=null;state.wide=false;return true;
+  }
+  if(!state.frame||state.wide)return false;
+  if(!state.leave)state.leave=setTimeout(function(){state.wide=true;notify();},250);
+  return true;
+}
+// Changing status bars, IME animation and rotation can send dozens of sizes.
+// While the viewport is in motion, fit only the last verified raster locally.
+function settledGrid(state,notify,w,h,dpr,maxW,maxH,minShort){
+  var id=[Math.round(w*64),Math.round(h*64),dpr,maxW,maxH,minShort].join(":");
+  var old=state.frame;
+  if(!old||id===state.ready){
+    var next=phoneGrid(w,h,dpr,maxW,maxH,minShort,old&&old.scale120);
+    if(next)state.frame=next;
+    state.applied=id;state.ready=null;state.pending=null;
+  }else if(id===state.applied){
+    clearTimeout(state.timer);state.pending=null;state.ready=null;
+  }else if(state.pending!==id){
+    clearTimeout(state.timer);state.pending=id;state.ready=null;
+    state.timer=setTimeout(function(){state.ready=id;notify();},250);
+  }
+  var frame=state.frame;
+  if(!frame)return null;
+  var scale=Math.min(w/frame.width,h/frame.height);
+  return Object.assign({},frame,{scale:scale,left:(w-frame.width*scale)/2,top:(h-frame.height*scale)/2});
+}
+function fit(w,h,dpr,maxW,maxH){
   var s=1;
   if(maxW>0&&w*dpr>maxW)s=Math.min(s,maxW/(w*dpr));
   if(maxH>0&&h*dpr>maxH)s=Math.min(s,maxH/(h*dpr));
   var step=s<1?2:1,width=Math.max(1,step*Math.floor(w*s/step)),height=Math.max(1,step*Math.floor(h*s/step)),scale=Math.max(w/width,h/height);
   return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
 }
-function canvasSize(cw,ch,iw,ih,vv,lastW,lastH){
+// Fit a standalone frame without cutting off the edges. CSS may use
+// fractional sizes, but the child window rounds its viewport to whole pixels.
+// Prefer a nearby even raster for compositors running at scale two.
+function wholeFrame(w,h,dpr,r){
+  if(r.scale<=1)return r;
+  var longest=Math.max(w,h),limit=Math.floor(longest/r.scale),scale=r.scale;
+  for(var n=limit;n>limit/2;n--){
+    var s=longest/n,px=Math.floor(Math.round(w/s)*dpr),py=Math.floor(Math.round(h/s)*dpr);
+    if(px>0&&py>0&&px%2===0&&py%2===0){scale=s;break;}
+  }
+  var width=w/scale,height=h/scale;
+  return {width:width,height:height,left:0,top:0,scale:scale,
+    pixels:[Math.floor(Math.round(width)*dpr),Math.floor(Math.round(height)*dpr)]};
+}
+function canvasSize(cw,ch,iw,ih,vv,lastW,lastH,safeHeight){
   var w=cw||iw,h=ch||ih;
   // While the phone turns, page and visual viewport change one after the other. Their widths differ then, and the
   // smaller of each side would make a square desktop: go by the page until both agree.
   if(vv&&vv.scale===1&&Math.abs(vv.width-w)>2)return {w:w,h:h};
-  if(vv&&vv.scale===1){if(vv.width>0)w=Math.min(w,Math.floor(vv.width));if(vv.height>0)h=Math.min(h,Math.floor(vv.height));}
+  if(vv&&vv.scale===1){
+    // A standalone WebKit viewport can omit the notch and home indicator even
+    // with viewport-fit=cover. The frame paints through those insets. Only a
+    // larger reduction (e.g. a keyboard) should resize the remote desktop.
+    if(vv.width>0)w=Math.min(w,Math.ceil(vv.width));
+    if(vv.height>0&&h-vv.height>(safeHeight||0)+1)h=Math.min(h,Math.ceil(vv.height));
+  }
   else if(vv&&vv.scale>0&&lastW>0&&lastH>0){w=lastW;h=lastH;}
   return {w:w,h:h};
 }
@@ -761,10 +866,23 @@ const PAGE_CSS: &str = concat!(
     // Raised glass adds the web page tint over busy frames and keeps the stream itself unmodified.
     "html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:var(--bg);color:var(--fg);",
     "font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-sans);-webkit-text-size-adjust:100%;touch-action:none}",
-    "#view{position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;overflow:hidden;background:var(--bg)}",
+    "#view{position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;overflow:hidden;background:var(--bg);",
+    "--screen-top:env(safe-area-inset-top,0px);--screen-bottom:env(safe-area-inset-bottom,0px)}",
     "body.osk-docked #view{height:calc(100vh - var(--mios-osk-h));height:calc(100dvh - var(--mios-osk-h))}",
     "@media (display-mode: standalone),(display-mode: fullscreen){#view{height:100vh;height:100lvh}",
     "body.osk-docked #view{height:calc(100lvh - var(--mios-osk-h))}}",
+    // The Android app says how much its own controls cover: the stream itself shrinks above its dock. An installed page
+    // has no such dock and keeps its whole window.
+    ":root[data-mios-native-dock=true] body:not([data-embed]) #view{",
+    "top:var(--mios-safe-top,env(safe-area-inset-top));right:var(--mios-safe-right,env(safe-area-inset-right));",
+    "left:var(--mios-safe-left,env(safe-area-inset-left));bottom:var(--mios-safe-bottom,env(safe-area-inset-bottom));width:auto;height:auto}",
+    ":root[data-mios-native-dock=true] body.osk-docked:not([data-embed]) #view{",
+    "bottom:max(var(--mios-safe-bottom,env(safe-area-inset-bottom)),var(--mios-osk-h,0px))}",
+    // In the app's desktop mode the system bars lie over the picture; handle, menus and keys still keep clear of them.
+    ":root[data-mios-native-desktop] body:not([data-embed]) #view{inset:0;width:auto;height:auto}",
+    ":root[data-mios-native-desktop] body.osk-docked:not([data-embed]) #view{top:0;right:0;left:0;bottom:var(--mios-osk-h)}",
+    // An installed page ends at its real window, in a split screen too; the safe area is the controls' alone.
+    ":root[data-window-fit] body:not(.osk-docked) #view{inset:0;width:auto;height:auto}",
     "#stream{position:absolute;left:0;top:0;width:100%;height:100%;border:0;display:block;transform-origin:0 0;background:var(--bg)}",
     "#state{position:fixed;z-index:3;left:50%;top:50%;transform:translate(-50%,-50%);max-width:calc(100vw - 2 * var(--mh-sp-10));box-sizing:border-box;",
     "padding:var(--mh-sp-8) var(--mh-sp-9);border-radius:var(--mh-rad);text-align:center;background:var(--mh-raised);box-shadow:var(--mh-g-edge);",
@@ -824,9 +942,38 @@ function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localSto
 // The canvas is the whole screen (100dvh in a tab, 100lvh as a Home Screen app) less a docked glass keyboard; the frame
 // is out of flow, so its size never feeds back into what is measured. A device keyboard reduces the visual viewport. A pinch keeps the last canvas.
 function nudgeFrame(){if(cfg.embed)return;try{var w=f.contentWindow;if(loaded&&w&&w.Event)w.dispatchEvent(new w.Event("resize"));}catch(e){}}
+function editing(doc){
+  try{
+    var n=doc.activeElement;
+    if(n&&n.tagName==="IFRAME")n=n.contentDocument.activeElement;
+    return !!(n&&(n.isContentEditable||n.matches("input,textarea,select")));
+  }catch(e){return true;}
+}
+// The Android WebView may commit after Guacamole's first size request.
+// Preflight WebView requests on the first frame as well as later
+// resizes. This is only a layout hint, never an authorization decision.
+var earlyGrid=!cfg.embed&&window.top===window&&/Android/i.test(navigator.userAgent)&&
+    /[; ]wv[); ]/i.test(navigator.userAgent);
+var phoneState={},canLoad=false,largeControls=false;
 function size(){raf=0;
+  var installedWindow=!cfg.embed&&standaloneMode(window)&&window.top===window&&
+      !document.documentElement.hasAttribute("data-mios-native-dock");
+  document.documentElement.toggleAttribute("data-window-fit",installedWindow);
   var cw=view.clientWidth||window.innerWidth,ch=view.clientHeight||window.innerHeight;
-  var c=canvasSize(cw,ch,window.innerWidth,window.innerHeight,window.visualViewport,lastW,lastH),w=c.w,h=c.h;
+  var css=getComputedStyle(view),edge=standaloneMode(window)||document.documentElement.hasAttribute("data-mios-native-dock"),
+      safe=edge?(parseFloat(css.getPropertyValue("--screen-top"))||0)+(parseFloat(css.getPropertyValue("--screen-bottom"))||0):0;
+  var visible=window.visualViewport;
+  // Some standalone clients report zero safe-area values and a shorter visual
+  // viewport. Only use additional space demonstrably inside this window. A
+  // physically smaller host or a covered/zoomed window must not be enlarged.
+  if(installedWindow&&visible&&visible.scale===1&&visible.height>0&&ch>visible.height&&
+      Math.abs(visible.width-cw)<=2&&!visible.offsetTop&&!visible.offsetLeft&&!editing(document)&&
+      !document.body.classList.contains("osk-docked")&&
+      !(navigator.virtualKeyboard&&navigator.virtualKeyboard.boundingRect&&navigator.virtualKeyboard.boundingRect.height)){
+    var hit=document.elementFromPoint(cw/2,ch-1);
+    if(hit&&view.contains(hit))safe=Math.max(safe,ch-visible.height);
+  }
+  var c=canvasSize(cw,ch,window.innerWidth,window.innerHeight,visible,lastW,lastH,safe),w=c.w,h=c.h;
   var origin=canvasOrigin(cw,ch,c,window.visualViewport,lastX,lastY);
   if(document.body.classList.contains("osk-docked")&&(!window.visualViewport||window.visualViewport.scale===1)){
     var panel=document.querySelector(".mios-osk:not([hidden])");
@@ -834,7 +981,27 @@ function size(){raf=0;
   }
   if(w<1||h<1)return;
   lastW=w;lastH=h;lastX=origin.x;lastY=origin.y;
-  var dpr=window.devicePixelRatio||1,r=fit(w,h,dpr,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+dpr+"@"+origin.x+","+origin.y;
+  var dpr=window.devicePixelRatio||1,rect=view.getBoundingClientRect(),vv=window.visualViewport,
+      nativePhone=!cfg.embed&&(earlyGrid||document.documentElement.hasAttribute("data-mios-native-desktop"))&&
+        phoneWindow(phoneState,later,cfg.phoneMax);
+  if(vv&&vv.scale!==1&&phoneState.frame&&nativePhone)return;
+  var gw=Math.abs(rect.width-w)<1?rect.width:w,gh=Math.abs(rect.height-h)<1?rect.height:h,
+      maxW=cfg.maxW,maxH=cfg.maxH;
+  // A Guacamole size acknowledgement does not include the compositor scale.
+  // A user can request a touch-sized raster even if the host stays at 1x.
+  // Keep enough room for the entire picture, without zooming pointer input.
+  if(nativePhone&&largeControls){
+    var limit=Math.floor(cfg.logicalShort*1.25)-1;
+    if(gw<=gh)maxW=Math.min(maxW||limit,limit);
+    else maxH=Math.min(maxH||limit,limit);
+  }
+  var grid=nativePhone&&settledGrid(phoneState,later,gw,gh,dpr,maxW,maxH,cfg.logicalShort);
+  if($("touchsize"))$("touchsize").hidden=!nativePhone;
+  if(!nativePhone){clearTimeout(phoneState.timer);clearTimeout(phoneState.leave);phoneState={};}
+  else if(!grid)return; // wait for a measurable viewport before attaching the stream
+  var r=grid||fit(w,h,dpr,cfg.maxW,cfg.maxH),
+      key=w+"x"+h+"@"+dpr+"@"+origin.x+","+origin.y+"@"+(grid?r.pixels.join("x"):"auto");
+  if(installedWindow&&!grid)r=wholeFrame(w,h,dpr,r);
   if(key===last)return;last=key;
   document.documentElement.style.setProperty("--mh-device-px",1/dpr+"px");
   document.documentElement.style.setProperty("--mios-view-x",origin.x+"px");
@@ -843,12 +1010,19 @@ function size(){raf=0;
   document.documentElement.style.setProperty("--mios-visible-height",h+"px");
   f.style.width=r.width+"px";f.style.height=r.height+"px";f.style.left=(origin.x+r.left)+"px";f.style.top=(origin.y+r.top)+"px";
   f.style.transform=r.scale===1?"":"scale("+r.scale+")";
-  f.setAttribute("data-pixels",r.pixels.join("x"));onFit();nudgeFrame();}
+  if(grid)f.dataset.plannedScale120=String(grid.scale120);
+  else delete f.dataset.plannedScale120;
+  f.setAttribute("data-pixels",r.pixels.join("x"));onFit();nudgeFrame();
+  if(canLoad&&!f.hasAttribute("src"))f.src=cfg.src;}
 function later(){if(!raf)raf=requestAnimationFrame(size);}
 window.addEventListener("resize",later);
 if(window.visualViewport){window.visualViewport.addEventListener("resize",later);window.visualViewport.addEventListener("scroll",later);}
 if(typeof ResizeObserver==="function")new ResizeObserver(later).observe(view);
 window.addEventListener("pageshow",later);
+window.addEventListener("focus",later);
+document.addEventListener("focusin",later);
+document.addEventListener("focusout",later);
+if(typeof MutationObserver==="function")new MutationObserver(later).observe(document.documentElement,{attributes:true,attributeFilter:["data-mios-native-dock","data-mios-native-desktop"]});
 window.addEventListener("orientationchange",function(){later();setTimeout(later,250);setTimeout(later,700);});
 if(screen.orientation&&screen.orientation.addEventListener)screen.orientation.addEventListener("change",later);
 size();
@@ -872,6 +1046,12 @@ function painted(d){try{if(!d||!(d.getWidth()>0&&d.getHeight()>0))return false;
   var p=x.getImageData(0,0,24,24).data;for(var i=3;i<p.length;i+=4)if(p[i])return true;}catch(e){}
   return false;}
 setInterval(function(){var sample=look(),st=stageOf(sample);document.body.setAttribute("data-stage",st.stage);
+  if(st.stage!=="ok"&&f.dataset.framebuffer){
+    delete f.dataset.framebuffer;
+    document.body.dataset.displayAdaptive="unverified";
+    document.body.dataset.displayResolution="pending";
+    lastRemote="";
+  }
   if(st.stage==="ok"){
     if(sample.remote!==lastRemote){lastRemote=sample.remote;later();nudgeFrame();onRemote();}
     if(!state.hidden)show("",false);
@@ -886,7 +1066,7 @@ function holdPage(d){try{["gesturestart","gesturechange"].forEach(function(n){d.
 function bigFields(d){try{var s=d.createElement("style");s.textContent="input,textarea,select{font-size:"+
   getComputedStyle(document.documentElement).getPropertyValue("--mh-fs-lg")+"!important}.client-panel{display:none!important}";d.head.appendChild(s);}catch(e){}}
 if(!cfg.embed){holdPage(document);f.addEventListener("load",function(){holdPage(f.contentDocument);bigFields(f.contentDocument);});}
-f.src=cfg.src;
+canLoad=true;if(last)f.src=cfg.src;
 // Reconnect: a fresh page asks for a fresh sign-in; it happens by itself when the network returns or the app comes back
 // and the connection has ended.
 function again(){location.reload();}
@@ -946,7 +1126,7 @@ function apply(g){try{g.scope.$applyAsync();}catch(e){}}
 // display aspect; the fixed software-capture profile may decline any resize. Do not claim
 // adaptive resolution unless the reported frame really matches the viewport.
 // On a phone the desktop has no bars even while the machine keeps another shape: it fills, and the pointer scrolls it.
-var fillByDefault=installed&&phone,fillDisplay=fillByDefault,layoutChoice=fillByDefault;
+var fillByDefault=phone,fillDisplay=fillByDefault,layoutChoice=fillByDefault;
 function updateDisplayLayout(){
   var g=guac(),client=g&&g.managed&&g.managed.client;if(!client)return;
   try{
@@ -954,7 +1134,8 @@ function updateDisplayLayout(){
     if(!geometry||!props)return;
     document.body.setAttribute("data-display-aspect",geometry.matched?"matched":"letterboxed");
     var expected=(f.getAttribute("data-pixels")||"").split("x").map(Number),
-      resolution=expected.length===2&&Math.abs(d.getWidth()-expected[0])<=2&&Math.abs(d.getHeight()-expected[1])<=2;
+      resolution=expected.length===2&&d.getWidth()===expected[0]&&d.getHeight()===expected[1];
+    if(document.body.dataset.stage==="ok")f.dataset.framebuffer=d.getWidth()+"x"+d.getHeight();
     document.body.setAttribute("data-display-resolution",resolution?"matched":"different");
     document.body.setAttribute("data-display-adaptive",cfg.adaptiveDisplay&&resolution?"confirmed":cfg.adaptiveDisplay?"pending":"unverified");
     if(layoutChoice){
@@ -967,6 +1148,16 @@ function updateDisplayLayout(){
       (cfg.adaptiveDisplay&&resolution?"; adaptive resolution confirmed":geometry.matched?"; viewport aspect matches":"; fixed or not yet resized");
   }catch(e){}
 }
+$("touchsize").addEventListener("click",function(){
+  if(this.hidden)return;
+  // The previous plan is not an acknowledgement. An explicit change
+  // starts a new negotiation without inheriting its scale constraints.
+  clearTimeout(phoneState.timer);clearTimeout(phoneState.leave);phoneState={};
+  largeControls=!largeControls;
+  this.setAttribute("aria-pressed",String(largeControls));
+  this.textContent=largeControls?"Restore automatic sizing":"Larger controls";
+  menus("");later();
+});
 onRemote=updateDisplayLayout;
 // Guacamole goes back to fitting by itself when it lays the desktop out again; a chosen fill stays.
 onFrame=function(){if(!fillDisplay)return;var g=guac();if(g&&g.managed.clientProperties&&g.managed.clientProperties.autoFit)updateDisplayLayout();};
@@ -982,7 +1173,7 @@ function showMode(){$("mode").textContent=mode==="direct"?"Direct touch":"Touchp
 var choseKeys=false;
 onReady=function(){
   showMode();updateDisplayLayout();
-  if(!immersive&&!choseKeys&&osk&&window.MiosOsk.mobile&&window.MiosOsk.mobile(window))glassKeys(true);
+  if(!immersive&&!earlyGrid&&!document.documentElement.hasAttribute("data-mios-native-dock")&&!choseKeys&&osk&&window.MiosOsk.mobile&&window.MiosOsk.mobile(window))glassKeys(true);
 };
 $("mode").addEventListener("click",function(){mode=nextMode(mode);store("mios.desktop.mode",mode);showMode();});
 // Keys reach the desktop as X11 keysyms through Guacamole's client: press(k) and release(k); send(k) is both.
@@ -1074,6 +1265,288 @@ if(covering){
     fitMenus();});
   tellPortal("desktop-ready");
 }
+"##;
+
+/// Picture in picture of the signed-in client's own canvas: no second connection, and nothing once the sign-in ends.
+const PIP_JS: &str = r##"
+// Only the interactive, same-origin client is a PiP source. Never create a
+// second tunnel or sample a login screen, an iframe surface or the browser UI.
+(function desktopPictureInPicture(){
+  var button=$("pip"),active=null,root=document.documentElement;
+  if(!button||cfg.embed||!cfg.signedIn)return;
+  function nativeView(){return root.hasAttribute("data-mios-native-dock");}
+  function live(){
+    if(nativeView()||document.body.dataset.stage!=="ok"||!state.hidden||!navigator.onLine)return null;
+    try{
+      if(f.contentWindow.location.origin!==location.origin||Array.from(f.contentDocument.querySelectorAll("input[type=password]")).some(function(n){return n.getClientRects().length;}))return null;
+      var g=guac(),m=g&&g.managed;
+      if(!m||m.requiredParameters||!m.clientState||m.clientState.connectionState!=="CONNECTED")return null;
+      var d=m.client.getDisplay();
+      return d&&typeof d.flatten==="function"&&d.getWidth()>0&&d.getHeight()>0?d:null;
+    }catch(e){return null;}
+  }
+  function method(v){
+    if(!HTMLCanvasElement.prototype.captureStream)return "";
+    if(document.pictureInPictureEnabled&&typeof v.requestPictureInPicture==="function")return "standard";
+    try{
+      if(typeof v.webkitSupportsPresentationMode==="function"&&typeof v.webkitSetPresentationMode==="function"&&
+          v.webkitSupportsPresentationMode("picture-in-picture"))return "webkit";
+    }catch(e){}
+    return "";
+  }
+  function present(v){
+    return document.pictureInPictureElement===v||v.webkitPresentationMode==="picture-in-picture";
+  }
+  function refresh(){
+    button.hidden=nativeView()||document.body.dataset.stage!=="ok";
+    if(active&&(!live()||live()!==active.display))stop(active,false);
+  }
+  function unavailable(){
+    button.textContent="PiP unavailable here";button.setAttribute("aria-pressed","false");
+    button.title="This browser or Home Screen app could not show live video in picture-in-picture.";
+    button.setAttribute("aria-label",button.title);
+    wake();
+  }
+  function stop(s,fail){
+    if(!s||s!==active)return;
+    active=null;
+    clearInterval(s.tick);clearTimeout(s.deadline);
+    if(s.auth)s.auth.abort();
+    if(s.lock)s.lock.abort();
+    var v=s.video;
+    // Clear first, so a browser retaining its last frame cannot expose it.
+    if(s.ctx){s.ctx.fillStyle="black";s.ctx.fillRect(0,0,s.canvas.width,s.canvas.height);}
+    try{
+      if(document.pictureInPictureElement===v)document.exitPictureInPicture().catch(function(){});
+      else if(v.webkitPresentationMode==="picture-in-picture")v.webkitSetPresentationMode("inline");
+    }catch(e){}
+    v.pause();
+    if(s.stream)s.stream.getTracks().forEach(function(track){track.stop();});
+    v.srcObject=null;v.remove();s.canvas.width=s.canvas.height=0;
+    button.textContent="Picture in picture";button.removeAttribute("title");
+    button.removeAttribute("aria-label");button.setAttribute("aria-pressed","false");
+    if(fail)unavailable();
+  }
+  function proof(s){
+    if(s.auth||s!==active)return;
+    // This resource is protected by the Portal session even on older servers.
+    // Conditional GET checks authorization before the ETag, never a second login.
+    var req=s.auth=new AbortController(),headers=s.tag?{"If-None-Match":s.tag}:{};
+    var timeout=setTimeout(function(){req.abort();},4000);
+    fetch("/portal/home.js",{credentials:"same-origin",mode:"same-origin",redirect:"error",
+        cache:"no-store",signal:req.signal,headers:headers}).then(function(r){
+      if(s!==active||s.auth!==req)return;
+      if(r.body)r.body.cancel().catch(function(){});
+      if(!(r.status===304&&s.tag)&&!(r.status===200&&/javascript/.test(r.headers.get("Content-Type")||""))){
+        stop(s,true);return;
+      }
+      s.tag=r.headers.get("ETag")||s.tag;s.valid=s.expires=Date.now()+10000;
+    }).catch(function(){if(s.auth===req)stop(s,true);}).finally(function(){
+      clearTimeout(timeout);if(s.auth===req)s.auth=null;
+    });
+  }
+  // flatten() allocates a full-resolution copy. For a large display, read
+  // bounded scanlines straight from the client's already-flushed visible
+  // layers into the same small output canvas. Never resize the remote display.
+  var frameLimit=4194304,secondLimit=8000000;
+  function dimensions(w,h){
+    return Number.isInteger(w)&&Number.isInteger(h)&&w>0&&h>0&&Math.max(w,h)<=4096;
+  }
+  function scanPlan(d,w,h,c){
+    var base=d.getDefaultLayer(),seen=new Set(),layers=[],work=0,lines=0;
+    var scale=Math.min(c.width/w,c.height/h),ox=(c.width-w*scale)/2,oy=(c.height-h*scale)/2;
+    if(!base||base.width!==w||base.height!==h)throw Error();
+    function visit(layer,x,y,opacity,depth){
+      if(!layer||depth>16||seen.has(layer)||seen.size>=64)throw Error();
+      seen.add(layer);
+      if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y)||!Number.isFinite(layer.alpha)||
+          layer.alpha<0||layer.alpha>255)throw Error();
+      var alpha=opacity*layer.alpha/255;
+      if(!alpha||layer.width===0||layer.height===0)return;
+      // Do not silently omit a transformed or inaccessible window.
+      var matrix=layer.matrix;
+      if(!dimensions(layer.width,layer.height)||!layer.children||
+          matrix&&(matrix.length!==6||[1,0,0,1,0,0].some(function(n,i){return matrix[i]!==n;})))throw Error();
+      var l=Math.max(0,x),t=Math.max(0,y),r=Math.min(w,x+layer.width),b=Math.min(h,y+layer.height);
+      if(r>l&&b>t){
+        var source=layer.getCanvas();
+        if(!source||source.ownerDocument!==f.contentDocument||source.localName!=="canvas"||
+           source.width<layer.width||source.height<layer.height)throw Error();
+        var top=Math.round(oy+t*scale),rows=Math.round(oy+b*scale)-top;
+        var left=Math.round(ox+l*scale),cols=Math.round(ox+r*scale)-left;
+        if(rows>0&&cols>0){
+          work+=(r-l)*rows;
+          lines+=rows;
+          if(work>frameLimit||lines>2048)throw Error();
+          layers.push({source:source,sx:l-x,sy:t-y,sw:r-l,sh:b-t,left:left,top:top,
+            cols:cols,rows:rows,alpha:alpha});
+        }
+      }
+      var children=[];
+      for(var id in layer.children){
+        if(!Object.prototype.hasOwnProperty.call(layer.children,id))continue;
+        var child=layer.children[id];
+        if(!child||!Number.isFinite(child.z)||children.length>=64)throw Error();
+        children.push(child);
+      }
+      children.sort(function(a,b){
+        if(a.z!==b.z)return a.z-b.z;
+        var order=a.getElement().compareDocumentPosition(b.getElement());
+        if(order&Node.DOCUMENT_POSITION_DISCONNECTED)throw Error();
+        return order&Node.DOCUMENT_POSITION_FOLLOWING?-1:1;
+      });
+      children.forEach(function(child){visit(child,x+child.x,y+child.y,alpha,depth+1);});
+    }
+    visit(base,0,0,1,0);
+    if(!work)throw Error();
+    return {work:work,layers:layers};
+  }
+  function paintRows(ctx,plan){
+    ctx.save();
+    try{
+      ctx.imageSmoothingEnabled=false;
+      plan.layers.forEach(function(l){
+        ctx.globalAlpha=l.alpha;
+        for(var i=0;i<l.rows;i++){
+          var sy=l.sy+Math.floor((i+0.5)*l.sh/l.rows);
+          ctx.drawImage(l.source,l.sx,sy,l.sw,1,l.left,l.top+i,l.cols,1);
+        }
+      });
+    }finally{ctx.restore();}
+  }
+  function budget(s,now,cost){
+    if(cost<1||cost>frameLimit)return false;
+    s.recent=s.recent.filter(function(r){return now-r.time<1000;});
+    var used=s.recent.reduce(function(total,r){return total+r.work;},0);
+    if(s.recent.length>=6||used+cost>secondLimit)return false;
+    s.recent.push({time:now,work:cost});
+    s.next=now+Math.max(1000/6,1000*cost/secondLimit);
+    return true;
+  }
+  function draw(s){
+    if(s!==active)return;
+    if(live()!==s.display||s.stream&&!s.stream.active){stop(s,true);return;}
+    if(!s.valid)return; // awaiting the initial proof or an online network handoff
+    if(Date.now()>s.valid){stop(s,true);return;}
+    if(s.valid-Date.now()<5000)proof(s);
+    var d=s.display,w=d.getWidth(),h=d.getHeight();
+    if(!dimensions(w,h)){stop(s,true);return;}
+    var now=performance.now();
+    if(now<s.next)return;
+    try{
+      var c=s.canvas,x=s.ctx,plan=w*h>frameLimit?scanPlan(d,w,h,c):null;
+      if(!budget(s,now,plan?plan.work:w*h))return;
+      x.fillStyle="black";x.fillRect(0,0,c.width,c.height);
+      if(plan)paintRows(x,plan);
+      else{
+        var picture=d.flatten(),scale=Math.min(c.width/w,c.height/h),dw=w*scale,dh=h*scale;
+        x.drawImage(picture,(c.width-dw)/2,(c.height-dh)/2,dw,dh);
+      }
+      // A foreign-origin layer taints the output. Stop instead of serving a stale frame.
+      x.getImageData(0,0,1,1);
+      if(!s.stream){
+        s.stream=c.captureStream(6);
+        var track=s.stream.getVideoTracks()[0];
+        if(!track)throw Error();
+        track.addEventListener("ended",function(){stop(s,true);});
+        s.video.srcObject=s.stream;
+        s.video.play().catch(function(){stop(s,true);});
+      }
+    }catch(e){stop(s,true);}
+  }
+  function entered(s){
+    if(s!==active||!present(s.video))return;
+    clearTimeout(s.deadline);s.entered=true;
+    button.textContent="Exit picture in picture";button.setAttribute("aria-pressed","true");
+    menus("");
+  }
+  function open(s){
+    if(s!==active||live()!==s.display||!s.valid||Date.now()>s.valid||document.hidden){stop(s,true);return;}
+    var v=s.video;
+    if(v.readyState<1)return;
+    var api=method(v);
+    if(!api){stop(s,true);return;}
+    clearTimeout(s.deadline);
+    s.deadline=setTimeout(function(){if(!present(v))stop(s,true);else entered(s);},3500);
+    try{
+      if(api==="standard")v.requestPictureInPicture().then(function(){entered(s);},function(){stop(s,true);});
+      else v.webkitSetPresentationMode("picture-in-picture");
+    }catch(e){stop(s,true);}
+  }
+  button.addEventListener("click",function(e){
+    if(!e.isTrusted||document.hidden||nativeView())return;
+    if(active){
+      if(active.entered||present(active.video))stop(active,false);
+      else if(active.ready)open(active);
+      return;
+    }
+    var d=live(),v=document.createElement("video");
+    if(!d||!HTMLCanvasElement.prototype.captureStream||
+       (!document.pictureInPictureEnabled&&!v.webkitSetPresentationMode)){unavailable();return;}
+    var c=document.createElement("canvas"),w=d.getWidth(),h=d.getHeight();
+    if(!dimensions(w,h)){unavailable();return;}
+    var ratio=Math.min(1,960/Math.max(w,h),Math.sqrt(518400/(w*h)));
+    c.width=Math.max(1,Math.floor(w*ratio));c.height=Math.max(1,Math.floor(h*ratio));
+    var s=active={display:d,canvas:c,ctx:c.getContext("2d",{alpha:false}),video:v,
+        next:0,recent:[],valid:0,expires:Date.now()+10000,stream:null,tag:"",entered:false,ready:false};
+    if(!s.ctx){stop(s,true);return;}
+    v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=false;v.controls=false;
+    v.setAttribute("aria-hidden","true");v.tabIndex=-1;
+    v.style.cssText="position:fixed;inset:0;width:1px;height:1px;opacity:0;pointer-events:none";
+    document.body.appendChild(v);
+    button.textContent="Preparing PiP…";button.removeAttribute("aria-label");
+    v.addEventListener("loadedmetadata",function(){
+      if(active!==s)return;
+      s.ready=true;button.textContent="Open picture in picture";wake();
+      // Some WebKit versions consume activation while the first frame is prepared.
+      // In that case require another deliberate tap, never an automatic retry.
+      if(navigator.userActivation&&navigator.userActivation.isActive)open(s);
+    },{once:true});
+    v.addEventListener("enterpictureinpicture",function(){entered(s);});
+    v.addEventListener("leavepictureinpicture",function(){stop(s,false);});
+    v.addEventListener("webkitpresentationmodechanged",function(){
+      if(present(v))entered(s);else if(s.entered)stop(s,false);
+    });
+    v.addEventListener("error",function(){stop(s,true);});
+    s.deadline=setTimeout(function(){stop(s,true);},15000);
+    proof(s);s.tick=setInterval(function(){
+      if(Date.now()>s.expires)stop(s,true);
+      else draw(s);
+    },100);
+    // Use only pre-existing idle-detection permission, never request a new grant.
+    if(window.IdleDetector&&navigator.permissions)navigator.permissions.query({name:"idle-detection"}).then(function(p){
+      if(s!==active||p.state!=="granted")return;
+      var lock=new IdleDetector();s.lock=new AbortController();
+      lock.addEventListener("change",function(){if(lock.screenState==="locked")stop(s,false);});
+      lock.start({threshold:60000,signal:s.lock.signal}).catch(function(){stop(s,false);});
+    }).catch(function(){});
+  });
+  new MutationObserver(refresh).observe(document.body,{attributes:true,attributeFilter:["data-stage"]});
+  new MutationObserver(refresh).observe(root,{attributes:true,attributeFilter:["data-mios-native-dock"]});
+  function end(){stop(active,false);}
+  // A route change need not tear down a healthy Guacamole tunnel. Recheck
+  // access before sampling more pixels. Actual offline or lost clients end PiP.
+  function handoff(){
+    var s=active;
+    if(!s)return;
+    if(live()!==s.display){stop(s,false);return;}
+    // Do not reuse an in-flight pre-handoff authorization response.
+    if(s.auth){s.auth.abort();s.auth=null;}
+    s.valid=0;
+    proof(s);
+  }
+  if(navigator.connection&&navigator.connection.addEventListener)
+    navigator.connection.addEventListener("change",handoff);
+  window.addEventListener("online",handoff);
+  window.addEventListener("pagehide",end);window.addEventListener("offline",end);
+  document.addEventListener("freeze",end);
+  f.addEventListener("load",end);
+  document.addEventListener("visibilitychange",function(){
+    if(document.hidden&&active&&!present(active.video))end();
+    else if(active)draw(active);
+  });
+  refresh();
+})();
 "##;
 
 /// The on-screen keyboard's style, put on the page once by MiosOsk.mount; it needs the glass variables there.
@@ -1736,15 +2209,15 @@ mod tests {
     #[tokio::test]
     async fn the_page_follows_the_settings_and_works_in_a_browser() {
         // Settings that do not pass fall back to the shipped ones.
-        let vendor = json!({"portal": {"app": {"osk_dvh": [40, 20, 70], "toolbar": "top-center"}, "home": {"phone_max_px": 700}}});
+        let vendor = json!({"portal": {"app": {"osk_dvh": [40, 20, 70], "toolbar": "top-center"}, "home": {"phone_max_px": 700}}, "desktop": {"scaling": {"min_logical_short_px": 400}}});
         let mine = json!({"portal": {
             "app": {"osk_dvh": [50, 30, 80], "osk_px": [800, 400, 1200], "repeat_ms": [300, 30], "toolbar": "top-left",
                     "touch_mode": "direct", "first_frame_s": 7, "short_name": "<My>\n \"box\""},
-            "home": {"phone_max_px": 600}}});
+            "home": {"phone_max_px": 600}}, "desktop": {"scaling": {"min_logical_short_px": 1}}});
         let bad = json!({"portal": {
             "app": {"osk_dvh": [10, 30, 80], "osk_px": "wide", "repeat_ms": [0, 30, 1], "toolbar": "bottom",
                     "touch_mode": "mouse", "first_frame_s": true, "stream_max_width_px": -3},
-            "home": {"phone_max_px": 100, "title": "A title that is longer than an icon's name"}}});
+            "home": {"phone_max_px": 100, "title": "A title that is longer than an icon's name"}}, "desktop": {"scaling": {"min_logical_short_px": 4097}}});
         let none = json!({});
         let shown = |cfg: &AppConfig| {
             json!([
@@ -1755,6 +2228,7 @@ mod tests {
                 cfg.max_height,
                 cfg.phone_max,
                 cfg.short_at,
+                cfg.logical_short,
                 cfg.short_name,
                 cfg.osk_dvh,
                 cfg.osk_px,
@@ -1764,11 +2238,11 @@ mod tests {
         #[rustfmt::skip]
         let rows = [
             ("own", &mine, &vendor, json!(480.5),
-             json!(["top-left", "direct", 7, 0, 0, 600, 480, "My box", [50, 30, 80], [800, 400, 1200], [300, 30]])),
+             json!(["top-left", "direct", 7, 0, 0, 600, 480, 1, "My box", [50, 30, 80], [800, 400, 1200], [300, 30]])),
             ("bad", &bad, &vendor, json!("tall"),
-             json!(["top-center", "touchpad", 20, 0, 0, 700, 520, "A title that is longer t", [40, 20, 70], [980, 420, 1680], [450, 45]])),
+             json!(["top-center", "touchpad", 20, 0, 0, 700, 520, 400, "A title that is longer t", [40, 20, 70], [980, 420, 1680], [450, 45]])),
             ("none", &none, &none, Value::Null,
-             json!(["top-left", "touchpad", 20, 0, 0, 760, 520, "MiOS", [38, 22, 72], [980, 420, 1680], [450, 45]])),
+             json!(["top-left", "touchpad", 20, 0, 0, 760, 520, 360, "MiOS", [38, 22, 72], [980, 420, 1680], [450, 45]])),
         ];
         for (label, own, vendor, short_at, want) in rows {
             let cfg = AppConfig::new(own, vendor, &json!({"short_at_px": short_at}));
@@ -1846,6 +2320,27 @@ mod tests {
             !embed.contains("\"*\""),
             "the tile's message has an address"
         );
+        // Whole pages, from the Python.
+        let mut whole = page(merged(1), "", "dark");
+        whole.pwa = portal_assets::pwa_head(&portal_glass::tests::app(), None);
+        let mesh = ["https://a.tail1.ts.net".to_owned()];
+        #[rustfmt::skip]
+        let rows = [
+            ("page", None, None, "d17c3c903236bfcc7b0450a8a5fe41936a04e1b73aa90df111d0b0e10f08585e"),
+            ("tile", tile, None, "242eb6c543633e9fe74721054462ea11500ef842706fc5242412b263c88f69a7"),
+            ("own", None, Some(&mesh[..]), "e0800b6ba85eddaf0a5ab2c13c71c4c48d74bcad74379e92c5dee1cba0390001"),
+        ];
+        for (label, open, parents, want) in rows {
+            let got = whole.desktop("/x", true, open, parents);
+            assert_eq!(portal_glass::tests::sha(&got), want, "the whole {label}");
+        }
+        // The Android app carries the same grid for older servers.
+        let tools = "tools/mios-portal-app/app/src/main/assets/desktop-grid.js";
+        let root = std::env::var("MIOS_TOML_ROOT").unwrap_or_else(|_| TREE.into());
+        if let Ok(carried) = std::fs::read_to_string(format!("{root}/{tools}")) {
+            let (grid, _) = FIT_JS.split_once("\nfunction fit(").unwrap();
+            assert!(carried.contains(grid), "{tools} has another grid");
+        }
         plain.cfg.toolbar = PLACES[1];
         assert!(
             plain
@@ -2104,7 +2599,7 @@ mod tests {
             return;
         }
         let ran = got.as_object().unwrap();
-        assert_eq!(ran.len(), 17, "{got}");
+        assert_eq!(ran.len(), 24, "{got}");
         for (label, failure) in ran {
             assert!(
                 failure.is_null(),
@@ -2145,6 +2640,24 @@ mod tests {
             ("canvas", "canvasSize(393,852,393,852,{scale:1,width:393,height:852},0,0)", json!({"w": 393, "h": 852})),
             ("canvas above a device keyboard", "canvasSize(393,852,393,852,{scale:1,width:393,height:500},393,852)", json!({"w": 393, "h": 500})),
             ("canvas in a pinch", "canvasSize(393,852,393,852,{scale:2.5,width:150,height:300},393,852)", json!({"w": 393, "h": 852})),
+            ("canvas over the safe area alone, and above a keyboard", "[759,490].map(height=>canvasSize(393,852,393,852,{scale:1,width:393,height},393,852,93))",
+             json!([{"w": 393, "h": 852}, {"w": 393, "h": 490}])),
+            ("a whole window keeps its shape and an even size", "[[440,956],[393,852],[956,440],[820,1180],[360,740]].every(([w,h])=>{const r=wholeFrame(w,h,3,fit(w,h,3,1600,1600));
+              return r.left===0&&r.top===0&&Math.abs(r.width*r.scale-w)<1e-6&&Math.abs(r.height*r.scale-h)<1e-6&&r.pixels.every(n=>n%2===0&&n>0&&n<=1600);})", json!(true)),
+            ("a phone's grid at a fractional ratio", "[[484.0336,1048.7395],[1048.7395,484.0336]].map(([w,h])=>{const r=phoneGrid(w,h,2.975000143,1600,1600,360);
+              return [r.pixels,[r.width,r.height].map(n=>Math.trunc(n*2.975000143)),r.pixels.every(n=>n*120%180===0),[r.left,r.top].every(n=>n>=0&&n<.01)];})",
+             json!([[[642, 1392], [642, 1392], true, true], [[1392, 642], [1392, 642], true, true]])),
+            // Each size also divides by the scale before it: [ratio, the last size, its scale, how many of ten were right].
+            ("a phone's grid through keyboards and turns", "[1.25,1.5,2,2.625,2.75,2.975000143,3,4].map(d=>{let k=240,right=0,r;
+              for(const [w,h] of [[484,1048],[484,976],[484,603],[484,708],[484,599],[484,300],[484,474],[484,763],[1048,484],[484,1048]]){
+                r=phoneGrid(w,h,d,1600,1600,360,k);if(!r)break;const p=r.pixels;
+                right+=p.every((n,i)=>n===Math.trunc([r.width,r.height][i]*d)&&n>0&&n<=1600&&n%2===0&&n*120%k===0&&n*120%r.scale120===0)
+                  &&r.scale120>=120&&r.scale120<=300&&r.scale120%30===0&&r.width*r.scale<=w+1e-6&&r.height*r.scale<=h+1e-6?1:0;k=r.scale120;}
+              return d===2.975000143?[right,r.pixels,k]:[right];})",
+             json!([[10], [10], [10], [10], [10], [10, [642, 1392], 180], [10], [10]])),
+            ("a phone's grid within other limits", "(r=>[r.pixels,r.scale120])(phoneGrid(411,891,3.5,1920,3840,360,240))", json!([[728, 1578], 240])),
+            ("no grid for a size that is none", "[[0,1,2],[1,-1,2],[100,100,NaN],[300,400,0]].map(([w,h,d])=>phoneGrid(w,h,d,1600,1600,360))",
+             json!([null, null, null, null])),
             ("canvas of a turning phone is never square", "[[956,440,440,956],[440,956,956,440],[956,440,956,200]].map(([w,h,width,height])=>
               canvasSize(w,h,w,h,{scale:1,width,height},440,956))", json!([{"w": 956, "h": 440}, {"w": 440, "h": 956}, {"w": 956, "h": 200}])),
             ("canvas not laid out yet", "canvasSize(0,0,393,852,null,0,0)", json!({"w": 393, "h": 852})),
@@ -2230,10 +2743,13 @@ document.addEventListener("pointerdown",function(e){taps.push([e.clientX,e.clien
 if(how==="login"){document.body.innerHTML='<div class="login-ui"><div class="login-fields"><input type="password"></div></div>';}
 else{
   var layer=document.createElement("canvas");layer.width=layer.height=0;
-  var display={getWidth:function(){return w;},getHeight:function(){return h;},getDefaultLayer:function(){return {getCanvas:function(){return layer;}};}};
+  var display=window.display={getWidth:function(){return w;},getHeight:function(){return h;},getDefaultLayer:function(){return {getCanvas:function(){return layer;}};}};
   window.remoteFrame=function(width,height){w=width;h=height;layer.width=w;layer.height=h;
     var x=layer.getContext("2d");x.fillStyle="#000";x.fillRect(0,0,w,h);};
-  var client={client:{sendKeyEvent:function(p,k){keys.push([p,k]);},getDisplay:function(){return display;}},
+  window.composites=0;
+  display.flatten=function(){var copy=document.createElement("canvas");
+    copy.width=w;copy.height=h;copy.getContext("2d").drawImage(layer,0,0);composites++;return copy;};
+  var client=window.client={client:{sendKeyEvent:function(p,k){keys.push([p,k]);},getDisplay:function(){return display;}},
               clientState:{connectionState:"CONNECTING"},clientProperties:{autoFit:true,minScale:0.1,maxScale:3,scale:0.1}};
   window.guacProps=client.clientProperties;
   var scope={client:client,$parent:null,$applyAsync:function(){}};
@@ -2273,6 +2789,53 @@ const socket = () => {
     send(bytes) { window.framesSent.push(new TextDecoder().decode(bytes)); }
   };
 };
+// Only the browser's own small window is made up; the canvas, the video and its track are real.
+const pip = () => {
+  Object.defineProperty(document, 'pictureInPictureEnabled', { value: true });
+  Object.defineProperty(document, 'pictureInPictureElement', { get: () => window.pipVideo || null });
+  HTMLVideoElement.prototype.requestPictureInPicture = function () {
+    window.pipVideo = this;
+    window.pipTrack = this.srcObject.getVideoTracks()[0];
+    this.dispatchEvent(new Event('enterpictureinpicture'));
+    return Promise.resolve({});
+  };
+  document.exitPictureInPicture = async () => {
+    const video = window.pipVideo;
+    window.pipVideo = null;
+    video.dispatchEvent(new Event('leavepictureinpicture'));
+  };
+  // What is drawn into the small picture, and from how many pixels.
+  const { captureStream } = HTMLCanvasElement.prototype, { drawImage, fillRect } = CanvasRenderingContext2D.prototype;
+  const small = (c) => c.width === 960 && c.height === 540;
+  window.budget = [];
+  HTMLCanvasElement.prototype.captureStream = function (rate) { window.output = this; window.rate = rate; return captureStream.call(this, rate); };
+  CanvasRenderingContext2D.prototype.fillRect = function (...args) {
+    if (small(this.canvas)) budget.push({ at: performance.now(), pixels: 0 });
+    return fillRect.apply(this, args);
+  };
+  CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+    if (small(this.canvas)) {
+      if (args.length !== 8 || args[3] !== 1) throw Error('a whole picture is read');
+      budget.at(-1).pixels += args[2] * args[3];
+    }
+    return drawImage.call(this, source, ...args);
+  };
+};
+// Every answer to the question whether the person is still signed in.
+const proofs = async (page, status) => {
+  const seen = [];
+  await page.route('**/portal/home.js', (route) => { seen.push(1); return route.fulfill({ status: status(), contentType: 'application/javascript', body: '' }); });
+  return seen;
+};
+const openPip = async (page, ready) => {
+  const press = async () => { await page.click('#handle'); await page.click('#pip'); };
+  await press();
+  await page.waitForFunction((ready) => eval(ready) || document.querySelector('#pip').textContent === 'Open picture in picture', ready);
+  if (!await page.evaluate(ready)) await press();
+};
+const started = (page) => stream(page).evaluate(() => performance.timeOrigin);
+const pixels = (page) => page.getAttribute('#stream', 'data-pixels');
+const wide = { viewport: { width: 1100, height: 700 } };
 const rows = (page) => page.evaluate(() => JSON.parse(framesSent.at(-1).replace(/^1/, '')).rows);
 
 // name: [device ("" is the phone), page, script before it, what is done]
@@ -2484,6 +3047,173 @@ const cases = {
     assert.ok(less.height < height && less.y + less.height <= 370, `${less.y} + ${less.height}`);
     await visible(page, 664);
     near((await size()).height, height, 1, 'height given back');
+  }],
+  'a large desktop in a small window is read line by line from the one client': [wide, 'wide', pip, async (page) => {
+    const seen = await proofs(page, () => 200);
+    await stream(page).evaluate(() => {
+      remoteFrame(3840, 2160);
+      const canvas = display.getDefaultLayer().getCanvas();
+      window.first = client;
+      window.flat = 0;
+      display.flatten = () => { flat++; throw Error('no whole copy'); };
+      const layer = (c, x, y, z) => ({ width: c.width, height: c.height, alpha: 255, x, y, z, matrix: [1, 0, 0, 1, 0, 0], children: {}, getCanvas: () => c, getElement: () => c });
+      const tile = (colour, z) => {
+        const c = Object.assign(document.createElement('canvas'), { width: 400, height: 200 }), g = c.getContext('2d');
+        g.fillStyle = colour;
+        g.fillRect(0, 0, 400, 200);
+        return layer(c, 80, 80, z);
+      };
+      window.base = layer(canvas, 0, 0, 0);
+      display.getDefaultLayer = () => base;
+      base.children = { upper: { ...tile('red', 2), alpha: 128 }, lower: tile('blue', 1) };
+    });
+    const since = await started(page);
+    await openPip(page, '!!window.pipVideo');
+    await page.waitForFunction(() => window.pipVideo && pipVideo.videoWidth === 960 && budget.length >= 2);
+    assert.deepEqual(await page.evaluate(() => [output.width, output.height, rate]), [960, 540, 6]);
+    assert.deepEqual(await page.evaluate(() => Array.from(output.getContext('2d').getImageData(32, 32, 1, 1).data)), [128, 0, 127, 255]);
+    // Another network: the sign-in is asked for again, the picture goes on.
+    const before = seen.length;
+    await page.evaluate(() => { window.track = pipTrack; (navigator.connection || window).dispatchEvent(new Event(navigator.connection ? 'change' : 'online')); });
+    await stream(page).evaluate(() => { const g = base.children.upper.getCanvas().getContext('2d'); g.fillStyle = 'lime'; g.fillRect(0, 0, 400, 200); });
+    await page.waitForFunction(() => output.getContext('2d').getImageData(32, 32, 1, 1).data[1] >= 127);
+    assert.ok(seen.length > before);
+    assert.ok(await page.evaluate(() => track === pipTrack && pipTrack.readyState === 'live'));
+    assert.deepEqual(await stream(page).evaluate(() => [performance.timeOrigin, client === first, flat, w, h]), [since, true, 0, 3840, 2160]);
+    assert.equal(await page.locator('iframe').count(), 1);
+    assert.ok(await page.evaluate(() => budget.every((b) => {
+      const last = budget.filter((a) => a.at <= b.at && a.at > b.at - 990);
+      return b.pixels > 0 && b.pixels <= 4194304 && last.length <= 6 && last.reduce((n, s) => n + s.pixels, 0) <= 8000000;
+    })));
+    // Too much to read ends it; it is never read whole instead.
+    await stream(page).evaluate(() => { base.children = { a: { ...base, z: 1, children: {} }, b: { ...base, z: 2, children: {} } }; });
+    await page.waitForFunction(() => !window.pipVideo && pipTrack.readyState === 'ended');
+    assert.equal(await stream(page).evaluate(() => flat), 0);
+    assert.equal(await page.locator('video').count(), 0);
+  }],
+  'the small window ends with the sign-in': [wide, 'wide', pip, async (page) => {
+    let status = 200;
+    await proofs(page, () => status);
+    await page.evaluate(() => { CanvasRenderingContext2D.prototype.drawImage = Object.getPrototypeOf(document.createElement('canvas').getContext('2d')).drawImage; });
+    await stream(page).evaluate(() => remoteFrame(800, 600));
+    const since = await started(page);
+    assert.equal(await stream(page).evaluate(() => composites), 0);
+    await openPip(page, '!!window.pipVideo');
+    await page.waitForFunction(() => window.pipVideo && pipVideo.videoWidth > 0 && pipVideo.muted);
+    await page.waitForFunction(() => document.querySelector('#stream').contentWindow.composites >= 3);
+    assert.equal(await page.locator('iframe').count(), 1);
+    assert.equal(await page.evaluate(() => pipTrack.readyState), 'live');
+    assert.ok(await page.evaluate(() => pipVideo.videoWidth * pipVideo.videoHeight) <= 518400);
+    status = 401;
+    await page.waitForFunction(() => !window.pipVideo && !document.querySelector('video'));
+    assert.equal(await page.evaluate(() => pipTrack.readyState), 'ended');
+    assert.equal(await started(page), since);
+  }],
+  'a browser that refuses the small window says so': [wide, 'wide', () => {
+    Object.defineProperty(document, 'pictureInPictureEnabled', { value: false });
+    HTMLVideoElement.prototype.webkitSupportsPresentationMode = () => true;
+    HTMLVideoElement.prototype.webkitSetPresentationMode = () => { throw Error('Unavailable'); };
+  }, async (page) => {
+    await proofs(page, () => 200);
+    await openPip(page, `!document.querySelector('video')`);
+    await page.waitForFunction(() => document.querySelector('#pip').textContent === 'PiP unavailable here');
+    assert.equal(await page.getAttribute('#pip', 'aria-pressed'), 'false');
+    assert.equal(await page.locator('video').count(), 0);
+    assert.equal(await page.locator('iframe').count(), 1);
+  }],
+  'the Android app gets a whole grid at once and keeps the client': [{ viewport: { width: 484, height: 1048 }, isMobile: true, hasTouch: true,
+    deviceScaleFactor: 2.975000143, userAgent: 'Mozilla/5.0 (Linux; Android; wv) AppleWebKit/537.36 Mobile' }, 'wide', null, async (page) => {
+    const says = async (name, want) => assert.equal(await page.getAttribute('body', name), want);
+    const settled = (want) => page.waitForFunction((want) => document.getElementById('stream').dataset.pixels === want, want);
+    const since = await started(page);
+    assert.equal(await pixels(page), '642x1392');
+    assert.equal(await page.getAttribute('#stream', 'data-planned-scale120'), '180');
+    await says('data-display-adaptive', 'unverified');
+    const press = () => page.evaluate(() => document.getElementById('touchsize').click());
+    await press();
+    await page.waitForFunction(() => document.getElementById('stream').dataset.plannedScale120 === '120');
+    const size = (await pixels(page)).split('x').map(Number);
+    assert.ok(Math.min(...size) >= 360 && Math.min(...size) < 450, `${size}`);
+    await stream(page).evaluate((_, [w, h]) => remoteFrame(w, h), size);
+    await page.waitForFunction(() => document.body.dataset.displayResolution === 'matched');
+    assert.equal(await page.getAttribute('#stream', 'data-framebuffer'), size.join('x'));
+    await says('data-display-adaptive', 'unverified');
+    await page.touchscreen.tap(242, 524);
+    const [x, y, w, h] = await stream(page).evaluate(() => taps.at(-1));
+    near(x / w, 0.5, 0.02, 'tap x');
+    near(y / h, 0.5, 0.02, 'tap y');
+    await press();
+    await settled('642x1392');
+    // While the phone turns, both sides can be the long one for a moment: the picture stays.
+    await page.setViewportSize({ width: 1048, height: 1048 });
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    assert.equal(await pixels(page), '642x1392');
+    assert.deepEqual(await stream(page).evaluate(() => [innerWidth, innerHeight]), [216, 468]);
+    for (const [width, height] of [[484, 1048], [484, 708], [1048, 484], [484, 1048]]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForFunction(([w, h]) => {
+        const a = document.getElementById('stream'), r = a.getBoundingClientRect();
+        const size = [a.clientWidth, a.clientHeight].map((n) => Math.floor(n * devicePixelRatio));
+        return size.every((n) => n > 0 && n % 2 === 0 && n <= 1600) && a.dataset.pixels === size.join('x') && Math.abs(r.width - w) < 2 && Math.abs(r.height - h) < 2;
+      }, [width, height]);
+      assert.equal((await box(page, '#view')).y, 0);
+    }
+    assert.equal(await started(page), since);
+    await settled('642x1392');
+  }],
+  "the desktop ends at the app's own controls": [{ viewport: { width: 484, height: 1048 }, isMobile: true, hasTouch: true }, 'draw', () => {
+    document.addEventListener('DOMContentLoaded', () => {
+      const root = document.documentElement;
+      root.setAttribute('data-mios-native-dock', 'true');
+      root.style.setProperty('--mios-safe-top', '49px');
+      root.style.setProperty('--mios-safe-bottom', '96px');
+    });
+  }, async (page) => {
+    const since = await started(page);
+    for (const bottom of [96, 24, 96]) {
+      await page.evaluate((b) => document.documentElement.style.setProperty('--mios-safe-bottom', b + 'px'), bottom);
+      await page.waitForFunction((b) => {
+        const [view, picture] = ['view', 'stream'].map((id) => document.getElementById(id).getBoundingClientRect());
+        return view.top === 49 && view.bottom === innerHeight - b && Math.abs(picture.height - view.height) < 4;
+      }, bottom);
+      assert.ok(await page.isHidden('.mios-osk'));
+    }
+    await page.evaluate(() => document.documentElement.setAttribute('data-mios-native-desktop', 'true'));
+    await page.waitForFunction(() => document.getElementById('view').getBoundingClientRect().top === 0);
+    assert.equal((await box(page, '#view')).height, 1048);
+    assert.equal(await started(page), since);
+  }],
+  'an installed page reaches the edge of its window': [{ viewport: { width: 440, height: 956 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 }, 'wide', installed, async (page) => {
+    const since = await started(page);
+    for (const [width, height, gap] of [[440, 956, 62], [393, 852, 59], [956, 440, 34], [820, 1180, 48], [360, 740, 0]]) {
+      await page.setViewportSize({ width, height });
+      await visible(page, height - gap);
+      await page.waitForFunction((h) => Math.abs(document.querySelector('#stream').getBoundingClientRect().bottom - h) < 1, height);
+      const at = await box(page, '#stream');
+      near(at.x, 0, 1, 'left');
+      near(at.y, 0, 1, 'top');
+      near(at.width, width, 1, 'width');
+      assert.equal(await page.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight - 1).id), 'stream');
+    }
+    await page.evaluate(() => document.querySelector('#kbd').focus());
+    await visible(page, 398);
+    await page.waitForFunction(() => Math.abs(document.querySelector('#stream').getBoundingClientRect().height - 398) < 1);
+    assert.equal(await started(page), since);
+  }],
+  'the display check of the home measures without a stream': [{ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }, 'home', installed, async (page) => {
+    await page.click('.mh-user summary');
+    await page.click('[data-act=display-check]');
+    const check = page.locator('.mh-display-check'), says = await check.innerText();
+    assert.ok(says.includes('root 2') && says.includes('Bottom hit') && !says.includes('http'), says);
+    for (const [width, height] of [[390, 844], [844, 390], [360, 740]]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForFunction((h) => {
+        const bottom = (at) => document.querySelector(at).getBoundingClientRect().bottom;
+        return Math.abs(bottom('.mh-edge-fixed') - h) < 1 && Math.abs(bottom('.mh-edge-shell') - bottom('.mh-shell')) < 1;
+      }, height);
+    }
+    await check.locator('button').click();
+    assert.equal(await page.locator('.mh-display-check, #stream').count(), 0);
   }],
   'a tile takes no input and asks its page to open': ['', 'tile', null, async (page) => {
     const frame = page.frameLocator('#t');

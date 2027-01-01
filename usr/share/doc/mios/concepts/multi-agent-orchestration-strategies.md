@@ -91,7 +91,7 @@ Make the **topology** (pipeline / hierarchical / swarm / mesh) and **debate-prot
 | Cheap contribution eval (introspective LOO) → reputation | MAO-07 | task_161 | P3 |
 | Selectable topology + debate protocol from SSOT | MAO-08 | task_162 | P2 |
 
-All items: flag-gated in `mios.toml` (`[agents.orchestration]`), **model-driven triggers** (no keyword gates), degrade-open, reuse agent-pipe + pgvector + A2A. Heavy strategies (deliberation) default **off** and route only model-classified consequential tasks (the 62× token reality).
+All items: flag-gated in `mios.toml` (`[orchestration]`), **model-driven triggers** (no keyword gates), degrade-open, reuse agent-pipe + pgvector + A2A. Heavy strategies (deliberation) default **off** and route only model-classified consequential tasks (the 62× token reality).
 
 ---
 

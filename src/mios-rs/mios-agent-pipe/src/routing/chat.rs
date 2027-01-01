@@ -716,8 +716,8 @@ async fn chat_completion(
 
     let streaming = py::truthy(&body["stream"]);
     // An agent command is not planned, replayed or tried again. One further up in the history does not count.
-    let command = last_raw.trim();
-    if command.split_whitespace().next() == Some("/agent")
+    let command = py::strip(last_raw);
+    if command.split(py::is_space).next() == Some("/agent")
         && messages.last().is_some_and(|m| m["role"] == "user")
     {
         if stranger() {
@@ -1177,6 +1177,7 @@ pub(crate) mod tests {
             toolcatalogue as catalogue,
             toolsurface::worker_tools_surface_async,
         },
+        transport::mcp_gateway::{mcp_client_shutdown, mcp_client_startup, put_test_tool},
     };
     use axum::{extract::Path, http::Request, routing::any, Router};
     use std::{
@@ -2340,59 +2341,6 @@ pub(crate) mod tests {
         );
     }
 
-    // ---- agent commands --------------------------------------------------------------------------
-
-    /// An agent command goes to the declared local tool alone, once, and to no model.
-    #[tokio::test]
-    async fn agent_commands_go_only_to_the_declared_local_tool() {
-        const ON: &str = "[mcp.agents]\nenabled = true\ncommand_server = \"here\"";
-        const OFF: &str = "[mcp.agents]\nenabled = false\ncommand_server = \"here\"";
-        let host = Host::start(Says::default()).await;
-        // A stdio tool without a connection answers with its own name, so the call is seen to reach it.
-        let reached = "MCP client unavailable: mcp.here.mios_agent_command";
-        for (toml, server, transport, want) in [
-            (ON, "here", "stdio", reached),
-            (ON, "here", "http", "command tool is unavailable"),
-            (ON, "there", "stdio", "command tool is unavailable"),
-            (OFF, "here", "stdio", "command source is not configured"),
-        ] {
-            let app = host.app(toml, &[("MIOS_AGENT_PIPE_INGRESS_KEY", "fixture-key")]);
-            let info =
-                json!({"server_id": server, "tool": "mios_agent_command", "transport": transport});
-            crate::transport::mcp_gateway::put_test_tool(
-                &app,
-                &format!("mcp.{server}.mios_agent_command"),
-                info,
-            );
-            for stream in [false, true] {
-                let body = ask(" /agent list", json!({"stream": stream})).to_string();
-                let (status, text) = send(&app, "/v1/chat/completions", "fixture-key", &body).await;
-                let said = answer(&text);
-                assert!(
-                    status == 200 && said.contains(want),
-                    "{server} {transport}: {said}"
-                );
-                let (status, text) = send(&app, "/v1/chat/completions", "wrong", &body).await;
-                assert!(status == 401 && !text.contains(want), "{text}");
-            }
-            assert_eq!(host.kinds(), Vec::<String>::new(), "no model is asked");
-        }
-        let app = host.app(ON, &[]);
-        for (text, more) in [
-            ("/agent list", json!({"tool_choice": "none"})),
-            ("/agents list", json!({})),
-            (
-                "/agent list",
-                json!({"messages": [{"role": "user", "content": "/agent list"},
-                {"role": "assistant", "content": "an earlier answer"}]}),
-            ),
-        ] {
-            let body = ask(text, more).to_string();
-            let (_, said) = send(&app, "/v1/chat/completions", "", &body).await;
-            assert!(!said.contains("node-local agent command"), "{body}: {said}");
-        }
-    }
-
     // ---- requests without tools ------------------------------------------------------------------
 
     /// What reaches the model of a request without tools, and what comes back.
@@ -2779,6 +2727,196 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    /// A node's own agent tool server: it answers with what it was asked, refuses an agent it does not know, and can die.
+    const AGENT_SERVER: &str = r#"
+import json, os, sys
+for line in sys.stdin:
+    asked = json.loads(line)
+    method, params = asked.get("method"), asked.get("params") or {}
+    reply = {"error": {"code": -32601, "message": "unknown method"}}
+    if method == "initialize":
+        reply = {"result": {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "agents", "version": "1"}}}
+    elif method == "tools/list":
+        reply = {"result": {"tools": [{"name": sys.argv[1], "inputSchema": {"type": "object",
+            "properties": {"command": {"type": "string"}}, "required": ["command"]}}]}}
+    elif method == "tools/call":
+        command = params["arguments"]["command"]
+        if command.endswith("die"):
+            os._exit(1)
+        refused = command not in ("/agent", "/agent list")
+        reply = {"result": {"content": [{"type": "text", "text": command}], "isError": refused}}
+    if "id" in asked:
+        print(json.dumps({"jsonrpc": "2.0", "id": asked["id"], **reply}), flush=True)
+"#;
+
+    #[tokio::test]
+    async fn an_agent_command_goes_to_the_nodes_own_server_and_to_no_model() {
+        const CHAT: &str = "/v1/chat/completions";
+        const TOOL: &str = "mios_agent_command";
+        let host = Host::start(Says::default()).await;
+        let keys = json!({"fixture-enrolled": {"principal": "fixture", "scope": "read"}});
+        std::fs::write(host.folder.path().join("keys.json"), keys.to_string()).unwrap();
+        let home = host.folder.path().to_str().unwrap();
+        let locked = [
+            ("HOME", home),
+            ("MIOS_AGENT_PIPE_INGRESS_KEY", "fixture-key"),
+        ];
+        let table = |enabled: bool, server: &str, tool: &str| {
+            format!(
+                "[mcp.agents]\nenabled = {enabled}\ncommand_server = '{server}'\n[mcp.servers.near]\n\
+                 transport = 'stdio'\ncommand = 'python3'\nargs = ['-c', '''{AGENT_SERVER}''', '{tool}']"
+            )
+        };
+        let app = host.app(&table(true, "near", TOOL), &locked[..1]);
+        mcp_client_startup(&app).await;
+        let said = |text: &str, refused: bool| json!({"content": [{"type": "text", "text": text}], "isError": refused, "resultType": "complete"});
+        let user = |content: Value| json!({"role": "user", "content": content});
+        let one = |text: &str| json!([user(text.into())]);
+        let list = said("/agent list", false);
+        let lost = json!({"error": "MCP call outcome unknown; reconcile before retrying", "code": -32001,
+            "tool": "mcp.near.mios_agent_command", "outcome": "unknown_effect"});
+        let (asks, hello) = (user("/agent list".into()), user("hello".into()));
+        let done = json!({"role": "assistant", "content": "done"});
+        // What the server answered, or None for a turn that a model answers.
+        for (label, messages, wanted) in [
+            ("listed", one("/agent list"), Some(list.clone())),
+            (
+                "spaces around it",
+                one(" \n/agent list\u{1f} "),
+                Some(list.clone()),
+            ),
+            (
+                "nothing behind it",
+                one("/agent"),
+                Some(said("/agent", false)),
+            ),
+            (
+                "an accent",
+                one("/agent\tstatus café"),
+                Some(said("/agent\tstatus café", true)),
+            ),
+            (
+                "an unknown agent",
+                one("/agent status x"),
+                Some(said("/agent status x", true)),
+            ),
+            (
+                "a misspelled verb",
+                one("/agent lst"),
+                Some(said("/agent lst", true)),
+            ),
+            ("a misspelled command", one("/agents list"), None),
+            ("capitals", one("/Agent list"), None),
+            ("within a sentence", one("please /agent list"), None),
+            (
+                "in parts",
+                json!([user(json!([{"type": "text", "text": "/agent list"}]))]),
+                None,
+            ),
+            (
+                "later in a conversation",
+                json!([hello, done, asks]),
+                Some(list.clone()),
+            ),
+            ("already answered", json!([asks, done]), None),
+            ("before another question", json!([asks, hello]), None),
+            ("the server dies", one("/agent die"), Some(lost)),
+        ] {
+            for stream in [false, true] {
+                let label = format!("{label}, stream {stream}");
+                let body = json!({"model": "m", "messages": messages, "stream": stream});
+                let (status, text) = send(&app, CHAT, "", &body.to_string()).await;
+                assert_eq!(status, 200, "{label}: {text}");
+                let (got, asked) = (answer(&text), host.kinds());
+                let Some(wanted) = &wanted else {
+                    assert!(!asked.is_empty(), "{label}: {got}");
+                    assert!(!got.contains("isError"), "{label}: {got}");
+                    continue;
+                };
+                assert_eq!(got, py::dumps(wanted), "{label}");
+                assert_eq!(asked, [""; 0], "{label}");
+            }
+        }
+        mcp_client_shutdown(&app).await;
+
+        // Who may ask, and where the command never goes.
+        let unset = json!({"error": "node-local agent command source is not configured"});
+        let missing = json!({"error": "node-local agent command tool is unavailable"});
+        let here = table(true, "near", TOOL);
+        for (label, table, key, choice, status, wanted) in [
+            ("the key", &here, "fixture-key", "auto", 200, Some(&list)),
+            (
+                "an enrolled key",
+                &here,
+                "fixture-enrolled",
+                "auto",
+                200,
+                Some(&list),
+            ),
+            ("no key", &here, "", "auto", 401, None),
+            ("a wrong key", &here, "fixture-unknown", "auto", 401, None),
+            ("no tools wanted", &here, "fixture-key", "none", 200, None),
+            (
+                "another tool",
+                &table(true, "near", "x"),
+                "fixture-key",
+                "auto",
+                200,
+                Some(&missing),
+            ),
+            (
+                "another server",
+                &table(true, "far", TOOL),
+                "fixture-key",
+                "auto",
+                200,
+                Some(&missing),
+            ),
+            (
+                "no server",
+                &table(true, "", TOOL),
+                "fixture-key",
+                "auto",
+                200,
+                Some(&unset),
+            ),
+            (
+                "switched off",
+                &table(false, "near", TOOL),
+                "fixture-key",
+                "auto",
+                200,
+                Some(&unset),
+            ),
+        ] {
+            let app = host.app(table, &locked);
+            mcp_client_startup(&app).await;
+            let body = ask("/agent list", json!({"tool_choice": choice})).to_string();
+            let (got, text) = send(&app, CHAT, key, &body).await;
+            assert_eq!(got, status, "{label}: {text}");
+            let plain = status == 200 && wanted.is_none();
+            assert_eq!(host.kinds(), vec!["plain"; usize::from(plain)], "{label}");
+            if let Some(wanted) = wanted {
+                assert_eq!(answer(&text), py::dumps(wanted), "{label}");
+            } else if !plain {
+                let error = json!({"error": {"message": "unauthorized",
+                    "type": "invalid_request_error"}});
+                assert_eq!(text, error.to_string(), "{label}");
+            }
+            mcp_client_shutdown(&app).await;
+        }
+
+        // A server reached over the network is not this node's own.
+        let table = "[mcp.agents]\nenabled = true\ncommand_server = 'near'";
+        let app = host.app(table, &locked[..1]);
+        let remote = json!({"server_id": "near", "transport": "http"});
+        put_test_tool(&app, "mcp.near.mios_agent_command", remote);
+        let body = ask("/agent list", json!({})).to_string();
+        let (_, text) = send(&app, CHAT, "", &body).await;
+        assert_eq!(answer(&text), py::dumps(&missing), "a remote server");
     }
 
     // ---- the shipped tools -----------------------------------------------------------------------

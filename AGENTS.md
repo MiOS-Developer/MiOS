@@ -41,7 +41,7 @@ operator request. The run, refill, publish and install rules live in
 (the head brief); the routing paragraph lives in
 [`usr/share/mios/ai/system.md`](usr/share/mios/ai/system.md) § MiOS workspace routing.
 Agent roles: `.agents/agents/<role>.md`, projected to each CLI by
-`tools/render-mios-workspace-agent.py`.
+`mios-gen render-mios-workspace-agent.py`.
 
 ## 0. What MiOS is (so this repo's job makes sense)
 
@@ -63,7 +63,7 @@ and nothing else defines agent behaviour:
 | Repo contract | this `AGENTS.md` (nearest wins; nested ones only narrow it) | read natively; `CLAUDE.md` / `GEMINI.md` import it |
 | Identity ("soul") | `/MiOS.md`; Hermes delta `usr/share/mios/ai/hermes-soul.md` | injected by agent-pipe; synced to Hermes homes |
 | Grounding + routing | `usr/share/mios/ai/system.md` | loaded by every MiOS prompt layer |
-| Roles | `.agents/agents/<role>.md` + `usr/share/mios/ai/mios-workspace-agent.md` | `tools/render-mios-workspace-agent.py` → `.claude/` `.codex/` `.opencode/` `.gemini/` `.vibe/` `.github/agents` + `.agents/subagents.json` |
+| Roles | `.agents/agents/<role>.md` + `usr/share/mios/ai/mios-workspace-agent.md` | `mios-gen render-mios-workspace-agent.py` → `.claude/` `.codex/` `.opencode/` `.gemini/` `.vibe/` `.github/agents` + `.agents/subagents.json` |
 | Skills | Agent Skills trees: `-dev-loop/skills`, `.agents/skills`, `/usr/share/mios/ai/skills` | `[agent_cli.skills]`: linked into every CLI's user skill dir on each agent launch (`/dev-loop` included) |
 | Tools | MiOS-MCP (`usr/libexec/mios/mios-mcp-server`, `[verbs.*]`) | `_project_agent_clients` registers `mios-control` in every CLI |
 

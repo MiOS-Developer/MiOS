@@ -113,7 +113,7 @@ limit the same pipeline yields the core first and the rest degrades open.
   `status = "partial"`; no variant names a profile.
 - **R8. The mirror.** `.devcontainer/Containerfile` is in
   `[bootstrap.sync].mirror_files` (`mios.toml:11788`), gated by
-  `tools/sync-bootstrap.py --check`, and mirrored into -dev-loop under
+  `tools/lib/native.sh mios-gen bootstrap-sync --check`, and mirrored into -dev-loop under
   `tests/test_devcontainer_mirror.py` (`.devcontainer/Containerfile:1-5`).
 - **R9. Seeding.** `check_db_seed_coverage` (`tools/drift-checks.py:3473`) fails
   on any top-level SSOT section missing from `_CANONICAL_SECTIONS`
