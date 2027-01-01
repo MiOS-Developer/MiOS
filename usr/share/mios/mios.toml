@@ -2486,7 +2486,6 @@ windows_shared = [
   "mios-browser",
   "mios-comment-lex",
   "mios-drift-runner",
-  "mios-diff-accrue",
   "mios-edge-status",
   "mios-hardcode-lint",
   "mios-render-quadlets",
@@ -2630,7 +2629,7 @@ compat_dirs = []
 
 [build.native.categories.services]
 # Service-facing programs; systemd Type= independently defines their lifecycle.
-binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec", "mios-diff-accrue"]
+binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec"]
 install_dir = "/usr/libexec/mios"
 expose_bin = false
 compat_dirs = []
@@ -30292,7 +30291,7 @@ repos = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.r
 # CI-only extras the harness needs beyond that set: sandbox tests (bubblewrap),
 # composefs sealing (mkcomposefs, composefs-info), unit verification
 # (systemd-analyze), the lint tier's pwsh and a Fedora-built .NET SDK, the
-# systemd-boot EFI program test-usb-format installs, test-boot-chain-verify's
+# systemd-boot EFI program the disks_and_media tests install, test-boot-chain-verify's
 # real-compiler tier (system ukify + the systemd-boot EFI stub build a UKI from the
 # image's own kernel, signed with sbsign and checked against a second key with
 # sbverify: systemd-ukify, sbsigntools), and the real OVMF firmware/descriptor
@@ -38259,7 +38258,7 @@ default_ref = "HEAD"
 # Android USB tether: the CDC-NCM link every Android-node task depends on.
 # Consumer: usr/libexec/mios/mios-tether-android (status, setup_host). The udev
 # rule usr/lib/udev/rules.d/99-mios-ncm.rules carries the same NCM ids (udev
-# cannot read this file); tests/test-task-3153-usb-cdc-ncm-gadget.py pins them equal.
+# cannot read this file); src/mios-rs/mios-tests/src/phones_and_nanokvm/phones.rs pins them equal.
 # Gadget-side switching is documented, never assumed: the stock AOSP gadget
 # instance is rndis.gs4 and Android init unbinds by writing "none" to UDC.
 [edge.android_tether]

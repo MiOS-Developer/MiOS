@@ -698,7 +698,12 @@ emit = "directory"
         }
         let templates = checkout.join(TEMPLATES);
         let mut kinds: Vec<_> = config["templates"].as_table().unwrap().keys().collect();
-        kinds.retain(|kind| templates.join(kind).exists());
+        // A template with `scaffold = false` belongs to the generator that fills it.
+        let scaffolded = |kind: &str| config["templates"][kind].get("scaffold");
+        kinds.retain(|kind| {
+            templates.join(kind).exists()
+                && scaffolded(kind).and_then(Value::as_bool) != Some(false)
+        });
         kinds.sort_unstable();
         assert!(kinds.len() >= 30);
         assert_eq!(kinds, goldens.keys().collect::<Vec<_>>());
