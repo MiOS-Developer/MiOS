@@ -175,6 +175,7 @@ Item {
         radius: Glass.cornerFor(height)
         color: keyboardRoot.theme.withAlpha(keyboardRoot.theme.bg, keyboardRoot.theme.panelOpacity)
         specular: keyboardRoot.loginOnly
+        contourLight: !keyboardRoot.loginOnly
     }
 
     Column {
@@ -477,6 +478,7 @@ Item {
     // Key button delegate component
     component KeyButton: GlassSurface {
         id: btn
+        contourLight: !keyboardRoot.loginOnly
         property string text: ""
         property string key: ""
         property real flex: 1.0
