@@ -460,7 +460,7 @@ const CASES: &[Case] = &[
         ];
         assert_eq!(seen.collect::<Vec<_>>(), wanted);
         assert_eq!(parts[0]["start_sector"], 2048);
-        assert_eq!(parts[0]["end_sector"], 4096 * 2048 - 1);
+        assert_eq!(parts[0]["end_sector"], 2048 + 4096 * 2048 - 1);
         assert!(parts[1]["start_sector"].as_u64() > parts[0]["end_sector"].as_u64());
         plan("/dev/nvme0n1", "").refused("Refusing to format potential system disk")?;
 

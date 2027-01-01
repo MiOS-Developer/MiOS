@@ -146,7 +146,37 @@ const SOULS: &[Case] = &[
         || {
             let boot = text("usr/libexec/mios/mios-hermes-firstboot");
             lacks(boot, &["v[\"enabled\"] = False"])?;
-            assert_eq!(boot.matches("v.pop(\"enabled\", None)").count(), 2);
+            has(boot, &["v.pop(\"enabled\", None)"])?;
+            // The person's own config is made from the one above, which PyYAML has written.
+            let make = between(boot, "if /usr/libexec/mios/mios-toml-get ", ">/dev/null");
+            let dir = tempfile::tempdir()?;
+            let python = "import sys, yaml
+config = yaml.safe_load(open(sys.argv[1]))
+config['toolsets'] = ['web']
+config['mcp_servers']['mios']['enabled'] = False
+yaml.safe_dump(config, open('data.yaml', 'w'), sort_keys=False, default_flow_style=False)";
+            let shipped = repo().join("usr/share/mios/hermes/config.yaml");
+            let run_in = |program| run(program).dir(dir.path());
+            let shipped = ["-c", python, &shipped.display().to_string()];
+            run_in("python3").args(shipped).ok()?;
+            let go = format!("\"$MIOS_TOML_GET\" {make}");
+            let go = run_in("bash").args(["-c", &go]);
+            go.env("HERMES_DATA_CFG", "data.yaml")
+                .env("_u_cfg", "own.yaml")
+                .env("_AGENT_ENDPOINT", "http://h/v1/")
+                .env("_AGENT_MODEL", "m")
+                .ok()?;
+            let python = "import yaml
+old, new = (yaml.safe_load(open(f + '.yaml')) for f in ('data', 'own'))
+orchestrator = new['custom_providers'].pop()
+print(new['model'], new['toolsets'], orchestrator['name'])
+del old['mcp_servers']['mios']['enabled']
+for key in 'model', 'toolsets':
+    old[key] = new[key]
+assert new == old, (old, new)";
+            let own = run_in("python3").args(["-c", python]).ok()?;
+            let model = "{'provider': 'custom:mios-orchestrator', 'default': 'm', 'base_url': 'http://h/v1', 'api_key': ''}";
+            assert_eq!(own, format!("{model} [] mios-orchestrator\n"));
             has(
                 text("usr/libexec/mios/mios-hermes-soul-sync"),
                 &["mios-hermes-surface.py"],
