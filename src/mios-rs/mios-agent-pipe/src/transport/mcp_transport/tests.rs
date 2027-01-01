@@ -61,6 +61,9 @@ for line in sys.stdin:
             back = {k: params[k] for k in ("inputResponses", "requestState") if k in params}
             given = given + [back] if back else []
             rounds = reply["rounds"]
+            if rounds[0] == "ask":
+                url = {"mode": "url", "message": "m", "url": "u"}
+                rounds = [{"inputRequests": {"b": {"method": "elicitation/create", "params": url}}}] * rounds[1]
             reply = {"content": [], "structuredContent": {"given": given}}
             if len(given) < len(rounds):
                 reply = {"resultType": "input_required", **rounds[len(given)]}
@@ -328,6 +331,8 @@ async fn a_child_process_is_started_asked_and_ended() {
             call echo 5 {"reply": {"rounds": [{"requestState": 5}]}} |  | UNKNOWN
             call echo 5 {"reply": {"rounds": [{"inputRequests": {"b": {"method": "roots/list", "params": {"mode": "url", "message": "m", "url": "u"}}}, "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "a"}]}]}} | /result/isError | false
             call echo 5 {"reply": {"rounds": [{"inputRequests": {"b": {"method": "roots/list"}}, "content": []}]}} |  | UNKNOWN
+            call echo 5 {"reply": {"rounds": ["ask", 10]}} | /result/structuredContent/given/9/inputResponses | {"b": {"action": "decline"}}
+            call echo 5 {"reply": {"rounds": ["ask", 11]}} |  | UNKNOWN
             call echo 5 {"reply": {"rounds": [{"requestState": 5, "content": [{"text": "a"}]}]}} |  | UNKNOWN
             call echo 5 {"reply": {"rounds": [{"requestState": 5, "content": [{"type": "text", "text": "a"}]}]}} | /result/content | [{"type": "text", "text": "a"}]
             call echo 5 {"reply": {"rounds": [{"requestState": "s", "content": [], "isError": true}]}} | /result | {"content": [], "isError": true, "resultType": "input_required"}
