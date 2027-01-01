@@ -3,7 +3,7 @@ Version: 6.12.1
 Release: 1.mioshdr1%{?dist}
 Summary: Isolated MiOS Qt Wayland HDR receipt ABI canary files
 License: LGPL-3.0-only OR GPL-3.0-only WITH Qt-GPL-exception-1.0
-URL: https://github.com/MiOS-Developer/MiOS
+URL: https://github.com/mios-developer/MiOS
 Source0: mios-qtwayland-hdr-private-6.12.1.tar.gz
 ExclusiveArch: x86_64
 Requires: qt6-qtbase%{?_isa} = 6.12.1-1.fc45

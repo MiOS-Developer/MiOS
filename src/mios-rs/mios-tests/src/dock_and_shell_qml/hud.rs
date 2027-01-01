@@ -674,11 +674,10 @@ pub const CASES: &[Case] = &[
             has(
                 text("automation/66-bake-quickshell.sh"),
                 &[
-                    "hyprland-event-socket-reconnect.patch",
                     r#"python3 -I "$check_tool" "$BUILD_DIR/src""#,
-                    r#"git -C "$BUILD_DIR" apply --verbose "$patch_file""#,
-                    r#"git -C "$BUILD_DIR" apply --verbose "$reconnect_patch""#,
-                    r#"git -C "$BUILD_DIR" apply --verbose "$refresh_patch""#,
+                    r#"git -C "$BUILD_DIR" apply --verbose "$qs_src/patches/hyprland-toplevel-update-group.patch""#,
+                    r#"git -C "$BUILD_DIR" apply --verbose "$qs_src/patches/hyprland-event-socket-reconnect.patch""#,
+                    r#"git -C "$BUILD_DIR" apply --verbose "$qs_src/patches/hyprland-refresh-use-after-free.patch""#,
                 ],
             )
         },

@@ -569,7 +569,11 @@ fn downloads_are_verified() -> Check {
         );
     }
 
-    let check = part(model, "        sha=\"\"", "    else\n        rm -f");
+    let check = [
+        part(model, "_sha() {", "sbom_dir="),
+        part(model, "        sha=", "    else\n        rm -f"),
+    ]
+    .concat();
     let kvmfr = part(
         "automation/68-bake-kvmfr.sh",
         "_FV_SBOM=",

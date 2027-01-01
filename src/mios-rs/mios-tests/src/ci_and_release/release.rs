@@ -66,7 +66,7 @@ impl Admission {
             &root.join("usr/share/mios/mios.toml"),
             "[preflight.build]\nmin_disk_free_gb=20\n",
         );
-        let setup = "git init -q -b main && git remote add origin https://github.com/MiOS-Developer/MiOS.git && git add . \
+        let setup = "git init -q -b main && git remote add origin https://github.com/mios-developer/MiOS.git && git add . \
             && git -c user.name=x -c user.email=x@example.invalid commit -qm x && git rev-parse HEAD";
         let revision = run("sh")
             .args(["-c", setup])

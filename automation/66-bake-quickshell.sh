@@ -37,7 +37,6 @@ install -d "$_hdr_shaders"
     -o "$_hdr_shaders/ocean-present-hdr.frag.qsb" \
     "${SCRIPT_DIR}/../usr/share/mios/wallpaper/shaders/ocean-present-hdr.frag"
 
-
 PIN_REF="${MIOS_BUILD_BAKE_REFS_QUICKSHELL:-latest}"
 [ "$PIN_REF" != latest ] || PIN_REF="$(/usr/libexec/mios/mios-bake-plan latest-git "${MIOS_URL_QUICKSHELL:-https://github.com/quickshell-mirror/quickshell.git}")" || { echo "quickshell: newest release could not be resolved" >&2; exit 1; }
 mios_log "Quickshell pin ref: ${PIN_REF}"
@@ -46,8 +45,7 @@ mios_log "Quickshell pin ref: ${PIN_REF}"
 _FV_SBOM="${MIOS_BUILD_FETCH_VERIFY_SBOM:-/usr/share/mios/artifacts/sbom/fetch-refs.tsv}"
 fetch_verify_native() { command -v miosd >/dev/null 2>&1 && miosd fetch-verify --help >/dev/null 2>&1; }
 fetch_verify_record() { mkdir -p "$(dirname "$_FV_SBOM")" && printf '%s\t%s\t%s\t%s\t%s\n' "$@" >> "$_FV_SBOM"; }
-BUILD_DIR="/tmp/quickshell-build"
-QUICKSHELL_OK=""
+BUILD_DIR="/tmp/quickshell-build" QUICKSHELL_OK=""
 QS_QMLDIR=/usr/lib64/qt6/qml
 
 quickshell_payload_ready() {
@@ -75,21 +73,14 @@ fi
 for attempt in 1 2 3; do
     [[ -z "$QUICKSHELL_OK" ]] || break
     mios_log "Compilation attempt $attempt/3"
-    cd /tmp
-    rm -rf "$BUILD_DIR"
+    cd /tmp && rm -rf "$BUILD_DIR"
 
-    if ! git clone "${MIOS_URL_QUICKSHELL:-https://github.com/quickshell-mirror/quickshell.git}" "$BUILD_DIR"; then
-        mios_warn "Git clone failed on attempt $attempt"
+    if ! git clone "$_qs_url" "$BUILD_DIR" || ! git -C "$BUILD_DIR" checkout "$PIN_REF"; then
+        mios_warn "Git clone or checkout of $PIN_REF failed on attempt $attempt"
         sleep $((attempt * 8))
         continue
     fi
-
     cd "$BUILD_DIR"
-    if ! git checkout "$PIN_REF"; then
-        mios_warn "Git checkout to $PIN_REF failed on attempt $attempt"
-        sleep $((attempt * 8))
-        continue
-    fi
     # fetch-verify: the checked-out commit must be one the remote named for PIN_REF (annotated tags peel).
     if fetch_verify_native; then
         miosd fetch-verify git --name quickshell --url "$_qs_url" --ref "$PIN_REF" --dir . --sbom "$_FV_SBOM" || exit 1
@@ -115,13 +106,11 @@ for attempt in 1 2 3; do
     # before upstream 1bd5b083 return inside one in HyprlandToplevel::updateFromObject(); the shell's computed
     # bindings then freeze and the status island / dock stop reserving their rows (tiled windows run under them).
     # Carry the fix for such refs; refuse a ref that leaks anywhere else.
-    check_tool="${SCRIPT_DIR}/../src/quickshell/check-update-groups.py"
-    [[ -f "$check_tool" ]] || check_tool="/src/quickshell/check-update-groups.py"
-    patch_file="${SCRIPT_DIR}/../src/quickshell/patches/hyprland-toplevel-update-group.patch"
-    [[ -f "$patch_file" ]] || patch_file="/src/quickshell/patches/hyprland-toplevel-update-group.patch"
-
+    qs_src="${SCRIPT_DIR}/../src/quickshell"
+    [[ -d "$qs_src" ]] || qs_src=/src/quickshell
+    check_tool="$qs_src/check-update-groups.py"
     if ! python3 -I "$check_tool" "$BUILD_DIR/src"; then
-        git -C "$BUILD_DIR" apply --verbose "$patch_file" \
+        git -C "$BUILD_DIR" apply --verbose "$qs_src/patches/hyprland-toplevel-update-group.patch" \
             || { mios_err "Quickshell ${PIN_REF} leaks a Qt property update group and the carried fix no longer applies"; exit 1; }
         python3 -I "$check_tool" "$BUILD_DIR/src" \
             || { mios_err "Quickshell ${PIN_REF} still leaks a Qt property update group"; exit 1; }
@@ -131,10 +120,8 @@ for attempt in 1 2 3; do
     # Hyprland closes the event socket of a client that falls behind during an event storm (PeerClosedError); upstream
     # Quickshell then never reconnects and the shell stops seeing fullscreen/workspace/window events (the HUD no longer
     # hides under fullscreen windows). Carry the reconnect-and-resync fix until upstream has its own.
-    reconnect_patch="${SCRIPT_DIR}/../src/quickshell/patches/hyprland-event-socket-reconnect.patch"
-    [[ -f "$reconnect_patch" ]] || reconnect_patch="/src/quickshell/patches/hyprland-event-socket-reconnect.patch"
     if ! grep -q 'eventReconnecting\|scheduleEventReconnect' "$BUILD_DIR/src/wayland/hyprland/ipc/connection.cpp" 2>/dev/null; then
-        git -C "$BUILD_DIR" apply --verbose "$reconnect_patch" \
+        git -C "$BUILD_DIR" apply --verbose "$qs_src/patches/hyprland-event-socket-reconnect.patch" \
             || { mios_err "Quickshell ${PIN_REF}: the carried Hyprland event-socket reconnect fix no longer applies"; exit 1; }
         mios_log "Quickshell ${PIN_REF}: carried the Hyprland event-socket reconnect fix"
     fi
@@ -142,10 +129,8 @@ for attempt in 1 2 3; do
     # A window-list refresh frees memory Qt still uses: a QML garbage collection during the update group frees the
     # observers of HyprlandToplevel.lastIpcObject, and the request socket is deleted inside its own readyRead. The Dock
     # then dies in Qt::endPropertyUpdateGroup(). The newest upstream release and master still do both; carry the fix until it does not.
-    refresh_patch="${SCRIPT_DIR}/../src/quickshell/patches/hyprland-refresh-use-after-free.patch"
-    [[ -f "$refresh_patch" ]] || refresh_patch="/src/quickshell/patches/hyprland-refresh-use-after-free.patch"
     if grep -q 'delete requestSocket;' "$BUILD_DIR/src/wayland/hyprland/ipc/connection.cpp" 2>/dev/null; then
-        git -C "$BUILD_DIR" apply --verbose "$refresh_patch" \
+        git -C "$BUILD_DIR" apply --verbose "$qs_src/patches/hyprland-refresh-use-after-free.patch" \
             || { mios_err "Quickshell ${PIN_REF}: the carried window-list refresh fix no longer applies"; exit 1; }
         mios_log "Quickshell ${PIN_REF}: carried the window-list refresh fix"
     fi
@@ -191,10 +176,7 @@ EOF
     sleep $((attempt * 8))
 done
 
-if [[ -z "$QUICKSHELL_OK" ]]; then
-    mios_warn "Quickshell build failed after 3 attempts"
-    exit 1
-fi
+[[ -n "$QUICKSHELL_OK" ]] || { mios_warn "Quickshell build failed after 3 attempts"; exit 1; }
 
 record_version quickshell "$PIN_REF" "https://github.com/quickshell-mirror/quickshell/tree/${PIN_REF}"
 
