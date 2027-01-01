@@ -12,16 +12,6 @@ them ("Usr/..."), so they could never have matched anything anyway.
 
 <!-- mios-src:91e227c14aae from tests/bake-smoke.sh:22-26 -->
 
-### MUST run before anything else. check_ai_manifests_fresh...
-
-MUST run before anything else. check_ai_manifests_fresh compares the
-manifests against a fresh walk of automation/ and tools/, and dozens of
-the tests below create, mutate and restore files in exactly those trees
-(some restore via `echo "$orig" >`, which drops a trailing newline). Run
-it last and it grades the wreckage of every preceding test instead of the
-committed state.
-
-<!-- mios-src:1a2b377668f5 from tests/drift-gate-negatives.sh:2373-2378 -->
 
 ### Verify the ReWOO #E<id> substitution now smart-extracts a...
 
@@ -107,27 +97,7 @@ Live test -- hits the actual refine endpoint -- so it's slow
 (15-30s on CPU) but exercises the real path.
 
 <!-- mios-src:d63f63fff4d6 from tests/test-reflection.py:5-13 -->
-### An Image= whose variable resolves nowhere used to be...
 
-An Image= whose variable resolves nowhere used to be skipped silently,
-which resurfaced as "core image is not referenced by any Quadlet" --
-an error naming a different file entirely. The probe tag is deliberately
-not MIOS_-prefixed: generate-names-registry harvests every MIOS_* token it
-sees, so a MIOS_-named probe writes itself into referenced_names.txt and
-the test starts editing the SSOT it guards.
-
-<!-- mios-src:7140d10222ad from tests/drift-gate-negatives.sh:414-419 -->
-
-### neg_gate once contained a literal backslash-n instead of...
-
-_neg_gate once contained a literal backslash-n instead of line
-continuations, so the command word became `n` and it returned 127 every
-time. Under that, all 61 tests that call it could never detect anything --
-`if _neg_gate X; then die` simply never fired -- while their restoration
-arms died unconditionally. A helper 61 tests depend on has to be proven
-before it is trusted, and proven in BOTH directions.
-
-<!-- mios-src:631badca875f from tests/drift-gate-negatives.sh:2956-2961 -->
 
 ### !/usr/bin/env bash AI-hint: Self-contained test harness for...
 
@@ -150,8 +120,8 @@ export MIOS_DRIFT_REQUIRE_TOOLS=1
 # Run full drift check suite
 bash automation/98-drift-checks.sh
 
-# Run negative gate tests
-bash tests/drift-gate-negatives.sh
+# Prove that every check can fail
+(cd src/mios-rs && cargo test -p mios-tests faults)
 ```
 
 Note: A stale installed MiOS on the host machine can fake SSOT-projection drift if `/etc/mios` or `/usr/share/mios` contains un-projected overrides. Always run with `MIOS_DRIFT_ROOT` pointing explicitly to the local workspace root.
@@ -174,76 +144,12 @@ outside a checkout.
 
 <!-- mios-src:0ab56d83257e from tests/_agentpipe_path.py:3-15 -->
 
-### The suite mutates tracked files and is supposed to put them...
 
-The suite mutates tracked files and is supposed to put them back. A test that
-dies between the two leaks its fixture into the tree. Five reached the working
-tree in one session -- an injected table in the shipped SQL schema, a root
-password in a Ventoy firstboot script, a rewritten cockpit port, a capability
-requirement replaced by an injected name, a port entry repeated twice -- and
-each one surfaced as some unrelated suite failing, so the cost was paid several
-times before anyone read the diff.
 
-Snapshot everything the suite can reach before running, and put back whatever a
-test failed to restore. The target list is derived from this file's own source,
-so a test that starts touching a new path is covered without anyone updating a
-list.
 
-<!-- mios-src:59b3532038ab from tests/drift-gate-negatives.sh:10-21 -->
 
-### 55-bake-quickshell.sh was renumbered to 66-. The whole body...
 
-55-bake-quickshell.sh was renumbered to 66-. The whole body used to sit
-inside `if [[ -f ]]`, so once the file moved the test skipped everything
-and logged "passed" -- a test that reports success precisely when its
-subject is gone. A missing target is now a failure.
 
-<!-- mios-src:5b27437275f6 from tests/drift-gate-negatives.sh:1762-1765 -->
-
-### Subshell
-
-Subshell: die() exits the test, not the suite. One CI run then reports
-every failure instead of the first, which is what turned a queue of
-latent breakages into one round trip each.
-
-<!-- mios-src:56662eab3f3b from tests/drift-gate-negatives.sh:2935-2937 -->
-
-### REQUIRE_TOOLS is forwarded deliberately
-
-REQUIRE_TOOLS is forwarded deliberately: checks that shell out to a built
-binary choose between "skip" and "fail" on it, so a test that cannot set
-it cannot exercise the failing path -- the path that matters.
-Output is kept, not discarded: "failed after restoration" with no reason
-has cost two CI round trips, and die() prints this on the way out.
-
-<!-- mios-src:f84b0295a436 from tests/drift-gate-negatives.sh:2942-2946 -->
-
-### A C-style header in a systemd unit is not a comment: the...
-
-A C-style header in a systemd unit is not a comment: the line is rejected,
-and one such line in a WSL config failed a build twenty-nine minutes in.
-
-<!-- mios-src:252855120d3e from tests/drift-gate-negatives.sh:3134-3135 -->
-
-### The previous probe flipped `enabled` from false to true...
-
-The previous probe flipped `enabled` from false to true, but the key has
-been true for some time, so the sed matched nothing and the test asserted
-against an unmodified tree. The check requires every merge-rule key to
-have a table carrying origin_node and logical_ts, so declaring a rule with
-no such table is the edit that loses data silently on rejoin (ADR-0017 D5).
-
-<!-- mios-src:52fddbc14295 from tests/drift-gate-negatives.sh:3570-3574 -->
-
-### The old probe moved bootc-fetch-apply-updates.timer aside...
-
-The old probe moved bootc-fetch-apply-updates.timer aside, but that file
-ships from an RPM and has never existed in this tree: it moved nothing and
-the check "failed" for a reason the test never created -- a broken probe
-and a broken check agreeing. The check now asserts the SSOT declares an
-updater package and a bake phase wires its timer, so break the wiring.
-
-<!-- mios-src:76296fd5fe57 from tests/drift-gate-negatives.sh:3728-3732 -->
 ### Adversarial Verification Suite (Challenger 1). Executes...
 
 Adversarial Verification Suite (Challenger 1).
@@ -469,51 +375,10 @@ header claiming the file came from SSOT.
 
 <!-- mios-src:9e4749c8da2b from src/mios-rs/miosd/tests/render_kargs.rs:53-59 -->
 
-### The old fixture was "set -e" plus an echo and no escape...
 
-The old fixture was "set -e" plus an echo and no escape token. That is
-not a Law 12 violation -- there is no egress to fail -- and the gate it
-certified only ever tested for the substring. This fixture is the real
-thing: an unguarded fetch reached with errexit active.
 
-<!-- mios-src:63b36ce0a21b from tests/drift-gate-negatives.sh:982-985 -->
 
-### The defect
 
-The defect: the scan skipped every tree a consumer lives in, so no input
-could make this gate fail. One plant per formerly-excluded tree, because
-a single one would not show that the exclusion list is gone rather than
-merely shorter.
-Split so the literal never appears in this file: the names registry
-harvests tracked sources, and a fixture name spelled out here lands in
-usr/share/mios/referenced_names.txt as if something referenced it.
-
-<!-- mios-src:88ebac152c52 from tests/drift-gate-negatives.sh:1980-1986 -->
-
-### The bare second enforcer in a comma list inherits its file...
-
-The bare second enforcer in a comma list inherits its file rather than
-being dropped: the old reader split on comma first and skipped any piece
-without a colon, so Law 12's second target was never checked.
-
-<!-- mios-src:32d7b29b500e from tests/drift-gate-negatives.sh:2068-2070 -->
-
-### task_972
-
-task_972: the half a key-only register could not see. POSTGRES_PASSWORD is
-GRANDFATHERED, so changing its value used to read as the same entry and
-the gate stayed green while an operator's real password sat in a 0644
-file under /usr.
-
-<!-- mios-src:f4a756d53e6e from tests/drift-gate-negatives.sh:4004-4007 -->
-
-### Padding
-
-Padding: registering a table that HAS a consumer must fail -- the
-register only shrinks, and an entry that no longer reproduces is debt
-already paid. `blades` is read by its own fleet-safety gate.
-
-<!-- mios-src:b77e156b31c0 from tests/drift-gate-negatives.sh:4537-4539 -->
 
 ### Automated Acoustic Noise Rejection, VAD Accuracy, and...
 
@@ -697,13 +562,6 @@ its live tier exits 77, which fails unless [ci.tool_skips] registers it:
 provide the tool here.
 
 <!-- mios-src:da7776b618c7 from usr/share/mios/mios.toml:12330-12335 -->
-### names-registry.py is deleted (task_1713); the probe plants...
-
-names-registry.py is deleted (task_1713); the probe plants the idiom in
-any discovered generator instead of sed-replacing an idiom the victim
-may not carry.
-
-<!-- mios-src:7c2f7be82948 from tests/drift-gate-negatives.sh:4320-4322 -->
 
 ### Empirical Adversarial Stress Test Suite for MiOS iGPU...
 

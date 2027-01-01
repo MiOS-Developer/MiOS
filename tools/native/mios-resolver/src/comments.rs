@@ -1,5 +1,5 @@
 // AI-hint: Finds the comment blocks and docstrings in tracked sources and decides, from mios.toml [docs], which stay, move to the manual or go.
-// AI-related: usr/lib/mios/mios_comments.py, usr/libexec/mios/mios-manual, tools/native/mios-comment-lex/src/main.rs, usr/share/mios/mios.toml
+// AI-related: usr/libexec/mios/mios-manual, tools/native/mios-comment-lex/src/main.rs, usr/share/mios/mios.toml
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
@@ -161,7 +161,7 @@ fn is_libexec_verb(rel: &str, full: &str) -> bool {
 
 // ---- blocks ----
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Block {
     pub path: String,
     /// 1-based and inclusive, as is `end_line`.
@@ -343,13 +343,18 @@ impl<'a> Runs<'a> {
     }
 }
 
+/// A file's bytes as text: undecodable ones replaced, without a byte-order mark, with plain line ends.
+fn decoded(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let source = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    source.replace("\r\n", "\n")
+}
+
 /// The comment blocks of one file, or of `raw` read as that file. The flag is true when Python
 /// source did not tokenize, so its comments were counted by the plain line lexer.
 pub fn lex(path: &str, raw: Option<&[u8]>) -> (Vec<Block>, bool) {
     let read = raw.map_or_else(|| fs::read(path).unwrap_or_default(), <[u8]>::to_vec);
-    let text = String::from_utf8_lossy(&read);
-    let source = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let source = source.replace("\r\n", "\n");
+    let source = decoded(&read);
     let lines = splitlines(&source);
     let script = source.starts_with("#!") && lines[0].contains("python");
     if path.ends_with(".py") || script {
@@ -358,15 +363,23 @@ pub fn lex(path: &str, raw: Option<&[u8]>) -> (Vec<Block>, bool) {
             None => (lex_lines(path, &lines, "#"), true),
         };
     }
+    (lex_lines(path, &lines, comment_style(path)), false)
+}
+
+/// The comment blocks of `raw` read as the file `path` line by line, also when it is Python source.
+pub fn lex_plain(path: &str, raw: &[u8]) -> Vec<Block> {
+    lex_lines(path, &splitlines(&decoded(raw)), comment_style(path))
+}
+
+fn comment_style(path: &str) -> &'static str {
     let name = path.rsplit('/').next().unwrap_or_default();
     let (stem, ext) = name.rsplit_once('.').unwrap_or_default();
-    let style = match ext.to_lowercase().as_str() {
+    match ext.to_lowercase().as_str() {
         _ if stem.trim_start_matches('.').is_empty() => "#",
         "rs" | "go" | "c" | "h" | "cs" | "ts" | "js" | "tsx" | "mjs" => "//",
         "md" | "html" | "xml" => "<!--",
         _ => "#",
-    };
-    (lex_lines(path, &lines, style), false)
+    }
 }
 
 /// The word that ends the here-document this line opens.
@@ -1268,6 +1281,15 @@ def g():
             "3-4|blockcomment|file-header|false|two/three| 1ab23de9e663 2",
         ];
         assert_eq!(lexed("t.md", markup).0, expected);
+        // `--!` alone does not end a comment.
+        let (rows, _) = lexed("t.md", "<!-- first --!\nsecond --!>\ntext\n");
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].starts_with("1-2|blockcomment|file-header|false|first --!/second|"));
+        // Case and spacing do not change the hash, and Python read line by line has no docstring.
+        let plain = |source: &str| lex_plain("a.py", source.as_bytes());
+        let (one, two) = (plain("# Same  Text\n# here\n"), plain("# same text here\n"));
+        assert_eq!(one[0].sha12, two[0].sha12);
+        assert!(plain("'''doc'''\n").is_empty());
     }
 
     #[test]
@@ -1324,6 +1346,7 @@ def g():
             ("SECTION: PORTS", "DROP banner  false"),
             ("bump the retry count", "STAY local-scoped  false"),
             ("see tools/gone.py for it", "STAY local-scoped  true"),
+            ("see tools/ok.py for it", "STAY local-scoped  false"),
             (
                 &many("operator ", 30),
                 "MIGRATE fat-inline-narrative note false",
@@ -1355,6 +1378,11 @@ def g():
             verdict("Say hi.", "docstring", "ai/p.py"),
             "READONLY llm-payload  false"
         );
+        // A missing path counts only in the file whose header names it.
+        assert_eq!(
+            verdict("see tools/gone.py for it", "line", "a/y.sh"),
+            "STAY local-scoped  false"
+        );
         let long = many("word ", 30);
         assert_eq!(verdict(&long, "inline", "b"), "STAY inline-scoped  false");
         for broken in [
@@ -1378,34 +1406,100 @@ def g():
         );
         let settings = std::fs::read_to_string(shipped).unwrap().parse().unwrap();
         let policy = Policy::from_toml(&settings).unwrap();
+        assert_eq!(policy.landing_min_word_ratio, 0.90);
+        assert_eq!(Policy::default().landing_min_word_ratio, 0.90);
         let two_lines = "Exposes the local port to the tailnet through the funnel, for a guest.\n\
                          Requires an active and signed in daemon on this host and on the other one.";
+        let history = "The operator hit a regression here previously.\n\
+                       The root cause was a race between the firstboot unit and the pod.\n\
+                       This was reverted once, then reinstated with a different invariant.\n\
+                       See ADR-0004 and Law 8 for why the projection must not be bypassed.\n\
+                       Previously the alternative was rejected because it degraded the lane.\n\
+                       The rationale is recorded here so the next reader does not repeat it.\n\
+                       An incident followed; the operator asked for the guard to stay.\n"
+            .repeat(6);
+        let plain = "This routine converts the payload into the wire format.\n".repeat(8);
+        let assistant = "You are a helpful assistant. ".repeat(12);
+        let long_hint = format!("AI-hint: {}", "x".repeat(4000));
+        let more = "more prose here ".repeat(20);
+        let wrapped = format!("# AI-hint: {}\n# {more}", "word ".repeat(40));
+        // A path under the hint and the keys after it are not part of it.
+        let bannered = format!("# AI-hint: short one\n# /usr/{}", "x".repeat(400));
+        let related = format!("# AI-hint: short\n# AI-related: {}", "a, ".repeat(200));
+        let code = "if [ -f x ]; then\nreturn 1\nfi\ndone";
+        let told = "Reverted previously.\nThe operator asked for it.\nSee the incident.";
+        let steps = "step one here\nstep two here\nstep three here";
         for (path, kind, text, expected) in [
             (
                 "automation/lib/globals.sh",
                 "line",
                 "Generated constants file",
-                "DROP",
+                "DROP generated-artifact ",
             ),
             (
                 "usr/share/mios/prompts/system.md",
                 "docstring",
                 "System prompt text",
-                "READONLY",
+                "READONLY llm-payload ",
             ),
-            ("a.ps1", "line", two_lines, "STAY"),
-            ("a.py", "inline", "Set fallback timeout to 5s", "STAY"),
+            (
+                "usr/share/mios/ai/system.py",
+                "docstring",
+                assistant.as_str(),
+                "READONLY llm-payload ",
+            ),
+            ("a.ps1", "line", two_lines, "STAY midsize-why "),
+            (
+                "a.py",
+                "inline",
+                "Set fallback timeout to 5s",
+                "STAY inline-scoped ",
+            ),
+            (
+                "a.sh",
+                "inline",
+                "guard against zero",
+                "STAY inline-scoped ",
+            ),
+            (
+                "a.sh",
+                "line",
+                "AI-hint: short purpose line",
+                "STAY ai-header ",
+            ),
+            ("a.sh", "line", &long_hint, "MIGRATE_HEADER overlong-hint "),
+            ("a.sh", "line", &wrapped, "MIGRATE_HEADER overlong-hint "),
+            ("a.sh", "line", &bannered, "STAY ai-header "),
+            ("a.sh", "line", &related, "STAY ai-header "),
+            ("a.sh", "line", code, "DROP commented-out-code "),
+            ("a.sh", "line", "----------", "DROP banner "),
+            ("a.sh", "line", "SECTION: PORTS", "DROP banner "),
+            (
+                "a.sh",
+                "line",
+                "DEPRECATED",
+                "MIGRATE banner-fact heading-fact",
+            ),
+            ("a.sh", "line", "bump the retry count", "STAY local-scoped "),
+            (
+                "a.sh",
+                "line",
+                &history,
+                "MIGRATE narrative-history adr-candidate",
+            ),
+            ("a.sh", "line", &plain, "MIGRATE narrative-rationale "),
+            ("a.sh", "line", told, "MIGRATE midsize-narrative "),
+            ("a.sh", "line", steps, "STAY midsize-why "),
         ] {
             let body: Vec<String> = text.lines().map(str::to_owned).collect();
-            let block = super::block(
-                path,
-                (1, body.len()),
-                (kind, "#"),
-                &body,
-                "pre-code",
-                "x = 1",
-            );
-            assert_eq!(classify(&block, &policy, None).cls, expected, "{path}");
+            let span = (1, body.len());
+            let block = Block {
+                in_header_block: text.contains("AI-hint"),
+                ..super::block(path, span, (kind, "#"), &body, "pre-code", "x = 1")
+            };
+            let found = classify(&block, &policy, None);
+            let found = format!("{} {} {}", found.cls, found.reason, found.as_);
+            assert_eq!(found, expected, "{path}: {text}");
         }
     }
 
@@ -1469,6 +1563,8 @@ def g():
         fs::remove_file(dir.path().join("gone.sh")).unwrap();
         fs::rename(dir.path().join("linked"), dir.path().join("moved")).unwrap();
         std::os::unix::fs::symlink("moved", dir.path().join("linked")).unwrap();
+        let index = || fs::read(dir.path().join(".git/index")).unwrap();
+        let before = index();
         let names = |files: Vec<(String, String)>| -> Vec<String> {
             files.into_iter().map(|file| file.0).collect()
         };
@@ -1486,6 +1582,11 @@ def g():
         );
         let census = names(iter_source_files(root).unwrap());
         assert_eq!(census, ["good.sh", "usr/libexec/mios/verb"]);
+        assert_eq!(index(), before, "reading leaves the index as it was");
+        // A checkout without links holds a small file in place of each one.
+        fs::remove_file(dir.path().join("link.sh")).unwrap();
+        put("link.sh", "good.sh");
+        assert_eq!(names(iter_source_files(root).unwrap()), census);
 
         fs::remove_file(dir.path().join("note.txt")).unwrap();
         fs::create_dir(dir.path().join("note.txt")).unwrap();

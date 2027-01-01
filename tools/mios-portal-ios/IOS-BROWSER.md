@@ -1,5 +1,5 @@
 <!-- AI-hint: Architecture, SSOT parity, Metal shader mapping, security invariants, and build/qualification plan for MiOS Portal on iPhone (task_3827).
-     AI-related: tools/render-ios-portal-themes.py, tools/render-android-portal-themes.py, tools/mios-portal-ios/, src/mios-rs/mios-tests/src/phones_and_nanokvm/phones.rs, usr/share/mios/mios.toml -->
+     AI-related: tools/native/mios-gen/src/port/ios_themes.rs, tools/native/mios-gen/src/port/android_themes.rs, tools/mios-portal-ios/, usr/share/mios/mios.toml -->
 # MiOS Portal on iPhone
 
 Implements roadmap **`task_3827`** (*"Bring the native MiOS Portal browser to iPhone after Android qualification"*), bringing parity with the qualified Android `#3826` (`1b6bd2410` / `827f25b15`) browser to iOS 16+ using **SwiftUI + `WKWebView` + Metal** with zero third-party runtime dependencies.
@@ -8,7 +8,7 @@ Implements roadmap **`task_3827`** (*"Bring the native MiOS Portal browser to iP
 
 | Layer | Path | Purpose |
 | --- | --- | --- |
-| SSOT Theme Generator | `tools/render-ios-portal-themes.py` | Loads `tools/render-android-portal-themes.py` directly so iOS and Android share identical palette/glass resolution from `usr/share/mios/mios.toml`; emits `MiOSThemeTokensGenerated.swift`, Xcode `Assets.xcassets/*.colorset`, and opaque 1024x1024 `AppIcon-1024.png`. |
+| SSOT Theme Generator | `mios-gen render-ios-portal-themes.py` | Resolves the palette and glass of `usr/share/mios/mios.toml` as `mios-gen render-android-portal-themes.py` does (a test compares every token of the two); emits `MiOSThemeTokensGenerated.swift`, Xcode `Assets.xcassets/*.colorset`, and opaque 1024x1024 `AppIcon-1024.png`. |
 | Pure Core Package | `Package.swift`, `Sources/MiOSPortalCore/` | Foundation-only `MiOSPortalCore` library (`MiOSThemeTokens`, `MiOSGlassGeometry`, `MiOSGlassUniforms`, `PortalLayoutSpec`, `PortalUriPolicy`, `TabModel`, `PortalPreferences`) + `MiOSPortalCoreTests` runnable via `swift test` on Linux and macOS. |
 | Metal Refractive Glass | `Sources/MiOSPortalApp/Shaders/MiOSHyprGlass.metal` | Exact 1:1 Metal Shading Language port of `MiOSHyprGlassShader.java` AGSL and desktop `hyprglass` (`mios` preset): two-pass separation (`paneBezelWidth` 1.0x base pane + `edgePassBezelWidth` 8pt narrow edge pass with `uEdgeGain`), `getBevelSDF`, `uRefractionFlow` edge-following refraction, dome lens distortion, R/G/B chromatic aberration, 17-tap Gaussian frost matching `glass_frost`, adaptive dim, vibrancy, film grain noise, bevel ring, fresnel (`0.15`), specular (`0.08`), bottom shadow (`0.06`), and hairline rim outline. |
 | Hardened WebKit Host | `Sources/MiOSPortalApp/Web/PortalWebView.swift` | Native `WKWebView` wrapper with KVO title/progress/navigation observers, `PortalUriPolicy` enforcement on every action and response, strict TLS server-trust cancellation, popup containment, process-termination recovery, and throttled `0.25x` backdrop snapshots. Zero JS bridges, zero script evaluation. |
@@ -36,9 +36,9 @@ Implements roadmap **`task_3827`** (*"Bring the native MiOS Portal browser to iP
 From the repository root:
 
 ```sh
-python3 tools/render-ios-portal-themes.py --out tools/mios-portal-ios
-python3 tools/render-ios-portal-themes.py --out tools/mios-portal-ios --check
-cargo test --manifest-path src/mios-rs/Cargo.toml -p mios-tests phones
+tools/lib/native.sh mios-gen render-ios-portal-themes.py --out tools/mios-portal-ios
+tools/lib/native.sh mios-gen render-ios-portal-themes.py --out tools/mios-portal-ios --check
+cargo test --manifest-path tools/native/Cargo.toml -p mios-gen ios_themes
 ```
 
 ## Building on macOS (Xcode 15+ / iOS 16+)
@@ -58,7 +58,7 @@ cargo test --manifest-path src/mios-rs/Cargo.toml -p mios-tests phones
 
 ## Verification Status & Still Outstanding
 
-- **Verified on Linux (`B550`)**: SSOT theme/asset/AppIcon generation and `--check` drift gate; cross-platform parity vs Android `render-android-portal-themes.py` & `usr/share/mios/mios.toml`; Metal two-pass shader contract checks; static single-dock/zero-top-bar/no-hardcoded-hex checks; ATS & WebKit security invariants (`src/mios-rs/mios-tests/src/phones_and_nanokvm/phones.rs`).
+- **Verified on Linux (`B550`)**: SSOT theme/asset/AppIcon generation and `--check` drift gate; cross-platform parity vs Android `mios-gen render-android-portal-themes.py` & `usr/share/mios/mios.toml`; Metal two-pass shader contract checks; static single-dock/zero-top-bar/no-hardcoded-hex checks; ATS & WebKit security invariants.
 - **Still outstanding (requires macOS / Xcode / Swift toolchain / physical iPhone)**:
   - `swift test` execution of `MiOSPortalCoreTests` (`swift` CLI is not installed on B550).
   - `xcodegen generate` and `xcodebuild` compilation of `MiOSPortalApp` and `MiOSHyprGlass.metal` (Metal shader compiler requires macOS/Xcode).

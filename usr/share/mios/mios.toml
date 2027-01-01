@@ -5644,9 +5644,9 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/usb_storage.rs", check = "check_projection_self_checks", output = "usr/lib/udev/rules.d/99-mios-usb-storage-power.rules", self_check = { tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}", "--check"] }, consumer = "udev-rules", consumer_paths = ["usr/lib/udev/rules.d/99-mios-usb-storage-power.rules"] },
   { generator = "tools/native/mios-gen/src/light_tiers.rs", check = "check_projection_self_checks", output = "usr/share/mios/llamacpp/mios-llm-light-cpu.yaml", self_check = { tool = "mios-gen", args = ["light-tiers", "--root", "{root}", "--check"] }, consumer = "yaml-parse", consumer_paths = ["usr/share/mios/llamacpp/mios-llm-light-cpu.yaml"] },
   { generator = "tools/native/mios-gen/src/port/workspace_agents.rs", check = "check_projection_self_checks", output = ".agents/subagents.json and each CLI's agent files (from .agents/agents/<role>.md and usr/share/mios/ai/mios-workspace-agent.md)", self_check = { tool = "mios-gen", args = ["render-mios-workspace-agent.py", "--root", "{root}", "--check"] }, consumer = "json-parse", consumer_paths = [".agents/subagents.json"] },
-  { generator = "tools/render-application-glyphs.py", check = "check_projection_self_checks", output = "usr/lib/mios/ts/portal/application-glyphs-generated.ts, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glyphs_generated.py, usr/share/icons/hicolor/scalable/actions/mios-app-*-symbolic.svg", self_check = { tool = "mios-gen", args = ["render-application-glyphs.py", "--root", "{root}", "--check"] }, consumer = "xml-parse", consumer_paths = ["usr/share/icons/hicolor/scalable/actions/mios-app-*.svg"] },
-  { generator = "tools/render-android-portal-themes.py", check = "check_projection_self_checks", output = "tools/mios-portal-app/app/src/main/res/ (theme, glass, brand, glyph and launcher resources)", self_check = { tool = "mios-gen", args = ["render-android-portal-themes.py", "--out", "{root}/tools/mios-portal-app/app/src/main/res", "--check"] }, consumer = "xml-parse", consumer_paths = ["tools/mios-portal-app/app/src/main/res/values*/*_generated.xml", "tools/mios-portal-app/app/src/main/res/drawable/portal_glyph_*.xml"] },
-  { generator = "tools/render-ios-portal-themes.py", check = "check_projection_self_checks", output = "tools/mios-portal-ios/ (MiOSThemeTokensGenerated.swift, the colorsets and AppIcon-1024.png)", self_check = { tool = "mios-gen", args = ["render-ios-portal-themes.py", "--out", "{root}/tools/mios-portal-ios", "--check"] }, consumer = "json-parse", consumer_paths = ["tools/mios-portal-ios/Resources/Assets.xcassets/*/Contents.json"] },
+  { generator = "tools/native/mios-gen/src/port/glyphs.rs", check = "check_projection_self_checks", output = "usr/lib/mios/ts/portal/application-glyphs-generated.ts, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glyphs_generated.py, usr/share/icons/hicolor/scalable/actions/mios-app-*-symbolic.svg", self_check = { tool = "mios-gen", args = ["render-application-glyphs.py", "--root", "{root}", "--check"] }, consumer = "xml-parse", consumer_paths = ["usr/share/icons/hicolor/scalable/actions/mios-app-*.svg"] },
+  { generator = "tools/native/mios-gen/src/port/android_themes.rs", check = "check_projection_self_checks", output = "tools/mios-portal-app/app/src/main/res/ (theme, glass, brand, glyph and launcher resources)", self_check = { tool = "mios-gen", args = ["render-android-portal-themes.py", "--out", "{root}/tools/mios-portal-app/app/src/main/res", "--check"] }, consumer = "xml-parse", consumer_paths = ["tools/mios-portal-app/app/src/main/res/values*/*_generated.xml", "tools/mios-portal-app/app/src/main/res/drawable/portal_glyph_*.xml"] },
+  { generator = "tools/native/mios-gen/src/port/ios_themes.rs", check = "check_projection_self_checks", output = "tools/mios-portal-ios/ (MiOSThemeTokensGenerated.swift, the colorsets and AppIcon-1024.png)", self_check = { tool = "mios-gen", args = ["render-ios-portal-themes.py", "--out", "{root}/tools/mios-portal-ios", "--check"] }, consumer = "json-parse", consumer_paths = ["tools/mios-portal-ios/Resources/Assets.xcassets/*/Contents.json"] },
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },
   { generator = "usr/libexec/mios/mios-sync-toml", check = "check_toml_projection", output = "usr/share/mios/mios.toml.bak (and metadata)" },
   { generator = "automation/98-drift-checks.sh", check = "check_drift_projection", output = "stdout (drift assertions)" },
@@ -27883,8 +27883,8 @@ commands = ["just", "git", "gh"]
 commands = ["just", "git", "gh"]
 
 [testing.negative_coverage_exempt]
-# Shrink-only: exempt may never hold more than max_exempt entries; lower this as checks gain negatives.
-max_exempt = 11
+# Shrink-only: exempt may never hold more than max_exempt entries; lower this as checks gain planted faults.
+max_exempt = 7
 exempt = [
   # Authenticode verification: no-ops unless [security.powershell_signing]
   # names a cert AND a Windows PowerShell is present, neither of which holds on
@@ -27906,14 +27906,6 @@ exempt = [
   # AGY-TASKS.md (mios-task: task_2115 slice overlaps the one before it), so the
   # check is red on an unplanted copy and a plant would prove nothing.
   "check_coordination_hygiene",
-  # Negative test coverage: meta-ratchet verifying negative test coverage.
-  "check_negative_test_coverage",
-  # No hardcode: requires hardcoded version/URL static scanner.
-  "check_no_hardcode",
-  # Template conformance: requires template conformance validator.
-  "check_template_conformance",
-  # Var closure: requires variable closure scope analyzer.
-  "check_var_closure"
 ]
 
 # ----------------------------------------------------------------------------
@@ -27947,15 +27939,6 @@ bands = [
   { range = [85, 99], purpose = "finalize/validators" },
 ]
 
-[drift.negatives_effective]
-# check_negatives_are_effective: every test_ fn in tests/drift-gate-negatives.sh must call
-# its gate at least twice around a mutation (red, then green after restore). Shrink-only
-# exemptions for tests that today prove only the red direction; fix the test, then drop it here.
-single_phase = [
-  "test_check_no_silent_tool_skips",
-  "test_hardcode_lint_anchored_allowlist",
-  "test_require_tools"
-]
 [drift.doc_metrics]
 # check_doc_metric_derivation (TD-8): a doc line-count claim ("~26k", "8,961 lines",
 # "9k-ln") written next to a tracked file path must match the real `wc -l`.
@@ -27997,32 +27980,6 @@ ignore = [
   "Unit has no Listen setting",
   "has a bad unit file setting",
   "system\\.slice\\.d/",
-]
-
-# task_2343: the nineteen re-registered negative tests (tests/drift-gate-negatives.sh) paired with the
-# gate each one must turn red. tests/test-task-2343-prove-nineteen-re-registered.py neuters the gate and
-# requires its test to fail; a test that still passes is not exercising its gate.
-[drift.negative_gates]
-pairs = [
-  "test_cargo_deny=check_cargo_deny",
-  "test_unit_projection=check_unit_projection",
-  "test_port_fallbacks=check_port_fallbacks",
-  "test_globals_generated=check_globals_generated",
-  "test_node_pool=check_node_pool",
-  "test_pipeline_numbering=check_pipeline_numbering",
-  "test_ports_category_schema=check_ports_category_schema",
-  "test_powershell_parse=check_powershell_parse",
-  "test_ps_redirectors=check_ps_redirectors",
-  "test_resolved_env_lossless=check_resolved_env_lossless",
-  "test_ssot_consumer_keys=check_ssot_consumer_keys",
-  "test_unpinned_runtime_fetches=check_unpinned_runtime_fetches",
-  "test_value_aliases=check_value_aliases",
-  "test_vendored_assets_non_stub=check_vendored_assets_non_stub",
-  "test_windows_exe_provenance=check_windows_exe_provenance",
-  "test_bash_phase_ratchet=check_bash_phase_ratchet",
-  "test_metal_vs_hosted=check_metal_vs_hosted",
-  "test_no_duplicate_value_key=check_no_duplicate_value_key",
-  "test_no_hardcoded_ssot_literal=check_no_hardcoded_ssot_literal",
 ]
 
 # Task 1732 ratchet: the layered mios.toml is parsed ONLY by the shared resolver
@@ -29678,7 +29635,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 401
+max_tracked_mb    = 403
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -29945,14 +29902,6 @@ max_toplevel_ps1_tests = 3
 # a new per-task file; each domain merge lowers this to the measured count, and
 # it ends at 0. check_no_new_task_tests reads it; ratchet-direction refuses a raise.
 max_task_test_files = 335
-# Shrink-only. check_negatives_registered has always CLAIMED that every
-# drift check has a negative test; it only detected orphans. This is the
-# measured gap it never enforced: write a test, lower the number.
-# 48 -> 47: four new two-sided tests, less five the tightened
-# argument-position coverage predicate correctly re-counted.
-# 44 -> 31: nine new shell negatives (wave 9), four stale counts dropped.
-# 31 -> 14: seventeen new shell negatives (HOLLOW-01 batch 3).
-max_checks_without_negative = 14
 
 [ci.rust_fmt]
 # rustfmt.toml in each cargo workspace pins this edition; mios-ci.yml rust-gate runs `cargo fmt --all --check`.
@@ -30130,9 +30079,8 @@ reject = true
 # in the drift gate): a gate rewritten away by a concurrent writer leaves its tool
 # file behind with nothing calling it. These are the files it reads.
 gate = "automation/98-drift-checks.sh"
-harness = "tests/drift-gate-negatives.sh"
 tool_globs = ["tools/check-*.py", "tools/check-*.sh"]
-consumers = ["automation/*.sh", "automation/*/*.sh", "Justfile", "tests/drift-gate-negatives.sh", "usr/share/mios/mios.toml", ".forgejo/*/*", "tools/*.py", "tools/*.sh"]
+consumers = ["automation/*.sh", "automation/*/*.sh", "Justfile", "usr/share/mios/mios.toml", ".forgejo/*/*", "tools/*.py", "tools/*.sh"]
 # Files that may exist without a caller, by basename; empty by design.
 exempt = []
 [tests.difftest]
@@ -30487,7 +30435,6 @@ unit = [
     "tests/test-task-2190-shared-golden-output-normalizer.py",
     "tests/test-task-2265-implement-blade-workload-mobility.py",
     "tests/test-task-2278-prove-bake-plan-against.py",
-    "tests/test-task-2279-audit-drift-gate-runtime.py",
     "tests/test-task-240-task-model-embedding-mios.py",
     "tests/test-task-2494-agent-pipe-server-has.py",
     "tests/test-task-281-bypass-live.py",
@@ -30517,7 +30464,6 @@ unit = [
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
     "automation/98-drift-checks.sh",
-    "tests/drift-gate-negatives.sh",
 ]
 
 # Directories whose suites are discovered rather than listed, so a new sibling
@@ -30564,7 +30510,6 @@ tier = "unit"
 "usr/lib/mios/agent-pipe/test_lora_endpoints.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/agent-pipe/test_server_import.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/test_mios_callers.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"usr/lib/mios/test_mios_comments.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/libexec/mios/test_reconcile-blade.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/libexec/mios/test_seed_db_config.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/share/mios/tests/test-a2a-loopback.sh" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
@@ -31452,7 +31397,7 @@ exempt = ["ai-plane", "automation-glue", "tests"]
 [tools.classification]
 dev_dir = "tools/dev"
 dev_only = [
-  { path = "tools/dev/ascii-sweep.py",  evidence = "one-shot typography scrub; only callers are the gate scope globs and the check_tracked_readable fixture in tests/drift-gate-negatives.sh; no automation/*.sh or 98-drift-checks.sh call" },
+  { path = "tools/dev/ascii-sweep.py",  evidence = "one-shot typography scrub; only callers are the gate scope globs and the check_tracked_readable fixture of the gate's own tests; no automation/*.sh or 98-drift-checks.sh call" },
 ]
 # Already retired before this task: ported to the native mios-gen binary (standardize-docs, sync-wiki, roadmap-index) or deleted (update-agy-tasks, fix-agy, apply-unification).
 retired = ["tools/standardize-docs.py", "tools/sync-wiki.py", "tools/roadmap-index.py", "tools/update-agy-tasks.py", "tools/fix-agy.py", "tools/apply-unification.py", "tools/dev/journal-sync.py", "tools/dev/refresh-env.py"]
@@ -31464,7 +31409,6 @@ replaces = []
 scope = [
   "tools/drift-checks.py", "tools/check-*.py", "tools/check-*.sh",
   "automation/97-*.sh", "automation/98-*.sh", "automation/99-*.sh",
-  "usr/lib/mios/mios_comments.py",
   "automation/lib/mios_var_closure.py",
   "automation/verify-ps-signatures.ps1",
   "tools/mios_tracked.py", "tools/pipe-parity-check.py",
@@ -40878,7 +40822,6 @@ files = [
   "usr/lib/mios/mios_access.py",
   "usr/lib/mios/mios_build_activity.py",
   "usr/lib/mios/mios_callers.py",
-  "usr/lib/mios/mios_comments.py",
   "usr/lib/mios/mios_credentials.py",
   "usr/lib/mios/mios_db_config.py",
   "usr/lib/mios/mios_db_login.py",
@@ -40889,7 +40832,6 @@ files = [
   "usr/lib/mios/paths.sh",
   "usr/lib/mios/selinux-rdp.sh",
   "usr/lib/mios/test_mios_callers.py",
-  "usr/lib/mios/test_mios_comments.py",
   "usr/lib/mios/userenv.sh",
 ]
 

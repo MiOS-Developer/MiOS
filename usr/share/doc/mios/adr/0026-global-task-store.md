@@ -158,7 +158,7 @@ Done when:
    naming the file and the task.
 4. `mios-task ready --json` lists the pending tasks whose `blocks` edges are all completed, reading typed
    fields only.
-5. The drift gate runs 1-3; `tests/drift-gate-negatives.sh` plants each failure.
+5. The drift gate runs 1-3; `src/mios-rs/mios-tests/src/repo_checks/faults/` plants each failure.
 
 Costs:
 

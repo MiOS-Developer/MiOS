@@ -297,7 +297,7 @@ hosts the runtime capability view the agents see.
   instead asserts its `devcontainer.json` `image` equals the projected `dev` tag; -dev-loop's
   `FEDORA_PACKAGES` (R3) is replaced by the pulled `dev` image or by the SSOT
   resolution, and a -dev-loop test fails if a literal package list reappears.
-- Every new gate gets a negative in `tests/drift-gate-negatives.sh`.
+- Every new gate gets a negative in `src/mios-rs/mios-tests/src/repo_checks/faults/`.
 
 ### D7. Lane plan (status in A1)
 
@@ -310,7 +310,7 @@ L1 → (L2, L3, L5 in parallel) → L4 → (L6, L7).
 | **L2 native-profile** | `tools/native/mios-resolver/**`, `src/mios-rs/mios-build/**`, `src/mios-rs/miosd/src/**` | `cargo test -p mios-build`; `miosd build --list --profile core` prints exactly `[profiles.core].phases` in ordinal order | a copy of `mios.toml` with `DEVLOOP-PLANTED-phase` in `core.phases` → `miosd` exits non-zero naming `DEVLOOP-PLANTED-phase` |
 | **L3 bake-glue** | `automation/build.sh`, `automation/lib/packages.sh`, `Containerfile`, `tests/test-profile-packages.sh` | with a stub `DNF_BIN`, `MIOS_PROFILE=core install_packages gaming` logs `outside profile core` and calls dnf 0 times; `bash -n` clean | a core list naming `DEVLOOP-PLANTED-section` → `get_packages_strict` fails naming it |
 | **L4 devcontainer-native** | `.devcontainer/devcontainer.json`, `.devcontainer/Containerfile` (deleted), `tools/native/mios-gen/src/dotfiles_sync.rs` | `devcontainer build` of MiOS's `devcontainer.json` produces an image whose RPM set ⊇ the `dev` profile set; `mios-gen sync-dotfiles --check` exits 0; `bash tools/sync-generated.sh` reaches a fixed point | set `build.args.MIOS_PROFILE` to `DEVLOOP-PLANTED` by hand → `check_devcontainer_projection` fails naming `devcontainer.json` |
-| **L5 gates** | `tools/drift-checks.py`, `automation/98-drift-checks.sh`, `tests/drift-gate-negatives.sh` | `just drift-gate` and `bash tests/run-suites.sh lint` green | `core` extending a profile that omits a core phase → `check_profile_integrity` fails `core is not a subset of DEVLOOP-PLANTED-profile` |
+| **L5 gates** | `tools/drift-checks.py`, `automation/98-drift-checks.sh`, `src/mios-rs/mios-tests/src/repo_checks/faults/` | `just drift-gate` and `bash tests/run-suites.sh lint` green | `core` extending a profile that omits a core phase → `check_profile_integrity` fails `core is not a subset of DEVLOOP-PLANTED-profile` |
 | **L6 cloud-degrade** | `.devcontainer/boot-mios-systems.sh` (`start` mode), `usr/libexec/mios/mios-profile-extend`, agent-pipe capability module + its `test_mios_*.py` | cold cloud setup ≤ `budget_seconds` with the core verified present; manifest lists what degraded | `budget_seconds = 1` → extender stops after core, exits 0, and the manifest names every skipped component (a missing name fails the test) |
 | **L7 mirrors** | mios-bootstrap `.devcontainer/devcontainer.json` (and its `.devcontainer/Containerfile`, deleted); -dev-loop `.devcontainer/devcontainer.json`, `.devcontainer/Containerfile` (deleted), `skills/dev-loop/scripts/env/cloud-fedora-setup.sh`, `tests/test_devcontainer_mirror.py` | both mirrors' `devcontainer.json` pull the projected `dev` tag; -dev-loop `validate.sh` green | an `image` tag that differs from the projection → the -dev-loop test fails naming it; a literal `FEDORA_PACKAGES=` list → the -dev-loop test fails naming it |
 

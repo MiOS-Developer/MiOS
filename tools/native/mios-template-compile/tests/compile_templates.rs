@@ -1,6 +1,6 @@
 // AI-hint: Two-sided integration test suite for mios-template-compile (ADR-0021, Law 14).
 // AI-doc: usr/share/doc/mios/manual/tools.md
-// AI-related: tools/native/mios-template-compile/src/main.rs, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh
+// AI-related: tools/native/mios-template-compile/src/main.rs, automation/98-drift-checks.sh, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs
 
 use std::fs;
 use std::path::PathBuf;

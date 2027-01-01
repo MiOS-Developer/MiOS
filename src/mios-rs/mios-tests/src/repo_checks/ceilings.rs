@@ -573,7 +573,6 @@ fn retired_names() -> Check {
         "automation/ai-bootstrap.sh",
         "automation/lib/globals.sh",
         "automation/lib/globals.ps1",
-        "tests/drift-gate-negatives.sh",
         SSOT,
         "usr/share/mios/reference/python-untested-baseline.txt",
     ];

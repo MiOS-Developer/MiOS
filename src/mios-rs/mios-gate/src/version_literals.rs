@@ -1,5 +1,5 @@
 // AI-hint: Asserts no hardcoded version literal in automation/, usr/libexec/ or tools/ diverges from the mios.toml [meta].mios_version SSOT; Rust twin of the retired python scanner, consolidated beside doc_refs so one implementation decides one verdict.
-// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh, src/mios-rs/mios-gate/src/doc_refs.rs
+// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs, src/mios-rs/mios-gate/src/doc_refs.rs
 
 use crate::Report;
 use regex::Regex;

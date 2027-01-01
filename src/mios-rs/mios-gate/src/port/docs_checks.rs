@@ -1,12 +1,25 @@
-// AI-hint: Documentation-plane checks: ratchet ceilings against their recorded floor, manual links, AI header comment syntax, prose in the generated resolvers, near-copies of shipped documents, and persist-redaction coverage.
-// AI-related: usr/share/mios/reference/doc-ratchet-floor.tsv, usr/share/doc/mios/manual.md, usr/share/mios/postgres/schema-init.sql, src/mios-rs/mios-gate/src/port/support.rs
+// AI-hint: Documentation-plane checks: ratchet ceilings against their recorded floor, manual links, AI header comment syntax, prose in the generated resolvers, near-copies of shipped documents, persist-redaction coverage, and the two comment lexers against each other.
+// AI-related: tools/native/mios-resolver/src/comments.rs, tools/native/mios-comment-lex/src/main.rs, usr/share/mios/reference/doc-ratchet-floor.tsv, usr/share/doc/mios/manual.md, usr/share/mios/postgres/schema-init.sql, src/mios-rs/mios-gate/src/port/support.rs
 use super::support::{self, Check, Ctx};
+use mios_resolver::comments::{iter_source_files, lex_plain, Block};
 use regex::Regex;
+use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use toml::Value;
 
 pub const CHECKS: &[super::Named] = &[
+    ("comment-lex-equivalence", |c| {
+        let env = |name: &str| std::env::var_os(name);
+        let (program, own) = ("mios-comment-lex", "MIOS_COMMENT_LEX_BIN");
+        let lexer = support::native_bin(&c.root, program, own, env, Path::new("/"));
+        let required = env("MIOS_DRIFT_REQUIRE_TOOLS").is_some_and(|v| v == "1");
+        match lexer {
+            Some(lexer) => or_cannot_run(comment_lexers(&c.root, |file| printed(&lexer, file))),
+            None => no_comment_lexer(required),
+        }
+    }),
     ("doc-near-duplicates", |c| {
         or_cannot_run(near_duplicates(&c.root))
     }),
@@ -113,6 +126,98 @@ fn read_floors(path: &Path) -> Result<BTreeMap<String, i64>, String> {
         ));
     }
     Ok(floors)
+}
+
+fn no_comment_lexer(required: bool) -> Check {
+    if required {
+        return Check::of(
+            vec!["mios-comment-lex is not built, so the lexers were never compared (MIOS_DRIFT_REQUIRE_TOOLS=1)".into()],
+            "",
+        );
+    }
+    Check::pass("SKIPPED: mios-comment-lex binary not present (optional native tier)")
+}
+
+fn printed(lexer: &Path, file: &str) -> Result<String, String> {
+    let out = Command::new(lexer).arg(file).output();
+    let out = out.map_err(|e| format!("{}: {e}", lexer.display()))?;
+    if !out.status.success() {
+        return Err(out.status.to_string());
+    }
+    String::from_utf8(out.stdout).map_err(|e| e.to_string())
+}
+
+/// Every field a reader of a comment block uses, as mios-comment-lex names it.
+fn block_fields(block: &Block) -> [(&'static str, Json); 12] {
+    [
+        ("start_line", json!(block.start_line)),
+        ("end_line", json!(block.end_line)),
+        ("kind", json!(block.kind)),
+        ("style", json!(block.style)),
+        ("text", json!(block.text)),
+        ("norm", json!(block.norm)),
+        ("sha12", json!(block.sha12)),
+        ("lines", json!(block.lines)),
+        ("words", json!(block.words)),
+        ("attach", json!(block.attach)),
+        ("anchor_code", json!(block.anchor_code)),
+        ("in_header_block", json!(block.in_header_block)),
+    ]
+}
+
+/// The census and mios-comment-lex, whose answer for a file is `native`, split every source into
+/// the same blocks. Python files are left out: only the census reads docstrings.
+fn comment_lexers(
+    root: &Path,
+    native: impl Fn(&str) -> Result<String, String>,
+) -> Result<Check, String> {
+    let sources = iter_source_files(&root.to_string_lossy()).map_err(|e| e.to_string())?;
+    let (mut compared, mut differing) = (0, Vec::new());
+    for (rel, full) in sources.iter().filter(|(rel, _)| !rel.ends_with(".py")) {
+        compared += 1;
+        let source = std::fs::read(full).map_err(|e| format!("{rel}: {e}"))?;
+        let census: Vec<Json> = lex_plain(full, &source)
+            .iter()
+            .map(|block| block_fields(block).into_iter().collect())
+            .collect();
+        let answer = native(full).and_then(|text| {
+            let blocks: Vec<Json> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            Ok(blocks)
+        });
+        let mut blocks = match answer {
+            Ok(blocks) => blocks,
+            Err(why) => {
+                differing.push(format!("{rel}: native lexer execution failed: {why}"));
+                continue;
+            }
+        };
+        let known = block_fields(&Block::default()).map(|(field, _)| field);
+        for block in blocks.iter_mut().filter_map(Json::as_object_mut) {
+            block.retain(|field, _| known.contains(&field.as_str()));
+        }
+        if census == blocks {
+            continue;
+        }
+        let ours = census.iter().find(|b| !blocks.contains(b));
+        let theirs = blocks.iter().find(|b| !census.contains(b));
+        let why = format!(
+            "{rel}: {} census vs {} native blocks; first differing: census-only {} native-only {}",
+            census.len(),
+            blocks.len(),
+            ours.unwrap_or(&Json::Null),
+            theirs.unwrap_or(&Json::Null)
+        );
+        differing.push(why.chars().take(600).collect());
+    }
+    if compared == 0 {
+        differing.push("no source file was compared, so equivalence is unproven".into());
+    } else if !differing.is_empty() {
+        let count = format!("{} files lex differently:", differing.len());
+        differing.truncate(10);
+        differing.insert(0, count);
+    }
+    let summary = format!("both comment lexers agree on {compared} non-Python source files");
+    Ok(Check::of(differing, summary))
 }
 
 fn ratchet_monotone(ctx: &Ctx) -> Result<Check, String> {
@@ -815,5 +920,87 @@ mod tests {
             assert!(why.contains(&format!("].{key} must be")), "{to}: {why}");
         }
         assert!(run(&[(support::SSOT, "")]).cannot_run.is_some());
+    }
+
+    #[test]
+    fn the_two_comment_lexers() {
+        let built = |file: &str| {
+            let blocks = mios_comment_lex::lex_file(file);
+            serde_json::to_string(&blocks).map_err(|e| e.to_string())
+        };
+        type Lexer<'a> = &'a dyn Fn(&str) -> Result<String, String>;
+        let agree = "both comment lexers agree on 2 non-Python source files";
+        let tree: Pairs = &[
+            (
+                "tools/a.sh",
+                "#!/bin/sh\n# One comment.\ncat <<E\n# x\nE\ntrue # two\n",
+            ),
+            // Read line by line although it is Python: its docstring is not compared.
+            (
+                "usr/libexec/mios/verb",
+                "#!/usr/bin/python3\n'''doc'''\n# a\n",
+            ),
+            ("b.py", "# not compared\n"),
+            ("notes.txt", "# not a source\n"),
+        ];
+        const TWO: &str = "2 files lex differently:";
+        const ONE: &str = "1 files lex differently:";
+        const FAILED: &str = "tools/a.sh: native lexer execution failed: ";
+        let rows: &[(&str, Pairs, Lexer, &[&str])] = &[
+            ("the built lexer", tree, &built, &[agree]),
+            (
+                "a lexer that finds nothing",
+                tree,
+                &|_| Ok("[]".into()),
+                &[
+                    TWO,
+                    "tools/a.sh: 2 census vs 0 native blocks; first differing: census-only {",
+                    "usr/libexec/mios/verb: 2 census vs 0 native blocks",
+                ],
+            ),
+            (
+                "a lexer that reads one field differently",
+                &tree[..1],
+                &|file| Ok(built(file)?.replace("\"attach\":\"inline\"", "\"attach\":\"orphan\"")),
+                &[ONE, "tools/a.sh: 2 census vs 2 native blocks"],
+            ),
+            (
+                "a lexer that fails",
+                &tree[..1],
+                &|_| Err("exit status: 3".into()),
+                &[ONE, &(FAILED.to_owned() + "exit status: 3")],
+            ),
+            (
+                "a lexer that prints no list",
+                &tree[..1],
+                &|_| Ok("{}".into()),
+                &[ONE, &(FAILED.to_owned() + "invalid type")],
+            ),
+            (
+                "a tree without sources",
+                &tree[2..],
+                &built,
+                &["no source file was compared, so equivalence is unproven"],
+            ),
+        ];
+        for (name, files, lexer, want) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            crate::doc_refs::fixture::plant(dir.path(), files.iter().copied());
+            let check = comment_lexers(dir.path(), lexer).unwrap();
+            let clean = check.findings.is_empty();
+            let said = if clean {
+                vec![check.summary]
+            } else {
+                check.findings
+            };
+            assert_eq!(clean, *want == [agree], "{name}: {said:?}");
+            assert_eq!(said.len(), want.len(), "{name}: {said:?}");
+            for (said, want) in said.iter().zip(*want) {
+                assert!(said.starts_with(want), "{name}: {said}");
+            }
+        }
+        assert!(no_comment_lexer(false).summary.starts_with("SKIPPED: "));
+        let missing = no_comment_lexer(true).findings.concat();
+        assert!(missing.ends_with("were never compared (MIOS_DRIFT_REQUIRE_TOOLS=1)"));
     }
 }

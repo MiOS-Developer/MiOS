@@ -1,5 +1,5 @@
-// AI-hint: Checks that keep the gate itself honest: negative tests that prove red and green, no pipefail-hidden greps, declared test skips, and templates whose scaffolds conform.
-// AI-related: tests/drift-gate-negatives.sh, src/mios-rs/mios-runtime/src/port/mios_new.rs, src/mios-rs/mios-runtime/src/port/check_template_conformance.rs
+// AI-hint: Checks that keep the gate itself honest: declared test and templates whose scaffolds conform.
+// AI-related: src/mios-rs/mios-runtime/src/port/mios_new.rs, src/mios-rs/mios-runtime/src/port/check_template_conformance.rs
 use super::support::{
     at, native_bin, repr, repr_str, ssot, strings, text_lossy, tool_present, under, walk, Check,
     Walk, SSOT,
@@ -9,12 +9,6 @@ use std::path::Path;
 use std::process::Command;
 
 pub const CHECKS: &[super::Named] = &[
-    ("negatives-are-effective", |c| {
-        negatives_are_effective(&c.root).unwrap_or_else(Check::cannot_run)
-    }),
-    ("pipefail-grep-lint", |c| {
-        pipefail_grep_lint(&c.root).unwrap_or_else(Check::cannot_run)
-    }),
     ("skip-list-covered", |c| {
         skip_list_covered(&c.root).unwrap_or_else(Check::cannot_run)
     }),
@@ -26,121 +20,12 @@ pub const CHECKS: &[super::Named] = &[
 ];
 pub const TOOLS: &[super::Tool] = &[];
 
-const NEGATIVES: &str = "tests/drift-gate-negatives.sh";
 const TEMPLATES: &str = "usr/share/mios/templates";
 /// Fewer template files than this means the corpus was emptied, not graded.
 const MIN_TEMPLATES: usize = 20;
 
 fn regex(pattern: &str) -> Result<Regex, String> {
     Regex::new(pattern).map_err(|e| e.to_string())
-}
-
-/// The negative harness without undecodable bytes; one with nothing in it is an error.
-fn negatives(root: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(root.join(NEGATIVES))
-        .map_err(|e| format!("{NEGATIVES}: {e}, so nothing was examined"))?;
-    let text: String = bytes.utf8_chunks().map(|c| c.valid()).collect();
-    if text.trim().is_empty() {
-        return Err(format!("{NEGATIVES} is empty, so nothing was examined"));
-    }
-    Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
-}
-
-fn negatives_are_effective(root: &Path) -> Result<Check, String> {
-    let content = negatives(root)?;
-    let test_fn = regex(r"(?m)^(test_[a-zA-Z0-9_]+)\(\)\s*\{")?;
-    let any_fn = regex(r"(?ms)^([a-zA-Z_][a-zA-Z0-9_]*)\(\)\s*[{(][ \t]*\n(.*?)^[})]")?;
-    let main_fn = regex(r"(?m)^\s*main\(\)\s*\{")?;
-    let comment = regex(r"(?m)#.*$")?;
-    let logged = regex(r#"\b(log|echo)\s+("[^"]*"|'[^']*')"#)?;
-    let gate_call = regex(
-        r"98-drift-checks\.sh|97-ssot-lint|\b_neg_gate\b|\bcheck_[a-zA-Z0-9_]+|\b_[a-zA-Z0-9_]+_(?:run|cmd|fail)\b|tools/|usr/libexec/",
-    )?;
-    let invocation = regex(
-        r"98-drift-checks\.sh|97-ssot-lint\.sh|tools/|automation/|usr/libexec/|usr/lib/mios/|check_[a-zA-Z0-9_]+|\b_[a-zA-Z0-9_]+_run\b|\b_[a-zA-Z0-9_]+_cmd\b|\b_[a-zA-Z0-9_]+_fail\b|\b_neg_gate\b",
-    )?;
-    let helper_asserts = regex(r"\b(die|return\s+[1-9]|FAIL)\b")?;
-    let test_asserts = regex(r"\b(die|exit\s+[1-9]|return\s+[1-9]|FAIL)\b")?;
-    // Lines naming a gate, so `_neg_gate check_x` is one call, not two.
-    let sites = |text: &str| text.lines().filter(|l| gate_call.is_match(l)).count();
-
-    // Without a readable SSOT nothing is exempt, which only makes the check stricter.
-    let single_phase = ssot(root)
-        .map(|s| strings(&s, "drift.negatives_effective.single_phase"))
-        .unwrap_or_default();
-
-    // Harness functions that prove both directions themselves, for the tests that call them.
-    let mut helpers = Vec::new();
-    let mut from = 0;
-    while let Some(found) = any_fn.captures_at(&content, from) {
-        let (whole, name, body) = (found.get_match(), &found[1], &found[2]);
-        if name.starts_with("test_") {
-            // Only its first line is passed over: a function defined inside a test counts.
-            from = whole.start() + 1;
-            continue;
-        }
-        from = whole.end();
-        let body = comment.replace_all(body, "");
-        if sites(&body) >= 2 && helper_asserts.is_match(&body) {
-            helpers.push(name.to_owned());
-        }
-    }
-
-    let tests: Vec<_> = test_fn.captures_iter(&content).collect();
-    if tests.is_empty() {
-        return Err(format!(
-            "{NEGATIVES} defines no test_ function, so nothing was examined"
-        ));
-    }
-    let mut findings = Vec::new();
-    for (i, test) in tests.iter().enumerate() {
-        let name = &test[1];
-        let end = tests
-            .get(i + 1)
-            .map_or(content.len(), |next| next.get_match().start());
-        let body = &content[test.get_match().start()..end];
-        let body = main_fn.find(body).map_or(body, |m| &body[..m.start()]);
-        let code = comment.replace_all(body, "");
-        let unlogged = logged.replace_all(&code, "");
-        // The test's own name is no evidence that it runs the gate it is named after.
-        let after_signature = unlogged
-            .split_once('{')
-            .map_or(&*unlogged, |(_, rest)| rest);
-
-        let calls_helper = after_signature
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .any(|word| helpers.iter().any(|h| h == word));
-        if calls_helper {
-            continue;
-        }
-        if !(test_asserts.is_match(&code) && invocation.is_match(after_signature)) {
-            findings.push(format!("{name} lacks failure assertion or gate invocation"));
-        } else if !single_phase.iter().any(|s| s == name) && sites(after_signature) < 2 {
-            findings.push(format!(
-                "{name} invokes its gate once -- no red/green pair around a mutation"
-            ));
-        }
-    }
-    let summary = format!(
-        "{} negative test(s) keep the red/green contract",
-        tests.len()
-    );
-    Ok(Check::of(findings, summary))
-}
-
-fn pipefail_grep_lint(root: &Path) -> Result<Check, String> {
-    let content = negatives(root)?;
-    let prints = regex(r"\b(echo|printf)\b")?;
-    let mut findings = Vec::new();
-    for (i, line) in content.lines().enumerate() {
-        let code = line.trim().split('#').next().unwrap_or_default();
-        let source = code.split('|').next().unwrap_or_default();
-        if (code.contains("| grep") || code.contains("|grep")) && !prints.is_match(source) {
-            findings.push(format!("line {}: {code}", i + 1));
-        }
-    }
-    let summary = format!("no grep in {NEGATIVES} reads from a command that can fail");
-    Ok(Check::of(findings, summary))
 }
 
 fn skip_list_covered(root: &Path) -> Result<Check, String> {
@@ -430,37 +315,15 @@ mod tests {
         );
     }
 
-    const HARNESS: &str = r#"_neg_gate() { bash automation/98-drift-checks.sh "$1"; }
-_plant_case() {
-    if _neg_gate "$1"; then die "passed despite probe"; fi
-    _neg_gate "$1" || die "failed after restore"
-}
-test_two_phase() {
-    if _neg_gate check_x; then die "passed despite drift"; fi
-    _neg_gate check_x || die "failed after restore"
-}
-test_by_helper() {
-    _plant_case check_x
-}
-"#;
     const SUITES: &str = "[ci.globs.agent-pipe]\ndir = \"d\"\nglob = \"test_*.py\"\n";
 
     #[test]
-    fn the_checks_that_read_files_report_what_is_planted() {
-        type Run = fn(&Path) -> Result<Check, String>;
+    fn a_skip_needs_a_suite_and_a_reason() {
         type Row = (
             &'static str,
-            Run,
             Vec<(&'static str, String)>,
             Result<Vec<String>, &'static str>,
         );
-        let (effective, grep, skips): (Run, Run, Run) = (
-            negatives_are_effective,
-            pipefail_grep_lint,
-            skip_list_covered,
-        );
-        let harness = |more: &str| vec![(NEGATIVES, format!("{HARNESS}{more}"))];
-        let only = |text: &str| vec![(NEGATIVES, text.to_owned())];
         let suites = |more: &str| {
             vec![
                 (SSOT, format!("{SUITES}{more}")),
@@ -474,16 +337,6 @@ test_by_helper() {
         };
         let found = |lines: &[&str]| Ok(lines.iter().map(|l| (*l).to_owned()).collect());
 
-        let once = |name: &str| {
-            format!("{name}() {{\n    if _neg_gate check_x; then die \"no\"; fi\n}}\n")
-        };
-        let exempt = "[drift.negatives_effective]\nsingle_phase = [\"test_exempt\"]\n";
-        let inert =
-            "test_check_inert() {\n    log \"Testing check_x\"\n    die \"x\" # tools/x\n}\n";
-        let main = "main() {\n    _neg_gate check_x || die \"x\"\n    _neg_gate check_x\n}\n";
-        let mixed = once("test_check_once") + &once("test_exempt") + inert + main;
-        let nested = "test_outer() {\n_inner() {\n    check_a && die x\n    check_a || die x\n}\n    _inner\n}\n\
-                      test_user() {\n    _inner\n}\n";
         let stale = |file: &str| {
             Ok(vec![format!("[ci.globs.agent-pipe].skip names {file}, which is no d/test_*.py suite -- a stale skip would exempt the next suite given that name")])
         };
@@ -496,44 +349,28 @@ test_by_helper() {
         let explained = "skip = [\"test_a.py\"]\nskip_reason = \"why\"\n";
 
         let rows: Vec<Row> = vec![
-            ("both phases, in the test or its helper", effective, harness(""), found(&[])),
-            ("one phase, exempt by name, and only a logged name", effective, with(harness(&mixed), SSOT, exempt), found(&[
-                "test_check_once invokes its gate once -- no red/green pair around a mutation",
-                "test_check_inert lacks failure assertion or gate invocation",
-            ])),
-            ("no exemption without a settings file", effective, harness(&once("test_exempt")), found(&[
-                "test_exempt invokes its gate once -- no red/green pair around a mutation",
-            ])),
-            ("a helper defined inside a test", effective, only(nested), found(&[])),
-            ("no test in the harness", effective, only("main() {\n}\n"), Err("tests/drift-gate-negatives.sh defines no test_ function, so nothing was examined")),
-            ("an unreadable harness, tests", effective, vec![("tests/drift-gate-negatives.sh/x", String::new())], Err("tests/drift-gate-negatives.sh: Is a directory (os error 21), so nothing was examined")),
-            ("no harness, tests", effective, vec![], Err("tests/drift-gate-negatives.sh: No such file or directory (os error 2), so nothing was examined")),
-            ("grep in comments or fed by echo or printf", grep, only("# cat x | grep y\necho \"$out\" | grep -q y\nprintf x |grep x\ntrue # ls | grep y\n"), found(&[])),
-            ("grep fed by a command", grep, only("true\n    cat x |grep y || die z\nls | grep y # z\n"), found(&["line 2: cat x |grep y || die z", "line 3: ls | grep y "])),
-            ("an empty harness, grep", grep, only("\n"), Err("tests/drift-gate-negatives.sh is empty, so nothing was examined")),
-            ("an unreadable harness, grep", grep, vec![("tests/drift-gate-negatives.sh/x", String::new())], Err("tests/drift-gate-negatives.sh: Is a directory (os error 21), so nothing was examined")),
-            ("an explained skip of a suite", skips, with(suites(explained), github, "run: x\n"), found(&[])),
-            ("nothing skipped", skips, suites("skip = []\n"), found(&[])),
-            ("an unexplained skip", skips, suites("skip = [\"test_a.py\"]\nskip_reason = \" \"\n"), found(&[unexplained])),
-            ("a skip that is gone", skips, suites("skip = [\"test_gone.py\"]\nskip_reason = \"why\"\n"), stale("'test_gone.py'")),
-            ("a skip that is no suite", skips, suites("skip = [\"b.py\"]\nskip_reason = \"why\"\n"), stale("'b.py'")),
-            ("a skip that is no name", skips, suites("skip = [3]\nskip_reason = \"why\"\n"), stale("3")),
-            ("a skip that is no list", skips, suites("skip = \"test_a.py\"\n"), found(&["[ci.globs.agent-pipe].skip is not a list"])),
-            ("a skip list in each workflow", skips, with(with(suites(explained), github, "run: SKIP=a x\n"), forgejo, "# SKIP=a\n"), found(&[
+            ("an explained skip of a suite", with(suites(explained), github, "run: x\n"), found(&[])),
+            ("nothing skipped", suites("skip = []\n"), found(&[])),
+            ("an unexplained skip", suites("skip = [\"test_a.py\"]\nskip_reason = \" \"\n"), found(&[unexplained])),
+            ("a skip that is gone", suites("skip = [\"test_gone.py\"]\nskip_reason = \"why\"\n"), stale("'test_gone.py'")),
+            ("a skip that is no suite", suites("skip = [\"b.py\"]\nskip_reason = \"why\"\n"), stale("'b.py'")),
+            ("a skip that is no name", suites("skip = [3]\nskip_reason = \"why\"\n"), stale("3")),
+            ("a skip that is no list", suites("skip = \"test_a.py\"\n"), found(&["[ci.globs.agent-pipe].skip is not a list"])),
+            ("a skip list in each workflow", with(with(suites(explained), github, "run: SKIP=a x\n"), forgejo, "# SKIP=a\n"), found(&[
                 ".github/workflows/mios-ci.yml carries an inline SKIP= list, which shadows [ci.globs.agent-pipe].skip",
                 ".forgejo/workflows/build-mios.yml carries an inline SKIP= list, which shadows [ci.globs.agent-pipe].skip",
             ])),
-            ("no agent-pipe table", skips, vec![(SSOT, String::new())], found(&[no_suites])),
-            ("an agent-pipe table without a glob", skips, vec![(SSOT, "[ci.globs.agent-pipe]\ndir = \"d\"\n".into())], found(&[no_suites])),
-            ("no settings file, skips", skips, vec![], Err("a required SSOT file is missing, so nothing was compared")),
+            ("no agent-pipe table", vec![(SSOT, String::new())], found(&[no_suites])),
+            ("an agent-pipe table without a glob", vec![(SSOT, "[ci.globs.agent-pipe]\ndir = \"d\"\n".into())], found(&[no_suites])),
+            ("no settings file", vec![], Err("a required SSOT file is missing, so nothing was compared")),
         ];
         let mut failed = Vec::new();
-        for (name, run, files, want) in rows {
+        for (name, files, want) in rows {
             let tmp = tempfile::tempdir().unwrap();
             for (file, text) in &files {
                 put(tmp.path(), file, text);
             }
-            let got = outcome(run(tmp.path())).map(|(findings, _)| findings);
+            let got = outcome(skip_list_covered(tmp.path())).map(|(findings, _)| findings);
             if got != want.clone().map_err(str::to_owned) {
                 failed.push(format!("{name}: got {got:?}, want {want:?}"));
             }

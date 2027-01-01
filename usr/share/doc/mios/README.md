@@ -145,6 +145,7 @@ they are correct by construction rather than by maintenance.
 <!-- MIOS-GEN:index:usr/share/doc/mios/guides/*.md -->
 | File | What it is |
 |---|---|
+| `usr/share/doc/mios/guides/agent-apps.md` | The optional private image of graphical agent apps: selection, local build, dock catalog, storage, canaries and what is proven so far. |
 | `usr/share/doc/mios/guides/agent-windows-ssh.md` | Guide for the agent's Windows-host control bridge `/usr/libexec/mios/mios-windows`, which reaches the Windows host the WSL2 VM lives inside via TWO backends — WSL interop (default, no setup) and... |
 | `usr/share/doc/mios/guides/blink-shell.md` | Phone access to every MiOS Blade, node and MiOS-DEV from Blink Shell on iOS over the tailnet: keys, hosts, ssh into the session selector, and each host's IDE (code-server) on its serve route or an... |
 | `usr/share/doc/mios/guides/blink-tmux-mobile-keys.md` | Guide to configuring Blink Shell on iOS (iPhone/iPad) and tmux for Shift+Tab and mobile terminal shortcut combos. |
@@ -168,7 +169,7 @@ they are correct by construction rather than by maintenance.
 | `usr/share/doc/mios/guides/self-build.md` | Documentation for the MiOS self-build lifecycle, detailing the build chain, CI/CD workflows, and local build modes (Bootstrap, CI/CD, Windows, Linux/Justfile, in-place self-build, Ignition appliance)... |
 | `usr/share/doc/mios/guides/skills-package.md` | How to derive a re-rooted, upload-ready skills package (skills/, tools/catalog, context/) from the published SKILLS archive, which mios-gen skills-archive packs from the authoritative skill trees. |
 
-<!-- derived from the AI-hint headers of 22 file(s) matching usr/share/doc/mios/guides/*.md -->
+<!-- derived from the AI-hint headers of 23 file(s) matching usr/share/doc/mios/guides/*.md -->
 <!-- /MIOS-GEN:index:usr/share/doc/mios/guides/*.md -->
 
 ## upstream
@@ -297,14 +298,12 @@ passage carries an anchor back to the comment it came from.
 | `usr/share/doc/mios/manual/_harvest/virt.md` | Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from. |
 | `usr/share/doc/mios/manual/_harvest/wanted.d.md` | Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from. |
 | `usr/share/doc/mios/manual/_harvest/win.md` | Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from. |
-| `usr/share/doc/mios/manual/a2a.md` | Manual pages distilled from the source comments of a2a, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/access.md` | Manual pages distilled from the source comments of access, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/agent-pipe.md` | Manual pages distilled from the source comments of agent-pipe, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/agent_pipe.md` | Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from. |
 | `usr/share/doc/mios/manual/ai.md` | Manual pages distilled from the source comments of ai, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/audio.md` | Manual pages distilled from the source comments of audio, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/automation.md` | Manual pages distilled from the source comments of automation, sanitized, each passage anchored to the comment it came from. |
-| `usr/share/doc/mios/manual/boot.md` | Manual pages distilled from the source comments of boot, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/btop.md` | Manual pages distilled from the source comments of btop, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/build.md` | Manual pages distilled from the source comments of build, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/ch01-introduction-and-core-concepts.md` | Chapter 01: Introduction and Core Concepts. Defines the dual nature of MiOS as an immutable, bootc Fedora workstation and a local agentic OS. Explains how the Git repository tree directly mirrors the... |
@@ -373,7 +372,7 @@ passage carries an anchor back to the comment it came from.
 | `usr/share/doc/mios/manual/ch64-engine-preemptive-scheduling-and-dci-deliberation.md` | Chapter 64: AIOS Engine Preemptive Scheduling, Priority Gating & DCI Structured Deliberation. |
 | `usr/share/doc/mios/manual/ch65-edge-micro-mesh-binary-wire-protocol-and-sandboxing.md` | Chapter 65: Edge Micro-Mesh 16-Byte Wire Protocol, Dual-Tier Sandboxing & Hierarchical Work-Stealing. |
 | `usr/share/doc/mios/manual/ch66-v5-authority-inversion-and-cephfs-tiering.md` | Chapter 66: V5 Database Authority Inversion, CephFS Storage Tiering & Disaster Recovery. |
-| `usr/share/doc/mios/manual/ch67-discrete-gpu-vfio-looking-glass-and-displays.md` | Chapter 67: Discrete GPU VFIO Passthrough, Looking Glass B6 IVSHMEM & Inter-VM Audio. |
+| `usr/share/doc/mios/manual/ch67-discrete-gpu-vfio-looking-glass-and-displays.md` | Chapter 67: Discrete GPU VFIO Passthrough, Looking Glass & Guest Audio. |
 | `usr/share/doc/mios/manual/ch68-living-wallpaper-shaders-and-ssot-theme-engine.md` | Chapter 68: Living Wallpaper WebGL Shaders, FOSS Licensing & Real-Time Theme Synchronization. |
 | `usr/share/doc/mios/manual/ch69-autonomous-epistemic-evolution-and-learn-loop.md` | Chapter 69: Autonomous Epistemic Evolution, /learn Distillation & Model Fine-Tuning. |
 | `usr/share/doc/mios/manual/ch70-upstream-technology-registry-and-ecosystem-advances.md` | Chapter 70: Upstream Ecosystem Registry, Upstream Adoption Playbook & FOSS Drift Auditing. |
@@ -386,7 +385,7 @@ passage carries an anchor back to the comment it came from.
 | `usr/share/doc/mios/manual/ch77-hardware-fallback.md` | Chapter 77: Automated Network and Audio Fallback Manager with Operator Desktop Alert Daemon (task_476, task_2709). Covers peripheral degradation recovery, secondary NIC and USB tethering... |
 | `usr/share/doc/mios/manual/ch78-streaming-audio-whisper.md` | Chapter 78: Low-Latency WebRTC Streaming Audio Ingress and Streaming Whisper Speech-to-Text Bridge (task_477, task_2710). Details WebRTC ingress protocol, 16kHz PCM framing, sub-150ms VAD ring... |
 | `usr/share/doc/mios/manual/ch79-streaming-tts-piper.md` | Chapter 79: Concurrent Streaming Piper TTS Audio Synthesis and PipeWire Buffer Feeder (task_478, task_2711). Details streaming TTS architecture, sentence segmentation, ONNX acceleration, PipeWire... |
-| `usr/share/doc/mios/manual/ch80-hardware-video-encoding.md` | Chapter 80: Multi-Vendor Hardware Video Encoder Discovery and DMA-BUF Capture Bridge (task_479, task_2712). Details hardware ASIC probing (QuickSync, NVENC, AMF), AV1 > HEVC > AVC codec priority... |
+| `usr/share/doc/mios/manual/ch80-hardware-video-encoding.md` | Chapter 80: Hardware Video Encoding and the Sunshine Streaming Host (task_479, task_2712). Covers how a host proves that it owns a GPU encoder, who picks the codec, portal and PipeWire capture, the... |
 | `usr/share/doc/mios/manual/ch81-video-streaming-benchmarks.md` | Chapter 81: Adaptive Bitrate and Low-Latency Frame Encoding Streaming Benchmark Suite (task_480, task_2713). Details remote desktop video streaming benchmarks, sub-12ms frame encoding SLA for 60 FPS,... |
 | `usr/share/doc/mios/manual/ch82-mesh-workload-partitioning.md` | Chapter 82: Multi-Node Dynamic AI Workload Partitioning and Capability-Aware Task Routing (task_481, task_2714). Details 2-6 bare-metal Blade mesh topology discovery, capability matrix scoring,... |
 | `usr/share/doc/mios/manual/ch83-task-failover-resilience.md` | Chapter 83: Automated Node Failure Detection and Zero-Loss Dynamic Task Re-Distribution Engine (task_482, task_2715). Details mesh heartbeat auditing, in-flight task leasing protocols, zero-loss... |
@@ -405,7 +404,6 @@ passage carries an anchor back to the comment it came from.
 | `usr/share/doc/mios/manual/db.md` | Manual pages distilled from the source comments of db, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/deploy.md` | Manual pages distilled from the source comments of deploy, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/design.md` | Manual pages distilled from the source comments of design, sanitized, each passage anchored to the comment it came from. |
-| `usr/share/doc/mios/manual/diag.md` | Manual pages distilled from the source comments of diag, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/diff.md` | Manual pages distilled from the source comments of diff, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/display.md` | Manual pages distilled from the source comments of display, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/drift.md` | Manual pages distilled from the source comments of drift, sanitized, each passage anchored to the comment it came from. |
@@ -487,5 +485,5 @@ passage carries an anchor back to the comment it came from.
 | `usr/share/doc/mios/manual/xbox.md` | Manual pages distilled from the source comments of xbox, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/xdg-desktop-portal.md` | Manual pages distilled from the source comments of xdg-desktop-portal, sanitized, each passage anchored to the comment it came from. |
 
-<!-- derived from the AI-hint headers of 225 file(s) matching usr/share/doc/mios/manual/*.md -->
+<!-- derived from the AI-hint headers of 222 file(s) matching usr/share/doc/mios/manual/*.md -->
 <!-- /MIOS-GEN:index:usr/share/doc/mios/manual/*.md -->
