@@ -1,4 +1,4 @@
-// AI-hint: Electron/Chromium-like global-menu fixture for tests/test-appmenu-global.py: ONE process that maps a
+// AI-hint: Electron/Chromium-like global-menu fixture for src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs: ONE process that maps a
 // Wayland xdg_toplevel and, exactly like Chromium/Electron's ozone-wayland DbusAppmenu, exports its menubar as
 // com.canonical.dbusmenu at /com/canonical/menu/<hex> ONLY when the compositor offers org_kde_kwin_appmenu_manager,
 // then announces it per surface with set_address(unique bus name, path). Without the global it exports nothing (the
@@ -7,7 +7,7 @@
 // appended to the marker file as "<id> <label>" (check/radio items flip their state first and emit LayoutUpdated).
 // Build: wayland-scanner client-header/private-code for xdg-shell.xml and appmenu.xml, then
 //   cc kde_dbusmenu.c xdg-shell.c appmenu.c $(pkg-config --cflags --libs gio-2.0 gio-unix-2.0 wayland-client)
-// AI-related: usr/share/mios/hyprland/plugins/mios-appmenu/appmenu.xml, src/mios-rs/miosd/src/appmenu.rs, tests/test-appmenu-global.py
+// AI-related: usr/share/mios/hyprland/plugins/mios-appmenu/appmenu.xml, src/mios-rs/miosd/src/appmenu.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>

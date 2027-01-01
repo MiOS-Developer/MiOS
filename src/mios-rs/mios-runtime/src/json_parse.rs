@@ -14,6 +14,8 @@ struct Reader<'a> {
     depth: usize,
     /// A value was changed to fit `Json`.
     lossy: bool,
+    /// A key that came twice in one object.
+    twice: Option<String>,
 }
 
 type Parsed<T> = Result<T, String>;
@@ -23,20 +25,35 @@ pub fn parse(text: &str) -> Parsed<Json> {
     Ok(read(text)?.0)
 }
 
-/// `parse`, refusing a text that `Json` cannot hold unchanged: for a file that is written back.
-pub fn parse_exact(text: &str) -> Parsed<Json> {
+/// `parse_exact`, refusing an object with one key twice: readers would not agree on its value.
+pub fn parse_unique(text: &str) -> Parsed<Json> {
     match read(text)? {
-        (value, false) => Ok(value),
-        _ => Err("holds a lone surrogate or a number out of range".into()),
+        (_, _, Some(key)) => {
+            let key = crate::support::repr(&key).unwrap_or(key);
+            Err(format!("duplicate JSON object key refused: {key}"))
+        }
+        (value, false, _) => Ok(value),
+        _ => Err(INEXACT.into()),
     }
 }
 
-fn read(text: &str) -> Parsed<(Json, bool)> {
+/// `parse`, refusing a text that `Json` cannot hold unchanged: for a file that is written back.
+pub fn parse_exact(text: &str) -> Parsed<Json> {
+    match read(text)? {
+        (value, false, _) => Ok(value),
+        _ => Err(INEXACT.into()),
+    }
+}
+
+const INEXACT: &str = "holds a lone surrogate or a number out of range";
+
+fn read(text: &str) -> Parsed<(Json, bool, Option<String>)> {
     let mut reader = Reader {
         text,
         at: 0,
         depth: 0,
         lossy: false,
+        twice: None,
     };
     if text.starts_with('\u{feff}') {
         return Err(reader.fail("Unexpected UTF-8 BOM (decode using utf-8-sig)", 0));
@@ -47,7 +64,7 @@ fn read(text: &str) -> Parsed<(Json, bool)> {
     if reader.at < text.len() {
         return Err(reader.fail("Extra data", reader.at));
     }
-    Ok((value, reader.lossy))
+    Ok((value, reader.lossy, reader.twice))
 }
 
 impl Reader<'_> {
@@ -225,6 +242,7 @@ impl Reader<'_> {
                 Some(&place) => {
                     let row: &mut (String, Json) = &mut rows[place];
                     row.1 = value;
+                    self.twice.get_or_insert(key);
                 }
                 None => {
                     places.insert(key.clone(), rows.len());
