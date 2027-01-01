@@ -7,11 +7,9 @@
 mios_embed_backfill -- embedding-version hygiene for the MiOS agent-pipe
 (WS-A2, the AIOS Memory-Manager embedding-identity layer).
 
-Pure stdlib so it unit-tests in isolation, in the sibling-module style of
-mios_sched / mios_pdp. server.py (or a maintenance CLI) owns the DB I/O and the
-embedding call; this module owns only the DECISIONS: is a row's vector stale,
-which rows are candidates, and how to batch the work so a backfill never
-stampedes the embedder or the DB.
+mios-embed-backfill.service runs this module: `run_backfill` finds the rows whose
+vector is stale and re-embeds them in batches, so a backfill never stampedes the
+embedder or the DB.
 
 Why versioning
 ==============

@@ -55,7 +55,7 @@ pub fn monitor_ui_request() -> Res<Json> {
         .collect();
     let (python, server) = server_command();
     Ok(obj! {
-        "workspace" => need(&data, "mcp.tmux.workspace")?,
+        "workspace" => workspace_table(&data)?,
         "colors" => colors()?,
         "observation_request" => relay::agent_observation_request()?,
         "state" => relay::agent_relay_directory()?.to_string_lossy().as_ref(),

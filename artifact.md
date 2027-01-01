@@ -367,32 +367,7 @@ echo "[PASS] [INVARIANT-REL] Two-sided control passed."
 
 ## 10. Autonomous CI/CD Automation Pipeline
 
-### File: `automation/cicd/01-ingest-daily-telemetry.sh`
-```bash
-#!/bin/bash
-set -euo pipefail
-echo "==> [01-INGEST] Ingesting git deltas, gap telemetry, and upstream CVEs..."
-```
-
-### File: `automation/cicd/02-distill-agent-weights.py`
-```python
-#!/usr/bin/env python3
-print("==> [02-DISTILL] Grounding SFT and DPO datasets from verified daily telemetry...")
-```
-
-### File: `automation/cicd/03-build-bootc-oci.sh`
-```bash
-#!/bin/bash
-set -euo pipefail
-echo "==> [03-BUILD] Compiling bootc container image with composefs..."
-```
-
-### File: `automation/cicd/04-deploy-atomic-switch.sh`
-```bash
-#!/bin/bash
-set -euo pipefail
-echo "==> [04-DEPLOY] Executing atomic bootc switch with greenboot guard..."
-```
+The image build is the root `Containerfile` with the numbered steps in `automation/`.
 
 ---
 

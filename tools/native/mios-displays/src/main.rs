@@ -20,7 +20,7 @@ const USAGE: &str = "mios-displays -- MiOS monitor settings backend (Hyprland, S
 USAGE:
     mios-displays list                       Outputs, modes, saved SSOT layout, settings (JSON)
     mios-displays apply OUTPUT [--mode WxH@Hz|preferred|highres|highrr] [--position XxY|auto]
-                     [--scale S] [--transform 0-7] [--sdr-brightness 0.5-2] [--enable|--disable] [--confirm SECS]
+                     [--scale S] [--transform 0-7] [--color-mode hdr|sdr] [--sdr-brightness 0.5-2] [--enable|--disable] [--confirm SECS]
                                              Validate and apply live; reverts after SECS
                                              (default [desktop.displays].confirm_seconds; 0 = no timer)
                                              unless `confirm` runs first
@@ -232,17 +232,27 @@ fn shows(m: &Monitor, r: &Rule) -> bool {
             return false;
         }
     }
-    if let Some(wanted) = &r.hdr {
-        if !m.hdr.as_ref().is_some_and(|actual| {
-            actual.bitdepth == wanted.bitdepth
-                && actual.cm == wanted.cm
-                && (actual.sdr_brightness - wanted.sdr_brightness).abs() < 0.001
-                && (actual.sdr_saturation - wanted.sdr_saturation).abs() < 0.001
-                && (actual.sdr_min_luminance - wanted.sdr_min_luminance).abs() < 0.001
-                && (actual.sdr_max_luminance - wanted.sdr_max_luminance).abs() < 0.001
-        }) {
-            return false;
-        }
+    if model::active_color_mode(&r.color_management, r.bitdepth) != "unknown"
+        && (m.color_management != r.color_management || m.bitdepth != r.bitdepth)
+    {
+        return false;
+    }
+    if model::active_color_mode(&r.color_management, r.bitdepth) == "HDR"
+        && r.hdr.is_some()
+        && !m
+            .hdr
+            .as_ref()
+            .zip(r.hdr.as_ref())
+            .is_some_and(|(actual, wanted)| {
+                actual.bitdepth == wanted.bitdepth
+                    && actual.cm == wanted.cm
+                    && (actual.sdr_brightness - wanted.sdr_brightness).abs() < 0.001
+                    && (actual.sdr_saturation - wanted.sdr_saturation).abs() < 0.001
+                    && (actual.sdr_min_luminance - wanted.sdr_min_luminance).abs() < 0.001
+                    && (actual.sdr_max_luminance - wanted.sdr_max_luminance).abs() < 0.001
+            })
+    {
+        return false;
     }
     !r.position.contains('x') || r.position.starts_with("auto") || r.position == m.position()
 }
@@ -259,9 +269,14 @@ fn eval_rule(rule: &Rule) -> Result<(), String> {
     let current = table(&live)?;
     // For HDR, never replace the full rule with a lossy subset: operator fields
     // such as VRR and manufacturer luminance metadata must remain intact.
-    if rule.hdr.is_none() || rule.disabled {
+    if (!rule.hdr_capable
+        && model::active_color_mode(&rule.color_management, rule.bitdepth) != "HDR")
+        || rule.disabled
+    {
         let disabled = if rule.disabled { "true" } else { "false" };
-        return eval(&format!("local rule = {current}; rule.disabled = {disabled}; MIOS_APPLY_MONITOR_RULE(rule)"));
+        return eval(&format!(
+            "local rule = {current}; rule.disabled = {disabled}; MIOS_APPLY_MONITOR_RULE(rule)"
+        ));
     }
     let output = serde_json::to_string(&rule.output).map_err(|e| e.to_string())?;
     let needle = format!("[\"output\"] = {output}");
@@ -321,10 +336,14 @@ fn now() -> u64 {
 
 fn rule_json(r: &Rule) -> Value {
     json!({"output": r.output, "mode": r.mode, "position": r.position, "scale": r.scale,
-           "transform": r.transform, "disabled": r.disabled, "hdr": r.hdr})
+           "transform": r.transform, "disabled": r.disabled, "hdr_capable": r.hdr_capable,
+           "color_management": r.color_management, "bitdepth": r.bitdepth, "hdr": r.hdr})
 }
 
 fn rule_from_json(v: &Value) -> Option<Rule> {
+    let hdr: Option<model::HdrMapping> = v
+        .get("hdr")
+        .and_then(|h| serde_json::from_value(h.clone()).ok());
     Some(Rule {
         output: v.get("output")?.as_str()?.to_string(),
         mode: v.get("mode")?.as_str()?.to_string(),
@@ -332,9 +351,23 @@ fn rule_from_json(v: &Value) -> Option<Rule> {
         scale: v.get("scale")?.as_f64()?,
         transform: v.get("transform")?.as_i64()?,
         disabled: v.get("disabled")?.as_bool()?,
-        hdr: v
-            .get("hdr")
-            .and_then(|h| serde_json::from_value(h.clone()).ok()),
+        hdr_capable: v
+            .get("hdr_capable")
+            .and_then(Value::as_bool)
+            .unwrap_or(hdr.is_some()),
+        color_management: v
+            .get("color_management")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| hdr.as_ref().map(|h| h.cm.clone()))
+            .unwrap_or_else(|| "srgb".into()),
+        bitdepth: v
+            .get("bitdepth")
+            .and_then(Value::as_u64)
+            .map(|n| n as u8)
+            .or_else(|| hdr.as_ref().map(|h| h.bitdepth))
+            .unwrap_or(8),
+        hdr,
     })
 }
 
@@ -353,6 +386,14 @@ fn clear_pending() -> Result<(), String> {
     }
 }
 
+fn restore_hdr_profiles(p: &Value) -> Result<(), String> {
+    let Some(saved) = p.get("hdr_profiles") else {
+        return Ok(());
+    };
+    let profiles = serde_json::from_value(saved.clone()).map_err(|e| e.to_string())?;
+    write_runtime_hdr_profiles(&profiles)
+}
+
 fn restore(p: &Value) -> Result<Vec<Monitor>, String> {
     let rules: Vec<Rule> = p
         .get("snapshot")
@@ -363,20 +404,181 @@ fn restore(p: &Value) -> Result<Vec<Monitor>, String> {
         return Err("no snapshot to restore".into());
     }
     apply_rules(&rules)?;
+    restore_hdr_profiles(p)?;
     clear_pending()?;
     wait_for(&rules)
 }
 
 // ---- commands ---------------------------------------------------------------------------------
 
+// Report actual hardware brightness only when the kernel links exactly one backlight
+// to exactly one matching DRM connector. Do not guess that a laptop panel's backlight
+// belongs to an external, duplicated, remote, or otherwise unidentified output.
+fn hardware_brightness(output: &str) -> Option<u64> {
+    let suffix = format!("-{output}");
+    let connectors: Vec<PathBuf> = fs::read_dir("/sys/class/drm")
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("card") && name.ends_with(&suffix))
+        })
+        .filter_map(|entry| entry.path().canonicalize().ok())
+        .collect();
+    let [connector] = connectors.as_slice() else {
+        return None;
+    };
+    let devices: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
+        .ok()?
+        .flatten()
+        .filter_map(|entry| entry.path().canonicalize().ok())
+        .filter(|path| path.starts_with(connector))
+        .collect();
+    let [device] = devices.as_slice() else {
+        return None;
+    };
+    let read = |key: &str| -> Option<u64> {
+        fs::read_to_string(device.join(key))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
+    let max = read("max_brightness")?;
+    let actual = read("actual_brightness")?;
+    if max == 0 || actual > max {
+        return None;
+    }
+    Some(((actual as f64 / max as f64) * 100.0).round() as u64)
+}
+
 fn monitors_json(ms: &[Monitor]) -> Value {
-    Value::Array(ms.iter().map(Monitor::to_json).collect())
+    Value::Array(
+        ms.iter()
+            .map(|monitor| {
+                let mut value = monitor.to_json();
+                if !monitor.disabled {
+                    if let Some(percent) = hardware_brightness(&monitor.name) {
+                        value["backlight_percent"] = json!(percent);
+                    }
+                }
+                value
+            })
+            .collect(),
+    )
+}
+
+fn runtime_hdr_profiles() -> Result<std::collections::BTreeMap<String, model::HdrMapping>, String> {
+    let path = state_dir()?.join("hdr-presets.json");
+    match fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+fn write_runtime_hdr_profiles(
+    profiles: &std::collections::BTreeMap<String, model::HdrMapping>,
+) -> Result<(), String> {
+    let dir = state_dir()?;
+    let path = dir.join("hdr-presets.json");
+    let temporary = dir.join(format!("hdr-presets.{}.tmp", std::process::id()));
+    let text = serde_json::to_string(profiles).map_err(|e| e.to_string())?;
+    fs::write(&temporary, text).map_err(|e| format!("{}: {e}", temporary.display()))?;
+    fs::rename(&temporary, &path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn remember_hdr_profile(rule: &Rule) -> Result<(), String> {
+    if !rule.hdr_capable || model::active_color_mode(&rule.color_management, rule.bitdepth) != "SDR"
+    {
+        return Ok(());
+    }
+    if let Some(hdr) = &rule.hdr {
+        let mut profiles = runtime_hdr_profiles()?;
+        profiles.insert(rule.output.clone(), hdr.clone());
+        write_runtime_hdr_profiles(&profiles)?;
+    }
+    Ok(())
+}
+
+fn clear_runtime_hdr_profiles() -> Result<(), String> {
+    let path = state_dir()?.join("hdr-presets.json");
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Restore an inactive HDR profile from runtime-confirmed or saved SSOT state.
+/// Volatile SDR readback never synthesizes an HDR preset.
+fn hydrate_hdr_presets(ms: &mut [Monitor], data: &toml::Value) -> Result<(), String> {
+    let runtime = runtime_hdr_profiles()?;
+    let saved = at(data, "desktop.hyprland.monitors").and_then(toml::Value::as_table);
+    for monitor in ms {
+        let saved_profile = saved
+            .and_then(|table| table.get(&monitor.name))
+            .and_then(|v| v.get("hdr_preset"));
+        hydrate_monitor_hdr_preset(monitor, runtime.get(&monitor.name), saved_profile);
+    }
+    Ok(())
+}
+
+fn hydrate_monitor_hdr_preset(
+    monitor: &mut Monitor,
+    runtime: Option<&model::HdrMapping>,
+    saved: Option<&toml::Value>,
+) {
+    if !monitor.hdr_capable
+        || model::active_color_mode(&monitor.color_management, monitor.bitdepth) == "HDR"
+    {
+        return;
+    }
+    if let Some(profile) = runtime {
+        monitor.hdr_settings = Some(profile.clone());
+    } else {
+        monitor.hdr_settings = saved.and_then(hdr_mapping_from_toml);
+    }
+}
+
+fn hdr_mapping_from_toml(profile: &toml::Value) -> Option<model::HdrMapping> {
+    let number = |key| {
+        profile.get(key).and_then(|value| {
+            value
+                .as_float()
+                .or_else(|| value.as_integer().map(|n| n as f64))
+        })
+    };
+    let (cm, bitdepth, brightness, saturation, minimum, maximum) = (
+        profile.get("cm")?.as_str()?,
+        profile.get("bitdepth")?.as_integer()?,
+        number("sdrbrightness")?,
+        number("sdrsaturation")?,
+        number("sdr_min_luminance")?,
+        number("sdr_max_luminance")?,
+    );
+    (matches!(cm, "hdr" | "hdredid")
+        && bitdepth == 10
+        && [brightness, saturation, minimum, maximum]
+            .iter()
+            .all(|value| value.is_finite()))
+    .then(|| model::HdrMapping {
+        cm: cm.to_string(),
+        bitdepth: bitdepth as u8,
+        sdr_brightness: brightness,
+        sdr_saturation: saturation,
+        sdr_min_luminance: minimum,
+        sdr_max_luminance: maximum,
+    })
 }
 
 fn cmd_list() -> Result<Value, String> {
     let data = layered()?;
     let s = settings(&data)?;
-    let ms = monitors()?;
+    let mut ms = monitors()?;
+    hydrate_hdr_presets(&mut ms, &data)?;
     let pend = pending()?.map(|p| {
         json!({"remaining": p.get("deadline").and_then(Value::as_u64).map(|d| d.saturating_sub(now())),
                "token": p.get("token")})
@@ -405,6 +607,7 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
     if let Some(v) = take(&mut args, "--transform")? {
         change.transform = Some(v.parse().map_err(|_| format!("invalid transform {v:?}"))?);
     }
+    change.color_mode = take(&mut args, "--color-mode")?;
     if let Some(v) = take(&mut args, "--sdr-brightness")? {
         change.sdr_brightness = Some(
             v.parse()
@@ -437,7 +640,8 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
     change.output = args.remove(0);
     no_extra(&args)?;
 
-    let before = monitors()?;
+    let mut before = monitors()?;
+    hydrate_hdr_presets(&mut before, &data)?;
     // Validation happens before anything touches the compositor.
     let rule = change.validate(&before)?;
     let previous = pending()?;
@@ -453,7 +657,15 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     );
-    let pend = json!({"token": token, "deadline": now() + confirm, "snapshot": snapshot});
+    let hdr_profiles = match previous
+        .as_ref()
+        .and_then(|p| p.get("hdr_profiles").cloned())
+    {
+        Some(saved) => saved,
+        None => serde_json::to_value(runtime_hdr_profiles()?).map_err(|e| e.to_string())?,
+    };
+    let pend = json!({"token": token, "deadline": now() + confirm, "snapshot": snapshot,
+                      "hdr_profiles": hdr_profiles, "applied": rule_json(&rule)});
     let path = state_dir()?.join("pending.json");
     fs::write(&path, pend.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
 
@@ -468,6 +680,12 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
         }
     };
     if confirm == 0 {
+        if let Err(error) = remember_hdr_profile(&rule) {
+            let restored = restore(&pend)
+                .map(|_| "restored")
+                .unwrap_or("restore failed");
+            return Err(format!("{error} ({restored} the previous settings)"));
+        }
         clear_pending()?;
     } else {
         let exe = mios_resolver::folded::own_path().map_err(|e| e.to_string())?;
@@ -496,7 +714,16 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
 }
 
 fn cmd_confirm() -> Result<Value, String> {
-    let had = pending()?.is_some();
+    let saved = pending()?;
+    let had = saved.is_some();
+    if let Some(p) = &saved {
+        if let Some(applied) = p.get("applied").and_then(rule_from_json) {
+            if let Err(error) = remember_hdr_profile(&applied) {
+                let restored = restore(p).map(|_| "restored").unwrap_or("restore failed");
+                return Err(format!("{error} ({restored} the previous settings)"));
+            }
+        }
+    }
     clear_pending()?;
     Ok(json!({"ok": true, "confirmed": had}))
 }
@@ -641,7 +868,11 @@ struct Tiers {
 /// drop-in tiers (the vendor and monolith tiers stay the deployed ones) so a candidate
 /// layout is rendered before anything live changes.
 fn projection_lines(staged: Option<&Tiers>) -> Result<Vec<String>, String> {
-    let mut cmd = Command::new("mios-gen");
+    projection_lines_with(Path::new("mios-gen"), staged)
+}
+
+fn projection_lines_with(bin: &Path, staged: Option<&Tiers>) -> Result<Vec<String>, String> {
+    let mut cmd = Command::new(bin);
     cmd.args(["render-hyprland", "--root", "/", "--runtime"])
         .stdin(Stdio::null());
     if let Some(t) = staged {
@@ -725,7 +956,48 @@ fn merged_fragment(
                 .as_table()
                 .ok_or_else(|| format!("saved output {name} is not a table"))?;
             let current = live.as_table_mut().ok_or("live output is not a table")?;
+            let active_sdr = current.get("cm").and_then(toml::Value::as_str) == Some("srgb")
+                && current
+                    .get("bitdepth")
+                    .and_then(toml::Value::as_integer)
+                    .is_some_and(|v| matches!(v, 8 | 10));
+            if active_sdr
+                && !current.contains_key("hdr_preset")
+                && old
+                    .get("cm")
+                    .and_then(toml::Value::as_str)
+                    .is_some_and(|cm| matches!(cm, "hdr" | "hdredid"))
+                && old.get("bitdepth").and_then(toml::Value::as_integer) == Some(10)
+            {
+                let mut preset = toml::map::Map::new();
+                for key in [
+                    "cm",
+                    "bitdepth",
+                    "sdrbrightness",
+                    "sdrsaturation",
+                    "sdr_eotf",
+                    "sdr_min_luminance",
+                    "sdr_max_luminance",
+                ] {
+                    if let Some(value) = old.get(key) {
+                        preset.insert(key.into(), value.clone());
+                    }
+                }
+                current.insert("hdr_preset".into(), toml::Value::Table(preset));
+            }
             for (key, value) in old {
+                if active_sdr
+                    && matches!(
+                        key.as_str(),
+                        "sdrbrightness"
+                            | "sdrsaturation"
+                            | "sdr_eotf"
+                            | "sdr_min_luminance"
+                            | "sdr_max_luminance"
+                    )
+                {
+                    continue;
+                }
                 if !matches!(
                     key.as_str(),
                     "mode" | "position" | "scale" | "transform" | "disabled" | "primary"
@@ -921,7 +1193,8 @@ fn cmd_save(mut args: Vec<String>) -> Result<Value, String> {
     let tiers = Tiers { host_d, user_d };
     // Saved entries for outputs that are not connected now survive the save.
     let saved = saved_entries(&[tiers.host_d.join(&fragment), tiers.user_d.join(&fragment)])?;
-    let ms = monitors()?;
+    let mut ms = monitors()?;
+    hydrate_hdr_presets(&mut ms, &data)?;
     let primary = primary_arg.or_else(|| {
         at(&data, "desktop.hyprland.monitors")
             .and_then(toml::Value::as_table)
@@ -968,6 +1241,7 @@ fn cmd_save(mut args: Vec<String>) -> Result<Value, String> {
         },
         _ => save(true).map_err(SaveError::text)?,
     };
+    clear_runtime_hdr_profiles()?;
     let kept: Vec<&String> = outputs
         .iter()
         .filter(|o| !ms.iter().any(|m| &&m.name == o))
@@ -1134,6 +1408,9 @@ mod save_tests {
             scale: 1.0,
             transform: 0,
             disabled: false,
+            hdr_capable: false,
+            color_management: "srgb".into(),
+            bitdepth: 8,
             hdr: None,
         }
     }
@@ -1411,30 +1688,193 @@ mod save_tests {
         assert!(!t.host().exists());
     }
 
-    /// The real projection over a temp host tier, when mios-gen is installed (host runs).
+    fn workspace_mios_gen() -> PathBuf {
+        if let Some(bin) = env::var_os("MIOS_GEN_BIN").filter(|v| !v.is_empty()) {
+            return PathBuf::from(bin);
+        }
+        let exe = env::current_exe().unwrap();
+        let profile = if exe.components().any(|c| c.as_os_str() == "release") {
+            "release"
+        } else {
+            "debug"
+        };
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let workspace_manifest = manifest_dir.parent().unwrap().join("Cargo.toml");
+        let target_dir = env::var_os("CARGO_TARGET_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                exe.ancestors()
+                    .find(|p| p.join("CACHEDIR.TAG").is_file())
+                    .map(Path::to_path_buf)
+            })
+            .unwrap_or_else(|| manifest_dir.parent().unwrap().join("target"));
+        let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let mut build = Command::new(cargo);
+        build
+            .args(["build", "--offline", "-j", "2", "--manifest-path"])
+            .arg(&workspace_manifest)
+            .args(["-p", "mios-gen", "--bin", "mios-gen"])
+            .env("CARGO_TARGET_DIR", &target_dir);
+        if profile == "release" {
+            build.arg("--release");
+        }
+        let status = build.status().expect("build workspace mios-gen");
+        assert!(status.success(), "cargo build -p mios-gen failed: {status}");
+        [
+            target_dir.join(profile).join("mios-gen"),
+            target_dir
+                .join("x86_64-unknown-linux-musl")
+                .join(profile)
+                .join("mios-gen"),
+            target_dir
+                .join("aarch64-unknown-linux-musl")
+                .join(profile)
+                .join("mios-gen"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "workspace mios-gen binary missing under {}",
+                target_dir.display()
+            )
+        })
+    }
+
+    /// The real projection over a temp host tier, using the workspace mios-gen.
     #[test]
     fn real_projection_renders_the_staged_candidate() {
+        let mut saved = Monitors::new();
+        let legacy: toml::Value = r#"
+            [desktop.hyprland.monitors.TEST-9]
+            mode = "1280x720@60.00"
+            position = "5000x0"
+            scale = 1
+            transform = 0
+            cm = "hdredid"
+            bitdepth = 10
+            sdrbrightness = 2.0
+            sdrsaturation = 1.25
+            sdr_min_luminance = 0.03
+            sdr_max_luminance = 500.0
+        "#
+        .parse()
+        .unwrap();
+        saved.insert(
+            "TEST-9".into(),
+            legacy["desktop"]["hyprland"]["monitors"]["TEST-9"].clone(),
+        );
+        let mut sdr = rule("TEST-9", "1280x720@60.00", "5000x0");
+        sdr.hdr_capable = true;
+        sdr.bitdepth = 10;
+        let migrated = merged_fragment(&[sdr], None, &saved, &[]).unwrap();
+        let document: toml::Value = migrated.split_once("\n\n").unwrap().1.parse().unwrap();
+        let monitor = &document["desktop"]["hyprland"]["monitors"]["TEST-9"];
+        assert_eq!(monitor["mode"].as_str(), Some("1280x720@60.00"));
+        assert_eq!(monitor["cm"].as_str(), Some("srgb"));
+        assert_eq!(monitor["bitdepth"].as_integer(), Some(10));
+        for key in [
+            "sdrbrightness",
+            "sdrsaturation",
+            "sdr_min_luminance",
+            "sdr_max_luminance",
+        ] {
+            assert!(monitor.get(key).is_none(), "active SDR leaked {key}");
+        }
+        let preset = monitor.get("hdr_preset").unwrap();
+        let mut live = model::Monitor::from_json(&json!({
+            "name": "TEST-9",
+            "width": 1280,
+            "height": 720,
+            "refreshRate": 60.0,
+            "x": 5000,
+            "y": 0,
+            "scale": 1.0,
+            "colorManagementPreset": "srgb",
+            "currentFormat": "XRGB2101010",
+            "availableModes": ["1280x720@60.00"],
+            "hardwareDetails": {"hdr": true, "bt2020": true}
+        }))
+        .unwrap();
+        hydrate_monitor_hdr_preset(&mut live, None, Some(preset));
+        assert_eq!(
+            model::active_color_mode(&live.color_management, live.bitdepth),
+            "SDR"
+        );
+        let hdr_rule = Change {
+            output: "TEST-9".into(),
+            color_mode: Some("hdr".into()),
+            ..Default::default()
+        }
+        .validate(&[live])
+        .unwrap();
+        assert_eq!(hdr_rule.mode, "1280x720@60.00");
+        assert_eq!(hdr_rule.color_management, "hdredid");
+        assert_eq!(hdr_rule.bitdepth, 10);
+        let restored = hdr_rule.hdr.as_ref().unwrap();
+        assert_eq!(restored.sdr_brightness, 2.0);
+        assert_eq!(restored.sdr_saturation, 1.25);
+        assert_eq!(restored.sdr_min_luminance, 0.03);
+        assert_eq!(restored.sdr_max_luminance, 500.0);
+        let emitted = model::lua_rule(&hdr_rule);
+        for value in [
+            "hdredid",
+            "bitdepth = 10",
+            "sdrbrightness = 2",
+            "sdrsaturation = 1.25",
+            "sdr_min_luminance = 0.03",
+            "sdr_max_luminance = 500",
+        ] {
+            assert!(
+                emitted.contains(value),
+                "restored rule omitted {value}: {emitted}"
+            );
+        }
+
+        let mios_gen = workspace_mios_gen();
         // Only where a mios-gen with render-hyprland projects the deployed tiers (the host,
         // not the build container's older toolchain image).
-        if projection_lines(None).is_err() {
+        if projection_lines_with(&mios_gen, None).is_err() {
             eprintln!("skip: no working mios-gen render-hyprland here");
             return;
         }
         let t = TempTiers::new("real");
-        let project = |s: Option<&Tiers>| projection_lines(Some(s.unwrap_or(&t.tiers)));
-        let good = merged_fragment(
-            &[rule("TEST-9", "1280x720@60.00", "5000x0")],
-            None,
-            &Monitors::new(),
-            &[],
+        let project =
+            |s: Option<&Tiers>| projection_lines_with(&mios_gen, Some(s.unwrap_or(&t.tiers)));
+        let good = migrated;
+        let (path, _, lines) = save_to(
+            &t.tiers,
+            FRAG,
+            false,
+            &good,
+            &["TEST-9".into()],
+            &project,
+            &t.stage(),
         )
         .unwrap();
-        let staged = stage(&t.tiers, FRAG, false, &good, &t.stage()).unwrap();
-        let lines = projection_lines(Some(&staged)).unwrap();
+        assert_eq!(path, t.host());
         assert!(
             check_projection(&lines, &["TEST-9".into()]).is_ok(),
             "{lines:?}"
         );
+        let output_needle = "[\"output\"] = \"TEST-9\"";
+        let projected = lines
+            .iter()
+            .find(|line| line.contains(output_needle))
+            .expect("named TEST-9 rule missing from projection");
+        for key in [
+            "sdrbrightness",
+            "sdrsaturation",
+            "sdr_min_luminance",
+            "sdr_max_luminance",
+            "hdr_preset",
+        ] {
+            assert!(
+                !projected.contains(key),
+                "projection leaked {key}: {projected}"
+            );
+        }
         let bad = good.replace("1280x720@60.00", "garbage");
         let err = save_to(
             &t.tiers,
@@ -1449,6 +1889,6 @@ mod save_tests {
             matches!(&err, Err(SaveError::Failed(e)) if e.contains("nothing changed")),
             "{err:?}"
         );
-        assert!(!t.host().exists());
+        assert_eq!(fs::read_to_string(t.host()).unwrap(), good);
     }
 }

@@ -292,83 +292,8 @@ def evaluate_tau_bench(records: Sequence[dict], *, k: int = 8) -> dict:
         "pass_and_k_rate": round(aggregate_pass_and_k_rate(tasks, k), 4),
     }
 
-BASELINE_METRICS = ("pass_at_1", "pass_at_k", "pass_hat_k")
-
-def _by_task(records: Sequence[dict]) -> dict:
-    by_task: dict = {}
-    for r in records or []:
-        if not isinstance(r, dict):
-            continue
-        slot = by_task.setdefault(str(r.get("task") or ""), [0, 0])
-        slot[0] += 1
-        if r.get("ok") and not r.get("error"):
-            slot[1] += 1
-    return by_task
-
-def baseline_metrics(records: Sequence[dict], k: int) -> dict:
-    """Recordable scored-run summary: per-task (n, c) averaged with the unbiased
-    estimators. pass^k is mean C(c,k)/C(n,k), never (pass@1)**k."""
-    by_task = _by_task(records)
-    tasks = [(v[0], v[1]) for v in by_task.values()]
-    return {
-        "k": int(k),
-        "tasks": sorted(by_task),
-        "trials": sum(v[0] for v in by_task.values()),
-        "pass_at_1": round(aggregate_pass_at_k(tasks, 1), 6),
-        "pass_at_k": round(aggregate_pass_at_k(tasks, k), 6),
-        "pass_hat_k": round(aggregate_pass_hat_k(tasks, k), 6),
-    }
-
-def check_against_baseline(records: Sequence[dict], baseline: dict, *,
-                           suite_tasks: Optional[Sequence[str]] = None,
-                           tolerance: float = 0.0) -> tuple[bool, dict]:
-    """CI gate: the scored run must cover the frozen suite exactly and no metric may
-    fall below the recorded baseline by more than `tolerance`."""
-    k = int(baseline.get("k", 1))
-    cur = baseline_metrics(records, k)
-    problems = []
-    frozen = sorted(set(suite_tasks)) if suite_tasks is not None else sorted(baseline.get("tasks", []))
-    if cur["tasks"] != frozen:
-        problems.append(f"task set differs from frozen suite: missing={sorted(set(frozen) - set(cur['tasks']))} extra={sorted(set(cur['tasks']) - set(frozen))}")
-    if cur["trials"] != int(baseline.get("trials", cur["trials"])):
-        problems.append(f"trial count {cur['trials']} != baseline {baseline.get('trials')}")
-    deltas = {}
-    for m in BASELINE_METRICS:
-        if m not in baseline:
-            problems.append(f"baseline lacks {m}")
-            continue
-        deltas[m] = round(cur[m] - float(baseline[m]), 6)
-        if deltas[m] < -abs(float(tolerance)) - 1e-9:
-            problems.append(f"{m} regressed: {cur[m]} < baseline {baseline[m]} (delta={deltas[m]})")
-    return not problems, {"passed": not problems, "k": k, "current": cur,
-                          "baseline": {m: baseline.get(m) for m in BASELINE_METRICS},
-                          "deltas": deltas, "tolerance": float(tolerance), "problems": problems}
-
 def dgm_gate(baseline_records: Sequence[dict] | dict,
              candidate_records: Sequence[dict] | dict,
              *, k: int = 8, min_delta: float = 0.0) -> tuple[bool, dict]:
     """Full Darwin Gödel Machine (DGM) self-improvement gate."""
     return verify_positive_delta(baseline_records, candidate_records, k=k, min_delta=min_delta)
-
-
-# Metrics a frozen-suite gate compares; each is higher-is-better.
-GATE_METRICS = ("pass_at_1", "pass_at_k", "pass_hat_k", "pass_and_k_rate")
-
-def check_baseline(report: dict, baseline: dict, tolerance: float = 0.0) -> tuple[bool, list]:
-    """Regression gate: every GATE_METRICS value in `report` must be >= the
-    recorded baseline value minus `tolerance`. A missing metric, a differing k
-    or a non-numeric value is a regression, never a silent pass."""
-    base = (baseline or {}).get("metrics") or {}
-    regs = []
-    if int((baseline or {}).get("k", report.get("k", 0)) or 0) != int(report.get("k", 0) or 0):
-        regs.append(f"k mismatch: baseline k={baseline.get('k')} vs run k={report.get('k')}")
-    tol = max(0.0, float(tolerance or 0.0))
-    for m in GATE_METRICS:
-        try:
-            b, v = float(base[m]), float(report[m])
-        except (KeyError, TypeError, ValueError):
-            regs.append(f"{m}: missing or non-numeric in baseline/report")
-            continue
-        if v < b - tol - 1e-9:
-            regs.append(f"{m} regressed: {v:.4f} < baseline {b:.4f} (tolerance {tol:.4f})")
-    return (not regs), regs

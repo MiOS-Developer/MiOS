@@ -305,7 +305,7 @@ def _account_of(uname: str, uemail: str) -> Tuple[str, bool]:
     return local, bool(owner) and local == owner
 
 
-# The keys of a [users.<name>] entry that are MiOS AI rules; its other keys say who the person is (mios_people.py).
+# The keys of a [users.<name>] entry that are MiOS AI rules; its other keys say who the person is.
 _RULE_KEYS = ("allowed_verbs", "denied_verbs", "max_permission", "catalog_only")
 _LIMIT_KEYS = ("rpm_limit", "daily_budget")      # the person's quota, whichever rules apply
 

@@ -1,0 +1,12 @@
+# AI-hint: Render GTK, Qt and base16 desktop palette outputs from the layered MiOS SSOT accent at user-session startup.
+# AI-related: usr/libexec/mios/mios-matugen-render, usr/share/mios/mios.toml [theme.matugen]
+[Unit]
+Description=Render the MiOS Linux desktop palette with matugen
+After=graphical-session-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-matugen-render
+
+[Install]
+WantedBy=default.target

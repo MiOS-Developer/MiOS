@@ -65,6 +65,7 @@ QtObject {
     property string notificationPosition: "@MIOS:desktop.notifications.position@"
     property real hoverOpacity: @MIOS:theme.shell.hover_opacity_pct@ / 100
     property real selectionOpacity: @MIOS:theme.shell.selection_opacity_pct@ / 100
+    property string scrimColor: "@MIOS:theme.shell.scrim_color@"
     property real scrimOpacity: @MIOS:theme.shell.scrim_opacity_pct@ / 100
     property int titleFontStep: @MIOS:theme.shell.title_font_step_px@
     readonly property int titleFontSize: fontSize + titleFontStep
@@ -135,6 +136,7 @@ QtObject {
                     if (t.shell.notification_position) theme.notificationPosition = t.shell.notification_position
                     theme.hoverOpacity = t.shell.hover_opacity_pct / 100
                     theme.selectionOpacity = t.shell.selection_opacity_pct / 100
+                    if (t.shell.scrim_color) theme.scrimColor = t.shell.scrim_color
                     theme.scrimOpacity = t.shell.scrim_opacity_pct / 100
                     theme.titleFontStep = t.shell.title_font_step_px
                     if (t.shell.dock_autohide !== undefined) theme.dockAutohide = t.shell.dock_autohide

@@ -311,7 +311,7 @@ pub fn find_worker() -> Res<Option<(Ledger, Json)>> {
         return unbound(!marker.is_empty());
     }
     // An unreadable policy is an error, not proof that this pane has no worker.
-    need(&*config()?, "keybindings.socket_name")?;
+    need(&*config()?, "terminal.desktop.namespace")?;
     let Ok(Some(candidate)) = desk::human_tmux_context(Some(socket), Some(&pane)) else {
         return unbound(claims_worker);
     };
@@ -495,9 +495,10 @@ mod tests {
             }
             let toml = format!(
                 r#"
-                [keybindings]
-                socket_name = "mios-human"
-                terminal_session = "ops"
+                [terminal.desktop]
+                namespace = "mios-human"
+                session = "ops"
+                [terminal.desktop.layout.workspace]
                 [agent_cli]
                 enabled = true
                 linux_prefix = "{}"
@@ -672,8 +673,8 @@ mod tests {
             assert_eq!(witness(&launch, &row).s("error"), error);
         }
         // Without its policy the pane cannot be read, which does not make it an ordinary terminal.
-        desk.without("socket_name", || {
-            assert!(find(obj! {}).s("error").contains("keybindings"));
+        desk.without("namespace", || {
+            assert!(find(obj! {}).s("error").contains("terminal.desktop"));
         });
     }
 

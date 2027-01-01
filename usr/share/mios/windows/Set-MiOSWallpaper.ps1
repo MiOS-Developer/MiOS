@@ -44,16 +44,17 @@ $AnsiSrc = [ordered]@{
     bg  = 'bg';                   fg  = 'fg'
 }
 $Tokens = [ordered]@{
-    a0  = '#282262'; a1  = '#DC271B'; a2  = '#3E7765'; a3  = '#F35C15'
-    a4  = '#1A407F'; a5  = '#734F39'; a6  = '#B7C9D7'; a7  = '#E7DFD3'
-    a8  = '#948E8E'; a9  = '#FF6B5C'; a10 = '#5FAA8E'; a11 = '#FF8540'
-    a12 = '#3D6BA8'; a13 = '#9D7660'; a14 = '#E0E0E0'; a15 = '#FFFFFF'
-    bg  = '#282262'; fg  = '#E7DFD3'
+    a0  = '#363450'; a1  = '#BA8589'; a2  = '#708F85'; a3  = '#D4A98F'
+    a4  = '#425780'; a5  = '#806D67'; a6  = '#B7C9D7'; a7  = '#E7DFD3'
+    a8  = '#A6A1A5'; a9  = '#D39A99'; a10 = '#82B2A3'; a11 = '#E2BD9F'
+    a12 = '#92ACC4'; a13 = '#B79A89'; a14 = '#D8D5D0'; a15 = '#EDE8DF'
+    bg  = '#363450'; fg  = '#E7DFD3'
 }
 
 # Dot-source mios-common.ps1 if Get-MiosSsotValue isn't available yet
 if (-not (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue)) {
-    $commonScript = Join-Path $PSScriptRoot '..\..\..\installation\mios-common.ps1'
+    # An installed copy (C:\Program Files\MiOS) has fewer folders above it: GetFullPath stops at the drive.
+    $commonScript = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../../installation/mios-common.ps1'))
     if (Test-Path $commonScript) { . $commonScript }
 }
 

@@ -377,7 +377,7 @@ impl Wayvnc {
             .args([root.join(WAYVNC)])
             .env("WAYVNC_DESTDIR", root.join("out"))
             .env("WAYVNC_BUILD_DIR", root.join("work"));
-        super::steps::bakes::with_programs(phase, &root.join("programs"))
+        with_programs(phase, &root.join("programs"))
     }
     /// The receipt with one value replaced.
     fn with(&self, key: &str, value: Value) -> String {

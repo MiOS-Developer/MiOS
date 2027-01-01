@@ -212,7 +212,7 @@ fn supply_chain_recipe_problems(justfile: &str) -> Problems {
         "not in drift-gate" => recipe(justfile, "drift-gate:").contains("just supply-chain"),
         "no cargo deny" => body.contains("cargo deny check"),
         "no cargo audit" => body.contains("cargo audit"),
-        "fixed workspaces" => body.contains(r#"["rust"]["supply_chain"]["workspaces"]"#),
+        "fixed workspaces" => body.contains("rust.supply_chain.workspaces"),
     }
 }
 
@@ -644,10 +644,8 @@ fn audit(first_lock: &str, offline: &str) -> Result<(Done, Vec<String>), Box<dyn
 /// Runs the coverage recipe where every crate measures `percent`; returns the result and miosd's floor after it.
 fn coverage(percent: f64, mode: &str) -> Result<(Done, f64), Box<dyn Error>> {
     let body = recipe(text("Justfile"), r#"gate-rust-coverage mode="check":"#);
-    let script: Vec<_> = body
-        .lines()
-        .map(|l| l.strip_prefix("    ").unwrap_or(l))
-        .collect();
+    let here = repo().join("tools").display().to_string();
+    let script = body.trim().replace("@./tools", &here);
     let dir = tempfile::tempdir()?;
     for workspace in WORKSPACES {
         fs::create_dir_all(dir.path().join(workspace))?;
@@ -663,8 +661,8 @@ fn coverage(percent: f64, mode: &str) -> Result<(Done, f64), Box<dyn Error>> {
         "cargo",
         &format!("#!/bin/sh\n[ \"$1\" = llvm-cov ] || {{ echo \"not a measurement: $*\" >&2; exit 2; }}\necho '{measured}'\n"),
     );
-    let done = run("python3")
-        .args(["-c", &script.join("\n").replace("{{mode}}", mode)])
+    let done = run("bash")
+        .args(["-c", &script.replace("{{mode}}", mode)])
         .dir(dir.path())
         .path_first(dir.path())
         .done()?;

@@ -266,7 +266,7 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_wsl_distro_resolution",
-        base: Files(&["usr/share/mios/windows/mios-claude-mcp-setup.ps1"]),
+        base: Files(&["usr/share/mios/windows/mios-agent-cli-setup.ps1"]),
         setup: &[],
         rows: &[(
             "a fixed distro name",

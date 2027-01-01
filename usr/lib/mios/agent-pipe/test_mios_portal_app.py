@@ -414,6 +414,57 @@ class TestPageScript(unittest.TestCase):
             self.assertGreaterEqual(r["width"] * r["scale"], w - 1e-6)
             self.assertGreaterEqual(r["height"] * r["scale"], h - 1e-6)
 
+    def test_fractional_dpr_grid_matches_the_wire_and_headless_scale(self):
+        from pathlib import Path
+        fallback = Path(_HERE).parents[3] / "tools/mios-portal-app/app/src/main/assets/desktop-grid.js"
+        self.assertIn(portal_app._PHONE_GRID_JS, fallback.read_text())
+        got = _node("""console.log(JSON.stringify([[484.0336,1048.7395],[1048.7395,484.0336]].map(
+            ([w,h]) => phoneGrid(w,h,2.975000143,1600,1600,360))))""")
+        for i,r in enumerate(got):
+            self.assertEqual(r["pixels"], [[642,1392],[1392,642]][i])
+            self.assertEqual([int(r[k]*2.975000143) for k in ("width","height")], r["pixels"])
+            self.assertTrue(all(n*120 % 180 == 0 for n in r["pixels"]))
+            self.assertTrue(0 <= r["left"] < 0.01 and 0 <= r["top"] < 0.01)
+
+    def test_phone_grid_keeps_clean_modes_across_keyboard_and_orientation(self):
+        sizes=[[484,1048],[484,976],[484,603],[484,708],[484,599],[484,300],
+               [484,474],[484,763],[1048,484],[484,1048]]
+        for ratio in (1.25,1.5,2,2.625,2.75,2.975000143,3,4):
+            rows=_node("let k=240;console.log(JSON.stringify("+json.dumps(sizes)+
+                ".map(([w,h])=>{const a=phoneGrid(w,h,"+str(ratio)+",1600,1600,360,k);"
+                "if(a)k=a.scale120;return a})))")
+            prior=240
+            for (w,h),row in zip(sizes,rows):
+                self.assertIsNotNone(row)
+                dims=row["pixels"]
+                self.assertEqual(dims,[int(row[key]*ratio) for key in ["width","height"]])
+                self.assertTrue(all(0<n<=1600 and n%2==0 for n in dims))
+                self.assertTrue(all(n*120%prior==0 for n in dims))
+                prior=row["scale120"]
+                self.assertTrue(120<=prior<=300 and prior%30==0)
+                self.assertTrue(all(n*120%prior==0 for n in dims))
+                self.assertLessEqual(row["width"]*row["scale"],w+1e-6)
+                self.assertLessEqual(row["height"]*row["scale"],h+1e-6)
+            if ratio==2.975000143:
+                self.assertEqual(rows[-1]["pixels"],[642,1392])
+                self.assertEqual(prior,180)
+        synthetic=_node("console.log(JSON.stringify(phoneGrid(411,891,3.5,1920,3840,360,240)))")
+        self.assertEqual(synthetic["pixels"],[728,1578])
+        self.assertEqual(synthetic["scale120"],240)
+        bad=_node("console.log(JSON.stringify([[0,1,2],[1,-1,2],[100,100,NaN],[300,400,0]]"
+                  ".map(([w,h,d])=>phoneGrid(w,h,d,1600,1600,360))))")
+        self.assertEqual(bad,[None]*4)
+
+    def test_whole_window_preserves_coordinates_and_even_transport(self):
+        cases = [[440,956],[393,852],[956,440],[820,1180],[360,740]]
+        got = _node("console.log(JSON.stringify(" + json.dumps(cases) +
+                    ".map(([w,h])=>wholeFrame(w,h,3,fit(w,h,3,1600,1600)))))")
+        for (w,h),r in zip(cases,got):
+            self.assertEqual([r["left"],r["top"]],[0,0])
+            self.assertAlmostEqual(r["width"]*r["scale"],w)
+            self.assertAlmostEqual(r["height"]*r["scale"],h)
+            self.assertTrue(all(n % 2 == 0 and 0 < n <= 1600 for n in r["pixels"]))
+
     def test_turning_the_phone_never_asks_for_a_square_desktop(self):
         # 440 x 956 CSS px turned: the page is wide already while the visual viewport is still tall, and the reverse.
         got = _node(
@@ -430,7 +481,9 @@ class TestPageScript(unittest.TestCase):
             "canvasSize(393,852,393,852,{scale:1,width:393,height:852},0,0),"
             "canvasSize(393,852,393,852,{scale:1,width:393,height:500},393,852),"
             "canvasSize(393,852,393,852,{scale:2.5,width:150,height:300},393,852),"
-            "canvasSize(0,0,393,852,null,0,0)]))"
+            "canvasSize(0,0,393,852,null,0,0),"
+            "canvasSize(393,852,393,852,{scale:1,width:393,height:759},0,0,93),"
+            "canvasSize(393,852,393,852,{scale:1,width:393,height:490},393,852,93)]))"
         )
         self.assertEqual(got[0], {"w": 393, "h": 852})
         self.assertEqual(
@@ -438,6 +491,8 @@ class TestPageScript(unittest.TestCase):
         )  # the stream fits above the device keyboard
         self.assertEqual(got[2], {"w": 393, "h": 852})  # a pinch keeps the last size
         self.assertEqual(got[3], {"w": 393, "h": 852})
+        self.assertEqual(got[4], {"w": 393, "h": 852})  # safe area only
+        self.assertEqual(got[5], {"w": 393, "h": 490})  # keyboard
 
     def test_ios_visible_rect_tracks_keyboard_pan_and_not_pinch(self):
         got = _node(
@@ -553,6 +608,13 @@ else{
   window.remoteFrame=function(width,height){w=width;h=height;layer.width=w;layer.height=h;
     var x=layer.getContext("2d");x.fillStyle="#000";x.fillRect(0,0,w,h);};
   window.keys=[];
+  window.composites=0;
+  display.flatten=function(){
+    var copy=document.createElement("canvas");
+    copy.width=w;copy.height=h;copy.getContext("2d").drawImage(layer,0,0);
+    window.composites++;
+    return copy;
+  };
   var client={client:{sendKeyEvent:function(p,k){keys.push([p,k]);},getDisplay:function(){return display;}},
               clientState:{connectionState:"CONNECTING"},clientProperties:{autoFit:true,minScale:0.1,maxScale:3,scale:0.1}};
   window.guacProps=client.clientProperties;
@@ -699,6 +761,268 @@ class TestPhoneBrowser(unittest.TestCase):
         finally:
             ctx.close()
 
+    @staticmethod
+    def _simulate_pip_window(page):
+        # Only the host PiP transition is simulated. The canvas, captured
+        # video track, compositing and original Guacamole fixture are real.
+        page.add_init_script("""(() => {
+            Object.defineProperty(document,'pictureInPictureEnabled',{value:true});
+            Object.defineProperty(document,'pictureInPictureElement',{get:()=>window.pipVideo||null});
+            HTMLVideoElement.prototype.requestPictureInPicture=function(){
+                window.pipVideo=this;
+                window.pipTrack=this.srcObject.getVideoTracks()[0];
+                this.dispatchEvent(new Event('enterpictureinpicture'));
+                return Promise.resolve({});
+            };
+            document.exitPictureInPicture=async()=>{
+                const video=window.pipVideo;window.pipVideo=null;
+                video.dispatchEvent(new Event('leavepictureinpicture'));
+            };
+        })()""")
+
+    def test_large_pip_bounds_real_layer_reads_and_keeps_one_client(self):
+        ctx=self.browser.new_context(viewport={"width":1100,"height":700})
+        try:
+            page=ctx.new_page()
+            proofs=[]
+            def validate(route):
+                proofs.append(True)
+                route.fulfill(status=200,content_type="application/javascript",body="")
+            page.route("**/portal/home.js",validate)
+            self._simulate_pip_window(page)
+            page.add_init_script("""(() => {
+              const capture=HTMLCanvasElement.prototype.captureStream;
+              HTMLCanvasElement.prototype.captureStream=function(rate){
+                window.output=this;window.rate=rate;return capture.call(this,rate);
+              };
+              const paint=CanvasRenderingContext2D.prototype.drawImage;
+              const fill=CanvasRenderingContext2D.prototype.fillRect;
+              window.budget=[];
+              CanvasRenderingContext2D.prototype.fillRect=function(...args){
+                if(this.canvas.width===960&&this.canvas.height===540)
+                  budget.push({at:performance.now(),pixels:0});
+                return fill.apply(this,args);
+              };
+              CanvasRenderingContext2D.prototype.drawImage=function(source,...args){
+                if(this.canvas.width===960&&this.canvas.height===540){
+                  if(args.length!==8||args[3]!==1)throw Error("unbounded PiP source read");
+                  budget[budget.length-1].pixels+=args[2]*args[3];
+                }
+                return paint.call(this,source,...args);
+              };
+            })()""")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            frame=page.frame_locator("#stream").locator("body")
+            frame.evaluate("""()=>{
+              remoteFrame(3840,2160);
+              window.originalClient=client;
+              window.flatCalls=0;
+              display.flatten=()=>{flatCalls++;throw Error("full-size copy forbidden")};
+              const make=(c,x,y,z)=>({width:c.width,height:c.height,alpha:255,x,y,z,
+                matrix:[1,0,0,1,0,0],children:{},getCanvas:()=>c,getElement:()=>c});
+              window.base=make(layer,0,0,0);display.getDefaultLayer=()=>base;
+              function tile(color,z){
+                const c=document.createElement("canvas");c.width=400;c.height=200;
+                const g=c.getContext("2d");g.fillStyle=color;g.fillRect(0,0,400,200);
+                return make(c,80,80,z);
+              }
+              base.children={upper:tile("red",2),lower:tile("blue",1)};
+              base.children.upper.alpha=128;
+            }""")
+            identity=frame.evaluate("()=>performance.timeOrigin")
+            page.locator("#handle").click();page.locator("#pip").click()
+            page.wait_for_function("window.pipVideo || document.querySelector('#pip').textContent==='Open picture in picture'",timeout=6000)
+            if not page.evaluate("!!window.pipVideo"):
+                page.locator("#handle").click();page.locator("#pip").click()
+            page.wait_for_function("window.pipVideo && pipVideo.videoWidth===960 && budget.length>=2")
+            self.assertEqual(page.evaluate("[output.width,output.height,rate]"),[960,540,6])
+            self.assertEqual(page.evaluate("Array.from(output.getContext('2d').getImageData(32,32,1,1).data)"),[128,0,127,255])
+            before=len(proofs)
+            page.evaluate("""()=>{
+                window.trackBefore=pipTrack;
+                (navigator.connection||window).dispatchEvent(new Event(navigator.connection?"change":"online"));
+            }""")
+            frame.evaluate("""()=>{
+                const g=base.children.upper.getCanvas().getContext('2d');
+                g.fillStyle="lime";g.fillRect(0,0,400,200);
+            }""")
+            page.wait_for_function("output.getContext('2d').getImageData(32,32,1,1).data[1]>=127")
+            self.assertGreater(len(proofs),before)
+            self.assertTrue(page.evaluate("trackBefore===pipTrack && pipTrack.readyState==='live'"))
+            self.assertEqual(frame.evaluate("()=>[performance.timeOrigin,client===originalClient,flatCalls,w,h]"),[identity,True,0,3840,2160])
+            self.assertEqual(page.locator("iframe").count(),1)
+            for sample in page.evaluate("budget"):
+                self.assertLessEqual(sample["pixels"],4194304)
+                self.assertGreater(sample["pixels"],0)
+            self.assertTrue(page.evaluate("""budget.every(b=>{
+                const last=budget.filter(a=>a.at<=b.at && a.at>b.at-990);
+                return last.length<=6 && last.reduce((n,s)=>n+s.pixels,0)<=8000000;
+            })"""))
+            # Layer multiplication cannot overflow the work cap or fall back to flatten.
+            frame.evaluate("()=>{base.children={a:{...base,z:1,children:{}},b:{...base,z:2,children:{}}}}")
+            page.wait_for_function("!window.pipVideo && pipTrack.readyState==='ended'",timeout=6000)
+            self.assertEqual(frame.evaluate("()=>flatCalls"),0)
+            self.assertEqual(page.locator("video").count(),0)
+        finally:
+            ctx.close()
+
+    def test_pip_composites_the_current_display_and_releases_on_revocation(self):
+        ctx = self.browser.new_context(viewport={"width":1100,"height":700})
+        try:
+            page = ctx.new_page()
+            authorized = [True]
+            page.route("**/portal/home.js", lambda route: route.fulfill(
+                status=200 if authorized[0] else 401, content_type="application/javascript", body=""))
+            self._simulate_pip_window(page)
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            frame=page.frame_locator("#stream").locator("body")
+            identity=frame.evaluate("()=>performance.timeOrigin")
+            self.assertEqual(frame.evaluate("()=>window.composites"),0)
+            page.locator("#handle").click()
+            page.locator("#pip").click()
+            page.wait_for_function("window.pipVideo || document.querySelector('#pip').textContent==='Open picture in picture'",timeout=6000)
+            if not page.evaluate("!!window.pipVideo"):
+                page.locator("#handle").click()
+                page.locator("#pip").click()
+            page.wait_for_function("window.pipVideo && window.pipVideo.videoWidth>0 && window.pipVideo.muted",timeout=5000)
+            page.wait_for_function("document.querySelector('#stream').contentWindow.composites>=3",timeout=5000)
+            self.assertEqual(page.evaluate("document.querySelectorAll('iframe').length"),1)
+            self.assertEqual(page.evaluate("pipTrack.readyState"),"live")
+            self.assertLessEqual(page.evaluate("pipVideo.videoWidth*pipVideo.videoHeight"),518400)
+            authorized[0]=False
+            page.wait_for_function("!window.pipVideo && !document.querySelector('video')",timeout=12000)
+            self.assertEqual(page.evaluate("pipTrack.readyState"),"ended")
+            self.assertEqual(frame.evaluate("()=>performance.timeOrigin"),identity)
+        finally:
+            ctx.close()
+
+    def test_webkit_pip_rejection_never_claims_visibility(self):
+        ctx = self.browser.new_context(viewport={"width":1100,"height":700})
+        try:
+            page=ctx.new_page()
+            page.route("**/portal/home.js",lambda route:route.fulfill(status=200,content_type="application/javascript",body=""))
+            page.add_init_script("""(() => {
+                Object.defineProperty(document,'pictureInPictureEnabled',{value:false});
+                HTMLVideoElement.prototype.webkitSupportsPresentationMode=()=>true;
+                HTMLVideoElement.prototype.webkitSetPresentationMode=function(){throw Error("Unavailable");};
+            })()""")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            page.locator("#handle").click();page.locator("#pip").click()
+            page.wait_for_function("!document.querySelector('video') || document.querySelector('#pip').textContent==='Open picture in picture'",timeout=6000)
+            if page.evaluate("!!document.querySelector('video')"):
+                page.locator("#handle").click();page.locator("#pip").click()
+            page.wait_for_function("document.querySelector('#pip').textContent==='PiP unavailable here'", timeout=6000)
+            self.assertEqual(page.locator("#pip").get_attribute("aria-pressed"),"false")
+            self.assertEqual(page.locator("video").count(),0)
+            self.assertEqual(page.locator("iframe").count(),1)
+        finally:
+            ctx.close()
+
+    def test_android_grid_first_load_and_old_host_ime_without_navigation(self):
+        # Fractional mobile DPR must be validated before the first iframe load.
+        ctx=self.browser.new_context(viewport={"width":484,"height":1048}, is_mobile=True,
+             has_touch=True,device_scale_factor=2.975000143,
+             user_agent="Mozilla/5.0 (Linux; Android; wv) AppleWebKit/537.36 Mobile")
+        try:
+            page=ctx.new_page()
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            stream=page.frame_locator("#stream").locator("body")
+            identity=stream.evaluate("()=>performance.timeOrigin")
+            self.assertEqual(page.locator("#stream").get_attribute("data-pixels"),"642x1392")
+            # The browser sees the Guacamole raster, not the compositor scale.
+            # A deliberate size change keeps the same client and touch mapping.
+            self.assertEqual(page.locator("#stream").get_attribute("data-planned-scale120"),"180")
+            self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
+            page.evaluate("document.getElementById('touchsize').click()")
+            page.wait_for_function("document.getElementById('stream').dataset.plannedScale120==='120'")
+            dims=list(map(int,page.locator("#stream").get_attribute("data-pixels").split("x")))
+            self.assertTrue(360<=min(dims)<450)
+            stream.evaluate("(_, [w,h])=>window.remoteFrame(w,h)",dims)
+            page.wait_for_function("document.body.dataset.displayResolution==='matched'")
+            self.assertEqual(page.locator("#stream").get_attribute("data-framebuffer"),"x".join(map(str,dims)))
+            self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
+            self.assertEqual(stream.evaluate("()=>performance.timeOrigin"),identity)
+            page.touchscreen.tap(242,524)
+            x,y,iw,ih=stream.evaluate("()=>window.taps[window.taps.length-1]")
+            self.assertAlmostEqual(x/iw,0.5,delta=0.02)
+            self.assertAlmostEqual(y/ih,0.5,delta=0.02)
+            page.evaluate("document.getElementById('touchsize').click()")
+            page.wait_for_function("document.getElementById('stream').dataset.pixels==='642x1392'")
+            self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
+            # An older host advertises grid v1 but still emits an odd CSS-derived
+            # wire size on intermediate resizes. Check the bundled Android path.
+            from pathlib import Path
+            script=(Path(_HERE).parents[3]/"tools/mios-portal-app/app/src/main/assets/desktop-grid.js").read_text()
+            page.evaluate("""()=>{
+              const cfg=document.getElementById("cfg");
+              cfg.textContent=JSON.stringify({...JSON.parse(cfg.textContent),nativeGrid:1,validatedGrid:0});
+              const root=document.documentElement;
+              root.setAttribute('data-mios-native-dock','true');
+              root.setAttribute('data-mios-native-desktop','true');
+              root.style.setProperty('--mios-safe-top','49px');
+              root.style.setProperty('--mios-safe-bottom','24px');
+            }""")
+            page.evaluate("()=>{"+script+"}")
+            page.wait_for_function("document.getElementById('mios-transport-grid')!==null")
+            page.evaluate("""()=>{
+                const frame=document.getElementById("stream");
+                frame.setAttribute('data-pixels','791x1594');
+                document.getElementById('view').style.height='976px';
+            }""")
+            page.wait_for_function("document.querySelector('#stream').dataset.pixels==='642x1392'",timeout=4000)
+            page.evaluate("document.getElementById('view').style.height=''")
+            # During a rotation both axes can briefly report the old long side.
+            # The native and hosted grids must both retain the previous raster.
+            page.set_viewport_size({"width":1048,"height":1048})
+            page.evaluate("()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())))")
+            self.assertEqual(page.locator("#stream").get_attribute("data-pixels"),"642x1392")
+            self.assertEqual(stream.evaluate("()=>[innerWidth,innerHeight]"),[216,468])
+            for w,h in [(484,1048),(484,708),(1048,484),(484,1048)]:
+                page.set_viewport_size({"width":w,"height":h})
+                page.wait_for_function("""([w,h])=>{
+                  const a=document.getElementById('stream'),r=a.getBoundingClientRect();
+                  const dims=[a.clientWidth,a.clientHeight].map(n=>Math.floor(n*devicePixelRatio));
+                  return dims.every(n=>n>0 && n%2===0 && n<=1600) && a.dataset.pixels===dims.join('x')
+                    && Math.abs(r.width-w)<2 && Math.abs(r.height-h)<2;
+                }""",arg=[w,h],timeout=5500)
+                self.assertEqual(page.locator("#view").bounding_box()["y"],0)
+            self.assertEqual(stream.evaluate("()=>performance.timeOrigin"),identity)
+            page.wait_for_function("document.getElementById('stream').dataset.pixels==='642x1392'",timeout=4000)
+        finally:
+            ctx.close()
+
+    def test_android_desktop_tracks_controls_without_reloading_the_frame(self):
+        ctx = self.browser.new_context(viewport={"width": 484, "height": 1048}, is_mobile=True, has_touch=True)
+        try:
+            page = ctx.new_page()
+            page.add_init_script("""document.addEventListener('DOMContentLoaded', () => {
+                const root=document.documentElement;
+                root.setAttribute('data-mios-native-dock','true');
+                root.style.setProperty('--mios-safe-top','49px');
+                root.style.setProperty('--mios-safe-bottom','96px');
+            });""")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/draw.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            stream = page.frame_locator("#stream").locator("body")
+            first = stream.evaluate("()=>performance.timeOrigin")
+            for bottom in (96, 24, 96):
+                page.evaluate("b=>document.documentElement.style.setProperty('--mios-safe-bottom',b+'px')", bottom)
+                page.wait_for_function("""b=>{const view=document.getElementById('view').getBoundingClientRect(),
+                    picture=document.getElementById('stream').getBoundingClientRect();
+                    return view.top===49 && view.bottom===innerHeight-b && Math.abs(picture.height-view.height)<4}""", arg=bottom)
+                self.assertEqual(stream.evaluate("()=>performance.timeOrigin"), first)
+                self.assertFalse(page.is_visible(".mios-osk"))
+            page.evaluate("document.documentElement.setAttribute('data-mios-native-desktop','true')")
+            page.wait_for_function("document.getElementById('view').getBoundingClientRect().top===0")
+            self.assertEqual(page.locator("#view").bounding_box()["height"], 1048)
+            self.assertEqual(stream.evaluate("()=>performance.timeOrigin"), first)
+        finally:
+            ctx.close()
+
     def test_home_screen_fullscreen_starts_without_keys_and_refits_real_frame(self):
         ctx = self.browser.new_context(**self.pw.devices["iPhone 13"])
         try:
@@ -757,16 +1081,71 @@ class TestPhoneBrowser(unittest.TestCase):
         finally:
             ctx.close()
 
+    def test_initial_home_display_check_measures_without_starting_a_stream(self):
+        ctx = self.browser.new_context(viewport={"width":390,"height":844}, is_mobile=True, has_touch=True)
+        try:
+            page = ctx.new_page()
+            page.add_init_script("Object.defineProperty(navigator,'standalone',{value:true})")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/home.html")
+            page.locator(".mh-user summary").click()
+            page.locator("[data-act=display-check]").click()
+            probe = page.locator(".mh-display-check")
+            self.assertTrue(probe.is_visible())
+            self.assertEqual(page.locator("#stream").count(),0)
+            self.assertIn("root 2",probe.inner_text())
+            self.assertIn("Bottom hit",probe.inner_text())
+            self.assertNotIn("http",probe.inner_text())
+            for w,h in [(390,844),(844,390),(360,740)]:
+                page.set_viewport_size({"width":w,"height":h})
+                page.wait_for_function("h=>Math.abs(document.querySelector('.mh-edge-fixed').getBoundingClientRect().bottom-h)<1",arg=h)
+                page.wait_for_function("()=>Math.abs(document.querySelector('.mh-edge-shell').getBoundingClientRect().bottom-document.querySelector('.mh-shell').getBoundingClientRect().bottom)<1")
+            probe.locator("button").click()
+            self.assertEqual(page.locator(".mh-display-check").count(),0)
+            self.assertEqual(page.locator("#stream").count(),0)
+        finally:
+            ctx.close()
+
+    def test_standalone_uses_reachable_window_edge_even_with_zero_insets(self):
+        ctx=self.browser.new_context(viewport={"width":440,"height":956}, is_mobile=True,
+                                     device_scale_factor=3, has_touch=True)
+        try:
+            page=ctx.new_page()
+            page.add_init_script("Object.defineProperty(navigator,'standalone',{value:true})")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            stamp=page.frame_locator("#stream").locator("body").evaluate("()=>performance.timeOrigin")
+            for w,h,gap in ((440,956,62),(393,852,59),(956,440,34),(820,1180,48),(360,740,0)):
+                page.set_viewport_size({"width":w,"height":h})
+                page.evaluate("""h=>{
+                    Object.defineProperty(visualViewport,'height',{configurable:true,value:h});
+                    visualViewport.dispatchEvent(new Event('resize'));
+                }""",h-gap)
+                page.wait_for_function("""h=>Math.abs(document.querySelector('#stream').getBoundingClientRect().bottom-h)<1""",arg=h)
+                rect=page.locator("#stream").bounding_box()
+                self.assertAlmostEqual(rect["x"],0,delta=1)
+                self.assertAlmostEqual(rect["y"],0,delta=1)
+                self.assertAlmostEqual(rect["width"],w,delta=1)
+                self.assertTrue(page.evaluate("document.elementFromPoint(innerWidth/2,innerHeight-1).id==='stream'"))
+            page.evaluate("""()=>{
+                document.querySelector('#kbd').focus();
+                Object.defineProperty(visualViewport,'height',{configurable:true,value:398});
+                visualViewport.dispatchEvent(new Event('resize'));
+            }""")
+            page.wait_for_function("Math.abs(document.querySelector('#stream').getBoundingClientRect().height-398)<1")
+            self.assertEqual(stamp,page.frame_locator("#stream").locator("body").evaluate("()=>performance.timeOrigin"))
+        finally:
+            ctx.close()
+
     def test_browser_fullscreen_rejection_and_escape_follow_actual_state(self):
         ctx=self.browser.new_context(viewport={"width":1100,"height":700})
         try:
             page=ctx.new_page()
-            page.add_init_script("""() => {
+            page.add_init_script("""(() => {
                 Object.defineProperty(document,'fullscreenEnabled',{value:true});
                 Object.defineProperty(document,'fullscreenElement',{get:()=>window.demoFull||null});
                 Element.prototype.requestFullscreen=()=>Promise.reject(new Error('Denied'));
                 document.exitFullscreen=()=>Promise.reject(new Error('Denied'));
-            }""")
+            })()""")
             page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/draw.html")
             page.wait_for_function("document.body.dataset.stage==='ok'")
             page.locator("#handle").click()

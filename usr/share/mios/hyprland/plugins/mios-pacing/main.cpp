@@ -240,6 +240,9 @@ namespace {
         PHLMONITORREF        monitor;
         MiosPacing::SGate    gate;
         MiosPacing::SMeter   rendered;
+        MiosPacing::SPresentationMeter presentation;
+        const Aquamarine::IOutput* feedbackOutput = nullptr;
+        std::vector<CHyprSignalListener> presentationListeners;
         SP<CEventLoopTimer>  timer;
         uint64_t             admitted = 0, deferred = 0, rescheduled = 0;
         int                  cap      = 0;
@@ -287,6 +290,40 @@ namespace {
                 g_pEventLoopManager->removeTimer(o.timer);
             o         = SOutput{};
             o.monitor = m;
+        }
+        const auto OUTPUT = m->m_output.get();
+        if (o.feedbackOutput != OUTPUT) {
+            o.presentationListeners.clear();
+            o.presentation.reset();
+            o.feedbackOutput = OUTPUT;
+            if (OUTPUT) {
+                o.presentationListeners.push_back(m->m_output->events.present.listen(
+                    [ref = PHLMONITORREF{m}, OUTPUT](const Aquamarine::IOutput::SPresentEvent& ev) {
+                        if (g_exiting)
+                            return;
+                        const auto mon = ref.lock();
+                        if (!mon || mon->m_output.get() != OUTPUT)
+                            return;
+                        const auto it = g_outputs.find(mon->m_name);
+                        if (it == g_outputs.end() || it->second.feedbackOutput != OUTPUT)
+                            return;
+                        auto& meter = it->second.presentation;
+                        if (!ev.presented) {
+                            meter.clearBurst();
+                            meter.reason = "discarded-presentation";
+                            return;
+                        }
+                        std::optional<int64_t> stamp;
+                        if (ev.when && ev.when->tv_sec >= 0 && ev.when->tv_sec < INT64_MAX / 1000000000 &&
+                            ev.when->tv_nsec >= 0 && ev.when->tv_nsec < 1000000000)
+                            stamp = static_cast<int64_t>(ev.when->tv_sec) * 1000000000 + ev.when->tv_nsec;
+                        using AQ = Aquamarine::IOutput;
+                        const bool vrr = mon->m_output->state && mon->m_output->state->state().adaptiveSync;
+                        meter.event(MiosPacing::Clock::now(), stamp, ev.flags & AQ::AQ_OUTPUT_PRESENT_HW_CLOCK,
+                                    ev.flags & AQ::AQ_OUTPUT_PRESENT_HW_COMPLETION, ev.flags & AQ::AQ_OUTPUT_PRESENT_VSYNC,
+                                    vrr, mon->m_refreshRate);
+                    }));
+            }
         }
         return o;
     }
@@ -656,6 +693,28 @@ namespace {
         return out;
     }
 
+    std::string presentationJson(const SOutput& o, const PHLMONITOR& mon, MiosPacing::Clock::time_point now) {
+        const auto& p = o.presentation;
+        const bool vrr = vrrActive(mon);
+        const bool sameMode = p.vrr == vrr && p.refresh == mon->m_refreshRate;
+        const bool fresh = p.last && now - *p.last <= MiosPacing::SPresentationMeter::Stale;
+        const bool fixed = sameMode && fresh && p.hwClock && p.hwCompletion && p.vsync && !vrr &&
+                           std::isfinite(p.refresh) && p.refresh > 0;
+        const auto deadline = fixed ? std::optional<double>{1000.0 / p.refresh} : std::nullopt;
+        const auto stats = p.stats(now, deadline);
+        const bool valid = sameMode && fresh && p.hwClock && p.hwCompletion && stats.samples >= 8;
+        const char* reason = !o.feedbackOutput ? "no-output" : !p.last ? "no-feedback" : !fresh ? "stale" :
+                             !sameMode ? "mode-changed" : valid ? "ok" : p.reason;
+        const auto number = [](bool known, double value) { return known ? std::format("{:.3f}", value) : std::string{"null"}; };
+        return std::format("{{\"source\":\"aquamarine-present\",\"valid\":{},\"reason\":\"{}\",\"serial\":{},\"age_ms\":{},\"samples\":{},"
+                           "\"p50_ms\":{},\"p95_ms\":{},\"p99_ms\":{},\"deadline_ms\":{},\"missed_intervals\":{},\"vrr_active\":{},"
+                           "\"hw_clock\":{},\"hw_completion\":{},\"vsync\":{}}}",
+                           valid, reason, p.serial, number(p.last.has_value(), p.last ? std::chrono::duration<double, std::milli>(now - *p.last).count() : 0),
+                           sameMode && fresh ? stats.samples : 0, number(valid, stats.p50), number(valid, stats.p95), number(valid, stats.p99),
+                           number(valid && fixed, deadline.value_or(0)), valid && fixed ? std::to_string(stats.excess) : "null",
+                           vrr, p.hwClock, p.hwCompletion, p.vsync);
+    }
+
     std::string statusJson() {
         const auto  NOW = MiosPacing::Clock::now();
         std::string out = std::format("{{\"version\":1,\"enabled\":{},\"max_fps\":{},\"exclude_prefixes\":\"{}\",\"slack_us\":{},\"require_vrr\":{},\"new_render_scheduling\":{},\"hooked\":{},\"outputs\":[",
@@ -668,9 +727,9 @@ namespace {
             auto&       o = outputOf(m);
             std::string reason;
             const int   CAP = capFor(m, reason);
-            out += std::format("{}{{\"name\":\"{}\",\"cap\":{},\"uncapped\":\"{}\",\"vrr_active\":{},\"refresh\":{:.3f},\"rendered_fps\":{:.2f},\"admitted\":{},\"deferred\":{},\"rescheduled\":{}}}",
+            out += std::format("{}{{\"name\":\"{}\",\"cap\":{},\"uncapped\":\"{}\",\"vrr_active\":{},\"refresh\":{:.3f},\"rendered_fps\":{:.2f},\"admitted\":{},\"deferred\":{},\"rescheduled\":{},\"presentation\":{}}}",
                                first ? "" : ",", jsonEscape(m->m_name), CAP, jsonEscape(reason), vrrActive(m) ? "true" : "false", m->m_refreshRate, o.rendered.fps(NOW),
-                               o.admitted, o.deferred, o.rescheduled);
+                               o.admitted, o.deferred, o.rescheduled, presentationJson(o, m, NOW));
             first = false;
         }
         out += std::format("],\"wallpaper_fps\":{},\"wallpaper_namespaces\":\"{}\",\"wallpaper_hooked\":{},\"wallpapers\":[", g_cfg.wallpaperFps->value(),
@@ -706,6 +765,7 @@ namespace {
             for (auto& [name, o] : g_outputs) {
                 o.admitted = o.deferred = o.rescheduled = 0;
                 o.rendered.t.clear();
+                o.presentation.reset();
             }
             for (auto& [ptr, w] : g_wallpapers) {
                 w.sent = w.held = w.released = 0;
@@ -859,6 +919,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         if (!g_exiting && (g_focused.window.expired() || w.get() == g_focused.window.get()))
             follow(nullptr);
     }));
+    for (const auto& mon : State::monitorState()->allMonitors())
+        if (mon)
+            outputOf(mon);
     followFocused();
     g_cmd = HyprlandAPI::registerHyprCtlCommand(PHANDLE, IPC::Socket1::SCommand{.name = "mios-pacing", .match = IPC::Socket1::COMMAND_MATCH_PREFIX, .handler = hyprctl});
 

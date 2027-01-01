@@ -19,9 +19,70 @@ impl Check for LawEnforcersCheck {
     }
 }
 
+/// The part of a script that can run: whole-comment lines and everything after
+/// the first top-level `exit 0` are dropped.
+fn live_text(script: &str) -> String {
+    script
+        .lines()
+        .take_while(|line| *line != "exit 0")
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .flat_map(|line| [line, "\n"])
+        .collect()
+}
+
+/// The name a line defines as a shell function: `name() {` at column zero.
+fn defined_name(line: &str) -> Option<&str> {
+    let (name, rest) = line.split_once("()")?;
+    let body = rest.trim_start().strip_prefix('{')?;
+    let opens = body
+        .chars()
+        .next()
+        .is_none_or(|c| c.is_whitespace() || c == ';');
+    let name = name.trim_end();
+    (opens && !name.is_empty() && !name.contains(char::is_whitespace)).then_some(name)
+}
+
+/// Whether the one top-level main() starts `name` exactly once, bare or through
+/// `_run_check`. None when the script has no main().
+fn registered_in_main(live: &str, name: &str) -> Option<bool> {
+    let (mut mains, mut calls, mut inside, mut closed) = (0, 0, false, false);
+    for line in live.lines() {
+        let line = line.split('#').next().unwrap_or("").trim_end();
+        match line {
+            "main() {" => {
+                mains += 1;
+                inside = true;
+            }
+            "}" if inside => {
+                inside = false;
+                closed = true;
+            }
+            _ if inside => {
+                let line = line.trim_start();
+                let call = line
+                    .strip_prefix("_run_check")
+                    .filter(|rest| rest.starts_with(char::is_whitespace))
+                    .map_or(line, str::trim_start);
+                let ends = |rest: &str| {
+                    rest.is_empty() || [";", "||", "&&"].iter().any(|s| rest.starts_with(s))
+                };
+                if call
+                    .strip_prefix(name)
+                    .is_some_and(|rest| ends(rest.trim_start()))
+                {
+                    calls += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    (mains > 0).then_some(mains == 1 && closed && !inside && calls == 1)
+}
+
 /// The registry's rows are dense, unique and scoped, and every enforced_by
-/// target is live: a function the drift script defines, or text the postcheck
-/// can run. A comment, or anything after its closing `exit 0`, enforces nothing.
+/// target is live: a function the drift script defines and its main() starts
+/// once, or text the postcheck can run. A comment, or anything after the
+/// script's closing `exit 0`, enforces nothing.
 fn law_enforcers(ctx: &DriftCtx) -> audit::Audit {
     const DRIFT: &str = "98-drift-checks.sh";
     const POST: &str = "99-postcheck.sh";
@@ -32,17 +93,11 @@ fn law_enforcers(ctx: &DriftCtx) -> audit::Audit {
         .ok_or("SSOT laws.laws is empty or not an array")?;
     let drift = read(&ctx.root, &format!("automation/{DRIFT}"))?;
     let post = read(&ctx.root, &format!("automation/{POST}"))?;
-    let defined: HashSet<&str> = drift
-        .lines()
-        .filter_map(|line| line.split_once("()"))
-        .map(|(name, _)| name.trim_end())
-        .collect();
-    let live: String = post
-        .lines()
-        .take_while(|line| *line != "exit 0")
-        .filter(|line| !line.trim_start().starts_with('#'))
-        .flat_map(|line| [line, "\n"])
-        .collect();
+    let gate = live_text(&drift);
+    let defined: HashSet<&str> = gate.lines().filter_map(defined_name).collect();
+    let live = live_text(&post);
+    // A small test tree may have no main(); a full checkout, known by its crate workspace, must.
+    let full_tree = ctx.root.join("src/mios-rs/Cargo.toml").is_file();
     let native = super::Registry::new();
 
     let mut errors = Vec::new();
@@ -97,6 +152,15 @@ fn law_enforcers(ctx: &DriftCtx) -> audit::Audit {
                 DRIFT if !defined.contains(name) => bad(format!(
                     "enforced_by names {name} but automation/{DRIFT} does not define it"
                 )),
+                DRIFT => match registered_in_main(&gate, name) {
+                    Some(false) => bad(format!(
+                        "enforced_by names {name} but main() of automation/{DRIFT} does not start it exactly once"
+                    )),
+                    None if full_tree => bad(format!(
+                        "enforced_by names {name} but automation/{DRIFT} has no top-level main() to start it"
+                    )),
+                    _ => {}
+                },
                 // The postcheck runs a native check through its "<id>:<slug>:" row.
                 POST if !live.contains(name)
                     && !(live.contains(&format!("\"{number}:{slug}:"))
@@ -111,7 +175,7 @@ fn law_enforcers(ctx: &DriftCtx) -> audit::Audit {
                         "enforced_by names {name} but automation/{POST} does not run it{alibi}"
                     ));
                 }
-                DRIFT | POST => {}
+                POST => {}
                 other => bad(format!(
                     "enforcer kind {other:?} cannot be verified; use {DRIFT}, {POST} or process"
                 )),
@@ -1090,7 +1154,7 @@ mod tests {
                 "  { id = 4, slug = \"FOUR\", applies_to = \"both\", enforced_by = \"process:reviewed, by hand\" },\n",
                 "]\n",
             )),
-            Put(GATE, "check_a() {\n    check_called\n}\ncheck_b ()\n{\n    :\n}\n"),
+            Put(GATE, "check_a() {\n    check_called\n}\ncheck_b () {\n    :\n}\nmain() {\n    _run_check check_a\n    check_b || true # last\n}\n"),
             Put(POST, "if x; then\n    exit 0\nfi\nlog \"MARKER\"\nrun \"3:THREE:coverage\"\n# IN_COMMENT check_bound_images\nexit 0\nAFTER_EXIT\n"),
         ];
         let quadlets = [
@@ -1142,6 +1206,16 @@ mod tests {
                 ("undefined gate function", &[Sub(SSOT, ":check_a,", ":check_ghost,")], Err(&["ONE: enforced_by names check_ghost but automation/98-drift-checks.sh does not define it"])),
                 ("undefined second enforcer", &[Sub(SSOT, ",check_b", ",check_ghost")], Err(&["ONE: enforced_by names check_ghost but"])),
                 ("a call is not a definition", &[Sub(SSOT, "check_a,", "check_called,")], Err(&["ONE: enforced_by names check_called but"])),
+                ("an indented definition", &[Sub(GATE, "check_b () {", " check_b () {")], Err(&["ONE: enforced_by names check_b but automation/98-drift-checks.sh does not define it"])),
+                ("a definition with no body", &[Sub(GATE, "check_b () {", "check_b () :")], Err(&["does not define it"])),
+                ("a definition after exit 0", &[Sub(GATE, "check_b () {", "exit 0\ncheck_b () {")], Err(&["does not define it"])),
+                ("main() does not start it", &[Sub(GATE, "    _run_check check_a\n", "")], Err(&["ONE: enforced_by names check_a but main() of automation/98-drift-checks.sh does not start it exactly once"])),
+                ("main() starts it in a comment", &[Sub(GATE, "    _run_check check_a", "    # _run_check check_a")], Err(&["does not start it exactly once"])),
+                ("main() starts it twice", &[Sub(GATE, "    _run_check check_a\n", "    _run_check check_a\n    check_a\n")], Err(&["does not start it exactly once"])),
+                ("main() starts one with a longer name", &[Sub(GATE, "    _run_check check_a", "    _run_check check_a_more")], Err(&["does not start it exactly once"])),
+                ("main() that never closes", &[Sub(GATE, "# last\n}\n", "# last\n")], Err(&["check_a but main()", "check_b but main()"])),
+                ("no main() in a small tree", &[Put(GATE, "check_a() {\n    :\n}\ncheck_b() {\n    :\n}\n")], Ok("4 subject")),
+                ("no main() in a full tree", &[Put(GATE, "check_a() {\n    :\n}\ncheck_b() {\n    :\n}\n"), Put("src/mios-rs/Cargo.toml", "")], Err(&["check_a but automation/98-drift-checks.sh has no top-level main()", "check_b but"])),
                 ("marker nowhere", &[Sub(SSOT, "MARKER", "NOWHERE")], Err(&["TWO: enforced_by names NOWHERE but automation/99-postcheck.sh does not run it"])),
                 ("marker in a comment", &[Sub(SSOT, "MARKER", "IN_COMMENT")], Err(&["TWO: enforced_by names IN_COMMENT but automation/99-postcheck.sh does not run it, only in a comment or after its exit 0"])),
                 ("marker after exit 0", &[Sub(SSOT, "MARKER", "AFTER_EXIT")], Err(&["does not run it, only in a comment or after its exit 0"])),

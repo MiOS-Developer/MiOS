@@ -19,7 +19,7 @@ hmac = "0.12"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "server-graceful", "service"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
-jsonschema = { version = "0.33", default-features = false }
+jsonschema = { version = "0.29", default-features = false }
 libc.workspace = true
 # The grammar engine behind custom tools' lark and regex formats, at the version the Python used.
 llguidance = { version = "=1.9.1", default-features = false, features = ["lark", "referencing"] }

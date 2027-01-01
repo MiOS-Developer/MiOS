@@ -3326,7 +3326,10 @@ mod tests {
             ("${MIOS_TERMINAL_SESSIONS_PROGRAM}/../sh", "/usr/bin/miosd"),
             (named, "/usr/bin/miosd\n/bin/sh"),
         ] {
-            assert!(worker_program(&doc(w, program)).is_err(), "{w} -> {program:?}");
+            assert!(
+                worker_program(&doc(w, program)).is_err(),
+                "{w} -> {program:?}"
+            );
         }
         // A reference to a path that is not a trusted root-owned executable resolves, then
         // fails the same `trusted` check a literal would.

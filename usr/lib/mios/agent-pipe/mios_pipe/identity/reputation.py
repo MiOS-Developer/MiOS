@@ -48,6 +48,28 @@ class PeerReputation:
             for p, s in self._stats.items()
         }
 
+    def attestation(self, peer_id: str, *, evaluator: str) -> Dict[str, Any] | None:
+        """Measured local outcomes for a peer, suitable for binding into a
+        signed delegation principal. Never imports a score from the peer card."""
+        pid = str(peer_id or "").strip()
+        who = str(evaluator or "").strip()
+        stats = self._stats.get(pid)
+        if not pid or not who or not stats:
+            return None
+        ok = int(stats.get("ok") or 0)
+        bad = int(stats.get("bad") or 0)
+        if ok + bad <= 0:
+            return None
+        return {
+            "version": 1,
+            "peer_id": pid,
+            "evaluator": who,
+            "observed_successes": ok,
+            "observed_failures": bad,
+            "quality": round(self.score(pid), 6),
+            "source": "local_observed_delegation_outcomes",
+        }
+
     def rows(self) -> List[Dict[str, Any]]:
         """The state as DB-insertable rows (the FLUSH form): one per peer with the
         raw counters only (NOT the derived score -- that's recomputed). Sorted +

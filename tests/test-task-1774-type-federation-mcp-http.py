@@ -12,7 +12,7 @@ sys.path.insert(0, str(PIPE))
 
 class ManifestTypes(unittest.TestCase):
     def setUp(self):
-        import mios_mcp_manifest as m
+        from mios_pipe.transport import mcp_manifest as m
         self.m = m
 
     def test_valid_tool_kept_with_extras(self):

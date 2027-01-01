@@ -108,6 +108,7 @@ def app_config(merged: Json) -> Json:
         "toolbar": place if place in _PLACES else _PLACES[0],
         "osk": {"dvh": _osk_value(merged, "osk_dvh"), "px": _osk_value(merged, "osk_px"),
                 "repeat": _osk_value(merged, "repeat_ms")},
+        "logical_short": _layered_int(merged, ("desktop","scaling"), "min_logical_short_px", 1, 4096, 360),
         "phone_max": _layered_int(merged, ("portal", "home"), "phone_max_px", 240, 4096, 760),
         "short_at": int(short) if type(short) in (int, float) and short > 0 else 520,
     }
@@ -166,19 +167,113 @@ async def guacamole_token(merged: Json, user: str, password: str, timeout: float
 # fit: the frame's CSS size for a w x h CSS px canvas at dpr, capped to maxW x maxH device px (0 = no limit), then
 # scaled UNIFORMLY back up and centred: never stretched, whatever the rotation. A capped size is even in both
 # directions: a desktop can only draw at scale 2 when both divide by 2, so 735 px wide would leave its apps at 1.5.
-_FIT_JS = """function fit(w,h,dpr,maxW,maxH){
+# Keep the Android client fallback in sync while hosted upgrades drain.
+_PHONE_GRID_JS = """function phoneGrid(w,h,dpr,maxW,maxH,minShort,previous){
+  // The client truncates the child viewport times DPR before sending the
+  // resize. Test both resulting axes against the compositor's 1/120 grid.
+  if(![w,h,dpr,minShort].every(function(n){return Number.isFinite(n)&&n>0;})||
+      minShort>4096||dpr>8||Math.max(w,h)>16384)return null;
+  var portrait=h>=w,short=Math.min(w,h),long=Math.max(w,h);
+  var capW=Math.min(w,(maxW>0?maxW:4096)/dpr),capH=Math.min(h,(maxH>0?maxH:4096)/dpr);
+  var end=Math.floor(Math.min(portrait?capW:capH,(portrait?capH:capW)*short/long));
+  var target=Math.max(minShort,Math.min(short*7/8,minShort*1.25)),best=null,score=Infinity;
+  function divides(n,k){return n*120%k===0;}
+  function candidate(a,b){
+    var iw=portrait?a:b,ih=portrait?b:a;
+    if(iw<1||ih<1||iw>capW||ih>capH)return;
+    var rw=Math.floor(iw*dpr),rh=Math.floor(ih*dpr),small=Math.min(rw,rh);
+    if(small<2||rw%2||rh%2||Math.max(rw,rh)>4096)return;
+    var k=Math.max(120,Math.min(300,Math.floor(small*120/minShort)));
+    while(k>120&&(!divides(rw,k)||!divides(rh,k)))k--;
+    if(k%60!==0||!divides(rw,k)||!divides(rh,k))return;
+    // The head may still be at the previous client's scale when this mode
+    // arrives. Prefer sizes also clean at 1.5x and 2x. Never send a mode
+    // incompatible with the previous scale in this session.
+    if(previous&&(!divides(rw,previous)||!divides(rh,previous)))return;
+    var logical=small*120/k,scale=Math.min(w/iw,h/ih);
+    var gap=Math.max(w-iw*scale,h-ih*scale),error=Math.abs(rw*h-rh*w)/small;
+    var penalty=(!divides(rw,180)||!divides(rh,180)?2:0)+
+      (logical<minShort?2*short:0)+(logical>short*1.1?short:0);
+    var cost=penalty+Math.abs(logical-target)+gap*16+error*4+(k===120?short/6:Math.abs(k-180)/12);
+    if(cost>=score)return;
+    score=cost;
+    best={width:iw,height:ih,scale:scale,left:(w-iw*scale)/2,top:(h-ih*scale)/2,
+      pixels:[rw,rh],scale120:k};
+  }
+  for(var a=end;a>0;a--){
+    var b=Math.round(a*long/short);
+    candidate(a,b);
+    if(!best||score>short/2){
+      candidate(a,b-1);candidate(a,b+1);candidate(a,b-2);candidate(a,b+2);
+    }
+  }
+  // If no common raster exists for a transient window, callers retain
+  // their last checked frame until the resize settles.
+  return best;
+}
+// Rotation can cross the phone breakpoint for one layout (both sides
+// report the old long side). Leave the mobile grid only on a stable resize.
+function phoneWindow(state,notify,limit){
+  if(Math.min(window.innerWidth,window.innerHeight)<=limit){
+    clearTimeout(state.leave);state.leave=null;state.wide=false;return true;
+  }
+  if(!state.frame||state.wide)return false;
+  if(!state.leave)state.leave=setTimeout(function(){state.wide=true;notify();},250);
+  return true;
+}
+// Changing status bars, IME animation and rotation can send dozens of sizes.
+// While the viewport is in motion, fit only the last verified raster locally.
+function settledGrid(state,notify,w,h,dpr,maxW,maxH,minShort){
+  var id=[Math.round(w*64),Math.round(h*64),dpr,maxW,maxH,minShort].join(":");
+  var old=state.frame;
+  if(!old||id===state.ready){
+    var next=phoneGrid(w,h,dpr,maxW,maxH,minShort,old&&old.scale120);
+    if(next)state.frame=next;
+    state.applied=id;state.ready=null;state.pending=null;
+  }else if(id===state.applied){
+    clearTimeout(state.timer);state.pending=null;state.ready=null;
+  }else if(state.pending!==id){
+    clearTimeout(state.timer);state.pending=id;state.ready=null;
+    state.timer=setTimeout(function(){state.ready=id;notify();},250);
+  }
+  var frame=state.frame;
+  if(!frame)return null;
+  var scale=Math.min(w/frame.width,h/frame.height);
+  return Object.assign({},frame,{scale:scale,left:(w-frame.width*scale)/2,top:(h-frame.height*scale)/2});
+}"""
+_FIT_JS = _PHONE_GRID_JS + "\n" + """function fit(w,h,dpr,maxW,maxH){
   var s=1;
   if(maxW>0&&w*dpr>maxW)s=Math.min(s,maxW/(w*dpr));
   if(maxH>0&&h*dpr>maxH)s=Math.min(s,maxH/(h*dpr));
   var step=s<1?2:1,width=Math.max(1,step*Math.floor(w*s/step)),height=Math.max(1,step*Math.floor(h*s/step)),scale=Math.max(w/width,h/height);
   return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
 }
-function canvasSize(cw,ch,iw,ih,vv,lastW,lastH){
+// Fit a standalone frame without cutting off the edges. CSS may use
+// fractional sizes, but the child window rounds its viewport to whole pixels.
+// Prefer a nearby even raster for compositors running at scale two.
+function wholeFrame(w,h,dpr,r){
+  if(r.scale<=1)return r;
+  var longest=Math.max(w,h),limit=Math.floor(longest/r.scale),scale=r.scale;
+  for(var n=limit;n>limit/2;n--){
+    var s=longest/n,px=Math.floor(Math.round(w/s)*dpr),py=Math.floor(Math.round(h/s)*dpr);
+    if(px>0&&py>0&&px%2===0&&py%2===0){scale=s;break;}
+  }
+  var width=w/scale,height=h/scale;
+  return {width:width,height:height,left:0,top:0,scale:scale,
+    pixels:[Math.floor(Math.round(width)*dpr),Math.floor(Math.round(height)*dpr)]};
+}
+function canvasSize(cw,ch,iw,ih,vv,lastW,lastH,safeHeight){
   var w=cw||iw,h=ch||ih;
   // While the phone turns, page and visual viewport change one after the other. Their widths differ then, and the
   // smaller of each side would make a square desktop: go by the page until both agree.
   if(vv&&vv.scale===1&&Math.abs(vv.width-w)>2)return {w:w,h:h};
-  if(vv&&vv.scale===1){if(vv.width>0)w=Math.min(w,Math.floor(vv.width));if(vv.height>0)h=Math.min(h,Math.floor(vv.height));}
+  if(vv&&vv.scale===1){
+    // A standalone WebKit viewport can omit the notch and home indicator even
+    // with viewport-fit=cover. The frame paints through those insets. Only a
+    // larger reduction (e.g. a keyboard) should resize the remote desktop.
+    if(vv.width>0)w=Math.min(w,Math.ceil(vv.width));
+    if(vv.height>0&&h-vv.height>(safeHeight||0)+1)h=Math.min(h,Math.ceil(vv.height));
+  }
   else if(vv&&vv.scale>0&&lastW>0&&lastH>0){w=lastW;h=lastH;}
   return {w:w,h:h};
 }
@@ -256,10 +351,26 @@ _PAGE_CSS = (
     # Raised glass adds the web page tint over busy frames and keeps the stream itself unmodified.
     "html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:var(--bg);color:var(--fg);"
     "font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-sans);-webkit-text-size-adjust:100%;touch-action:none}"
-    "#view{position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;overflow:hidden;background:var(--bg)}"
+    "#view{position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;overflow:hidden;background:var(--bg);"
+    "--screen-top:env(safe-area-inset-top,0px);--screen-bottom:env(safe-area-inset-bottom,0px)}"
     "body.osk-docked #view{height:calc(100vh - var(--mios-osk-h));height:calc(100dvh - var(--mios-osk-h))}"
     "@media (display-mode: standalone),(display-mode: fullscreen){#view{height:100vh;height:100lvh}"
     "body.osk-docked #view{height:calc(100lvh - var(--mios-osk-h))}}"
+    # Android reports its actual control clearance. Resize the stream itself
+    # so Guacamole renegotiates the framebuffer above any native dock. A PWA
+    # has no native dock and continues to paint its whole installed viewport.
+    ":root[data-mios-native-dock=true] body:not([data-embed]) #view{"
+    "top:var(--mios-safe-top,env(safe-area-inset-top));right:var(--mios-safe-right,env(safe-area-inset-right));"
+    "left:var(--mios-safe-left,env(safe-area-inset-left));bottom:var(--mios-safe-bottom,env(safe-area-inset-bottom));width:auto;height:auto}"
+    ":root[data-mios-native-dock=true] body.osk-docked:not([data-embed]) #view{"
+    "bottom:max(var(--mios-safe-bottom,env(safe-area-inset-bottom)),var(--mios-osk-h,0px))}"
+    # Native desktop mode has no browser dock. System bars overlay the image;
+    # the safe-area variables continue to protect the handle, menus and keys.
+    ":root[data-mios-native-desktop] body:not([data-embed]) #view{inset:0;width:auto;height:auto}"
+    ":root[data-mios-native-desktop] body.osk-docked:not([data-embed]) #view{top:0;right:0;left:0;bottom:var(--mios-osk-h)}"
+    # Bound standalone pages to the actual window, including split-screen.
+    # Safe areas belong to the HUD, never a second inset around the stream.
+    ":root[data-window-fit] body:not(.osk-docked) #view{inset:0;width:auto;height:auto}"
     "#stream{position:absolute;left:0;top:0;width:100%;height:100%;border:0;display:block;transform-origin:0 0;background:var(--bg)}"
     "#state{position:fixed;z-index:3;left:50%;top:50%;transform:translate(-50%,-50%);max-width:calc(100vw - 2 * var(--mh-sp-10));box-sizing:border-box;"
     "padding:var(--mh-sp-8) var(--mh-sp-9);border-radius:var(--mh-rad);text-align:center;background:var(--mh-raised);box-shadow:var(--mh-g-edge);"
@@ -319,9 +430,38 @@ function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localSto
 // The canvas is the whole screen (100dvh in a tab, 100lvh as a Home Screen app) less a docked glass keyboard; the frame
 // is out of flow, so its size never feeds back into what is measured. A device keyboard reduces the visual viewport. A pinch keeps the last canvas.
 function nudgeFrame(){if(cfg.embed)return;try{var w=f.contentWindow;if(loaded&&w&&w.Event)w.dispatchEvent(new w.Event("resize"));}catch(e){}}
+function editing(doc){
+  try{
+    var n=doc.activeElement;
+    if(n&&n.tagName==="IFRAME")n=n.contentDocument.activeElement;
+    return !!(n&&(n.isContentEditable||n.matches("input,textarea,select")));
+  }catch(e){return true;}
+}
+// The Android WebView may commit after Guacamole's first size request.
+// Preflight WebView requests on the first frame as well as later
+// resizes. This is only a layout hint, never an authorization decision.
+var earlyGrid=!cfg.embed&&window.top===window&&/Android/i.test(navigator.userAgent)&&
+    /[; ]wv[); ]/i.test(navigator.userAgent);
+var phoneState={},canLoad=false,largeControls=false;
 function size(){raf=0;
+  var installedWindow=!cfg.embed&&standaloneMode(window)&&window.top===window&&
+      !document.documentElement.hasAttribute("data-mios-native-dock");
+  document.documentElement.toggleAttribute("data-window-fit",installedWindow);
   var cw=view.clientWidth||window.innerWidth,ch=view.clientHeight||window.innerHeight;
-  var c=canvasSize(cw,ch,window.innerWidth,window.innerHeight,window.visualViewport,lastW,lastH),w=c.w,h=c.h;
+  var css=getComputedStyle(view),edge=standaloneMode(window)||document.documentElement.hasAttribute("data-mios-native-dock"),
+      safe=edge?(parseFloat(css.getPropertyValue("--screen-top"))||0)+(parseFloat(css.getPropertyValue("--screen-bottom"))||0):0;
+  var visible=window.visualViewport;
+  // Some standalone clients report zero safe-area values and a shorter visual
+  // viewport. Only use additional space demonstrably inside this window. A
+  // physically smaller host or a covered/zoomed window must not be enlarged.
+  if(installedWindow&&visible&&visible.scale===1&&visible.height>0&&ch>visible.height&&
+      Math.abs(visible.width-cw)<=2&&!visible.offsetTop&&!visible.offsetLeft&&!editing(document)&&
+      !document.body.classList.contains("osk-docked")&&
+      !(navigator.virtualKeyboard&&navigator.virtualKeyboard.boundingRect&&navigator.virtualKeyboard.boundingRect.height)){
+    var hit=document.elementFromPoint(cw/2,ch-1);
+    if(hit&&view.contains(hit))safe=Math.max(safe,ch-visible.height);
+  }
+  var c=canvasSize(cw,ch,window.innerWidth,window.innerHeight,visible,lastW,lastH,safe),w=c.w,h=c.h;
   var origin=canvasOrigin(cw,ch,c,window.visualViewport,lastX,lastY);
   if(document.body.classList.contains("osk-docked")&&(!window.visualViewport||window.visualViewport.scale===1)){
     var panel=document.querySelector(".mios-osk:not([hidden])");
@@ -329,7 +469,27 @@ function size(){raf=0;
   }
   if(w<1||h<1)return;
   lastW=w;lastH=h;lastX=origin.x;lastY=origin.y;
-  var dpr=window.devicePixelRatio||1,r=fit(w,h,dpr,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+dpr+"@"+origin.x+","+origin.y;
+  var dpr=window.devicePixelRatio||1,rect=view.getBoundingClientRect(),vv=window.visualViewport,
+      nativePhone=!cfg.embed&&(earlyGrid||document.documentElement.hasAttribute("data-mios-native-desktop"))&&
+        phoneWindow(phoneState,later,cfg.phoneMax);
+  if(vv&&vv.scale!==1&&phoneState.frame&&nativePhone)return;
+  var gw=Math.abs(rect.width-w)<1?rect.width:w,gh=Math.abs(rect.height-h)<1?rect.height:h,
+      maxW=cfg.maxW,maxH=cfg.maxH;
+  // A Guacamole size acknowledgement does not include the compositor scale.
+  // A user can request a touch-sized raster even if the host stays at 1x.
+  // Keep enough room for the entire picture, without zooming pointer input.
+  if(nativePhone&&largeControls){
+    var limit=Math.floor(cfg.logicalShort*1.25)-1;
+    if(gw<=gh)maxW=Math.min(maxW||limit,limit);
+    else maxH=Math.min(maxH||limit,limit);
+  }
+  var grid=nativePhone&&settledGrid(phoneState,later,gw,gh,dpr,maxW,maxH,cfg.logicalShort);
+  if($("touchsize"))$("touchsize").hidden=!nativePhone;
+  if(!nativePhone){clearTimeout(phoneState.timer);clearTimeout(phoneState.leave);phoneState={};}
+  else if(!grid)return; // wait for a measurable viewport before attaching the stream
+  var r=grid||fit(w,h,dpr,cfg.maxW,cfg.maxH),
+      key=w+"x"+h+"@"+dpr+"@"+origin.x+","+origin.y+"@"+(grid?r.pixels.join("x"):"auto");
+  if(installedWindow&&!grid)r=wholeFrame(w,h,dpr,r);
   if(key===last)return;last=key;
   document.documentElement.style.setProperty("--mh-device-px",1/dpr+"px");
   document.documentElement.style.setProperty("--mios-view-x",origin.x+"px");
@@ -338,12 +498,19 @@ function size(){raf=0;
   document.documentElement.style.setProperty("--mios-visible-height",h+"px");
   f.style.width=r.width+"px";f.style.height=r.height+"px";f.style.left=(origin.x+r.left)+"px";f.style.top=(origin.y+r.top)+"px";
   f.style.transform=r.scale===1?"":"scale("+r.scale+")";
-  f.setAttribute("data-pixels",r.pixels.join("x"));onFit();nudgeFrame();}
+  if(grid)f.dataset.plannedScale120=String(grid.scale120);
+  else delete f.dataset.plannedScale120;
+  f.setAttribute("data-pixels",r.pixels.join("x"));onFit();nudgeFrame();
+  if(canLoad&&!f.hasAttribute("src"))f.src=cfg.src;}
 function later(){if(!raf)raf=requestAnimationFrame(size);}
 window.addEventListener("resize",later);
 if(window.visualViewport){window.visualViewport.addEventListener("resize",later);window.visualViewport.addEventListener("scroll",later);}
 if(typeof ResizeObserver==="function")new ResizeObserver(later).observe(view);
 window.addEventListener("pageshow",later);
+window.addEventListener("focus",later);
+document.addEventListener("focusin",later);
+document.addEventListener("focusout",later);
+if(typeof MutationObserver==="function")new MutationObserver(later).observe(document.documentElement,{attributes:true,attributeFilter:["data-mios-native-dock","data-mios-native-desktop"]});
 window.addEventListener("orientationchange",function(){later();setTimeout(later,250);setTimeout(later,700);});
 if(screen.orientation&&screen.orientation.addEventListener)screen.orientation.addEventListener("change",later);
 size();
@@ -367,6 +534,12 @@ function painted(d){try{if(!d||!(d.getWidth()>0&&d.getHeight()>0))return false;
   var p=x.getImageData(0,0,24,24).data;for(var i=3;i<p.length;i+=4)if(p[i])return true;}catch(e){}
   return false;}
 setInterval(function(){var sample=look(),st=stageOf(sample);document.body.setAttribute("data-stage",st.stage);
+  if(st.stage!=="ok"&&f.dataset.framebuffer){
+    delete f.dataset.framebuffer;
+    document.body.dataset.displayAdaptive="unverified";
+    document.body.dataset.displayResolution="pending";
+    lastRemote="";
+  }
   if(st.stage==="ok"){
     if(sample.remote!==lastRemote){lastRemote=sample.remote;later();nudgeFrame();onRemote();}
     if(!state.hidden)show("",false);
@@ -381,7 +554,7 @@ function holdPage(d){try{["gesturestart","gesturechange"].forEach(function(n){d.
 function bigFields(d){try{var s=d.createElement("style");s.textContent="input,textarea,select{font-size:"+
   getComputedStyle(document.documentElement).getPropertyValue("--mh-fs-lg")+"!important}.client-panel{display:none!important}";d.head.appendChild(s);}catch(e){}}
 if(!cfg.embed){holdPage(document);f.addEventListener("load",function(){holdPage(f.contentDocument);bigFields(f.contentDocument);});}
-f.src=cfg.src;
+canLoad=true;if(last)f.src=cfg.src;
 // Reconnect: a fresh page asks for a fresh sign-in; it happens by itself when the network returns or the app comes back
 // and the connection has ended.
 function again(){location.reload();}
@@ -442,7 +615,7 @@ function apply(g){try{g.scope.$applyAsync();}catch(e){}}
 // display aspect; the fixed software-capture profile may decline any resize. Do not claim
 // adaptive resolution unless the reported frame really matches the viewport.
 // On a phone the desktop has no bars even while the machine keeps another shape: it fills, and the pointer scrolls it.
-var fillByDefault=installed&&phone,fillDisplay=fillByDefault,layoutChoice=fillByDefault;
+var fillByDefault=phone,fillDisplay=fillByDefault,layoutChoice=fillByDefault;
 function updateDisplayLayout(){
   var g=guac(),client=g&&g.managed&&g.managed.client;if(!client)return;
   try{
@@ -450,7 +623,8 @@ function updateDisplayLayout(){
     if(!geometry||!props)return;
     document.body.setAttribute("data-display-aspect",geometry.matched?"matched":"letterboxed");
     var expected=(f.getAttribute("data-pixels")||"").split("x").map(Number),
-      resolution=expected.length===2&&Math.abs(d.getWidth()-expected[0])<=2&&Math.abs(d.getHeight()-expected[1])<=2;
+      resolution=expected.length===2&&d.getWidth()===expected[0]&&d.getHeight()===expected[1];
+    if(document.body.dataset.stage==="ok")f.dataset.framebuffer=d.getWidth()+"x"+d.getHeight();
     document.body.setAttribute("data-display-resolution",resolution?"matched":"different");
     document.body.setAttribute("data-display-adaptive",cfg.adaptiveDisplay&&resolution?"confirmed":cfg.adaptiveDisplay?"pending":"unverified");
     if(layoutChoice){
@@ -463,6 +637,16 @@ function updateDisplayLayout(){
       (cfg.adaptiveDisplay&&resolution?"; adaptive resolution confirmed":geometry.matched?"; viewport aspect matches":"; fixed or not yet resized");
   }catch(e){}
 }
+$("touchsize").addEventListener("click",function(){
+  if(this.hidden)return;
+  // The previous plan is not an acknowledgement. An explicit change
+  // starts a new negotiation without inheriting its scale constraints.
+  clearTimeout(phoneState.timer);clearTimeout(phoneState.leave);phoneState={};
+  largeControls=!largeControls;
+  this.setAttribute("aria-pressed",String(largeControls));
+  this.textContent=largeControls?"Restore automatic sizing":"Larger controls";
+  menus("");later();
+});
 onRemote=updateDisplayLayout;
 // Guacamole goes back to fitting by itself when it lays the desktop out again; a chosen fill stays.
 onFrame=function(){if(!fillDisplay)return;var g=guac();if(g&&g.managed.clientProperties&&g.managed.clientProperties.autoFit)updateDisplayLayout();};
@@ -478,7 +662,7 @@ function showMode(){$("mode").textContent=mode==="direct"?"Direct touch":"Touchp
 var choseKeys=false;
 onReady=function(){
   showMode();updateDisplayLayout();
-  if(!immersive&&!choseKeys&&osk&&window.MiosOsk.mobile&&window.MiosOsk.mobile(window))glassKeys(true);
+  if(!immersive&&!earlyGrid&&!document.documentElement.hasAttribute("data-mios-native-dock")&&!choseKeys&&osk&&window.MiosOsk.mobile&&window.MiosOsk.mobile(window))glassKeys(true);
 };
 $("mode").addEventListener("click",function(){mode=nextMode(mode);store("mios.desktop.mode",mode);showMode();});
 // Keys reach the desktop as X11 keysyms through Guacamole's client: press(k) and release(k); send(k) is both.
@@ -570,6 +754,287 @@ if(covering){
     fitMenus();});
   tellPortal("desktop-ready");
 }
+"""
+
+_BROWSER_PIP_JS = r"""
+// Only the interactive, same-origin client is a PiP source. Never create a
+// second tunnel or sample a login screen, an iframe surface or the browser UI.
+(function desktopPictureInPicture(){
+  var button=$("pip"),active=null,root=document.documentElement;
+  if(!button||cfg.embed||!cfg.signedIn)return;
+  function nativeView(){return root.hasAttribute("data-mios-native-dock");}
+  function live(){
+    if(nativeView()||document.body.dataset.stage!=="ok"||!state.hidden||!navigator.onLine)return null;
+    try{
+      if(f.contentWindow.location.origin!==location.origin||Array.from(f.contentDocument.querySelectorAll("input[type=password]")).some(function(n){return n.getClientRects().length;}))return null;
+      var g=guac(),m=g&&g.managed;
+      if(!m||m.requiredParameters||!m.clientState||m.clientState.connectionState!=="CONNECTED")return null;
+      var d=m.client.getDisplay();
+      return d&&typeof d.flatten==="function"&&d.getWidth()>0&&d.getHeight()>0?d:null;
+    }catch(e){return null;}
+  }
+  function method(v){
+    if(!HTMLCanvasElement.prototype.captureStream)return "";
+    if(document.pictureInPictureEnabled&&typeof v.requestPictureInPicture==="function")return "standard";
+    try{
+      if(typeof v.webkitSupportsPresentationMode==="function"&&typeof v.webkitSetPresentationMode==="function"&&
+          v.webkitSupportsPresentationMode("picture-in-picture"))return "webkit";
+    }catch(e){}
+    return "";
+  }
+  function present(v){
+    return document.pictureInPictureElement===v||v.webkitPresentationMode==="picture-in-picture";
+  }
+  function refresh(){
+    button.hidden=nativeView()||document.body.dataset.stage!=="ok";
+    if(active&&(!live()||live()!==active.display))stop(active,false);
+  }
+  function unavailable(){
+    button.textContent="PiP unavailable here";button.setAttribute("aria-pressed","false");
+    button.title="This browser or Home Screen app could not show live video in picture-in-picture.";
+    button.setAttribute("aria-label",button.title);
+    wake();
+  }
+  function stop(s,fail){
+    if(!s||s!==active)return;
+    active=null;
+    clearInterval(s.tick);clearTimeout(s.deadline);
+    if(s.auth)s.auth.abort();
+    if(s.lock)s.lock.abort();
+    var v=s.video;
+    // Clear first, so a browser retaining its last frame cannot expose it.
+    if(s.ctx){s.ctx.fillStyle="black";s.ctx.fillRect(0,0,s.canvas.width,s.canvas.height);}
+    try{
+      if(document.pictureInPictureElement===v)document.exitPictureInPicture().catch(function(){});
+      else if(v.webkitPresentationMode==="picture-in-picture")v.webkitSetPresentationMode("inline");
+    }catch(e){}
+    v.pause();
+    if(s.stream)s.stream.getTracks().forEach(function(track){track.stop();});
+    v.srcObject=null;v.remove();s.canvas.width=s.canvas.height=0;
+    button.textContent="Picture in picture";button.removeAttribute("title");
+    button.removeAttribute("aria-label");button.setAttribute("aria-pressed","false");
+    if(fail)unavailable();
+  }
+  function proof(s){
+    if(s.auth||s!==active)return;
+    // This resource is protected by the Portal session even on older servers.
+    // Conditional GET checks authorization before the ETag, never a second login.
+    var req=s.auth=new AbortController(),headers=s.tag?{"If-None-Match":s.tag}:{};
+    var timeout=setTimeout(function(){req.abort();},4000);
+    fetch("/portal/home.js",{credentials:"same-origin",mode:"same-origin",redirect:"error",
+        cache:"no-store",signal:req.signal,headers:headers}).then(function(r){
+      if(s!==active||s.auth!==req)return;
+      if(r.body)r.body.cancel().catch(function(){});
+      if(!(r.status===304&&s.tag)&&!(r.status===200&&/javascript/.test(r.headers.get("Content-Type")||""))){
+        stop(s,true);return;
+      }
+      s.tag=r.headers.get("ETag")||s.tag;s.valid=s.expires=Date.now()+10000;
+    }).catch(function(){if(s.auth===req)stop(s,true);}).finally(function(){
+      clearTimeout(timeout);if(s.auth===req)s.auth=null;
+    });
+  }
+  // flatten() allocates a full-resolution copy. For a large display, read
+  // bounded scanlines straight from the client's already-flushed visible
+  // layers into the same small output canvas. Never resize the remote display.
+  var frameLimit=4194304,secondLimit=8000000;
+  function dimensions(w,h){
+    return Number.isInteger(w)&&Number.isInteger(h)&&w>0&&h>0&&Math.max(w,h)<=4096;
+  }
+  function scanPlan(d,w,h,c){
+    var base=d.getDefaultLayer(),seen=new Set(),layers=[],work=0,lines=0;
+    var scale=Math.min(c.width/w,c.height/h),ox=(c.width-w*scale)/2,oy=(c.height-h*scale)/2;
+    if(!base||base.width!==w||base.height!==h)throw Error();
+    function visit(layer,x,y,opacity,depth){
+      if(!layer||depth>16||seen.has(layer)||seen.size>=64)throw Error();
+      seen.add(layer);
+      if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y)||!Number.isFinite(layer.alpha)||
+          layer.alpha<0||layer.alpha>255)throw Error();
+      var alpha=opacity*layer.alpha/255;
+      if(!alpha||layer.width===0||layer.height===0)return;
+      // Do not silently omit a transformed or inaccessible window.
+      var matrix=layer.matrix;
+      if(!dimensions(layer.width,layer.height)||!layer.children||
+          matrix&&(matrix.length!==6||[1,0,0,1,0,0].some(function(n,i){return matrix[i]!==n;})))throw Error();
+      var l=Math.max(0,x),t=Math.max(0,y),r=Math.min(w,x+layer.width),b=Math.min(h,y+layer.height);
+      if(r>l&&b>t){
+        var source=layer.getCanvas();
+        if(!source||source.ownerDocument!==f.contentDocument||source.localName!=="canvas"||
+           source.width<layer.width||source.height<layer.height)throw Error();
+        var top=Math.round(oy+t*scale),rows=Math.round(oy+b*scale)-top;
+        var left=Math.round(ox+l*scale),cols=Math.round(ox+r*scale)-left;
+        if(rows>0&&cols>0){
+          work+=(r-l)*rows;
+          lines+=rows;
+          if(work>frameLimit||lines>2048)throw Error();
+          layers.push({source:source,sx:l-x,sy:t-y,sw:r-l,sh:b-t,left:left,top:top,
+            cols:cols,rows:rows,alpha:alpha});
+        }
+      }
+      var children=[];
+      for(var id in layer.children){
+        if(!Object.prototype.hasOwnProperty.call(layer.children,id))continue;
+        var child=layer.children[id];
+        if(!child||!Number.isFinite(child.z)||children.length>=64)throw Error();
+        children.push(child);
+      }
+      children.sort(function(a,b){
+        if(a.z!==b.z)return a.z-b.z;
+        var order=a.getElement().compareDocumentPosition(b.getElement());
+        if(order&Node.DOCUMENT_POSITION_DISCONNECTED)throw Error();
+        return order&Node.DOCUMENT_POSITION_FOLLOWING?-1:1;
+      });
+      children.forEach(function(child){visit(child,x+child.x,y+child.y,alpha,depth+1);});
+    }
+    visit(base,0,0,1,0);
+    if(!work)throw Error();
+    return {work:work,layers:layers};
+  }
+  function paintRows(ctx,plan){
+    ctx.save();
+    try{
+      ctx.imageSmoothingEnabled=false;
+      plan.layers.forEach(function(l){
+        ctx.globalAlpha=l.alpha;
+        for(var i=0;i<l.rows;i++){
+          var sy=l.sy+Math.floor((i+0.5)*l.sh/l.rows);
+          ctx.drawImage(l.source,l.sx,sy,l.sw,1,l.left,l.top+i,l.cols,1);
+        }
+      });
+    }finally{ctx.restore();}
+  }
+  function budget(s,now,cost){
+    if(cost<1||cost>frameLimit)return false;
+    s.recent=s.recent.filter(function(r){return now-r.time<1000;});
+    var used=s.recent.reduce(function(total,r){return total+r.work;},0);
+    if(s.recent.length>=6||used+cost>secondLimit)return false;
+    s.recent.push({time:now,work:cost});
+    s.next=now+Math.max(1000/6,1000*cost/secondLimit);
+    return true;
+  }
+  function draw(s){
+    if(s!==active)return;
+    if(live()!==s.display||s.stream&&!s.stream.active){stop(s,true);return;}
+    if(!s.valid)return; // awaiting the initial proof or an online network handoff
+    if(Date.now()>s.valid){stop(s,true);return;}
+    if(s.valid-Date.now()<5000)proof(s);
+    var d=s.display,w=d.getWidth(),h=d.getHeight();
+    if(!dimensions(w,h)){stop(s,true);return;}
+    var now=performance.now();
+    if(now<s.next)return;
+    try{
+      var c=s.canvas,x=s.ctx,plan=w*h>frameLimit?scanPlan(d,w,h,c):null;
+      if(!budget(s,now,plan?plan.work:w*h))return;
+      x.fillStyle="black";x.fillRect(0,0,c.width,c.height);
+      if(plan)paintRows(x,plan);
+      else{
+        var picture=d.flatten(),scale=Math.min(c.width/w,c.height/h),dw=w*scale,dh=h*scale;
+        x.drawImage(picture,(c.width-dw)/2,(c.height-dh)/2,dw,dh);
+      }
+      // A foreign-origin layer taints the output. Stop instead of serving a stale frame.
+      x.getImageData(0,0,1,1);
+      if(!s.stream){
+        s.stream=c.captureStream(6);
+        var track=s.stream.getVideoTracks()[0];
+        if(!track)throw Error();
+        track.addEventListener("ended",function(){stop(s,true);});
+        s.video.srcObject=s.stream;
+        s.video.play().catch(function(){stop(s,true);});
+      }
+    }catch(e){stop(s,true);}
+  }
+  function entered(s){
+    if(s!==active||!present(s.video))return;
+    clearTimeout(s.deadline);s.entered=true;
+    button.textContent="Exit picture in picture";button.setAttribute("aria-pressed","true");
+    menus("");
+  }
+  function open(s){
+    if(s!==active||live()!==s.display||!s.valid||Date.now()>s.valid||document.hidden){stop(s,true);return;}
+    var v=s.video;
+    if(v.readyState<1)return;
+    var api=method(v);
+    if(!api){stop(s,true);return;}
+    clearTimeout(s.deadline);
+    s.deadline=setTimeout(function(){if(!present(v))stop(s,true);else entered(s);},3500);
+    try{
+      if(api==="standard")v.requestPictureInPicture().then(function(){entered(s);},function(){stop(s,true);});
+      else v.webkitSetPresentationMode("picture-in-picture");
+    }catch(e){stop(s,true);}
+  }
+  button.addEventListener("click",function(e){
+    if(!e.isTrusted||document.hidden||nativeView())return;
+    if(active){
+      if(active.entered||present(active.video))stop(active,false);
+      else if(active.ready)open(active);
+      return;
+    }
+    var d=live(),v=document.createElement("video");
+    if(!d||!HTMLCanvasElement.prototype.captureStream||
+       (!document.pictureInPictureEnabled&&!v.webkitSetPresentationMode)){unavailable();return;}
+    var c=document.createElement("canvas"),w=d.getWidth(),h=d.getHeight();
+    if(!dimensions(w,h)){unavailable();return;}
+    var ratio=Math.min(1,960/Math.max(w,h),Math.sqrt(518400/(w*h)));
+    c.width=Math.max(1,Math.floor(w*ratio));c.height=Math.max(1,Math.floor(h*ratio));
+    var s=active={display:d,canvas:c,ctx:c.getContext("2d",{alpha:false}),video:v,
+        next:0,recent:[],valid:0,expires:Date.now()+10000,stream:null,tag:"",entered:false,ready:false};
+    if(!s.ctx){stop(s,true);return;}
+    v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=false;v.controls=false;
+    v.setAttribute("aria-hidden","true");v.tabIndex=-1;
+    v.style.cssText="position:fixed;inset:0;width:1px;height:1px;opacity:0;pointer-events:none";
+    document.body.appendChild(v);
+    button.textContent="Preparing PiP…";button.removeAttribute("aria-label");
+    v.addEventListener("loadedmetadata",function(){
+      if(active!==s)return;
+      s.ready=true;button.textContent="Open picture in picture";wake();
+      // Some WebKit versions consume activation while the first frame is prepared.
+      // In that case require another deliberate tap, never an automatic retry.
+      if(navigator.userActivation&&navigator.userActivation.isActive)open(s);
+    },{once:true});
+    v.addEventListener("enterpictureinpicture",function(){entered(s);});
+    v.addEventListener("leavepictureinpicture",function(){stop(s,false);});
+    v.addEventListener("webkitpresentationmodechanged",function(){
+      if(present(v))entered(s);else if(s.entered)stop(s,false);
+    });
+    v.addEventListener("error",function(){stop(s,true);});
+    s.deadline=setTimeout(function(){stop(s,true);},15000);
+    proof(s);s.tick=setInterval(function(){
+      if(Date.now()>s.expires)stop(s,true);
+      else draw(s);
+    },100);
+    // Use only pre-existing idle-detection permission, never request a new grant.
+    if(window.IdleDetector&&navigator.permissions)navigator.permissions.query({name:"idle-detection"}).then(function(p){
+      if(s!==active||p.state!=="granted")return;
+      var lock=new IdleDetector();s.lock=new AbortController();
+      lock.addEventListener("change",function(){if(lock.screenState==="locked")stop(s,false);});
+      lock.start({threshold:60000,signal:s.lock.signal}).catch(function(){stop(s,false);});
+    }).catch(function(){});
+  });
+  new MutationObserver(refresh).observe(document.body,{attributes:true,attributeFilter:["data-stage"]});
+  new MutationObserver(refresh).observe(root,{attributes:true,attributeFilter:["data-mios-native-dock"]});
+  function end(){stop(active,false);}
+  // A route change need not tear down a healthy Guacamole tunnel. Recheck
+  // access before sampling more pixels. Actual offline or lost clients end PiP.
+  function handoff(){
+    var s=active;
+    if(!s)return;
+    if(live()!==s.display){stop(s,false);return;}
+    // Do not reuse an in-flight pre-handoff authorization response.
+    if(s.auth){s.auth.abort();s.auth=null;}
+    s.valid=0;
+    proof(s);
+  }
+  if(navigator.connection&&navigator.connection.addEventListener)
+    navigator.connection.addEventListener("change",handoff);
+  window.addEventListener("online",handoff);
+  window.addEventListener("pagehide",end);window.addEventListener("offline",end);
+  document.addEventListener("freeze",end);
+  f.addEventListener("load",end);
+  document.addEventListener("visibilitychange",function(){
+    if(document.hidden&&active&&!present(active.video))end();
+    else if(active)draw(active);
+  });
+  refresh();
+})();
 """
 
 # The glass on-screen keyboard's CSS, injected once by MiosOsk.mount. Only shared Portal variables (glass_head or
@@ -788,6 +1253,9 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
             "mode": cfg.get("touch_mode", "touchpad"),
             "reconnectS": cfg.get("reconnect_s", 0),
             "firstFrameS": cfg.get("first_frame_s", 20),
+            "nativeGrid": 1,  # existing clients keep the server in charge
+            "validatedGrid": 2,
+            "logicalShort": cfg.get("logical_short", 360),
             "phoneMax": cfg.get("phone_max", 0),
             "shortAt": cfg.get("short_at", 0),
             "signedIn": bool(signed_in),
@@ -804,7 +1272,7 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
     if embed:
         allow, controls, script = "autoplay", "", _EMBED_JS
     else:
-        allow, script = "clipboard-read; clipboard-write; fullscreen; keyboard-map; microphone; autoplay", _CONTROLS_JS
+        allow, script = "clipboard-read; clipboard-write; fullscreen; keyboard-map; microphone; autoplay", _CONTROLS_JS + _BROWSER_PIP_JS
         controls = (
             f'<nav id="bar" data-place="{place}" aria-label="Desktop toolbar">'
             '<button type="button" id="handle" aria-label="Show the toolbar" aria-expanded="true">&#8943;</button>'
@@ -820,6 +1288,8 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
             '<button type="button" id="menu" aria-label="Guacamole menu: clipboard, files to download, input">Menu</button>'
             '<button type="button" id="again" aria-label="Reconnect">Reconnect</button>'
             '<button type="button" id="layout" aria-pressed="false">Fill screen (crop)</button>'
+            '<button type="button" id="touchsize" aria-pressed="false" hidden>Larger controls</button>'
+            '<button type="button" id="pip" aria-pressed="false" hidden>Picture in picture</button>'
             '<button type="button" id="full" hidden>Full screen</button></div>'
             '<span id="mic" hidden role="status">' + MIC_ACTIVE_GLYPH + ' Microphone</span></nav>'
             '<textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the desktop"></textarea>'

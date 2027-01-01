@@ -255,8 +255,6 @@ fn baked(layers: &Layers) -> [Res<String>; 2] {
 }
 
 const SETUP: &str = "usr/libexec/mios/Setup-MiOSLanPortProxy.ps1";
-const HEAL: &str = "usr/libexec/mios/Heal-MiOSLocalhostForwarding.ps1";
-const SERVE: &str = "usr/share/mios/windows/mios-tailscale-serve.ps1";
 const COMMON: &str = "installation/mios-common.ps1";
 
 /// Runs a Windows script whole under stand-ins for elevation, netsh, the firewall, services, tasks and the web, and prints what it did.
@@ -307,7 +305,6 @@ function global:Write-Host { param([Parameter(Position = 0)]$Object, $Foreground
 function global:Write-Warning { param([Parameter(Position = 0)][string]$Message) $global:said.Add("WARNING $Message") }
 $bind = if ($env:PARAMS) { $env:PARAMS | ConvertFrom-Json -AsHashtable } else { @{} }
 $err = ''
-if ($env:PRELOAD) { . $env:PRELOAD }
 try { & $env:SCRIPT @bind } catch { $err = [string]$_ }
 [ordered]@{ calls = @($global:calls); said = @($global:said); err = $err } | ConvertTo-Json -Depth 4 -Compress
 "#;
@@ -340,11 +337,10 @@ $servicesDir = 'services'
 [ordered]@{ ports = @($_fwPortsStr -split ' '); links = @($script:links); said = @($script:said) } | ConvertTo-Json -Compress
 "#;
 
-/// A shell program that notes each call; `wsl.exe` and `tailscale.exe` also answer.
+/// A shell program that stands in for `wsl.exe` and `tailscale.exe` and answers like them.
 /// The VM reports one port nobody serves, so no service of this machine is probed.
-const STARTED: &str = r#"#!/bin/sh
+const PROGRAMS: &str = r#"#!/bin/sh
 n=${0##*/}
-echo "$n $*" >> "$STARTED"
 case "$n $*" in
   'wsl.exe --list --quiet') echo podman-MiOS-DEV ;;
   *'addr show eth0'*) echo '2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0' ;;
@@ -359,7 +355,6 @@ struct Windows(tempfile::TempDir, Vec<(&'static str, String)>);
 struct Seen {
     calls: Vec<String>,
     said: Vec<String>,
-    started: Vec<String>,
     err: String,
 }
 impl Windows {
@@ -368,28 +363,18 @@ impl Windows {
             skip("pwsh is not installed")?;
         }
         let reader = "automation/lib/MiOS.Toml.psm1";
-        let dir = tree(&["build-mios.ps1", COMMON, reader, SETUP, HEAL, SERVE]);
+        let dir = tree(&["build-mios.ps1", COMMON, reader, SETUP]);
         let at = dir.path();
         write(&at.join(SSOT), vendor);
         write(&at.join("home/.config/mios/mios.toml"), user);
         fs::create_dir_all(at.join("home/MiOS")).unwrap();
         for name in ["wsl.exe", "tailscale.exe", "netsh.exe", "pwsh.exe"] {
-            stand_in(&at.join("bin"), name, STARTED);
+            stand_in(&at.join("bin"), name, PROGRAMS);
         }
         Ok(Windows(dir, Vec::new()))
     }
     fn shipped() -> Res<Windows> {
         Windows::new(text(SSOT), "")
-    }
-    /// With a mios.toml reader that fails to load, or none at all.
-    fn unreadable(missing: bool) -> Res<Windows> {
-        let windows = Windows::shipped()?;
-        let reader = windows.0.path().join(COMMON);
-        write(&reader, "throw 'failed to load'\n");
-        if missing {
-            fs::remove_file(reader)?;
-        }
-        Ok(windows)
     }
     fn at(&self, name: &str) -> String {
         self.0.path().join(name).to_str().unwrap().into()
@@ -397,10 +382,6 @@ impl Windows {
     fn with(mut self, name: &'static str, value: impl ToString) -> Windows {
         self.1.push((name, value.to_string()));
         self
-    }
-    fn preloaded(self) -> Windows {
-        let reader = self.at(COMMON);
-        self.with("PRELOAD", reader)
     }
     fn pwsh(&self, code: &str, script: &str) -> Res<Json> {
         write(&self.0.path().join("harness.ps1"), code);
@@ -423,7 +404,6 @@ impl Windows {
             .dir(self.0.path())
             .limit(180)
             .env("SCRIPT", self.at(script))
-            .env("STARTED", self.at("started"))
             .env("SystemDrive", self.at(""))
             .env("MIOS_NO_COLOR", "1");
         for name in ["HOME", "USERPROFILE", "APPDATA", "ProgramData"] {
@@ -443,11 +423,9 @@ impl Windows {
             let here = self.at("");
             all.iter().map(|s| s.replace(&here, "TREE/")).collect()
         };
-        let started = fs::read_to_string(self.at("started")).unwrap_or_default();
         Ok(Seen {
             calls: list("calls"),
             said: list("said"),
-            started: started.lines().map(Into::into).collect(),
             err: got["err"].as_str().unwrap().into(),
         })
     }
@@ -471,16 +449,6 @@ impl Seen {
     fn others(&self, port: u16) -> Vec<String> {
         let named = re(&format!(r"\b{port}\b"));
         those(&self.calls, |call| !named.is_match(call))
-    }
-    /// The services the tailnet script went through, without its SearXNG notice.
-    fn services(&self) -> Vec<String> {
-        those(&self.said, |line| line.contains("(not listening)"))
-    }
-    /// What it changed in the tailnet's serve table.
-    fn served(&self) -> Vec<String> {
-        those(&self.started, |s| {
-            s.contains(" serve ") && !s.contains(" serve status")
-        })
     }
     /// How often it says that the SearXNG port is missing.
     fn unresolved(&self) -> usize {
@@ -758,7 +726,8 @@ fn second_addresses(data: &Flat, added: (&str, &str)) -> Vec<String> {
             out.push(format!("Start menu {name}"));
         }
     }
-    for script in ["build-mios.ps1", SERVE] {
+    {
+        let script = "build-mios.ps1";
         let keys = r"Key='(\w+)';\s+Name=|Get-PortFromSsot 'MIOS_PORTS_\w+' '(\w+)'";
         // The Portal's own listener is served there, and shown as the Portal.
         let keys = those(&found(keys, &read(script)), |key| {
@@ -1216,117 +1185,6 @@ fn windows_setup() -> Check {
     lacks(&seen.calls.join("\n"), &["searxng"])
 }
 
-fn windows_heal() -> Check {
-    let port = searxng();
-    // Its last act is to wait for a key, which no console here gives.
-    let healed = |windows: &Windows, port: u16| -> Res<Seen> {
-        let seen = windows.run(HEAL)?;
-        has(&seen.err, &["ReadKey"])?;
-        assert!(seen.started.is_empty() && !seen.warned(), "{seen:?}");
-        assert_eq!(seen.called("^(Start-Process)"), [""; 0]);
-        assert!(seen.called(DELETES).contains(&port.to_string()), "{seen:?}");
-        let probe = format!("Invoke-WebRequest -Uri http://localhost:{port}/ ");
-        has(&seen.calls.join("\n"), &[&probe])?;
-        Ok(seen)
-    };
-    let shipped = healed(&Windows::shipped()?, port)?;
-    assert_eq!(
-        healed(&Windows::shipped()?.preloaded(), port)?.calls,
-        shipped.calls
-    );
-    let seen = Windows::shipped()?.with("NO_ADMIN", 1).run(HEAL)?;
-    let relaunch = format!("Start-Process -FilePath pwsh.exe -ArgumentList -NoProfile,-ExecutionPolicy,Bypass,-File,TREE/{HEAL} -Verb RunAs");
-    assert_eq!((seen.calls, seen.err), (vec![relaunch], String::new()));
-    let moved = || Windows::new(text(SSOT), "[ports]\nsearxng = 18830\n");
-    for windows in [moved()?, moved()?.preloaded()] {
-        let seen = healed(&windows, 18830)?;
-        assert_eq!(seen.others(18830), shipped.others(port));
-    }
-    let gone = || Windows::new(&without_searxng(), "");
-    for windows in [
-        gone()?,
-        gone()?.preloaded(),
-        Windows::unreadable(false)?,
-        Windows::unreadable(true)?,
-    ] {
-        let seen = windows.run(HEAL)?;
-        assert!(
-            seen.err.contains("ReadKey") && seen.unresolved() == 1,
-            "{seen:?}"
-        );
-        assert_eq!(
-            seen.calls,
-            shipped.others(port),
-            "every other port is healed as before"
-        );
-    }
-    Ok(())
-}
-
-fn windows_tailnet() -> Check {
-    let own = searxng().to_string();
-    let shipped = Windows::shipped()?.run(SERVE)?;
-    assert!(
-        shipped.err.is_empty() && shipped.calls.is_empty() && !shipped.warned(),
-        "{shipped:?}"
-    );
-    assert!(
-        shipped.services().len() > 5 && !shipped.served().is_empty(),
-        "{shipped:?}"
-    );
-    let others = |s: &str| !s.starts_with("tailscale.exe ") && !s.starts_with("wsl.exe ");
-    assert_eq!(those(&shipped.started, others), [""; 0]);
-    let moved = "[ports]\nsearxng = 18830\n";
-    let gone = || Windows::new(&without_searxng(), "");
-    // A layer or variable moves the notice, and leaves every other service and route as it was.
-    for (windows, want) in [
-        (Windows::shipped()?, Some(&*own)),
-        (Windows::shipped()?.preloaded(), Some(&*own)),
-        (Windows::shipped()?.with(NAMES[0], &own), Some(&*own)),
-        (Windows::shipped()?.with(NAMES[0], 18830), Some("18830")),
-        (Windows::new(text(SSOT), moved)?, Some("18830")),
-        (gone()?, None),
-        (gone()?.preloaded(), None),
-        (Windows::unreadable(false)?, None),
-        (Windows::unreadable(true)?, None),
-    ] {
-        let seen = windows.run(SERVE)?;
-        assert_eq!(seen.notices(), Vec::from_iter(want), "{seen:?}");
-        assert_eq!(seen.unresolved(), usize::from(want.is_none()));
-        // Without the reader the script knows no route.
-        let read = fs::read_to_string(windows.at(COMMON)).is_ok_and(|now| now == text(COMMON));
-        assert_eq!(seen.served(), if read { shipped.served() } else { vec![] });
-        let services = shipped.services();
-        let left = those(&seen.services(), |line| {
-            read || services.iter().any(|s| s == line)
-        });
-        assert_eq!(left, services);
-    }
-    let named = re(&format!(r"[=:]{own}\b"));
-    assert!(!shipped.served().iter().any(|s| named.is_match(s)));
-    // A route it added earlier is turned off when mios.toml has none, not when mios.toml is unread.
-    for (windows, off) in [(Windows::shipped()?, 1), (Windows::unreadable(true)?, 0)] {
-        let owned = "{\"tcp:18850:\": \"tcp://127.0.0.1:18850\"}";
-        let ledger = "home/MiOS/tailscale-serve-owned.json";
-        write(&windows.0.path().join(ledger), owned);
-        let seen = windows.run(SERVE)?;
-        let gone = those(&seen.started, |s| s.contains(" serve --tcp=18850 off"));
-        assert_eq!(gone.len(), off, "{seen:?}");
-    }
-    let dry = Windows::shipped()?
-        .with("PARAMS", "{\"DryRun\": true}")
-        .run(SERVE)?;
-    assert_eq!(
-        (dry.err.as_str(), dry.notices(), dry.served()),
-        ("", vec![own], vec![])
-    );
-    let bad = Windows::shipped()?
-        .with("PARAMS", "{\"Method\": \"bogus\"}")
-        .run(SERVE)?;
-    assert!(bad.started.is_empty() && bad.calls.is_empty() && dry.calls.is_empty());
-    has(&bad.err, &["parameter 'Method'", "ValidateSet"])
-}
-
 fn windows_bootstrap() -> Check {
     let lifted = |vendor: &str| Windows::new(vendor, "")?.pwsh(BOOTSTRAP, "build-mios.ps1");
     let list = |seen: &Json, key: &str| -> Vec<String> {
@@ -1361,15 +1219,7 @@ $c = @($a.FindAll({ param($n) $n -is [System.Management.Automation.Language.Comm
         &at("late.ps1"),
         "Set-StrictMode -Version Latest\nparam([switch]$Off)\n",
     );
-    let scripts = [
-        "check.ps1",
-        SETUP,
-        HEAL,
-        SERVE,
-        "build-mios.ps1",
-        "late.ps1",
-    ]
-    .map(at);
+    let scripts = ["check.ps1", SETUP, "build-mios.ps1", "late.ps1"].map(at);
     let out = run("pwsh")
         .args(["-NoProfile", "-File"])
         .args(scripts)
@@ -1531,8 +1381,6 @@ fn stale_addresses() -> Check {
     for path in [
         SSOT,
         "build-mios.ps1",
-        HEAL,
-        SERVE,
         "usr/libexec/mios/mios-lan-status",
         root,
     ] {
@@ -1670,7 +1518,6 @@ fn one_entry_point() -> Check {
     }
     for (file, added) in [
         ("build-mios.ps1", "@{ Key='llm_light';  Name='x' }"),
-        (SERVE, "Get-PortFromSsot 'MIOS_PORTS_HERMES' 'hermes' 1"),
         (
             "usr/share/mios/ai/v1/surface.json",
             "http://localhost:8640/v1",
@@ -1725,8 +1572,6 @@ const CASES: &[Case] = &[
     ("a missing port is named by consumers", missing_port),
     ("mios-lan-status keeps SearXNG local", lan_report),
     ("Windows setup never forwards SearXNG", windows_setup),
-    ("Windows heal cleans the SearXNG port", windows_heal),
-    ("the tailnet never serves SearXNG", windows_tailnet),
     ("the Windows bootstrap links SearXNG", windows_bootstrap),
     ("shipped files add no SearXNG address", own_addresses),
     ("no file has a stale SearXNG address", stale_addresses),

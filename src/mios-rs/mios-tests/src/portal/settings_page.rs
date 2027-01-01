@@ -303,6 +303,7 @@ pub const CASES: &[Case] = rows! {
         "settings page: a graphics card has exactly one address" => "card_address",
         "settings page: every control gives back the value it shows" => "reads_back",
         "settings page: an entry keeps the type of its parts" => "entry_parts",
+        "settings page: a shortcut shows every device and keeps what each holds" => "device_columns",
         "settings page: a screen can be turned and switched off" => "screen",
         "settings page: a hidden password is not shown, nor its placeholder saved" => "password",
         "settings page: ranges, choices and lists are checked first" => "checked",

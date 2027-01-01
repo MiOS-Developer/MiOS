@@ -132,6 +132,27 @@ pub fn preserved(p: &str) -> bool {
         .iter()
         .any(|b| p == *b || p.starts_with(&format!("{b}/")))
 }
+// Both RPMs can cause an enforcement gap during replacement. Unlike
+// hardware exclusions, a version mismatch must remain a visible blocker.
+pub(crate) const ENFORCEMENT_RPMS: [&str; 2] = ["fapolicyd", "fapolicyd-selinux"];
+pub(crate) const ENFORCEMENT_HOLD: &str = "fapolicyd requires offline recovery or a verified staged image and reviewed reboot with enforcement ready before workloads. Live RPM replay, restart and downgrade are unsafe. Mutable activation is unsupported";
+
+pub(crate) fn enforcement_change(desired: &[Value], installed: &[Value]) -> bool {
+    desired.iter().any(|row| {
+        row["name"]
+            .as_str()
+            .is_some_and(|n| ENFORCEMENT_RPMS.contains(&n))
+            && !installed.contains(row)
+    })
+}
+
+fn enforcement_file(name: &str) -> bool {
+    matches!(
+        name,
+        "usr/bin/fapolicyd" | "usr/sbin/fapolicyd" | "usr/lib/systemd/system/fapolicyd.service"
+    ) || name.starts_with("usr/lib/systemd/system/fapolicyd.service.d/")
+}
+
 pub fn protected_package(n: &str) -> bool {
     n == "gpg-pubkey"
         || n == "kernel"
@@ -863,7 +884,9 @@ pub fn plan(manifest: &Value, live: &Value, baseline: &Value, reviews: &Value) -
         );
     }
     let packages = package_plan(manifest, live)?;
-    if !array(&packages)?.is_empty() {
+    if enforcement_change(array(&manifest["packages"])?, array(&live["packages"])?) {
+        blockers.push(ENFORCEMENT_HOLD.into());
+    } else if !array(&packages)?.is_empty() {
         blockers.push("RPM transaction required before owned-file apply".into());
     }
     let hardware = hardware_set(live);
@@ -891,6 +914,14 @@ pub fn plan(manifest: &Value, live: &Value, baseline: &Value, reviews: &Value) -
         }
         if before == after {
             actions.push(json!({"path":name,"action":"keep","before":before,"after":after}));
+            continue;
+        }
+        if enforcement_file(name)
+            || owner
+                .split_once(':')
+                .is_some_and(|(_, p)| ENFORCEMENT_RPMS.contains(&p))
+        {
+            blockers.push(format!("{name}: {ENFORCEMENT_HOLD}"));
             continue;
         }
         if owner.starts_with("rpm:") {
@@ -1102,6 +1133,9 @@ fn rollback_locked(transaction: &Path, root: &Path) -> Result<Value> {
         let name = s(item, "path")?;
         if preserved(name) {
             return Err("journal touches preserved path".into());
+        }
+        if enforcement_file(name) {
+            return Err(ENFORCEMENT_HOLD.into());
         }
         if s(item, "backup")? != index.to_string() {
             return Err("noncanonical journal backup".into());

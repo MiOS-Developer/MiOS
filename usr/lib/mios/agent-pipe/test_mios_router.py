@@ -49,8 +49,6 @@ def t_default():
     for bad in [{}, {"intent": ""}, {"intent": "weird"}, None, "notadict"]:
         d = r.route(bad)
         check(f"default: {bad!r} -> agent", d.mode == "agent", d.to_dict())
-    check("default: helper should_fanout False for chat", r.should_fanout({"intent": "chat"}) is False)
-    check("default: helper should_fanout True for multi_task", r.should_fanout({"intent": "multi_task"}) is True)
 
 def t_shape():
     d = r.route({"intent": "dispatch", "tool": "x"}).to_dict()

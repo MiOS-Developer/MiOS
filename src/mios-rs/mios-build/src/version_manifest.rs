@@ -1,11 +1,9 @@
-// AI-hint: Structured build version-manifest API behind `miosd record-version` / `miosd capture-quadlet-digests`; writes the TSV (component, version, resolved_to, recorded_at) plus a JSON sidecar and rejects malformed rows.
-// AI-related: automation/lib/common.sh (record_version), automation/build.sh (_post_image_digests), usr/share/mios/mios.toml [build.version_manifest]
+// AI-hint: Structured build version-manifest API behind `miosd record-version`; writes the TSV (component, version, resolved_to, recorded_at) plus a JSON sidecar and rejects malformed rows.
+// AI-related: automation/lib/common.sh (record_version), usr/share/mios/mios.toml [build.version_manifest]
 use serde::Serialize;
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub const HEADER: &str = "component\tversion\tresolved_to\trecorded_at";
 pub const DEFAULT_MANIFEST: &str = "/tmp/mios-build-versions.tsv";
@@ -100,98 +98,6 @@ pub fn run_record(args: &[String]) -> i32 {
             1
         }
     }
-}
-
-fn skopeo_digest(image: &str) -> Option<(String, String)> {
-    let o = Command::new("skopeo").args(["inspect", "--format", "{{.Digest}}", &format!("docker://{image}")]).output().ok()?;
-    let d = String::from_utf8_lossy(&o.stdout).trim().to_string();
-    Some((d, String::from_utf8_lossy(&o.stderr).to_string()))
-}
-
-pub fn valid_digest(d: &str) -> bool {
-    d.len() == 71 && d.starts_with("sha256:") && d[7..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// `miosd capture-quadlet-digests [--mirror registry=mirror]... [--dir <quadlet-dir>]...`
-/// Mirrors build.sh `_post_image_digests`: 0 ok, 1 any failure, 125 nothing found / no skopeo.
-pub fn run_capture(args: &[String]) -> i32 {
-    let mut mirrors: BTreeMap<String, String> = BTreeMap::new();
-    let mut dirs: Vec<String> = vec![];
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match (a.as_str(), it.next()) {
-            ("--mirror", Some(kv)) => {
-                if let Some((k, v)) = kv.split_once('=') { mirrors.insert(k.into(), v.into()); }
-            }
-            ("--dir", Some(d)) => dirs.push(d.clone()),
-            _ => { eprintln!("capture-quadlet-digests: usage: [--mirror reg=mirror]... [--dir D]..."); return 2; }
-        }
-    }
-    if dirs.is_empty() {
-        dirs = vec!["/usr/share/containers/systemd".into(), "/etc/containers/systemd".into()];
-    }
-    if Command::new("skopeo").arg("--version").output().is_err() {
-        eprintln!("capture-quadlet-digests: skopeo unavailable");
-        return 125;
-    }
-    let plan = std::env::var("MIOS_BAKE_PLAN").unwrap_or_else(|_| "/usr/libexec/mios/mios-bake-plan".into());
-    let (mut inspected, mut failed) = (0, 0);
-    for dir in dirs {
-        let mut files: Vec<PathBuf> = match fs::read_dir(&dir) {
-            Ok(r) => r.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "container")).collect(),
-            Err(_) => continue,
-        };
-        files.sort();
-        for q in files {
-            let text = fs::read_to_string(&q).unwrap_or_default();
-            let Some(img) = text.lines().find_map(|l| l.strip_prefix("Image=")).map(str::to_string) else { continue };
-            if img.starts_with("localhost/") {
-                println!("[SKIP] Registry digest for locally-built image {img}");
-                continue;
-            }
-            inspected += 1;
-            let resolved = Command::new(&plan).args(["latest-image", &img]).output().ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .filter(|s| !s.is_empty());
-            let Some(resolved) = resolved else {
-                eprintln!("[FAIL] Registry image {img} could not resolve its floating release");
-                failed += 1;
-                continue;
-            };
-            let mut via = String::new();
-            let (mut digest, err) = skopeo_digest(&resolved).unwrap_or_default();
-            if !valid_digest(&digest) || digest.is_empty() {
-                digest.clear();
-                let registry = resolved.split('/').next().unwrap_or("");
-                if let (Some(m), true) = (mirrors.get(registry), err.to_lowercase().contains("toomanyrequests")) {
-                    let rest = resolved.split_once('/').map(|x| x.1).unwrap_or("");
-                    if let Some((d, _)) = skopeo_digest(&format!("{m}/{rest}")) {
-                        digest = d;
-                        via = format!(" via {m}");
-                    }
-                }
-            }
-            if !valid_digest(&digest) {
-                eprintln!("[FAIL] Registry image {resolved} has no verified SHA-256 digest");
-                failed += 1;
-                continue;
-            }
-            if !via.is_empty() {
-                println!("[INFO] Registry image {resolved} rate-limited; digest read{via}");
-            }
-            let name = q.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if let Err(e) = record(&manifest_path(), &format!("quadlet:{name}"), &resolved, &format!("{digest}{via}"), &crate::phase_log::timestamp()) {
-                eprintln!("[FAIL] {e}");
-                failed += 1;
-            }
-        }
-    }
-    if inspected == 0 {
-        eprintln!("capture-quadlet-digests: no registry image digest subjects discovered");
-        return 125;
-    }
-    i32::from(failed > 0)
 }
 
 #[cfg(test)]

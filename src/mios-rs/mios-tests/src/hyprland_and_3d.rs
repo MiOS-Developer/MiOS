@@ -4,6 +4,7 @@ use crate::support::table;
 use std::collections::BTreeSet;
 
 mod bindings;
+mod controller;
 mod framerate;
 mod glass;
 mod lamp;
@@ -30,6 +31,7 @@ fn hyprland_and_3d() {
     table(
         &[
             bindings::CASES,
+            controller::CASES,
             framerate::CASES,
             glass::CASES,
             lamp::CASES,

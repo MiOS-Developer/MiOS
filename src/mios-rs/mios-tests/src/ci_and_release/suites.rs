@@ -949,7 +949,14 @@ const NATIVE_CASES: &[Case] = &[
         let (root, bins) = (dir.path(), dir.path().join("native tools"));
         // The script refuses any MIOS_* setting but its own, so none of the caller's may stay.
         let sync = |settings: &[(&str, &Path)]| {
-            let run = run("env").args(["-u", "MIOS_MIOSD_BIN", "-u", "MIOS_NATIVE_BIN_DIR"]);
+            let run = run("env").args([
+                "-u",
+                "MIOS_MIOSD_BIN",
+                "-u",
+                "MIOS_NATIVE_BIN_DIR",
+                "-u",
+                "MIOS_TOML_GET",
+            ]);
             let settings = settings
                 .iter()
                 .map(|(name, value)| format!("{name}={}", value.display()));
@@ -1297,9 +1304,10 @@ fn smoke_backend(host: &str, port: u16, exit: &str) -> Result<(Done, bool), Box<
     let dir = tempfile::tempdir()?;
     let ran = dir.path().join("ran");
     let config = dir.path().join("mios.toml");
+    // Nothing listens on the database's port, so the settings come from this file.
     write(
         &config,
-        "[portal]\nrequire_login = true\n[ports]\nagent_pipe = 8700\n[ci]\nsuite_timeout_s = 20\n",
+        "[portal]\nrequire_login = true\n[ports]\nagent_pipe = 8700\npgvector = 1\n[ci]\nsuite_timeout_s = 20\n",
     );
     let build = stand_in(
         dir.path(),

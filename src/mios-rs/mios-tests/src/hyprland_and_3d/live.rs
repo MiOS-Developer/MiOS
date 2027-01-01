@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod controller;
 mod controls;
 mod framerate;
 mod games;
@@ -29,6 +30,7 @@ mod spawn;
 /// Every live case, one topic file each.
 pub const CASES: &[&[Case]] = &[
     HELPERS,
+    controller::CASES,
     controls::CASES,
     framerate::CASES,
     games::CASES,

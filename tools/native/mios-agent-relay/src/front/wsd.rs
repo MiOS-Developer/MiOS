@@ -785,6 +785,17 @@ fn installed_client(pid: i64, kind: &str) -> Res<Option<PathBuf>> {
     Ok(ours.then_some(exe))
 }
 
+/// The workspace's socket name. Settings from before [terminal.desktop] named it in [keybindings]; one that names
+/// two different sockets is refused.
+fn workspace_socket(data: &Json) -> Res<&str> {
+    let old = data.at("keybindings.socket_name");
+    let name = data.at("terminal.desktop.namespace").or(old);
+    name.and_then(Json::as_str)
+        .filter(|name| matches("[A-Za-z0-9_-]+", name))
+        .filter(|name| old.is_none_or(|old| old.as_str() == Some(*name)))
+        .ok_or_else(|| "invalid or conflicting workspace socket".into())
+}
+
 impl Service {
     fn new(data: &Json, state_home: &Path) -> Res<Service> {
         let workspace = need(data, "mcp.tmux.workspace")?;
@@ -807,11 +818,10 @@ impl Service {
         if deliverable <= evidence {
             return fail("invalid workspace dispatch intervals");
         }
-        let socket = need(data, "keybindings")?.s("socket_name");
+        let socket = workspace_socket(data)?;
         let relative = Path::new(need(data, "mcp.agents")?.s("state_directory"));
         let named = |part| matches!(part, Component::Normal(_));
-        if !matches("[A-Za-z0-9_-]+", socket)
-            || !relative.components().any(named)
+        if !relative.components().any(named)
             || !relative
                 .components()
                 .all(|part| named(part) || part == Component::CurDir)
@@ -2451,7 +2461,7 @@ mod tests {
         "/../../../usr/share/mios/mios.toml"
     );
 
-    const DATA: &str = r##"{"keybindings": {"socket_name": "s"}, "mcp": {"agents": {"state_directory": "relay"}, "tmux": {"workspace": {
+    const DATA: &str = r##"{"terminal": {"desktop": {"namespace": "s"}}, "mcp": {"agents": {"state_directory": "relay"}, "tmux": {"workspace": {
         "feed": {"idle_prompt": ["^\\s*[│|]\\s*[>❯›]\\s*[│|]?\\s*$", "^\\s*[>❯›]\\s*$"]},
         "dispatch": {"poll_s": 5, "head_interval_s": 30, "worker_interval_s": 10, "busy_interval_s": 120,
             "health_interval_s": 300, "evidence_s": 300, "deliverable_s": 900, "wake_retry_s": 120, "wake_attempts": 2,
@@ -2525,12 +2535,17 @@ mod tests {
         let (dir, service) = service();
         let interval = "invalid workspace dispatch intervals";
         let place = "invalid workspace socket or relay directory";
+        let socket = "invalid or conflicting workspace socket";
         let wake = "invalid [mcp.tmux.workspace.dispatch] wake policy";
         let feed = "invalid [mcp.tmux.workspace.feed].idle_prompt or dispatch.busy_markers";
         #[rustfmt::skip]
         let policies = [
             (r#""poll_s": 5"#, r#""poll_s": 0"#, interval),
             (r#""deliverable_s": 900"#, r#""deliverable_s": 300"#, interval),
+            (r#""namespace": "s""#, r#""namespace": """#, socket),
+            (r#""namespace": "s""#, r#""namespace": "a/b""#, socket),
+            (r#""namespace": "s""#, r#""schema": 1"#, socket),
+            (r#"{"terminal""#, r#"{"keybindings": {"socket_name": "t"}, "terminal""#, socket),
             (r#""relay""#, r#""../relay""#, place),
             (r#""relay""#, r#"".""#, place),
             ("Read your", "Read\u{202e} your", wake),
@@ -2544,6 +2559,14 @@ mod tests {
             let refused = Service::new(&strict_json(&data).unwrap(), Path::new("/x"));
             assert_eq!(refused.err().unwrap().to_string(), error, "{from} -> {to}");
         }
+        // Settings written before [terminal.desktop] still name the socket.
+        let old = r#"{"keybindings": {"socket_name": "s"}, "mcp""#;
+        let old = DATA.replace(
+            r#"{"terminal": {"desktop": {"namespace": "s"}}, "mcp""#,
+            old,
+        );
+        assert_ne!(old, DATA);
+        assert_eq!(service_of(&strict_json(&old).unwrap()).1.socket, "s");
 
         let bit = |held: bool| if held { '1' } else { '0' };
         // Screen; idle, notify urgent, notify after 119 s, stalled, empty input, own draft; blocker; typed text.
@@ -2745,7 +2768,7 @@ mod tests {
         static DATA: std::sync::OnceLock<Json> = std::sync::OnceLock::new();
         DATA.get_or_init(|| {
             let data: toml::Table = fs::read_to_string(VENDOR).unwrap().parse().unwrap();
-            let kept = ["keybindings", "mcp", "agent_cli"];
+            let kept = ["terminal", "mcp", "agent_cli"];
             Json::Dict(kept.map(|key| (key.into(), from_toml(&data[key]))).to_vec())
         })
     }
@@ -4394,7 +4417,7 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         assert!(!desk.service.head_alive());
 
         let toml = dir.join("mios.toml");
-        let own = "keybindings.socket_name = \"s\"\n[mcp.agents]\nstate_directory = \"a/relay\"\n[mcp.tmux.workspace.dispatch]\nidle_exit_s = 1\npoll_s = 1\n";
+        let own = "terminal.desktop.namespace = \"s\"\n[mcp.agents]\nstate_directory = \"a/relay\"\n[mcp.tmux.workspace.dispatch]\nidle_exit_s = 1\npoll_s = 1\n";
         fs::write(&toml, own).unwrap();
         // Where `tmux -L s` looks for this server.
         let place = dir.join(format!("tmux-{}", uid()));

@@ -7,6 +7,7 @@
 a private PipeWire stack (own XDG_RUNTIME_DIR/HOME/state, no session bus, no hardware monitors); the
 operator's PipeWire-Pulse is only read (defaults before/after) and never gets a node."""
 import argparse
+import atexit
 import array
 import importlib.util
 import json
@@ -197,6 +198,7 @@ def wait_for(fn, timeout, what):
 
 
 root = Path(tempfile.mkdtemp(prefix='mios-remote-speaker-', dir='/var/tmp'))
+if not args.keep_work: atexit.register(shutil.rmtree, root, ignore_errors=True)
 os.chmod(root, 0o700)
 pid = os.getpid()
 operator_before = (operator_pa('get-default-sink'), operator_pa('get-default-source'))
@@ -383,6 +385,4 @@ report = {'passed': all(r.get('passed') for r in results) and lab_ok and operato
           'physical_devices_used': False, 'nested_descriptor': args.nested_descriptor, 'work_dir': str(root)}
 Path(args.report).write_text(json.dumps(report, indent=2) + '\n')
 print(json.dumps({'passed': report['passed'], 'cases': {r['case']: r.get('passed') for r in results}}), flush=True)
-if not args.keep_work:
-    shutil.rmtree(root, ignore_errors=True)
 sys.exit(0 if report['passed'] else 1)

@@ -43,6 +43,8 @@ final class LauncherPortalPanel extends LinearLayout {
     private final EnumSet<Visual> loggedVisual = EnumSet.noneOf(Visual.class);
     private final LauncherPanelNavigation navigation = new LauncherPanelNavigation();
     private Failure lastFailure;
+    private boolean retryHomeOnConnect;
+    private final Runnable reconnectHome = this::retryDisconnectedHome;
     private final EnumSet<Failure> loggedIgnored = EnumSet.noneOf(Failure.class);
 
     private final Activity owner;
@@ -132,9 +134,24 @@ final class LauncherPortalPanel extends LinearLayout {
         if (browser != null) updateBackdrop(browser, browser.getUrl());
     }
 
+    void onNetworkAvailable() {
+        if (!open || !hostResumed || !retryHomeOnConnect) return;
+        removeCallbacks(reconnectHome);
+        postDelayed(reconnectHome, 750L);
+    }
+
+    private void retryDisconnectedHome() {
+        if (!open || !hostResumed || !retryHomeOnConnect || state != State.ERROR
+                || navigation.hasCommittedPage() || !homeUrl.equals(prefs.getPortalHomeUrl())) return;
+        retryHomeOnConnect = false;
+        state = State.IDLE;
+        ensureContent();
+    }
+
     void showPanel() {
         if (open) return;
         open = true;
+        onNetworkAvailable();
         if (state == State.IDLE || !homeUrl.equals(prefs.getPortalHomeUrl())) setState(State.LOADING);
         setVisibility(VISIBLE);
         syncBrowserLifecycle();
@@ -145,6 +162,7 @@ final class LauncherPortalPanel extends LinearLayout {
     void hidePanel() {
         if (!open) return;
         open = false;
+        removeCallbacks(reconnectHome);
         invalidateVisualCheck();
         presentationGeneration++;
         removeCallbacks(ensureContent);
@@ -158,7 +176,11 @@ final class LauncherPortalPanel extends LinearLayout {
         hostResumed = value;
         syncLoadDeadline();
         syncBrowserLifecycle();
-        if (value && open) scheduleContent();
+        if (value && open) {
+            scheduleContent();
+            onNetworkAvailable();
+        }
+        if (!value) removeCallbacks(reconnectHome);
         if (!value) {
             invalidateVisualCheck();
             removeCallbacks(ensureContent);
@@ -194,7 +216,7 @@ final class LauncherPortalPanel extends LinearLayout {
         PortalUriPolicy.Evaluation requested = PortalUriPolicy.evaluate(prefs.getPortalHomeUrl(), null);
         if (!requested.isAllowed()) { fail(Failure.ADDRESS); return; }
         boolean changed = !requested.normalizedUrl.equals(homeUrl);
-        if (state == State.ERROR && !changed) return; // Reopen never retries a failed or crashed panel.
+        if (state == State.ERROR && !changed) return;
         if (state == State.READY && !changed) {
             if (browser != null) updateBackdrop(browser, browser.getUrl());
             return;
@@ -215,6 +237,8 @@ final class LauncherPortalPanel extends LinearLayout {
                 navigation.reset();
                 navigation.begin(normalizedPortal(homeUrl));
                 lastFailure = null;
+                retryHomeOnConnect = false;
+                removeCallbacks(reconnectHome);
                 loggedIgnored.clear();
                 loggedVisual.clear();
                 Log.i("MiOSLauncherPortal", "panel=" + panel + " start=" + start.name());
@@ -237,6 +261,7 @@ final class LauncherPortalPanel extends LinearLayout {
             Log.i("MiOSLauncherPortal", "panel=" + panel + " reason=" + failure.name() + " state=" + state.name()
                     + " visible=" + (open && hostResumed));
         }
+        retryHomeOnConnect = false;
         lastFailure = failure;
         setState(State.ERROR);
     }
@@ -368,6 +393,8 @@ final class LauncherPortalPanel extends LinearLayout {
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setAllowFileAccessFromFileURLs(false);
@@ -454,8 +481,13 @@ final class LauncherPortalPanel extends LinearLayout {
             }
 
             @Override public void onReceivedError(WebView wv, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) mainFrameFailure(wv, request.getUrl().toString(),
-                        error.getErrorCode() == ERROR_FAILED_SSL_HANDSHAKE ? Failure.TLS : Failure.NETWORK);
+                if (!request.isForMainFrame() || wv != browser || state == State.ERROR) return;
+                String url = request.getUrl().toString();
+                int code = error.getErrorCode();
+                mainFrameFailure(wv, url, code == ERROR_FAILED_SSL_HANDSHAKE ? Failure.TLS : Failure.NETWORK);
+                retryHomeOnConnect = state == State.ERROR && !navigation.hasCommittedPage()
+                        && LauncherPanelNavigation.canReconnectHome(request.getMethod(), url, homeUrl,
+                                prefs.getPortalOrigin(), code);
             }
 
             @Override public void onReceivedHttpError(WebView wv, WebResourceRequest request, WebResourceResponse response) {
@@ -480,6 +512,8 @@ final class LauncherPortalPanel extends LinearLayout {
     }
 
     void destroyBrowser() {
+        removeCallbacks(reconnectHome);
+        retryHomeOnConnect = false;
         removeCallbacks(loadTimeout);
         removeCallbacks(ensureContent);
         invalidateVisualCheck();

@@ -1,3 +1,5 @@
+# AI-hint: Runs the GameMode helper when a game ends: removes the offload overlay and starts the paused services again.
+# AI-related: usr/libexec/mios/mios-gamemode, src/mios-rs/mios-runtime/src/port/mios_gamemode_helper.rs
 [Unit]
 Description=MiOS GameMode end (remove offload overlay and restore previously healthy paused services)
 
@@ -5,3 +7,6 @@ Description=MiOS GameMode end (remove offload overlay and restore previously hea
 Type=oneshot
 ExecStart=/usr/libexec/mios/mios-gamemode-helper end
 TimeoutStartSec=60s
+
+[Install]
+# Started by mios-gamemode, never at boot.

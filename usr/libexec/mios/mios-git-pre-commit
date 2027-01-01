@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Git pre-commit hook. Runs the [git_pre_commit.tools.*] linters/formatters from mios.toml (ruff, taplo, cargo clippy, shellcheck) concurrently over the staged files, re-stages fixer output, blocks the commit on any remaining failure.
-# AI-related: usr/share/mios/mios.toml [git_pre_commit], usr/libexec/mios/git/pre_commit.py, tests/test-task-2760-hermetic-multi-language-pre.py
+# AI-related: usr/share/mios/mios.toml [git_pre_commit], tests/test-task-2760-hermetic-multi-language-pre.py
 # AI-functions: load_cfg, staged_files, run_tool, main
 """Install with: ln -sf ../../usr/libexec/mios/mios-git-pre-commit .git/hooks/pre-commit
 

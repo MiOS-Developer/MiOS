@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Tests of the Python database libraries: the database overlay of mios_toml.load_merged, the event bus, and the autovacuum and HNSW renderers. The database programs are tested in mios-tests and mios-runtime.
-# AI-related: usr/lib/mios/mios_toml.py, usr/lib/mios/mios_db_config.py, usr/lib/mios/agent-pipe/mios_pg_events.py, usr/libexec/mios/db/pg_vacuum_tuner.py, usr/lib/mios/ai/pgvector_hnsw.py
+# AI-hint: Tests of the Python database libraries: the database overlay of mios_toml.load_merged and the event bus. The database programs are tested in mios-tests and mios-runtime.
+# AI-related: usr/lib/mios/mios_toml.py, usr/lib/mios/mios_db_config.py, usr/lib/mios/agent-pipe/mios_pg_events.py
 """Tests of the Python database libraries."""
 
 from __future__ import annotations
@@ -20,14 +20,12 @@ os.environ["MIOS_VENDOR_TOML_D"] = os.path.join(_ROOT, "usr/lib/mios/mios.d")
 # Every top-level table of the shipped settings; the overlay must keep them all.
 with open(os.environ["MIOS_VENDOR_TOML"], "rb") as _fh:
     _VENDOR_TABLES = len(tomllib.load(_fh))
-for _folder in ("usr/lib/mios", "usr/lib/mios/agent-pipe", "usr/libexec/mios/db", "usr/lib/mios/ai"):
+for _folder in ("usr/lib/mios", "usr/lib/mios/agent-pipe"):
     sys.path.insert(0, os.path.join(_ROOT, _folder))
 
 import mios_db_config
 import mios_toml
 from mios_pg_events import AgentEvent, EventBus
-from pg_vacuum_tuner import PGVacuumTuner
-from pgvector_hnsw import MAX_KNN_SEARCH_MS, MIN_RECALL_ACCURACY_PCT, PgVectorHNSWManager
 
 
 class TestNativeResolverDBOverlay(unittest.TestCase):
@@ -157,48 +155,6 @@ class TestPgEvents(unittest.TestCase):
         bus = EventBus(dry_run=True)
         events = asyncio.run(bus.run_once(timeout_s=0.05))
         self.assertEqual(events, [])
-
-
-class TestPGVacuumTuner(unittest.TestCase):
-    """Unit tests for MiOS PostgreSQL autovacuum tuner and pg_cron HNSW reindexer."""
-
-    def setUp(self):
-        self.tuner = PGVacuumTuner(dry_run=True)
-
-    def test_render_pg_conf(self):
-        conf = self.tuner.render_pg_conf()
-        self.assertIn("autovacuum = on", conf)
-        self.assertIn("autovacuum_vacuum_scale_factor = 0.05", conf)
-        self.assertIn("wal_compression = 'zstd'", conf)
-        self.assertIn("max_parallel_maintenance_workers = 4", conf)
-
-    def test_render_pg_cron_reindex_sql(self):
-        sql = self.tuner.render_pg_cron_reindex_sql()
-        self.assertIn("REINDEX TABLE CONCURRENTLY", sql)
-        self.assertIn("system_logs_rag", sql)
-        self.assertIn("agent_memories", sql)
-        self.assertIn("0 3 * * *", sql)
-
-
-class TestPgVectorHNSW(unittest.TestCase):
-    """Automated unit test suite for MiOS PgVector HNSW Manager."""
-
-    def setUp(self):
-        self.mgr = PgVectorHNSWManager(dry_run=True)
-
-    def test_schema_sql_specifies_halfvec_and_partitioning(self):
-        """Test generated SQL uses halfvec(1536) and partitioned tables."""
-        sql = self.mgr.generate_partition_schema_sql()
-        self.assertIn("halfvec(1536)", sql)
-        self.assertIn("PARTITION BY LIST", sql)
-        self.assertIn("USING hnsw", sql)
-
-    def test_sub_5ms_knn_search_latency_and_high_recall(self):
-        """Test kNN search executes in <5ms with >98% recall accuracy."""
-        res = self.mgr.execute_knn_query("test_vec_01", k=10)
-        self.assertLess(res.search_latency_ms, MAX_KNN_SEARCH_MS)
-        self.assertGreaterEqual(res.recall_accuracy_pct, MIN_RECALL_ACCURACY_PCT)
-        self.assertGreaterEqual(res.memory_reduction_pct, 70.0)
 
 
 if __name__ == "__main__":

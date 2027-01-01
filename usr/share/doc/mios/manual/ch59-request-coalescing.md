@@ -8,9 +8,9 @@
 
 #### Overview
 
-`mios_batch` held the decision logic for batch coalescing — window keys, a
-native-lane bypass, a flush rule — and `server.py` imported it. Nothing called
-it. The module read as an active guardrail during review while nothing bounded
+`mios_pipe/scheduler/batch.py` holds the decision logic for batch coalescing —
+window keys, a native-lane bypass, a flush rule. At first `server.py` imported it
+and nothing called it. The module read as an active guardrail during review while nothing bounded
 duplicate fan-out at all.
 
 #### <a name="59_what_it_is_not_for"></a>59.What It Is Not For: Not the Local Lanes

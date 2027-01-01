@@ -12,8 +12,10 @@ use toml::Value;
 type R = Result<(), Box<dyn std::error::Error>>;
 
 fn load(path: &str, who: &str) -> Result<Value, Box<dyn std::error::Error>> {
-    let s = fs::read_to_string(path).map_err(|e| format!("{who}: {path} could not be read: {e}"))?;
-    Ok(s.parse::<Value>().map_err(|e| format!("{who}: {path} did not parse: {e}"))?)
+    let s =
+        fs::read_to_string(path).map_err(|e| format!("{who}: {path} could not be read: {e}"))?;
+    Ok(s.parse::<Value>()
+        .map_err(|e| format!("{who}: {path} did not parse: {e}"))?)
 }
 
 fn at<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
@@ -59,7 +61,9 @@ pub fn render_hostname(hostname: &str, out: &str, toml: Option<&str>) -> R {
     }
     let ok = !hostname.is_empty()
         && hostname.len() <= 253
-        && hostname.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+        && hostname
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
     if !ok {
         return Err(format!("render-hostname: {hostname:?} is not a valid hostname").into());
     }
@@ -89,7 +93,10 @@ fn enabled(d: &Value, service: &str) -> bool {
 pub fn render_dropins(root: &str) -> R {
     let toml_path = Path::new(root).join("usr/share/mios/mios.toml");
     if !toml_path.is_file() {
-        eprintln!("WARN: mios.toml not found at {}, skipping fanout.", toml_path.display());
+        eprintln!(
+            "WARN: mios.toml not found at {}, skipping fanout.",
+            toml_path.display()
+        );
         return Ok(());
     }
     let d = load(&toml_path.to_string_lossy(), "render-dropins")?;
@@ -102,14 +109,19 @@ pub fn render_dropins(root: &str) -> R {
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     let unit_of = |service: &str| -> String {
-        if [".service", ".socket", ".timer", ".path", ".target"].iter().any(|s| service.ends_with(s)) {
+        if [".service", ".socket", ".timer", ".path", ".target"]
+            .iter()
+            .any(|s| service.ends_with(s))
+        {
             service.to_string()
         } else {
             format!("{service}.service")
         }
     };
     let empty = toml::map::Map::new();
-    let requires = at(&d, "blade.requires").and_then(Value::as_table).unwrap_or(&empty);
+    let requires = at(&d, "blade.requires")
+        .and_then(Value::as_table)
+        .unwrap_or(&empty);
     for (service, caps) in requires {
         if !enabled(&d, service) {
             println!("[dropin-fanout] Skipping disabled service {service}");
@@ -119,29 +131,51 @@ pub fn render_dropins(root: &str) -> R {
             Value::String(s) => vec![s.clone()],
             Value::Array(a) => a
                 .iter()
-                .map(|c| c.as_str().map(str::to_string).unwrap_or_else(|| c.to_string()))
+                .map(|c| {
+                    c.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| c.to_string())
+                })
                 .collect(),
             _ => vec![],
         };
-        let unit = if [".service", ".socket", ".timer", ".path", ".target"].iter().any(|s| service.ends_with(s)) {
+        let unit = if [".service", ".socket", ".timer", ".path", ".target"]
+            .iter()
+            .any(|s| service.ends_with(s))
+        {
             service.clone()
         } else {
             format!("{service}.service")
         };
-        let base = if user_scope.contains(&service.as_str()) { "usr/lib/systemd/user" } else { "usr/lib/systemd/system" };
+        let base = if user_scope.contains(&service.as_str()) {
+            "usr/lib/systemd/user"
+        } else {
+            "usr/lib/systemd/system"
+        };
         for cap in caps.iter().map(|c| c.trim()).filter(|c| !c.is_empty()) {
             let src = Path::new(root).join(format!("usr/share/mios/dropins/blade-{cap}.conf"));
             if !src.is_file() {
-                return Err(format!("capability drop-in not found at {} for service {unit}", src.display()).into());
+                return Err(format!(
+                    "capability drop-in not found at {} for service {unit}",
+                    src.display()
+                )
+                .into());
             }
             let dir = Path::new(root).join(base).join(format!("{unit}.d"));
             fs::create_dir_all(&dir)?;
             let dst = dir.join(format!("50-blade-{cap}.conf"));
             fs::copy(&src, &dst)?;
             if let Ok(m) = fs::metadata(&src).and_then(|m| m.modified()) {
-                fs::File::options().write(true).open(&dst)?.set_modified(m)?;
+                fs::File::options()
+                    .write(true)
+                    .open(&dst)?
+                    .set_modified(m)?;
             }
-            println!("[dropin-fanout] Mapped {} -> {}", src.display(), dst.display());
+            println!(
+                "[dropin-fanout] Mapped {} -> {}",
+                src.display(),
+                dst.display()
+            );
         }
     }
     // [blade.any_of]: ONE generated per-unit drop-in (OR of `|` conditions).
@@ -152,16 +186,29 @@ pub fn render_dropins(root: &str) -> R {
                 continue;
             }
             let unit = unit_of(service);
-            let base = if user_scope.contains(&service.as_str()) { "usr/lib/systemd/user" } else { "usr/lib/systemd/system" };
-            let src = Path::new(root).join(format!("usr/share/mios/dropins/blade-any-{service}.conf"));
+            let base = if user_scope.contains(&service.as_str()) {
+                "usr/lib/systemd/user"
+            } else {
+                "usr/lib/systemd/system"
+            };
+            let src =
+                Path::new(root).join(format!("usr/share/mios/dropins/blade-any-{service}.conf"));
             if !src.is_file() {
-                return Err(format!("any-of drop-in not found at {} for service {unit}", src.display()).into());
+                return Err(format!(
+                    "any-of drop-in not found at {} for service {unit}",
+                    src.display()
+                )
+                .into());
             }
             let dir = Path::new(root).join(base).join(format!("{unit}.d"));
             fs::create_dir_all(&dir)?;
             let dst = dir.join("50-blade-any.conf");
             fs::copy(&src, &dst)?;
-            println!("[dropin-fanout] Mapped {} -> {}", src.display(), dst.display());
+            println!(
+                "[dropin-fanout] Mapped {} -> {}",
+                src.display(),
+                dst.display()
+            );
         }
     }
     Ok(())
@@ -184,8 +231,17 @@ pub fn render_sshd(toml: &str, root: &str) -> R {
         }
     }
     let etc = under(root, "/etc/ssh/sshd_config.d");
-    write_mode(&etc.join("09-mios-ssh-port.conf"), &ports.iter().map(|p| format!("Port {p}\n")).collect::<String>())?;
-    write_mode(&etc.join("05-mios-vendor.conf"), "Include /usr/lib/ssh/sshd_config.d/*.conf\n")?;
+    write_mode(
+        &etc.join("09-mios-ssh-port.conf"),
+        &ports
+            .iter()
+            .map(|p| format!("Port {p}\n"))
+            .collect::<String>(),
+    )?;
+    write_mode(
+        &etc.join("05-mios-vendor.conf"),
+        "Include /usr/lib/ssh/sshd_config.d/*.conf\n",
+    )?;
 
     let nets: Vec<&str> = at(&d, "ssh.login_networks")
         .and_then(Value::as_array)
@@ -203,13 +259,26 @@ pub fn render_sshd(toml: &str, root: &str) -> R {
     let ca = need("ssh.ca.ca_file")?;
     let principals = need("ssh.ca.principals_dir")?;
     let login = need("ssh.user")?;
-    write_mode(&under(root, "/usr/lib/ssh/sshd_config.d/20-mios-user-ca.conf"),
-        &format!("TrustedUserCAKeys {ca}\nAuthorizedPrincipalsFile {principals}/%u\n"))?;
-    write_mode(&under(root, &format!("{principals}/{login}")), &format!("{login}\n"))?;
+    write_mode(
+        &under(root, "/usr/lib/ssh/sshd_config.d/20-mios-user-ca.conf"),
+        &format!("TrustedUserCAKeys {ca}\nAuthorizedPrincipalsFile {principals}/%u\n"),
+    )?;
+    write_mode(
+        &under(root, &format!("{principals}/{login}")),
+        &format!("{login}\n"),
+    )?;
 
-    let cert = text(&d, "ssh.host_ca.host_cert_file").unwrap_or_else(|| "/etc/ssh/ssh_host_ed25519_key-cert.pub".into());
-    let dropin = under(root, &text(&d, "ssh.host_ca.sshd_dropin").unwrap_or_else(|| "/etc/ssh/sshd_config.d/25-mios-host-cert.conf".into()));
-    if fs::metadata(under(root, &cert)).map(|m| m.len() > 0).unwrap_or(false) {
+    let cert = text(&d, "ssh.host_ca.host_cert_file")
+        .unwrap_or_else(|| "/etc/ssh/ssh_host_ed25519_key-cert.pub".into());
+    let dropin = under(
+        root,
+        &text(&d, "ssh.host_ca.sshd_dropin")
+            .unwrap_or_else(|| "/etc/ssh/sshd_config.d/25-mios-host-cert.conf".into()),
+    );
+    if fs::metadata(under(root, &cert))
+        .map(|m| m.len() > 0)
+        .unwrap_or(false)
+    {
         write_mode(&dropin, &format!("HostCertificate {cert}\n"))?;
     } else {
         let _ = fs::remove_file(&dropin);
@@ -221,9 +290,12 @@ pub fn render_sshd(toml: &str, root: &str) -> R {
 /// Argument lists of the `flatpak override --system` calls for `[flatpak.overrides.global]`.
 pub fn locale_overrides(d: &Value) -> Result<Vec<Vec<String>>, String> {
     let mut out = vec![];
-    if let Some(env) = at(d, "flatpak.overrides.global.environment_from").and_then(Value::as_table) {
+    if let Some(env) = at(d, "flatpak.overrides.global.environment_from").and_then(Value::as_table)
+    {
         for (var, key) in env {
-            let key = key.as_str().ok_or(format!("render-locale: environment_from.{var} is not a string"))?;
+            let key = key.as_str().ok_or(format!(
+                "render-locale: environment_from.{var} is not a string"
+            ))?;
             let val = text(d, key).ok_or(format!("render-locale: {key} (for {var}) is unset"))?;
             out.push(vec![format!("--env={var}={val}")]);
         }
@@ -250,8 +322,11 @@ pub fn render_locale(toml: &str, apply: bool) -> R {
     for args in locale_overrides(&d)? {
         if apply {
             let _ = std::process::Command::new("flatpak")
-                .args(["override", "--system"]).args(&args)
-                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+                .args(["override", "--system"])
+                .args(&args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
         } else {
             println!("flatpak override --system {}", args.join(" "));
         }
@@ -270,9 +345,19 @@ filesystems = ["xdg-config/gtk-3.0:ro", "!/usr/share/fonts"]
 [flatpak.overrides.global.environment_from]
 XCURSOR_SIZE = "appearance.cursor_size"
 [appearance]
-cursor_size = 24"#.parse().unwrap();
+cursor_size = 24"#
+            .parse()
+            .unwrap();
         let a: Vec<String> = locale_overrides(&d).unwrap().concat();
-        assert_eq!(a, ["--env=XCURSOR_SIZE=24", "--unset-env=GTK_THEME", "--filesystem=xdg-config/gtk-3.0:ro", "--nofilesystem=/usr/share/fonts"]);
+        assert_eq!(
+            a,
+            [
+                "--env=XCURSOR_SIZE=24",
+                "--unset-env=GTK_THEME",
+                "--filesystem=xdg-config/gtk-3.0:ro",
+                "--nofilesystem=/usr/share/fonts"
+            ]
+        );
     }
 
     #[test]

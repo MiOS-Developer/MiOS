@@ -10,6 +10,7 @@ StartLimitBurst=5
 Type=simple
 ExecStartPre=/usr/libexec/mios/mios-inputd check
 ExecStart=/usr/libexec/mios/mios-inputd serve
+Environment=MIOS_INPUTD_BROKER_SOCKET=/run/mios-inputd-broker/broker.sock
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes

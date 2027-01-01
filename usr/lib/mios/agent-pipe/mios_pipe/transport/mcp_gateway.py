@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import time
+import mios_toml
 from typing import Any, Callable, Dict, List, Optional, Union
 
 import httpx
@@ -23,7 +24,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from mios_config import _toml_section
-from mios_mcp_manifest import validate_tool_manifest
+from mios_pipe.kernel.config import env_str
+from mios_pipe.transport.mcp_manifest import validate_tool_manifest
 from mios_pipe.transport.mcp_schema import (          # noqa: F401 -- re-exported: importers and tests use mios_mcp
     convert_mcp_to_openai_schema,
     canonical_mcp_arguments,
@@ -51,6 +53,7 @@ _MCP_CLIENT_TOOLS: dict = {}  # injected by reference: "mcp.<sid>.<tool>" -> too
 _MCP_CLIENT_LOCK: asyncio.Lock = asyncio.Lock()
 _mcp_embed_new_tools: Optional[Callable] = None
 _invalidate_worker_cache: Callable = lambda: None
+_elicitation_callback: Optional[Callable] = None
 
 def configure(
     *,
@@ -59,12 +62,12 @@ def configure(
     mcp_client_lock: Optional[asyncio.Lock] = None,
     mcp_embed_new_tools: Optional[Callable] = None,
     invalidate_worker_cache: Optional[Callable] = None,
+    elicitation_callback: Optional[Callable] = None,
 ) -> None:
-    """Inject server.py's runtime dependencies: HTTP client factory, shared MCP-tool
-    registry + lock (by reference so server-side mutation stays visible), the MCP-tool
-    embedder, and worker-surface cache invalidator."""
+    """Inject server.py's runtime dependencies and optional MCP elicitation handler."""
     global _get_client, _MCP_CLIENT_TOOLS, _MCP_CLIENT_LOCK
     global _mcp_embed_new_tools, _invalidate_worker_cache
+    global _elicitation_callback
     if get_client is not None:
         _get_client = get_client
     if mcp_client_tools is not None:
@@ -75,6 +78,8 @@ def configure(
         _mcp_embed_new_tools = mcp_embed_new_tools
     if invalidate_worker_cache is not None:
         _invalidate_worker_cache = invalidate_worker_cache
+    if elicitation_callback is not None:
+        _elicitation_callback = elicitation_callback
 
 # Registry file paths
 _MCP_REGISTRY_PATHS = [
@@ -96,7 +101,7 @@ class McpServerSpec:
     """Declarative specification for an MCP server instance."""
 
     id: str
-    transport: str = "stdio"  # "stdio", "sse", "http"
+    transport: str = "stdio"  # "stdio", "sse", "http", "streamable-http"
     command: Optional[str] = None
     args: List[str] = field(default_factory=list)
     env: Dict[str, str] = field(default_factory=dict)
@@ -185,12 +190,12 @@ def load_servers_from_toml(toml_data: Union[dict, str, bytes]) -> List[McpServer
     if isinstance(toml_data, (str, bytes)):
         content = toml_data.decode("utf-8") if isinstance(toml_data, bytes) else toml_data
         try:
-            import tomllib
+            parser = mios_toml._toml
             if os.path.isfile(content):
-                with open(content, "rb") as f:
-                    parsed = tomllib.load(f)
+                with open(content, "rb") as fh:
+                    parsed = parser.load(fh) or {}
             else:
-                parsed = tomllib.loads(content)
+                parsed = parser.loads(content) or {}
         except Exception:
             parsed = {}
     elif isinstance(toml_data, dict):
@@ -370,6 +375,7 @@ async def _mcp_probe_stdio(cfg: dict, state: dict, sid: str) -> None:
             cfg.get("args") or [],
             cfg.get("env") or {},
             cfg.get("cwd"),
+            elicitation_callback=_elicitation_callback,
         )
         cli._mios_scope = scope
         cli._mios_scope_config = copy.deepcopy(cfg)
@@ -435,7 +441,7 @@ async def _mcp_probe_stdio(cfg: dict, state: dict, sid: str) -> None:
     )
 
 async def _mcp_probe_http(cfg: dict, state: dict, sid: str) -> None:
-    """Initialize + tools/list an HTTP/SSE MCP server; register its tools."""
+    """Connect over Streamable HTTP or legacy SSE and register its tools."""
     url = (cfg.get("url") or cfg.get("server_url") or "").rstrip("/")
     if not url:
         state["status"] = "config-error"
@@ -452,7 +458,10 @@ async def _mcp_probe_http(cfg: dict, state: dict, sid: str) -> None:
         state["error"] = "MCP transport scope changed; reconnect before reuse"
         return
     if cli is None:
-        cli = _McpHttpClient(sid, url, headers=headers, transport=transport)
+        cli = _McpHttpClient(
+            sid, url, headers=headers, transport=transport,
+            elicitation_callback=_elicitation_callback,
+        )
         cli._mios_scope = scope
         cli._mios_scope_config = copy.deepcopy(cfg)
         _MCP_HTTP_CLIENTS[sid] = cli
@@ -552,12 +561,15 @@ async def _mcp_probe_server(cfg: dict) -> None:
         await _mcp_probe_http(cfg, state, sid)
     else:
         state["status"] = "unsupported-transport"
-        state["error"] = f"unsupported transport {transport!r} (http/sse/stdio only)"
+        state["error"] = (
+            f"unsupported transport {transport!r} "
+            "(streamable-http/http/sse/stdio only)"
+        )
         log.info("mcp client: %s skipped (%s)", sid, state["error"])
 
 async def _mcp_client_startup() -> None:
     """Read all declarative registries, probe every enabled server concurrently."""
-    if os.environ.get("MIOS_MCP_CLIENT_DISABLED", "").strip().lower() in {"1", "true", "yes"}:
+    if env_str("MIOS_MCP_CLIENT_DISABLED", "").strip().lower() in {"1", "true", "yes"}:
         log.info("mcp client: disabled by env (MIOS_MCP_CLIENT_DISABLED)")
         return
     servers = _mcp_load_registry()
@@ -570,6 +582,22 @@ async def _mcp_client_startup() -> None:
 # ---------------------------------------------------------------------------
 # Dynamic Tool Call Dispatcher
 # ---------------------------------------------------------------------------
+
+async def dispatch_agent_command(command: str) -> dict:
+    """Use the declared node-local MCP source; never discover a remote fallback."""
+    cfg = (_toml_section("mcp") or {}).get("agents", {})
+    sid = cfg.get("command_server") if cfg.get("enabled") else None
+    if not sid:
+        return {"error": "node-local agent command source is not configured"}
+    key = f"mcp.{sid}.mios_agent_command"
+    async with _MCP_CLIENT_LOCK:
+        info = _MCP_CLIENT_TOOLS.get(key)
+    if not info or info.get("transport") != "stdio":
+        return {"error": "node-local agent command tool is unavailable"}
+    # Chat carries no relay lease. Mutations requiring a private caller identity
+    # fail closed in the MCP adapter until the authenticated binding is supplied.
+    return await _mcp_call_tool(key, {"command": command})
+
 
 async def dispatch_tool_call(server_id: str, tool_name: str, arguments: dict, timeout_s: float = 120.0) -> dict:
     """Dispatch an execution call directly to a target MCP server by ID and tool name."""

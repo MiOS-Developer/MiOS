@@ -75,239 +75,236 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 15131 keys.
-
-| Section | Keys | Env prefix |
-|---|---|---|
-| `migration` | 29 | `MIOS_MIGRATION_` |
-| `tune` | 3 | `MIOS_TUNE_` |
-| `security` | 238 | `MIOS_SECURITY_` |
-| `firewall` | 12 | `MIOS_FIREWALL_` |
-| `ssot_consumers` | 3 | `MIOS_SSOT_CONSUMERS_` |
-| `ssot_tables` | 3 | `MIOS_SSOT_TABLES_` |
-| `unit_bases` | 21 | `MIOS_UNIT_BASES_` |
-| `unit_projection` | 8 | `MIOS_UNIT_PROJECTION_` |
-| `updates` | 9 | `MIOS_UPDATES_` |
-| `identity` | 13 | `MIOS_IDENTITY_` |
-| `user` | 2 | `MIOS_USER_` |
-| `accounts` | 21 | `MIOS_ACCOUNTS_` |
-| `mios` | 3 | `MIOS_MIOS_` |
-| `agent_passport` | 1 | `MIOS_AGENT_PASSPORT_` |
-| `repos` | 41 | `MIOS_REPOS_` |
-| `build` | 214 | `MIOS_BUILD_` |
-| `ai_tag` | 3 | `MIOS_AI_TAG_` |
-| `aihints` | 3 | `MIOS_AIHINTS_` |
-| `selfimprove` | 15 | `MIOS_SELFIMPROVE_` |
-| `shared_login` | 26 | `MIOS_SHARED_LOGIN_` |
-| `portal` | 85 | `MIOS_PORTAL_` |
-| `mcp` | 203 | `MIOS_MCP_` |
-| `settings_page` | 12 | `MIOS_SETTINGS_PAGE_` |
-| `auth` | 6 | `MIOS_AUTH_` |
-| `autounattend` | 14 | `MIOS_AUTOUNATTEND_` |
-| `network` | 38 | `MIOS_NETWORK_` |
-| `registry` | 6 | `MIOS_REGISTRY_` |
-| `k3s` | 155 | `MIOS_K3S_` |
-| `management_mesh` | 5 | `MIOS_MANAGEMENT_MESH_` |
-| `power` | 4 | `MIOS_POWER_` |
-| `hardware` | 22 | `MIOS_HARDWARE_` |
-| `metal` | 22 | `MIOS_METAL_` |
-| `meta` | 4 | `MIOS_META_` |
-| `verbs` | 1793 | `MIOS_VERBS_` |
-| `install_phases` | 2 | `MIOS_INSTALL_PHASES_` |
-| `messages` | 38 | `MIOS_MESSAGES_` |
-| `smoke_tests` | 4 | `MIOS_SMOKE_TESTS_` |
-| `search` | 8 | `MIOS_SEARCH_` |
-| `hermes` | 4 | `MIOS_HERMES_` |
-| `gpu` | 38 | `MIOS_GPU_` |
-| `sandbox` | 6 | `MIOS_SANDBOX_` |
-| `laws` | 45 | `MIOS_LAWS_` |
-| `boot_trust` | 13 | `MIOS_BOOT_TRUST_` |
-| `pkg` | 2 | `MIOS_PKG_` |
-| `ttyd` | 15 | `MIOS_TTYD_` |
-| `agents` | 79 | `MIOS_AGENTS_` |
-| `gateway` | 11 | `MIOS_GATEWAY_` |
-| `blades` | 6 | `MIOS_BLADES_` |
-| `nodes` | 30 | `MIOS_NODES_` |
-| `lanes` | 20 | `MIOS_LANES_` |
-| `cost` | 5 | `MIOS_COST_` |
-| `audit` | 1 | `MIOS_AUDIT_` |
-| `worker_tools` | 4 | `MIOS_WORKER_TOOLS_` |
-| `slo` | 4 | `MIOS_SLO_` |
-| `sched` | 13 | `MIOS_SCHED_` |
-| `scheduler` | 8 | `MIOS_SCHEDULER_` |
-| `admission` | 3 | `MIOS_ADMISSION_` |
-| `reflect` | 1 | `MIOS_REFLECT_` |
-| `drift_monitor` | 5 | `MIOS_DRIFT_MONITOR_` |
-| `schema` | 1 | `MIOS_SCHEMA_` |
-| `refactor` | 3 | `MIOS_REFACTOR_` |
-| `debt` | 12 | `MIOS_DEBT_` |
-| `shell_session` | 10 | `MIOS_SHELL_SESSION_` |
-| `powershell` | 8 | `MIOS_POWERSHELL_` |
-| `consensus` | 7 | `MIOS_CONSENSUS_` |
-| `drift` | 102 | `MIOS_DRIFT_` |
-| `dispatch` | 117 | `MIOS_DISPATCH_` |
-| `council` | 4 | `MIOS_COUNCIL_` |
-| `web_research` | 12 | `MIOS_WEB_RESEARCH_` |
-| `knowledge` | 26 | `MIOS_KNOWLEDGE_` |
-| `hitl` | 3 | `MIOS_HITL_` |
-| `memory` | 16 | `MIOS_MEMORY_` |
-| `run_template` | 4 | `MIOS_RUN_TEMPLATE_` |
-| `aci` | 2 | `MIOS_ACI_` |
-| `dci` | 3 | `MIOS_DCI_` |
-| `refine` | 9 | `MIOS_REFINE_` |
-| `planner` | 2 | `MIOS_PLANNER_` |
-| `polish` | 4 | `MIOS_POLISH_` |
-| `passport` | 6 | `MIOS_PASSPORT_` |
-| `daemon` | 26 | `MIOS_DAEMON_` |
-| `budget` | 4 | `MIOS_BUDGET_` |
-| `os_control` | 13 | `MIOS_OS_CONTROL_` |
-| `computer_use` | 21 | `MIOS_COMPUTER_USE_` |
-| `observability` | 14 | `MIOS_OBSERVABILITY_` |
-| `gossip` | 3 | `MIOS_GOSSIP_` |
-| `agntcy` | 5 | `MIOS_AGNTCY_` |
-| `a2a` | 16 | `MIOS_A2A_` |
-| `agent_cli` | 359 | `MIOS_AGENT_CLI_` |
-| `ide` | 61 | `MIOS_IDE_` |
-| `monitor` | 2 | `MIOS_MONITOR_` |
-| `keybindings` | 593 | `MIOS_KEYBINDINGS_` |
-| `browser` | 23 | `MIOS_BROWSER_` |
-| `owui` | 45 | `MIOS_OWUI_` |
-| `recipes` | 90 | `MIOS_RECIPES_` |
-| `skills` | 11 | `MIOS_SKILLS_` |
-| `reliability` | 3 | `MIOS_RELIABILITY_` |
-| `agent_pipe` | 39 | `MIOS_AGENT_PIPE_` |
-| `lsfs` | 4 | `MIOS_LSFS_` |
-| `offline` | 3 | `MIOS_OFFLINE_` |
-| `llamacpp` | 283 | `MIOS_LLAMACPP_` |
-| `enhanced_session` | 4 | `MIOS_ENHANCED_SESSION_` |
-| `remote` | 282 | `MIOS_REMOTE_` |
-| `windows` | 2206 | `MIOS_WINDOWS_` |
-| `containers` | 828 | `MIOS_CONTAINERS_` |
-| `nanokvm` | 59 | `MIOS_NANOKVM_` |
-| `guacamole` | 58 | `MIOS_GUACAMOLE_` |
-| `streaming` | 29 | `MIOS_STREAMING_` |
-| `flatpak` | 12 | `MIOS_FLATPAK_` |
-| `appearance` | 6 | `MIOS_APPEARANCE_` |
-| `graphics` | 5 | `MIOS_GRAPHICS_` |
-| `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1319 | `MIOS_DESKTOP_` |
-| `image` | 32 | `MIOS_IMAGE_` |
-| `install` | 4 | `MIOS_INSTALL_` |
-| `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
-| `deployment` | 64 | `MIOS_DEPLOYMENT_` |
-| `edge` | 9 | `MIOS_EDGE_` |
-| `hwcaps` | 3 | `MIOS_HWCAPS_` |
-| `packages` | 145 | `MIOS_PACKAGES_` |
-| `browser_ai` | 5 | `MIOS_BROWSER_AI_` |
-| `orchestration` | 3 | `MIOS_ORCHESTRATION_` |
-| `virt` | 5 | `MIOS_VIRT_` |
-| `gaming` | 18 | `MIOS_GAMING_` |
-| `boot` | 38 | `MIOS_BOOT_` |
-| `sbom` | 8 | `MIOS_SBOM_` |
-| `ports` | 174 | `MIOS_PORTS_` |
-| `urls` | 2 | `MIOS_URLS_` |
-| `generator` | 1 | `MIOS_GENERATOR_` |
-| `services` | 1 | `MIOS_SERVICES_` |
-| `pods` | 21 | `MIOS_PODS_` |
-| `adguard` | 9 | `MIOS_ADGUARD_` |
-| `mios-find` | 75 | `MIOS_MIOS_FIND_` |
-| `compliance` | 8 | `MIOS_COMPLIANCE_` |
-| `deploy` | 102 | `MIOS_DEPLOY_` |
-| `vm` | 29 | `MIOS_VM_` |
-| `vfio` | 8 | `MIOS_VFIO_` |
-| `cockpit` | 3 | `MIOS_COCKPIT_` |
-| `headscale` | 5 | `MIOS_HEADSCALE_` |
-| `tailscale` | 228 | `MIOS_TAILSCALE_` |
-| `greenboot` | 13 | `MIOS_GREENBOOT_` |
-| `aliases` | 2 | `MIOS_ALIASES_` |
-| `bootstrap` | 60 | `MIOS_BOOTSTRAP_` |
-| `host` | 36 | `MIOS_HOST_` |
-| `wsl2` | 58 | `MIOS_WSL2_` |
-| `terminal` | 127 | `MIOS_TERMINAL_` |
-| `theme` | 559 | `MIOS_THEME_` |
-| `branding` | 27 | `MIOS_BRANDING_` |
-| `btop` | 61 | `MIOS_BTOP_` |
-| `dashboard` | 9 | `MIOS_DASHBOARD_` |
-| `apps` | 15 | `MIOS_APPS_` |
-| `preflight` | 12 | `MIOS_PREFLIGHT_` |
-| `quadlets` | 11 | `MIOS_QUADLETS_` |
-| `env` | 11 | `MIOS_ENV_` |
-| `finetune` | 54 | `MIOS_FINETUNE_` |
-| `artifacts` | 22 | `MIOS_ARTIFACTS_` |
-| `storage` | 26 | `MIOS_STORAGE_` |
-| `database` | 20 | `MIOS_DATABASE_` |
-| `psi` | 7 | `MIOS_PSI_` |
-| `logging` | 9 | `MIOS_LOGGING_` |
-| `networks` | 5 | `MIOS_NETWORKS_` |
-| `images` | 13 | `MIOS_IMAGES_` |
-| `editions` | 27 | `MIOS_EDITIONS_` |
-| `blade` | 254 | `MIOS_BLADE_` |
-| `cat` | 7 | `MIOS_CAT_` |
-| `field` | 92 | `MIOS_FIELD_` |
-| `dotfiles` | 190 | `MIOS_DOTFILES_` |
-| `rde` | 22 | `MIOS_RDE_` |
-| `workspace` | 19 | `MIOS_WORKSPACE_` |
-| `shell` | 3 | `MIOS_SHELL_` |
-| `ssh` | 43 | `MIOS_SSH_` |
-| `gitconfig` | 7 | `MIOS_GITCONFIG_` |
-| `git_pre_commit` | 12 | `MIOS_GIT_PRE_COMMIT_` |
-| `templates_parity` | 4 | `MIOS_TEMPLATES_PARITY_` |
-| `template_exclude` | 1 | `MIOS_TEMPLATE_EXCLUDE_` |
-| `templates` | 360 | `MIOS_TEMPLATES_` |
-| `template_script_rules` | 2 | `MIOS_TEMPLATE_SCRIPT_RULES_` |
-| `template_registry` | 2 | `MIOS_TEMPLATE_REGISTRY_` |
-| `kargs` | 9 | `MIOS_KARGS_` |
-| `testing` | 29 | `MIOS_TESTING_` |
-| `pipeline` | 26 | `MIOS_PIPELINE_` |
-| `langx` | 3 | `MIOS_LANGX_` |
-| `template_validation` | 2 | `MIOS_TEMPLATE_VALIDATION_` |
-| `template_gate` | 3 | `MIOS_TEMPLATE_GATE_` |
-| `resolver` | 4 | `MIOS_RESOLVER_` |
-| `tasks` | 12 | `MIOS_TASKS_` |
-| `hostshim` | 2 | `MIOS_HOSTSHIM_` |
-| `namespace_census` | 1 | `MIOS_NAMESPACE_CENSUS_` |
-| `docs` | 71 | `MIOS_DOCS_` |
-| `legibility` | 67 | `MIOS_LEGIBILITY_` |
-| `eval` | 5 | `MIOS_EVAL_` |
-| `ci` | 118 | `MIOS_CI_` |
-| `tests` | 13 | `MIOS_TESTS_` |
-| `determinism` | 7 | `MIOS_DETERMINISM_` |
-| `layers` | 36 | `MIOS_LAYERS_` |
-| `atlas` | 8 | `MIOS_ATLAS_` |
-| `variants` | 67 | `MIOS_VARIANTS_` |
-| `ps5` | 30 | `MIOS_PS5_` |
-| `spec` | 97 | `MIOS_SPEC_` |
-| `profiles` | 15 | `MIOS_PROFILES_` |
-| `rust` | 110 | `MIOS_RUST_` |
-| `tools` | 3 | `MIOS_TOOLS_` |
-| `generation` | 12 | `MIOS_GENERATION_` |
-| `system` | 3 | `MIOS_SYSTEM_` |
-| `mons_install` | 9 | `MIOS_MONS_INSTALL_` |
-| `mons` | 121 | `MIOS_MONS_` |
-| `mons_verify` | 6 | `MIOS_MONS_VERIFY_` |
-| `mons_persistence` | 9 | `MIOS_MONS_PERSISTENCE_` |
-| `node` | 13 | `MIOS_NODE_` |
-| `open_terminal` | 9 | `MIOS_OPEN_TERMINAL_` |
-| `windows_quadlets` | 29 | `MIOS_WINDOWS_QUADLETS_` |
-| `testlib` | 3 | `MIOS_TESTLIB_` |
-| `repro_gate` | 5 | `MIOS_REPRO_GATE_` |
-| `namespace_bijection` | 2 | `MIOS_NAMESPACE_BIJECTION_` |
-| `verify_snapshot` | 2 | `MIOS_VERIFY_SNAPSHOT_` |
-| `android` | 9 | `MIOS_ANDROID_` |
-| `security_enroll` | 3 | `MIOS_SECURITY_ENROLL_` |
-| `typing` | 3 | `MIOS_TYPING_` |
-| `cli_contract` | 2 | `MIOS_CLI_CONTRACT_` |
-| `materialize` | 18 | `MIOS_MATERIALIZE_` |
-| `env_alias_guard` | 2 | `MIOS_ENV_ALIAS_GUARD_` |
-| `supply_chain` | 5 | `MIOS_SUPPLY_CHAIN_` |
-| `snapshots` | 2 | `MIOS_SNAPSHOTS_` |
-| `projector_coverage` | 10 | `MIOS_PROJECTOR_COVERAGE_` |
-| `selinux` | 46 | `MIOS_SELINUX_` |
-| `presets` | 4 | `MIOS_PRESETS_` |
-| `devcontainer` | 6 | `MIOS_DEVCONTAINER_` |
-| `scripts` | 7 | `MIOS_SCRIPTS_` |
-| `user_units` | 561 | `MIOS_USER_UNITS_` |
-| `unit_templates` | 6 | `MIOS_UNIT_TEMPLATES_` |
+| Section | Env prefix |
+|---|---|
+| `migration` | `MIOS_MIGRATION_` |
+| `tune` | `MIOS_TUNE_` |
+| `security` | `MIOS_SECURITY_` |
+| `firewall` | `MIOS_FIREWALL_` |
+| `ssot_consumers` | `MIOS_SSOT_CONSUMERS_` |
+| `ssot_tables` | `MIOS_SSOT_TABLES_` |
+| `unit_bases` | `MIOS_UNIT_BASES_` |
+| `unit_projection` | `MIOS_UNIT_PROJECTION_` |
+| `updates` | `MIOS_UPDATES_` |
+| `identity` | `MIOS_IDENTITY_` |
+| `user` | `MIOS_USER_` |
+| `accounts` | `MIOS_ACCOUNTS_` |
+| `mios` | `MIOS_MIOS_` |
+| `agent_passport` | `MIOS_AGENT_PASSPORT_` |
+| `repos` | `MIOS_REPOS_` |
+| `build` | `MIOS_BUILD_` |
+| `ai_tag` | `MIOS_AI_TAG_` |
+| `aihints` | `MIOS_AIHINTS_` |
+| `selfimprove` | `MIOS_SELFIMPROVE_` |
+| `shared_login` | `MIOS_SHARED_LOGIN_` |
+| `portal` | `MIOS_PORTAL_` |
+| `mcp` | `MIOS_MCP_` |
+| `settings_page` | `MIOS_SETTINGS_PAGE_` |
+| `auth` | `MIOS_AUTH_` |
+| `autounattend` | `MIOS_AUTOUNATTEND_` |
+| `network` | `MIOS_NETWORK_` |
+| `registry` | `MIOS_REGISTRY_` |
+| `k3s` | `MIOS_K3S_` |
+| `management_mesh` | `MIOS_MANAGEMENT_MESH_` |
+| `power` | `MIOS_POWER_` |
+| `hardware` | `MIOS_HARDWARE_` |
+| `metal` | `MIOS_METAL_` |
+| `meta` | `MIOS_META_` |
+| `verbs` | `MIOS_VERBS_` |
+| `install_phases` | `MIOS_INSTALL_PHASES_` |
+| `messages` | `MIOS_MESSAGES_` |
+| `smoke_tests` | `MIOS_SMOKE_TESTS_` |
+| `search` | `MIOS_SEARCH_` |
+| `hermes` | `MIOS_HERMES_` |
+| `gpu` | `MIOS_GPU_` |
+| `sandbox` | `MIOS_SANDBOX_` |
+| `laws` | `MIOS_LAWS_` |
+| `boot_trust` | `MIOS_BOOT_TRUST_` |
+| `pkg` | `MIOS_PKG_` |
+| `ttyd` | `MIOS_TTYD_` |
+| `agents` | `MIOS_AGENTS_` |
+| `gateway` | `MIOS_GATEWAY_` |
+| `blades` | `MIOS_BLADES_` |
+| `nodes` | `MIOS_NODES_` |
+| `lanes` | `MIOS_LANES_` |
+| `cost` | `MIOS_COST_` |
+| `audit` | `MIOS_AUDIT_` |
+| `worker_tools` | `MIOS_WORKER_TOOLS_` |
+| `slo` | `MIOS_SLO_` |
+| `sched` | `MIOS_SCHED_` |
+| `scheduler` | `MIOS_SCHEDULER_` |
+| `admission` | `MIOS_ADMISSION_` |
+| `reflect` | `MIOS_REFLECT_` |
+| `drift_monitor` | `MIOS_DRIFT_MONITOR_` |
+| `schema` | `MIOS_SCHEMA_` |
+| `refactor` | `MIOS_REFACTOR_` |
+| `debt` | `MIOS_DEBT_` |
+| `shell_session` | `MIOS_SHELL_SESSION_` |
+| `powershell` | `MIOS_POWERSHELL_` |
+| `consensus` | `MIOS_CONSENSUS_` |
+| `drift` | `MIOS_DRIFT_` |
+| `dispatch` | `MIOS_DISPATCH_` |
+| `council` | `MIOS_COUNCIL_` |
+| `web_research` | `MIOS_WEB_RESEARCH_` |
+| `knowledge` | `MIOS_KNOWLEDGE_` |
+| `hitl` | `MIOS_HITL_` |
+| `memory` | `MIOS_MEMORY_` |
+| `run_template` | `MIOS_RUN_TEMPLATE_` |
+| `aci` | `MIOS_ACI_` |
+| `dci` | `MIOS_DCI_` |
+| `refine` | `MIOS_REFINE_` |
+| `planner` | `MIOS_PLANNER_` |
+| `polish` | `MIOS_POLISH_` |
+| `passport` | `MIOS_PASSPORT_` |
+| `daemon` | `MIOS_DAEMON_` |
+| `budget` | `MIOS_BUDGET_` |
+| `os_control` | `MIOS_OS_CONTROL_` |
+| `computer_use` | `MIOS_COMPUTER_USE_` |
+| `observability` | `MIOS_OBSERVABILITY_` |
+| `gossip` | `MIOS_GOSSIP_` |
+| `agntcy` | `MIOS_AGNTCY_` |
+| `a2a` | `MIOS_A2A_` |
+| `agent_cli` | `MIOS_AGENT_CLI_` |
+| `ide` | `MIOS_IDE_` |
+| `monitor` | `MIOS_MONITOR_` |
+| `keybindings` | `MIOS_KEYBINDINGS_` |
+| `browser` | `MIOS_BROWSER_` |
+| `owui` | `MIOS_OWUI_` |
+| `recipes` | `MIOS_RECIPES_` |
+| `skills` | `MIOS_SKILLS_` |
+| `reliability` | `MIOS_RELIABILITY_` |
+| `agent_pipe` | `MIOS_AGENT_PIPE_` |
+| `lsfs` | `MIOS_LSFS_` |
+| `offline` | `MIOS_OFFLINE_` |
+| `llamacpp` | `MIOS_LLAMACPP_` |
+| `enhanced_session` | `MIOS_ENHANCED_SESSION_` |
+| `remote` | `MIOS_REMOTE_` |
+| `windows` | `MIOS_WINDOWS_` |
+| `containers` | `MIOS_CONTAINERS_` |
+| `nanokvm` | `MIOS_NANOKVM_` |
+| `guacamole` | `MIOS_GUACAMOLE_` |
+| `streaming` | `MIOS_STREAMING_` |
+| `flatpak` | `MIOS_FLATPAK_` |
+| `appearance` | `MIOS_APPEARANCE_` |
+| `graphics` | `MIOS_GRAPHICS_` |
+| `ai` | `MIOS_AI_` |
+| `desktop` | `MIOS_DESKTOP_` |
+| `image` | `MIOS_IMAGE_` |
+| `install` | `MIOS_INSTALL_` |
+| `bootc_install` | `MIOS_BOOTC_INSTALL_` |
+| `deployment` | `MIOS_DEPLOYMENT_` |
+| `edge` | `MIOS_EDGE_` |
+| `hwcaps` | `MIOS_HWCAPS_` |
+| `packages` | `MIOS_PACKAGES_` |
+| `browser_ai` | `MIOS_BROWSER_AI_` |
+| `orchestration` | `MIOS_ORCHESTRATION_` |
+| `virt` | `MIOS_VIRT_` |
+| `gaming` | `MIOS_GAMING_` |
+| `boot` | `MIOS_BOOT_` |
+| `sbom` | `MIOS_SBOM_` |
+| `ports` | `MIOS_PORTS_` |
+| `urls` | `MIOS_URLS_` |
+| `generator` | `MIOS_GENERATOR_` |
+| `services` | `MIOS_SERVICES_` |
+| `pods` | `MIOS_PODS_` |
+| `adguard` | `MIOS_ADGUARD_` |
+| `mios-find` | `MIOS_MIOS_FIND_` |
+| `compliance` | `MIOS_COMPLIANCE_` |
+| `deploy` | `MIOS_DEPLOY_` |
+| `vm` | `MIOS_VM_` |
+| `vfio` | `MIOS_VFIO_` |
+| `cockpit` | `MIOS_COCKPIT_` |
+| `headscale` | `MIOS_HEADSCALE_` |
+| `tailscale` | `MIOS_TAILSCALE_` |
+| `greenboot` | `MIOS_GREENBOOT_` |
+| `aliases` | `MIOS_ALIASES_` |
+| `bootstrap` | `MIOS_BOOTSTRAP_` |
+| `host` | `MIOS_HOST_` |
+| `wsl2` | `MIOS_WSL2_` |
+| `terminal` | `MIOS_TERMINAL_` |
+| `theme` | `MIOS_THEME_` |
+| `branding` | `MIOS_BRANDING_` |
+| `apps` | `MIOS_APPS_` |
+| `preflight` | `MIOS_PREFLIGHT_` |
+| `quadlets` | `MIOS_QUADLETS_` |
+| `env` | `MIOS_ENV_` |
+| `finetune` | `MIOS_FINETUNE_` |
+| `artifacts` | `MIOS_ARTIFACTS_` |
+| `storage` | `MIOS_STORAGE_` |
+| `database` | `MIOS_DATABASE_` |
+| `psi` | `MIOS_PSI_` |
+| `logging` | `MIOS_LOGGING_` |
+| `networks` | `MIOS_NETWORKS_` |
+| `images` | `MIOS_IMAGES_` |
+| `editions` | `MIOS_EDITIONS_` |
+| `blade` | `MIOS_BLADE_` |
+| `cat` | `MIOS_CAT_` |
+| `field` | `MIOS_FIELD_` |
+| `dotfiles` | `MIOS_DOTFILES_` |
+| `rde` | `MIOS_RDE_` |
+| `workspace` | `MIOS_WORKSPACE_` |
+| `shell` | `MIOS_SHELL_` |
+| `ssh` | `MIOS_SSH_` |
+| `gitconfig` | `MIOS_GITCONFIG_` |
+| `git_pre_commit` | `MIOS_GIT_PRE_COMMIT_` |
+| `templates_parity` | `MIOS_TEMPLATES_PARITY_` |
+| `template_exclude` | `MIOS_TEMPLATE_EXCLUDE_` |
+| `templates` | `MIOS_TEMPLATES_` |
+| `template_script_rules` | `MIOS_TEMPLATE_SCRIPT_RULES_` |
+| `template_registry` | `MIOS_TEMPLATE_REGISTRY_` |
+| `kargs` | `MIOS_KARGS_` |
+| `testing` | `MIOS_TESTING_` |
+| `pipeline` | `MIOS_PIPELINE_` |
+| `langx` | `MIOS_LANGX_` |
+| `template_validation` | `MIOS_TEMPLATE_VALIDATION_` |
+| `template_gate` | `MIOS_TEMPLATE_GATE_` |
+| `resolver` | `MIOS_RESOLVER_` |
+| `tasks` | `MIOS_TASKS_` |
+| `hostshim` | `MIOS_HOSTSHIM_` |
+| `namespace_census` | `MIOS_NAMESPACE_CENSUS_` |
+| `docs` | `MIOS_DOCS_` |
+| `legibility` | `MIOS_LEGIBILITY_` |
+| `eval` | `MIOS_EVAL_` |
+| `ci` | `MIOS_CI_` |
+| `tests` | `MIOS_TESTS_` |
+| `determinism` | `MIOS_DETERMINISM_` |
+| `layers` | `MIOS_LAYERS_` |
+| `atlas` | `MIOS_ATLAS_` |
+| `variants` | `MIOS_VARIANTS_` |
+| `ps5` | `MIOS_PS5_` |
+| `spec` | `MIOS_SPEC_` |
+| `profiles` | `MIOS_PROFILES_` |
+| `rust` | `MIOS_RUST_` |
+| `tools` | `MIOS_TOOLS_` |
+| `generation` | `MIOS_GENERATION_` |
+| `user_preset` | `MIOS_USER_PRESET_` |
+| `system` | `MIOS_SYSTEM_` |
+| `mons_install` | `MIOS_MONS_INSTALL_` |
+| `mons` | `MIOS_MONS_` |
+| `mons_persistence` | `MIOS_MONS_PERSISTENCE_` |
+| `node` | `MIOS_NODE_` |
+| `diff_accrual` | `MIOS_DIFF_ACCRUAL_` |
+| `open_terminal` | `MIOS_OPEN_TERMINAL_` |
+| `windows_quadlets` | `MIOS_WINDOWS_QUADLETS_` |
+| `testlib` | `MIOS_TESTLIB_` |
+| `repro_gate` | `MIOS_REPRO_GATE_` |
+| `namespace_bijection` | `MIOS_NAMESPACE_BIJECTION_` |
+| `verify_snapshot` | `MIOS_VERIFY_SNAPSHOT_` |
+| `android` | `MIOS_ANDROID_` |
+| `security_enroll` | `MIOS_SECURITY_ENROLL_` |
+| `typing` | `MIOS_TYPING_` |
+| `cli_contract` | `MIOS_CLI_CONTRACT_` |
+| `materialize` | `MIOS_MATERIALIZE_` |
+| `env_alias_guard` | `MIOS_ENV_ALIAS_GUARD_` |
+| `supply_chain` | `MIOS_SUPPLY_CHAIN_` |
+| `snapshots` | `MIOS_SNAPSHOTS_` |
+| `projector_coverage` | `MIOS_PROJECTOR_COVERAGE_` |
+| `selinux` | `MIOS_SELINUX_` |
+| `presets` | `MIOS_PRESETS_` |
+| `devcontainer` | `MIOS_DEVCONTAINER_` |
+| `scripts` | `MIOS_SCRIPTS_` |
+| `user_units` | `MIOS_USER_UNITS_` |
+| `unit_templates` | `MIOS_UNIT_TEMPLATES_` |
 
 <!-- END GENERATED: names-registry -->
 

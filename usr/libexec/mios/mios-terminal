@@ -44,7 +44,7 @@ _mios_desktop_entry() {
         # a normal host desktop can never be adopted by a test invocation.
         local _socket _root
         _socket=$(/usr/bin/mios-toml-get keybindings.tmux.desktop socket_name) || return 64
-        _root=$(/usr/bin/mios-toml-get terminal socket_root) || return 64
+        _root=$(/usr/bin/mios-toml-get terminal.desktop socket_root) || return 64
         [[ "$_socket" == "$_test_sock" && "$(realpath -e -- "$_root" 2>/dev/null)" == "$_test_real" ]] \
             || { printf 'mios-terminal: test desktop must use the private test socket and root\n' >&2; return 64; }
     fi
@@ -60,7 +60,7 @@ while IFS='=' read -r _k _v; do
 done < <("$_libgen" tmux-client-env --root / 2>/dev/null || true)
 case "${1:-}" in
     --desktop) shift; _mios_desktop_entry "$@"; exit $? ;;
-    -h|--help) printf 'Usage: mios-terminal [--action terminal|ai|agents|system] [--agent NAME ARGS...] [--workspace [NAME ARGS...]] [--session NAME] [--new] [--bare] [--app ID [--console 0|1]] [--launcher] [--desktop] [--shell] [--picker] [--default]\nInside MiOS-Tmux: --launcher | --menu apps | --app ID | --float shell|lift|reap | --session-cycle next|prev | --new (each with --client NAME) | --reload\nWith no option, [terminal].default_action selects the app; an external SSH terminal first follows the administrator remote-login policy. --default is the authenticated post-login entry and resolves that same user policy without repeating login. --picker opens Systems/Apps/All explicitly; --shell opens a new plain shell. --desktop explicitly opens the native desktop. --session attaches NAME; --new starts a Tmux-OS session; --bare starts a bare Tmux-OS session; --app opens a TUI from [[terminal.tuis]]; --launcher enters the bare Tmux-OS session and opens the tmux-os launcher.\nAttach or create the MiOS human tmux session. AI workspaces resize between desktop and portrait layouts.\n'; exit 0 ;;
+    -h|--help) printf 'Usage: mios-terminal [--action terminal|ai|agents|system] [--agent NAME ARGS...] [--workspace [NAME ARGS...]] [--session NAME] [--new] [--bare] [--app ID [--console 0|1]] [--launcher] [--desktop] [--shell] [--picker] [--default]\nInside MiOS-Tmux: --launcher | --menu apps | --app ID | --float shell|lift|reap | --session-cycle next|prev | --new (each with --client NAME) | --reload\nWith no option, [terminal.desktop].default_action selects the app; an external SSH terminal first follows the administrator remote-login policy. --default is the authenticated post-login entry and resolves that same user policy without repeating login. --picker opens Systems/Apps/All explicitly; --shell opens a new plain shell. --desktop explicitly opens the native desktop. --session attaches NAME; --new starts a Tmux-OS session; --bare starts a bare Tmux-OS session; --app opens a TUI from [[terminal.tuis]]; --launcher enters the bare Tmux-OS session and opens the tmux-os launcher.\nAttach or create the MiOS human tmux session. AI workspaces resize between desktop and portrait layouts.\n'; exit 0 ;;
     --menu|--float|--session-cycle)
         # Bindings run these as `run-shell -b` jobs with an explicit TMUX_PANE; the executor names every target.
         [[ -n "${TMUX:-}" ]] || { printf 'mios-terminal: %s works inside MiOS-Tmux only\n' "$1" >&2; exit 64; }
@@ -126,7 +126,7 @@ case "${1:-}" in
                 exec "$_mios_session_program" desktop login --root /
             fi
             # The selector and desktop are explicit apps. Neither may override
-            # [terminal].default_action before the shared native resolver below.
+            # [terminal.desktop].default_action before the shared native resolver below.
         fi ;;
     *) printf 'mios-terminal: unsupported option: %s\n' "$1" >&2; exit 64 ;;
 esac

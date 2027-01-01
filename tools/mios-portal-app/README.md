@@ -29,6 +29,14 @@ its own; it simply renders the Portal that the agent-pipe already serves.
 > (which bundles the SDK + Gradle). The MiOS box only needs to be reachable over
 > the tailnet so the WebView has something to load.
 
+## Fullscreen Portal from Android Terminal
+
+In the full mobile build, tap the **Portal** key at the right end of the MiOS keyboard’s top row while typing in Android Terminal. Portal fills the display. Use **Tools → Return to Terminal** to return directly, or use Back at the beginning of the tab’s history. Browser navigation and text entry remain in their respective apps.
+
+The private browser activity uses Android’s translucent activity lifecycle with a solid page background. Terminal can remain visible to Android beneath it without showing its contents through the browser. This path needs no overlay or screen-capture permission. The keyboard sends no text or URL with the launch request. Home, Recents, screen lock and unrelated apps can still background Terminal. For split screen, start in the standalone MiOS Portal browser and select **Tools → Open Terminal beside Portal**.
+
+For a private network Portal, **Tools → Tailscale at startup** opens the instructions and Android VPN settings. Verify the intended VPN in Android settings because another app may own an active tunnel.
+
 ## Build a signed APK (Android Studio — easiest)
 1. **Android Studio → Open** → select this folder (`tools/mios-portal-app`).
    Let it sync (it provides Gradle + SDK; it will regenerate the gradle
@@ -50,6 +58,25 @@ gradle wrapper --gradle-version 8.7
 ./gradlew assembleRelease            # unsigned -> app/build/outputs/apk/release/
 # then sign with apksigner using your keystore.
 ```
+
+## Optional mobile app-only Portal browser package
+
+To build a standalone mobile browser APK without registering a HOME launcher
+role, system keyboard IME, or launcher/wallpaper permissions, set
+`-PmiosAppOnly=true`:
+
+```bash
+./gradlew -PmiosAppOnly=true assembleRelease
+```
+
+This package uses the distinct `io.mios.portal.app` application ID (preserving
+the default `io.mios.portal` MiOS Home + Portal package and the
+`io.mios.portal.tv` TV package). It removes `HomeLauncherActivity`,
+`MiOSKeyboardService`, `QUERY_ALL_PACKAGES`, and `SET_WALLPAPER`, keeps a
+single standard mobile `LAUNCHER` entry for `MainActivity`, and hides the
+`MiOS Home` launcher action in Tools. `-PmiosAppOnly=true` and
+`-PmiosTvBrowser=true` are mutually exclusive. Use the ordinary release signing
+flow before device installation.
 
 ## Optional browser-only Android TV package
 

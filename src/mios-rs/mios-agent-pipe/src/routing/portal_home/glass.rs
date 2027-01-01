@@ -640,7 +640,8 @@ mod tests {
             "prefers-reduced-transparency:reduce",
             "prefers-reduced-motion:reduce",
             // The bar, the question and the cards share one material and corner.
-            ".mh-top,.mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}",
+            ".mh-ask-row,.mh-card{background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}",
+            ".mh-top{grid-area:top;background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad);",
             "min-height:max(var(--mh-hero),var(--mh-touch));border-radius:var(--mh-rad-in)",
             ".mh-ask-row:focus-within{border-color:var(--c-link)}",
             ".mh-drop{position:absolute",

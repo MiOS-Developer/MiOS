@@ -73,7 +73,7 @@ def crl_persist_revoke(path: str, cache: dict, ids) -> int:
     added = len(merged) - len(dict.fromkeys(existing))
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
         json.dump({"revoked": merged}, fh)
     os.replace(tmp, path)            # atomic publish
     crl_reload(path, cache)                         # cache-bust so the next check sees it

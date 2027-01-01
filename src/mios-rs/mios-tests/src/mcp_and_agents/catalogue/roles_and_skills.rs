@@ -254,7 +254,8 @@ fn export(own: &str) -> Got<Done> {
     write(&dir.path().join("user.toml"), own);
     only_settings(miosd("mios-owui-install-skills"), dir.path())
         .args(["--export", "--root"])
-        .args([repo()])
+        // It refuses a source below a link, and /root is one on Fedora's image systems.
+        .args([repo().canonicalize()?])
         .done()
 }
 fn shipped_ids() -> Vec<String> {

@@ -27,24 +27,6 @@ Do NOT keep CPUs in fixed performance governor indefinitely when the machine is 
 
 <!-- mios-src:2608fbb3e646 from usr/libexec/mios/hw/cpu_governor.py:4-12 -->
 
-### "L1.2", "L1.1", "Disabled"
-
-"L1.2", "L1.1", "Disabled"
-
-<!-- mios-src:945dbf639682 from usr/libexec/mios/hw/gpu_powerd.py:30-30 -->
-
-### MiOS GPU Slicing, Partitioning & Container Device Interface...
-
-MiOS GPU Slicing, Partitioning & Container Device Interface (CDI) Engine.
-
-Manages fractional GPU hardware compute allocation:
-1. Physical GPU Discovery: Detects NVIDIA (Ampere, Hopper, Blackwell) and AMD (CDNA, RDNA) compute devices.
-2. Declarative MIG Partitioning: Validates and configures Multi-Instance GPU profiles.
-3. Dynamic CDI Generation: Synthesizes OCI-compliant Container Device Interface specifications
-   so Podman Quadlet containers can attach isolated GPU fractions without root privileges.
-
-<!-- mios-src:e89e537a1da8 from usr/libexec/mios/hw/gpu_slice.py:4-12 -->
-
 ### Power-supply state detector (mios-powerd) and battery-aware...
 
 Power-supply state detector (mios-powerd) and battery-aware AI inference downscaler.

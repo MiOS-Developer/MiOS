@@ -226,6 +226,11 @@ pub fn rewrite_spec(spec: &str, names: &[String], tag: &str) -> Result<String, S
             && l.contains(" = ")
             && l.trim_end().ends_with(&format!("-{main_release}"))
     };
+    // Fedora 45 GCC 16 + annobin-13.28 hits an intermittent `double free or corruption (!prev)`
+    // ICE inside gcc-annobin under fat LTO + -O3 on C++23 <format> (hyprlauncher IPCFinder.cpp).
+    // Opt out of LTO and annobin in the main preamble while keeping all standard RPM hardening.
+    let has_lto_opt_out = lines.iter().any(|l| l.trim() == "%global _lto_cflags %{nil}");
+    let has_annobin_opt_out = lines.iter().any(|l| l.trim() == "%undefine _annotated_build");
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         if let Some(kept) = keep_sdk(l) {
@@ -236,6 +241,18 @@ pub fn rewrite_spec(spec: &str, names: &[String], tag: &str) -> Result<String, S
         }
         if i == release {
             out.push(l.replacen("%{?dist}", &format!(".{tag}%{{?dist}}"), 1));
+            if !has_lto_opt_out || !has_annobin_opt_out {
+                out.push(
+                    "# MiOS: avoid Fedora 45 GCC 16 annobin/LTO cc1plus ICE while keeping RPM hardening"
+                        .into(),
+                );
+                if !has_lto_opt_out {
+                    out.push("%global _lto_cflags %{nil}".into());
+                }
+                if !has_annobin_opt_out {
+                    out.push("%undefine _annotated_build".into());
+                }
+            }
         } else if pins_main(l) {
             let t = l.trim_end();
             out.push(format!("{}{tagged_release}", &t[..t.len() - main_release.len()]));
@@ -683,5 +700,20 @@ mod tests {
         for p in &s.patches {
             assert!(root.join(p).is_file(), "{p}");
         }
+    }
+
+    #[test]
+    fn rewritten_spec_disables_lto_and_annobin_in_preamble_once() {
+        let out = rewrite_spec(SPEC_057, &["a.patch".into()], "mios5").unwrap();
+        assert_eq!(out.matches("%global _lto_cflags %{nil}").count(), 1, "{out}");
+        assert_eq!(out.matches("%undefine _annotated_build").count(), 1, "{out}");
+        let rel = out.find("Release:").unwrap();
+        let lto = out.find("%global _lto_cflags %{nil}").unwrap();
+        let anno = out.find("%undefine _annotated_build").unwrap();
+        let desc = out.find("%description").unwrap();
+        assert!(rel < lto && lto < anno && anno < desc, "{out}");
+        let twice = rewrite_spec(&out.replace(".mios5%{?dist}", "%{?dist}"), &[], "mios5").unwrap();
+        assert_eq!(twice.matches("%global _lto_cflags %{nil}").count(), 1, "{twice}");
+        assert_eq!(twice.matches("%undefine _annotated_build").count(), 1, "{twice}");
     }
 }

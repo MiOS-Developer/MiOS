@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-# AI-hint: Stdlib asyncio unit tests for mios_batch (WS-A6 batch coalescing).
-# AI-related: usr/lib/mios/agent-pipe/mios_batch.py
+# AI-hint: Stdlib asyncio unit tests for mios_pipe.scheduler.batch (WS-A6 batch coalescing).
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/scheduler/batch.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
-"""Unit tests for mios_batch (WS-A6)."""
+"""Unit tests for mios_pipe.scheduler.batch (WS-A6)."""
 
 import asyncio
 import sys
 import time
 
-import mios_batch as mb
+import mios_pipe.scheduler.batch as mb
 
 _fails = 0
 

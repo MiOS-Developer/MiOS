@@ -8,11 +8,12 @@ import logging
 import os
 from mios_pipe.kernel.config import env_str   # noqa: E402
 import time
-from typing import Optional
+from typing import Any, Callable, Optional
 
 import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 import mios_capreg
 # The MCP resource projections of verbs/recipes/skills live with the rest of the
@@ -29,8 +30,27 @@ from mios_dci import (
 
 log = logging.getLogger("mios-agent-pipe")
 
-_VERB_CATALOG: dict = {}
-_A2A_PEERS: dict = {}
+
+class McpToolManifest(BaseModel):
+    """Typed wire schema for external MCP tool advertisements (ROADMAP #1774)."""
+
+    model_config = ConfigDict(extra="allow")
+    name: str
+    description: str = ""
+    inputSchema: dict[str, Any] = Field(default_factory=dict)
+
+
+class CapabilityAdvertisement(BaseModel):
+    """Typed wire schema for /v1/capabilities advertisement envelopes (ROADMAP #1774)."""
+
+    model_config = ConfigDict(extra="allow")
+    verbs: list[dict[str, Any]] = Field(default_factory=list)
+    skills: list[dict[str, Any]] = Field(default_factory=list)
+    mcp_tools: list[McpToolManifest] = Field(default_factory=list)
+
+
+_VERB_CATALOG: dict[str, Any] = {}
+_A2A_PEERS: dict[str, Any] = {}
 _A2A_PEERS_LOCK = None
 _KERNEL = None
 _COST_LEDGER = None
@@ -61,16 +81,33 @@ RUN_TEMPLATE_ENABLE = False
 _MCP_CLIENT_TOOLS = None
 _MCP_CLIENT_LOCK = None
 
-def configure(*, verb_catalog=None, a2a_peers=None, a2a_peers_lock=None,
-              kernel=None, cost_ledger=None, cost_model=None,
-              cost_accounting_enable=None, cost_budget_usd=None, tracer=None,
-              backend=None, verb_to_openai_tool=None, recipe_to_openai_tool=None,
-              skill_to_openai_tool=None, load_recipe_catalog=None, skill_list=None,
-              skill_fetch=None, user_rbac_filter=None, match_user_cfg=None,
-              toml_section=None, cap_skills=None, get_client=None, kg_lookup=None,
-              execute_skill=None, run_dci_flow=None, offline_posture=None,
-              prompt_registry=None, db_read=None, run_template_enable=None,
-              mcp_client_tools=None, mcp_client_lock=None) -> None:
+def configure(*, verb_catalog: Optional[dict[str, Any]] = None,
+              a2a_peers: Optional[dict[str, Any]] = None,
+              a2a_peers_lock: Any = None,
+              kernel: Any = None, cost_ledger: Any = None, cost_model: Any = None,
+              cost_accounting_enable: Optional[bool] = None,
+              cost_budget_usd: Optional[float] = None, tracer: Any = None,
+              backend: Optional[str] = None,
+              verb_to_openai_tool: Optional[Callable[..., Any]] = None,
+              recipe_to_openai_tool: Optional[Callable[..., Any]] = None,
+              skill_to_openai_tool: Optional[Callable[..., Any]] = None,
+              load_recipe_catalog: Optional[Callable[..., Any]] = None,
+              skill_list: Optional[Callable[..., Any]] = None,
+              skill_fetch: Optional[Callable[..., Any]] = None,
+              user_rbac_filter: Optional[Callable[..., Any]] = None,
+              match_user_cfg: Optional[Callable[..., Any]] = None,
+              toml_section: Optional[Callable[..., Any]] = None,
+              cap_skills: Optional[Callable[..., Any]] = None,
+              get_client: Optional[Callable[..., Any]] = None,
+              kg_lookup: Optional[Callable[..., Any]] = None,
+              execute_skill: Optional[Callable[..., Any]] = None,
+              run_dci_flow: Optional[Callable[..., Any]] = None,
+              offline_posture: Optional[Callable[..., Any]] = None,
+              prompt_registry: Any = None,
+              db_read: Optional[Callable[..., Any]] = None,
+              run_template_enable: Optional[bool] = None,
+              mcp_client_tools: Any = None,
+              mcp_client_lock: Any = None) -> None:
     """Inject server.py's runtime deps under their EXACT original names. Objects
     (catalog/peers/ledger/tracer/kernel) are passed BY REFERENCE so server-side
     mutation stays visible; the moved logic is byte-identical."""
@@ -137,7 +174,7 @@ def configure(*, verb_catalog=None, a2a_peers=None, a2a_peers_lock=None,
         g["_MCP_CLIENT_LOCK"] = mcp_client_lock
 
 
-def _verb_annotations(permission: str, destructive: bool) -> dict:
+def _verb_annotations(permission: str, destructive: bool) -> dict[str, bool]:
     """MCP 2025-11-25 ToolAnnotations for a verb: read -> readOnlyHint; any
     other tier is a non-read-only write, destructive only when declared."""
     if permission == "read" and not destructive:

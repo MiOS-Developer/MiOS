@@ -195,8 +195,7 @@ pub const CASES: &[Case] = &[
                 Err(_) => drop(run("test").args(["-x".as_ref(), path.as_os_str()]).ok()?),
             }
         }
-        let microvm = run(repo().join("usr/libexec/mios/virt/mios_microvm.py"));
-        has(&microvm.args(["--help"]).ok()?, &["export-nbd"])
+        Ok(())
     }),
     ("developer scripts are classified with evidence", || {
         let class = setting(&["tools", "classification"]);
@@ -525,12 +524,11 @@ fn register_faults(scripts: &Table, found: &[&str]) -> Vec<String> {
     out
 }
 
-const MOVED: [(&str, &str); 7] = [
+const MOVED: [(&str, &str); 6] = [
     ("mios-lsfs", "storage"),
     ("mios-mdev-define-gen", "virt"),
     ("mios-shutdown", "boot"),
     ("mios-rechunk", "build"),
-    ("mios-enroll-secure-boot", "sec"),
     ("mios-flatpak-beta-migrate", "app"),
     ("mios-mcp-enable-tier0.sh", "mcp"),
 ];
@@ -583,7 +581,6 @@ fn retired_names() -> Check {
         "usr/share/doc/mios/reference/tool-index.md",
         "usr/share/mios/reference/manual-corpus.tsv",
         GRANDFATHERED,
-        "usr/libexec/mios/virt/mios_microvm.py",
     ];
     let read = [&callers[..], &indexes].concat();
     assert_eq!(present(repo(), &read), read);
