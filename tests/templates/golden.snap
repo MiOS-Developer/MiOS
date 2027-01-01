@@ -339,8 +339,7 @@ Wants=network.target
 Type=simple
 User=mios-sample-test
 Group=mios-sample-test
-WorkingDirectory=/usr/lib/mios/agent-pipe
-ExecStart=/usr/bin/python3 -m mios_pipe.sample-test
+ExecStart=/usr/bin/miosd run mios-sample-test
 Restart=on-failure
 RestartSec=5s
 

@@ -237,7 +237,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     /// The shipped palette, with one colour in lower case.
-    fn theme() -> String {
+    fn shipped_theme() -> String {
         let shipped = mios_resolver::palette::palette_defaults();
         let roles = "bg fg accent cursor success warning error muted subtle".split(' ');
         let theme: serde_json::Map<_, _> = roles
@@ -259,7 +259,7 @@ mod tests {
             let mut log = Vec::new();
             generate(&theme, base, &mut log).map(|()| log)
         };
-        let theme_text = theme();
+        let theme_text = shipped_theme();
         let shipped = |role: &str| mios_resolver::palette::palette_defaults()[role];
         for (palette, base, want) in [
             ("[1]", base.as_path(), "is not a JSON object"),

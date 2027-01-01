@@ -1,6 +1,7 @@
 // AI-hint: Tests of the firewall, DNS and served ports: the bake steps 30, 44 and 45, the boot-time tailnet-only openings, the VPN guard, and the routes tailscale serve gets on Linux and Windows.
 // AI-related: src/mios-rs/mios-tests/src/network_and_tailnet.rs, usr/libexec/mios/mios-rdp, automation/30-dns-config.sh, automation/44-firewall-ports.sh, automation/45-firewall.sh
 use crate::{remote_desktop_streaming::stage::miosd_in, support::*};
+use regex::Regex;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -316,7 +317,64 @@ fn guard_settings(vpn: &str) -> String {
     format!("[identity]\nusername = \"op\"\n[security.operator_tier]\nvalues = {values}\ntoggles = {toggles}\n{vpn}")
 }
 
+/// The elements of an XML file with their attributes, without the words.
+fn elements(xml: &str) -> BTreeSet<String> {
+    let comment = Regex::new("(?s)<!--.*?-->").unwrap();
+    let element = Regex::new(r"<(\w[^<>]*?)\s*/?>").unwrap();
+    let xml = comment.replace_all(xml, "");
+    let all = element.captures_iter(&xml).map(|one| one[1].to_owned());
+    all.filter(|one| !["short", "description"].contains(&one.as_str()))
+        .collect()
+}
+
 pub(super) const CASES: &[Case] = &[
+    (
+        "cluster pods get out, and in only to the kubelet and DNS",
+        || {
+            let word = |name: &str| shipped(name).as_str().unwrap().to_owned();
+            let pods = text("usr/lib/firewalld/zones/mios-pods.xml");
+            let out = text("usr/lib/firewalld/policies/mios-pods-out.xml");
+            let port =
+                |port: u16, protocol: &str| format!("port port=\"{port}\" protocol=\"{protocol}\"");
+            let source = |range| format!("source address=\"{}\"", word(range));
+            let zone = [
+                "zone".into(),
+                "forward".into(),
+                port(10250, "tcp"),
+                port(53, "udp"),
+                port(53, "tcp"),
+                source("k3s.cluster.cluster_cidr"),
+                source("k3s.cluster.service_cidr"),
+            ];
+            let policy = [
+                "policy target=\"ACCEPT\"".into(),
+                "ingress-zone name=\"mios-pods\"".into(),
+                format!(
+                    "egress-zone name=\"{}\"",
+                    word("network.firewalld_default_zone")
+                ),
+            ];
+            // Nothing more is in them: a service, a rule or a port would open the host.
+            assert_eq!(elements(pods), zone.into());
+            assert_eq!(elements(out), policy.into());
+            for more in [
+                "<service name=\"ssh\"/>",
+                "<rule>",
+                "<source-port port=\"1\" protocol=\"tcp\"/>",
+            ] {
+                let more = elements(&out.replace("</policy>", &format!("{more}</policy>")));
+                assert_eq!(more.len(), elements(out).len() + 1, "{more:?}");
+            }
+            let tracked =
+                files(r"^usr/lib/firewalld/(zones/mios-pods|policies/mios-pods-out)\.xml$");
+            assert_eq!(tracked.len(), 2);
+            // A reload of firewalld drops the containers' rules; netavark's helper puts them back.
+            let preset = text("usr/lib/systemd/system-preset/90-mios.preset");
+            let helper = "enable netavark-firewalld-reload.service";
+            assert!(preset.lines().any(|line| line == helper));
+            Ok(())
+        },
+    ),
     ("step 44 refuses a bad port before miosd runs", || {
         let (dir, _) = step("automation/44-firewall-ports.sh", &[]);
         let calls = dir.path().join("calls");

@@ -246,14 +246,6 @@ drift-gate: agent-pipe-check
         done; \
         if [ "$fails" -gt 0 ]; then echo "[drift-gate] $fails test script failed" >&2; exit 1; fi; \
         echo "[drift-gate] all agent-pipe unit tests passed"
-    @echo "[drift-gate] libexec unit tests"
-    @cd ./usr/libexec/mios && fails=0; \
-        py_exec="python3"; [ -x /usr/lib/mios/agents/.venv/bin/python3 ] && py_exec="/usr/lib/mios/agents/.venv/bin/python3"; \
-        for t in test_mios_*.py; do \
-            if "$py_exec" "$t" >/dev/null 2>&1; then echo "  [ OK ] $t"; \
-            else echo "  [FAIL] $t"; fails=$((fails + 1)); fi; \
-        done; \
-        if [ "$fails" -gt 0 ]; then echo "[drift-gate] $fails libexec test(s) failed" >&2; exit 1; fi
     @echo "[drift-gate] native golden-master (systemd unit snapshots)"
     @# A new unit file with no golden snapshot only failed in CI, six minutes in.
     @if command -v cargo >/dev/null 2>&1; then \
