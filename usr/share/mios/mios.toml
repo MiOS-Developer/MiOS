@@ -21415,6 +21415,7 @@ no_anim             = true       # the blob's layer box moves with it: mios-shel
 # One event per ingress, not per output. Personal theme overrides stay on the device.
 event_sounds = true
 event_volume_db = -10
+notification_volume_db = -4
 event_theme = "mios-prompt-local"
 event_muted_apps = []
 event_cues = { notification = "message-new-instant", question = "dialog-question", warning = "dialog-warning", error = "dialog-error", failure = "suspend-error", logout = "service-logout", success = "complete" }
