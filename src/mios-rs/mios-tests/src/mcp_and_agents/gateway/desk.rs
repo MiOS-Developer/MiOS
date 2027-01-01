@@ -125,7 +125,7 @@ impl Desk {
         let server = repo().canonicalize()?.join("tools/lib/native.sh");
         let server = format!("{} mios-agent-relay run mios-mcp-server", server.display());
         let mut request = json!({"action": action, "adapter": server, "adapter_python": "/usr/bin/env",
-            "workspace": setting(&["mcp", "tmux", "workspace"]),
+            "workspace": workspace_policy(),
             "human_socket": setting(&["terminal", "desktop", "namespace"]),
             "session": self.session, "directory": self.home.dir.path(), "socket": self.socket});
         request["workspace"]["resource_command"] = NOTHING.into();

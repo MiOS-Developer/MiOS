@@ -20387,7 +20387,7 @@ linux       = "mini"
 windows     = "mini"
 
 # Global tmux session selector (miosd sessions): the default entry of every interactive
-# login (desktop terminal, Linux VT, SSH, ttyd) lists [keybindings].socket_name sessions on
+# login (desktop terminal, Linux VT, SSH, ttyd) lists [terminal.desktop].namespace sessions on
 # this node and on tailnet MiOS nodes, and starts new bare Tmux-OS sessions.
 [terminal.console_login]
 # Root-owned, private per-VT leases prevent delayed logout from reclaiming a new session.
@@ -20396,7 +20396,7 @@ state_directory = "/run/mios-console-sessions"
 [terminal.sessions]
 # Native shared selector entry; hosts may install a compatible session runtime separately.
 program = "/usr/bin/miosd"
-selector         = true        # false = attach [keybindings].terminal_session directly (previous behaviour)
+selector         = true        # false = attach [terminal.desktop].session directly (previous behaviour)
 new_session_name = "tmux-os"   # bare sessions: tmux-os, tmux-os-2, tmux-os-3, ...
 node_os          = ["linux"]   # tailnet peers with these OS values are queried as MiOS nodes
 node_host_glob   = "*"         # tailnet HostName filter for nodes
@@ -20459,7 +20459,7 @@ worker = "${MIOS_TERMINAL_SESSIONS_PROGRAM}"   # the installed miosd; readers re
 pam_service = "mios-remote-login"
 greeter_pam_service = "mios-remote-greeter"
 pam_environment = "/usr/share/mios/pam/remote-login.conf"
-session_command = ["/usr/libexec/mios/mios-terminal", "--default"]   # after real-PAM login: the [terminal].default_action app (the MiOS AI workspace), not the selector; --picker opens the selector, --shell a plain shell
+session_command = ["/usr/libexec/mios/mios-terminal", "--default"]   # after real-PAM login: the [terminal.desktop].default_action app (the MiOS AI workspace), not the selector; --picker opens the selector, --shell a plain shell
 command_timeout_ms = 2000
 startup_timeout_ms = 10000
 auth_timeout_seconds = 300
