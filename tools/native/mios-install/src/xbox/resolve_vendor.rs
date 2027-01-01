@@ -603,8 +603,7 @@ fn newest_asset(
 ) -> Result<(Value, Value)> {
     let url = format!("{}/{repo}/releases", github_api(cfg));
     let mut release = fetch(http, &format!("{url}/latest"), &GET)?.json()?;
-    let unfinished =
-        |release: &Value| release["draft"].truthy() || release["prerelease"].truthy();
+    let unfinished = |release: &Value| release["draft"].truthy() || release["prerelease"].truthy();
     if unfinished(&release) {
         return refuse(format!("{who} releases/latest returned a draft/prerelease"));
     }
@@ -1113,7 +1112,12 @@ mod tests {
             format!("<TR class=x><td><a href=\"https://github.com/gnif/LookingGlass/commit/{commit}\">c</a></td>\n\
                 <td><a href=\"/artifact/{build}/host\">Host</a></td></TR>")
         };
-        let page = ["<table>", &row("00000000dead", "B7-999"), &row("CDBA29F2aa77", "B8-rc1")].concat();
+        let page = [
+            "<table>",
+            &row("00000000dead", "B7-999"),
+            &row("CDBA29F2aa77", "B8-rc1"),
+        ]
+        .concat();
         let rows = |page: &str| {
             let to = format!("/artifact/file/host/{sha}/1/x.bin");
             let link = "HEAD https://l.test/artifact/B8-rc1/host";
@@ -1297,7 +1301,12 @@ mod tests {
             release("v7.6.11", "-", &digest, &["P-a-x64.msi", "P-b-x64.msi"]),
             release("", "-", &digest, &["P-x64-x64.msi"]),
         ];
-        let good = release("v7.6.10", "-", &digest, &["P-7.6.10-x64.msi", "P-7.6.10-arm64.msi"]);
+        let good = release(
+            "v7.6.10",
+            "-",
+            &digest,
+            &["P-7.6.10-x64.msi", "P-7.6.10-arm64.msi"],
+        );
         let http = |listed: Value| {
             Fake::default()
                 .json(&format!("{API}/releases/latest"), newest.clone())
@@ -1313,7 +1322,10 @@ mod tests {
             ("pwsh", http(dict! {"message" => "no list"})),
             ("fastfetch", both),
         ] {
-            assert_eq!(why(resolve_github_asset(&cfg(tool), &http, tool, false)), none);
+            assert_eq!(
+                why(resolve_github_asset(&cfg(tool), &http, tool, false)),
+                none
+            );
         }
     }
 
