@@ -55,29 +55,33 @@ function elements(text) {
 
 const layout = qml("KeyboardLayout.qml")
 const released = {shiftActive: false, capsActive: false, ctrlActive: false, altActive: false, superActive: false, symbolsActive: false}
+const noMic = {micAvailable: false, micState: "", micText: "", micSource: "", micCount: 0}
 
 // Every key each row shows, as [label, key].
 function rows(state) {
-    const scope = {...released, loginOnly: false, theme: {appIcon: 48}, Glass: {inset: 8}, ...state}
-    scope.keyboardRoot = own(scope, layout, "isUpper shiftLabels compact")
+    const scope = {...released, ...noMic, loginOnly: false, theme: {appIcon: 48}, Glass: {inset: 8}, ...state}
+    scope.keyboardRoot = own(scope, layout, "isUpper shiftLabels compact micOpen")
     const shown = (body, modelData) => {
         const key = Object.assign(Object.create(scope), {modelData})
+        if (/ action: /.test(body)) own(key, body, "action")
         return /\bvisible: /.test(body) && !value(body, "visible", key) ? [] : [["text", "key"].map(name => value(body, name, key))]
     }
-    return elements(layout.split("id: layoutCol")[1]).filter(e => e.type === "Row").map(row => elements(row.body).flatMap(e =>
+    const ownPart = body => body.slice(0, body.search(/\b[A-Z]\w* \{/))
+    const visible = row => !/\bvisible: /.test(ownPart(row.body)) || value(row.body, "visible", scope)
+    return elements(layout.split("id: layoutCol")[1]).filter(e => e.type === "Row" && visible(e)).map(row => elements(row.body).flatMap(e =>
         e.type === "KeyButton" ? shown(e.body) : value(e.body, "model", scope).flatMap(data => shown(elements(e.body)[0].body, data))))
 }
 const highlight = scope => own(scope, layout, "homeRow focusedButton",
     "rowButtons moveHorizontal moveVertical navigate activateFocused home")
 
-function typed(char, key, state, bridge) {
+function typed(char, key, state, bridge, call = "dispatchChar") {
     const sent = [], active = {address: "0x1f"}
-    const scope = {...released, targetInput: null, Hyprland: {activeToplevel: active, dispatch: e => sent.push(e)},
+    const scope = {...released, micOpen: false, targetInput: null, Hyprland: {activeToplevel: active, dispatch: e => sent.push(e)},
         DockLamp: {addressOf: w => w.address}, ...state,
         imBridge: {active: false, local: true, keyboardVisible: true, navigationRequested: true, targetAddress: "0x1f",
-            commit: t => sent.push("commit:" + t), ...bridge}}
-    own(scope, qml("VirtualKeyboard.qml"), "", "dispatchChar buildMods clearTemporaryMods chordFor shortcutExpr sendHyprShortcut")
-    scope.dispatchChar(char, key)
+            commit: t => sent.push("commit:" + t), cancelVoice: () => sent.push("no voice"), ...bridge}}
+    own(scope, qml("VirtualKeyboard.qml"), "", "dispatchChar dispatchKey dispatchBackspace dispatchEnter buildMods clearTemporaryMods chordFor shortcutExpr sendHyprShortcut")
+    scope[call](char, key)
     return sent
 }
 const shortcut = (mods, key) => [`hl.dsp.send_shortcut({mods = "${mods}", key = "${key}", window = "address:0x1f"})`]
@@ -98,6 +102,11 @@ const checks = {
         for (const [char, key, state] of [["a", "a", {}], ["A", "a", shift], ["é", "eacute", {}], [" ", "space", {}], ["!", "1", shift]])
             same(typed(char, key, state, {active: true}), ["commit:" + char])
         same(typed("c", "c", ctrl, {active: true}), shortcut("CTRL", "c"))
+        // A key pressed while dictating only ends the dictation.
+        for (const call of ["dispatchChar", "dispatchKey", "dispatchBackspace", "dispatchEnter"]) {
+            same(typed("Left", "Left", {micOpen: true}, {active: true}, call), ["no voice"], call)
+            assert.match(typed("a", "a", {}, {}, call)[0], /^hl\.dsp\.send_shortcut/, call)
+        }
     },
     fingers() {
         const letters = [], scope = {...released, keyAt: point => point.button, compact: true, contacts: {}, touchCount: 0, maxConcurrent: 0,
@@ -114,7 +123,11 @@ const checks = {
         onPressed([ctrl]); onCanceled([ctrl]); assert.equal(scope.ctrlActive, false)
         onPressed([ctrl]); scope.releaseContacts(); same([ctrl.button.heldCount, scope.ctrlActive], [0, false])
         onPressed([enter]); onCanceled([enter]); same(letters, [])
-        onPressed([enter]); onReleased([enter]); same(letters, ["Enter"])
+        onPressed([enter]); onReleased([enter]); same(letters.splice(0), ["Enter"])
+        // The microphone keys wait for the release too, and the key has to be the same one still.
+        const record = key(4, "mic_stop", () => letters.push("Stop"))
+        onPressed([record]); same(letters, []); onReleased([record]); same(letters.splice(0), ["Stop"])
+        onPressed([record]); record.button.key = "mic_"; onReleased([record]); same(letters, [])
     },
     layouts() {
         const printable = Array.from({length: 94}, (_, i) => String.fromCharCode(33 + i))
@@ -130,6 +143,15 @@ const checks = {
             }
             same([...printable, "Space"].filter(c => !seen.has(c)), [], "characters no layer shows")
         }
+        // A microphone adds its keys beside the others; while dictating they take the top row.
+        const mic = {width: 1600, micAvailable: true, micSource: "DualSense", micCount: 2, micText: "Front"}, names = row => row.map(k => k[1])
+        const quiet = rows({width: 1600}), ready = rows(mic), open = micState => rows({...mic, micState})
+        same([ready[0].slice(0, -2), ready.slice(1)], [quiet[0], quiet.slice(1)])
+        same(ready[0].slice(-2), [["Mic", "mic_record"], ["DualSense ›", "mic_next"]])
+        same(names(rows({...mic, micSource: "", micCount: 0})[0]).slice(-1), ["mic_record"])
+        same(names(rows({...mic, loginOnly: true})[0]).filter(k => k.startsWith("mic_")), [], "the sign-in has no microphone")
+        same([open("recording")[0], open("recording").slice(1)], [[["● Stop", "mic_stop"], ["Listening · Front", "mic_source"], ["Cancel", "mic_cancel"]], quiet.slice(1)])
+        same(names(open("processing")[0]), ["mic_", "mic_source", "mic_cancel"], "nothing left to stop")
         assert.match(binding(layout, "fontSizeMode"), /HorizontalFit/)
         // The Portal app's Android keyboard has the compact symbol rows.
         const java = fs.readFileSync("tools/mios-portal-app/app/src/main/java/io/mios/portal/MiOSKeyboardView.java", "utf8")
@@ -159,16 +181,22 @@ const checks = {
             run(layout, opened, real)
             assert.equal(real.focusedButton[1], "q", opened)
         }
+        // While dictating it starts on Stop, the first key of the top row.
+        for (const [micOpen, at] of [[true, [0, 0]], [false, [2, 0]]]) {
+            Object.assign(real, {cursorRow: 3, cursorCol: 12, micOpen})
+            run(layout, "onMicOpenChanged", real)
+            same([real.cursorRow, real.cursorCol], at)
+        }
     },
     dock() {
         const src = qml("Sidebar.qml").split("id: dock\n")[1]
         const dock = (root, more = {}) => {
             const scope = {root: {mobile: false, fullscreen: false, fieldKeyboard: false, oskWanted: false, autohide: false, outputName: "A", ...root},
                 DockConfig: {oskEnabled: true, oskHeight: 300}, QS: {Quickshell: {screens: [1]}}, Hyprland: {focusedMonitor: null},
-                theme: {dockHeight: 50, topHeight: 30}, Glass: {gap: 5}, screenW: 400, screenH: 1000, visible: true, ui: 1, drawerProgress: 0,
-                expandedHeight: 500, expandedReserved: 100, reserveNudge: 0, ...more}
-            return own(scope, src, "keyboardSeat keyboardOpen keyboardHeight compactHeight keyboardReveal compactVisualHeight reserveNone "
-                + "toggleKeyboardShown expandedTarget implicitHeight exclusiveZone", "zoneFor reserveExpectedNow")
+                theme: {dockHeight: 50, topHeight: 30}, Glass: {gap: 5}, heldHeight: 0, heldWidth: 0, screenW: 400, screenH: 1000, visible: true, ui: 1, drawerProgress: 0,
+                expandedHeight: 500, expandedReserved: 100, reserveNudge: 0, expanded: false, ...more}
+            return own(scope, src, "keyboardSeat keyboardOpen keyboardHeight compactHeight keyboardReveal reserveNone "
+                + "toggleKeyboardShown expandedTarget targetHeight implicitHeight exclusiveZone", "zoneFor reserveExpectedNow")
         }
         const osk = {mobile: true, oskWanted: true}, two = {screens: [1, 2]}
         for (const [name, root, more, height, zone] of [
@@ -190,9 +218,16 @@ const checks = {
         // The open drawer grows by the keyboard's height, up to the top bar.
         for (const [root, screenH, toggle, height] of [[{}, 1000, false, 500], [{oskWanted: true}, 1000, true, 800],
             [{oskWanted: true}, 700, true, 600], [osk, 1000, false, 850], [osk, 900, false, 800]]) {
-            const d = dock(root, {drawerProgress: 1, screenH})
+            const d = dock(root, {expanded: true, drawerProgress: 1, screenH})
             same([d.toggleKeyboardShown, d.implicitHeight], [toggle, height], JSON.stringify([root, screenH]))
         }
+        // The surface keeps the largest height asked for while the keyboard moves, and lets go once it has arrived.
+        const later = [], moving = own(dock({mobile: true}, {visualHeight: 400, visualWidth: 9, targetWidth: 9, Qt: {callLater: f => later.push(f)}}),
+            src, "atTarget", "holdExtent settleExtent")
+        moving.holdExtent(); later.pop()()
+        same([moving.targetHeight, moving.implicitHeight], [50, 400], "the height shrinks while it moves")
+        moving.visualHeight = 50; moving.settleExtent()
+        same(moving.implicitHeight, 50, "the height stays after it has arrived")
         const focus = (expanded, loginWindow) => value(src, "WlrLayershell.keyboardFocus",
             {expanded, expandedPanel: {loginWindow}, WlrKeyboardFocus: {Exclusive: "all", None: "none"}})
         same([focus(true, false), focus(true, true), focus(false, false)], ["all", "none", "none"])

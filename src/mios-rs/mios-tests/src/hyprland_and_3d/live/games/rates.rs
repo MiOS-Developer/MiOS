@@ -11,15 +11,14 @@ fn island_right(state: &Value, window: Option<f64>) -> bool {
     let text = state["fps_text"].as_str().unwrap_or_default();
     let rate = |key: &str| state[key].as_f64().unwrap_or(-9.0);
     let (host, own) = (rate("fps"), rate("window_fps"));
-    let output = if host >= 0.0 {
-        format!("{host} FPS")
-    } else {
-        "FPS —".into()
+    // While its own rate is unknown, the output shows a dash only.
+    let whole = match window {
+        _ if host < 0.0 => "—".into(),
+        Some(_) => format!("{host}/{own}"),
+        None => format!("{host} FPS"),
     };
-    match window {
-        Some(want) => text == format!("{output}/{own} FPS") && agrees(own, want, 0.12, 2.0),
-        None => !text.is_empty() && !text.contains('/') && own == -1.0,
-    }
+    let right = window.map_or(own == -1.0, |want| agrees(own, want, 0.12, 2.0));
+    text == whole && right
 }
 /// The video client's own last measured rate.
 fn client_rate(log: &str) -> Option<f64> {
@@ -164,14 +163,14 @@ pub fn judged_right() -> Check {
     assert!(agrees(24.0, 25.5, 0.08, 1.5) && !agrees(24.0, 60.0, 0.08, 1.5));
     assert!(agrees(56.0, 60.0, 0.1, 1.5) && !agrees(53.0, 60.0, 0.1, 1.5));
     for (fps, own, text, want, good) in [
-        (60, 24, "60 FPS/24 FPS", Some(24.0), true),
-        (-1, 24, "FPS —/24 FPS", Some(24.0), true),
+        (60, 24, "60/24", Some(24.0), true),
+        (-1, 24, "—", Some(24.0), true),
         (60, -1, "60 FPS", None, true),
-        (60, 60, "60 FPS/60 FPS", Some(24.0), false),
-        (60, 24, "60 FPS/60 FPS", Some(24.0), false),
+        (60, 60, "60/60", Some(24.0), false),
+        (60, 24, "60/60", Some(24.0), false),
         (60, 24, "60 FPS", Some(24.0), false),
-        (60, 24, "60 FPS/24 FPS", None, false),
-        (60, -1, "60 FPS/-1 FPS", None, false),
+        (60, 24, "60/24", None, false),
+        (60, -1, "60/-1", None, false),
         (60, -1, "", None, false),
     ] {
         let state = json!({"fps": fps, "window_fps": own, "fps_text": text});

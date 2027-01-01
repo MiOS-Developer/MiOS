@@ -432,24 +432,150 @@ pub const CASES: &[Case] = &[
         assert!(glue.contains(asks));
         let never_asks = glue.replace(asks, "false");
         assert_eq!(s.glue(&never_asks, "cycle", "1", true)?.1, overlay);
-        // Some keys act on both; a plugin without Lua is told by its dispatcher.
-        for (verb, room_verb, flat) in [
-            ("toggle", "toggle", "shaderglass toggle\n"),
-            ("setup", "select", ""),
+        // A plugin without Lua is told by its dispatcher.
+        let select = "hyprctl eval hl.plugin.hypr3d.crt(\"select\")\n";
+        let dispatch = "hyprctl dispatch hypr3d:crt select\n";
+        for (room, wanted) in [
+            ("1", select.into()),
+            ("1 old", format!("{select}{dispatch}")),
         ] {
-            let eval = format!("hyprctl eval hl.plugin.hypr3d.crt(\"{room_verb}\")\n");
-            let dispatch = format!("hyprctl dispatch hypr3d:crt {room_verb}\n");
-            for (room, wanted) in [
-                ("1", format!("{eval}{flat}")),
-                ("1 old", format!("{eval}{dispatch}{flat}")),
-            ] {
-                let (done, calls) = s.glue(glue, verb, room, true)?;
-                assert_eq!(calls, wanted, "{}", done.err);
-                assert_eq!(done.code, 0, "{}", done.err);
-            }
+            let (done, calls) = s.glue(glue, "setup", room, true)?;
+            assert_eq!(calls, wanted, "{}", done.err);
+            assert_eq!(done.code, 0, "{}", done.err);
+        }
+        // A switch is never sent twice: once to the room, or once to the overlay that shares its look.
+        let room = "hyprctl eval hl.plugin.hypr3d.crt(\"toggle\")\n";
+        let asks = "\"$TOML_GET\" desktop.shaderglass native_enabled";
+        assert!(glue.contains(asks));
+        for (native, answer, wanted, code) in [
+            ("false", "1", room, 0),
+            ("false", "1 old", room, 1),
+            ("true", "1", "shaderglass toggle\n", 0),
+        ] {
+            let glue = glue.replace(asks, &format!("echo {native}"));
+            let (done, calls) = s.glue(&glue, "toggle", answer, true)?;
+            assert_eq!(
+                (&*calls, done.code),
+                (wanted, code),
+                "{native}: {}",
+                done.err
+            );
         }
         Ok(())
     }),
+    (
+        "a window's shader is switched in the room or not at all",
+        || {
+            needs(&["lua"])?;
+            let code = text("src/mios-rs/miosd/src/shaderglass.rs");
+            let lua = part(code, "let room = format!(\n        r#\"", "\"#");
+            let lua = lua.replace("{id}", "0x5").replace("{pid}", "7");
+            let stub = r#"
+local active, replies = ...
+local told = {}
+local room = {active = function() return active == "open" end}
+function room.crt_owner(op, id, pid)
+  assert(id == "0x5" and pid == 7)
+  told[#told + 1] = op
+  local result, enabled, mode, preset = replies:match("(%S+) (%S+) (%S+) (%S+)")
+  replies = replies:sub(#(result .. enabled .. mode .. preset) + 5)
+  return {result = result, enabled = enabled == "on", mode = mode, preset = preset}
+end
+hl = {plugin = active ~= "none" and {hypr3d = room} or nil}
+local ok, why = pcall(function()
+"#;
+            let end = "\nend)\nio.write(table.concat(told, ' '), ': ', ok and 'done' or why)";
+            let inactive = "MIOS_ROOM_INACTIVE";
+            let (on, off) = ("handled on room 2", "handled off room 2");
+            let differs = "room shader state mismatch";
+            let asked = |action: &str| format!("status {action} status");
+            for (action, room, replies, asks, outcome) in [
+                ("toggle", "open", [off, on, on], asked("toggle"), "done"),
+                ("toggle", "open", [on, off, off], asked("toggle"), "done"),
+                ("cycle", "open", [on, on, on], asked("cycle"), "done"),
+                // Only these two let the flat desktop take over: nothing was changed yet.
+                ("toggle", "closed", [on; 3], String::new(), inactive),
+                ("toggle", "none", [on; 3], String::new(), inactive),
+                (
+                    "toggle",
+                    "open",
+                    ["inactive off - -", on, on],
+                    "status".into(),
+                    inactive,
+                ),
+                (
+                    "toggle",
+                    "open",
+                    ["rejected off - -", on, on],
+                    "status".into(),
+                    "room shader target unavailable",
+                ),
+                (
+                    "toggle",
+                    "open",
+                    [off, "rejected on - -", on],
+                    "status toggle".into(),
+                    "room shader action rejected",
+                ),
+                (
+                    "toggle",
+                    "open",
+                    [off, "inactive on - -", on],
+                    "status toggle".into(),
+                    "room shader action rejected",
+                ),
+                ("toggle", "open", [off, on, off], asked("toggle"), differs),
+                (
+                    "toggle",
+                    "open",
+                    [off, on, "handled on flat 2"],
+                    asked("toggle"),
+                    differs,
+                ),
+                (
+                    "toggle",
+                    "open",
+                    [off, on, "handled on room 3"],
+                    asked("toggle"),
+                    differs,
+                ),
+                (
+                    "toggle",
+                    "open",
+                    [on; 3],
+                    asked("toggle"),
+                    "room shader did not change",
+                ),
+                (
+                    "cycle",
+                    "open",
+                    [on, off, off],
+                    asked("cycle"),
+                    "room shader did not change",
+                ),
+            ] {
+                let script = format!("{stub}{}{end}", lua.replace("{action}", action));
+                let replies = replies.map(|reply| format!("{reply} ")).concat();
+                let told = run("lua").args(["-", room, &replies]).input(&script).ok()?;
+                // Some versions of Lua put the line in front of the reason.
+                let (told, why) = told.split_once(": ").unwrap();
+                let right = told == asks && why.ends_with(outcome);
+                assert!(
+                    right,
+                    "{action} {room} {replies}: {told}: {why}, not {asks}: {outcome}"
+                );
+            }
+            // Any other failure ends it, so that no toggle runs twice.
+            ordered(
+                part(code, "match hypr.eval(&room) {", "\n    }\n"),
+                &[
+                    "Ok(()) => return Ok(",
+                    r#"Err(e) if e == "error: MIOS_ROOM_INACTIVE" || e == "MIOS_ROOM_INACTIVE" => {}"#,
+                    "Err(e) => return Err(e)",
+                ],
+            )
+        },
+    ),
     ("a silent notification bus does not hold the key", || {
         let wait = sg("notify_timeout_s").to_string().parse::<f64>()?;
         assert!(wait > 0.0 && wait <= 5.0, "{wait}");

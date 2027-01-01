@@ -1,7 +1,8 @@
 // AI-hint: Tests of the 3D room's effects: the plugin's patch series, its rendering settings and fixes, its shaders and keyboard focus on leaving the room.
-// AI-related: src/mios-rs/mios-tests/src/support.rs, tests/fixtures/hypr3d-shader.js, usr/share/mios/hyprland/patches, automation/65-bake-hyprland.sh
+// AI-related: src/mios-rs/mios-tests/src/support.rs, tests/fixtures/hypr3d-shader.js, usr/share/mios/shaderglass/crt/crt-geom.frag, usr/share/mios/hyprland/patches, automation/65-bake-hyprland.sh
 use super::{
     live::needs,
+    part,
     room::{changed, hypr3d, lines, patches, path},
 };
 use crate::support::*;
@@ -90,6 +91,8 @@ pub const CASES: &[Case] = &[
             ("crt_curvature", true),
             ("crt_scanlines", true),
             ("crt_default_on", false),
+            // Drawing the scene below the screen's size is the person's own choice.
+            ("allow_subnative_scene", false),
         ] {
             assert_eq!(render[key].as_bool(), Some(on), "{key}");
         }
@@ -132,7 +135,7 @@ pub const CASES: &[Case] = &[
         node.ok().map(drop)
     }),
     ("leaving the room gives a window the keyboard", || {
-        let patch = text(&path("input-transitions"));
+        let patch = text(&path("glass-snapshot-scope"));
         for order in [
             // The room's window, the window used before, the newest one, then any on the monitor.
             &[
@@ -144,7 +147,7 @@ pub const CASES: &[Case] = &[
             ][..],
             &["m_workspace->visible()", "noFocus()"],
             &[
-                "isSessionLocked()",
+                "const bool LOCKED = g_pSessionLockManager && g_pSessionLockManager->isSessionLocked()",
                 "LOCKED ? nullptr : roomExitFocusTarget(exitFocus)",
             ],
             // Read before the room clears it, restored once the windows are back.
@@ -167,6 +170,87 @@ pub const CASES: &[Case] = &[
         assert!(in_order("b a", &["a", "b"]).is_err());
         Ok(())
     }),
+    ("each room window has one CRT look of its own", || {
+        for (file, wanted) in CRT {
+            let added = lines(SCOPE, file, '+');
+            has(&added, wanted).map_err(|e| format!("{file}: {e}"))?;
+        }
+        let main = lines(SCOPE, "src/main.cpp", '+');
+        lacks(
+            &main,
+            &["invokeHyprctlCommand(\"keyword\", \"decoration:screen_shader"],
+        )?;
+        // Scanlines never brighten, and follow neither the screen nor the render scale.
+        lacks(
+            &lines(SCOPE, "src/Render/GLScene.cpp", '+'),
+            &[
+                "1.0+0.35*uCrtDotmask",
+                "clamp(C.rgb * scan",
+                "gl_FragCoord.y / uSceneScale",
+            ],
+        )?;
+        // Switching one window leaves the others and the whole screen alone.
+        let owner = part(
+            &main,
+            "static SCrtOwnerResult changeCrtOwner(",
+            "static void notifyCrtOwner(",
+        );
+        has(owner, OWNER)?;
+        lacks(
+            owner,
+            &["g_crtWindows.clear()", "g_crtGlobalOn =", "screen_shader"],
+        )?;
+        let shader = text(CRT_SHADER).split_whitespace().collect::<Vec<_>>();
+        has(&shader.join(" "), CRT_IN_ROOM)
+    }),
+    (
+        "the glass of a CRT window follows the shader's curve",
+        || {
+            needs(&["g++", "git"])?;
+            let dir = tempfile::tempdir()?;
+            let header = "src/Render/CRTContour.hpp";
+            let git = run("git")
+                .dir(dir.path())
+                .args(["apply", "--include", header]);
+            git.args([repo().join(path(SCOPE))]).ok()?;
+            let shipped = std::fs::read_to_string(dir.path().join(header))?;
+            // The plugin's own regression, which the build runs, and then the shader MiOS ships.
+            let test = lines(SCOPE, "tests/mios-bsp-regression.cpp", '+');
+            let start = "static void crtContourRegression() {";
+            let program = format!(
+                "#include \"{header}\"\n#include <fstream>\n#include <iterator>\n\
+            static void require(bool good) {{ if (!good) std::exit(1); }}\n\
+            {start}{}\n}}\nint main(int, char** shader) {{\n\
+            crtContourRegression();\n std::ifstream file(shader[1]);\n\
+            const std::string body{{std::istreambuf_iterator<char>(file), {{}}}};\n\
+            H3D::CRTContour::Native n;\n return n.load(body) && n.curved ? 0 : 2;\n}}\n",
+                part(&test, start, "\n}\n")
+            );
+            write(&dir.path().join("check.cpp"), &program);
+            let registers = "MiosCRTRegisters(0u, 2.2,";
+            let cut = text(CRT_SHADER).replace(registers, "MiosCRTRegisters(0u,");
+            assert_ne!(cut, text(CRT_SHADER));
+            write(&dir.path().join("cut.frag"), &cut);
+            let whole = repo().join(CRT_SHADER);
+            let judged = |shader: &std::path::Path| -> Result<i32, Box<dyn std::error::Error>> {
+                Ok(run(dir.path().join("check")).args([shader]).done()?.code)
+            };
+            // As shipped, then without the steps that fit the curve to the shader's.
+            for (steps, code) in [("i<5", 0), ("i<0", 1)] {
+                assert_eq!(shipped.matches("i<5").count(), 1);
+                write(&dir.path().join(header), &shipped.replace("i<5", steps));
+                let build = run("g++").dir(dir.path());
+                build
+                    .args(["-std=c++20", "-o", "check", "check.cpp"])
+                    .ok()?;
+                assert_eq!(judged(&whole)?, code, "{steps}");
+                if code == 0 {
+                    assert_eq!(judged(&dir.path().join("cut.frag"))?, 2, "a register short");
+                }
+            }
+            Ok(())
+        },
+    ),
     ("the image build checks the room plugin it built", || {
         let phase = text("automation/65-bake-hyprland.sh");
         in_order(
@@ -194,6 +278,121 @@ type Fix = (
     &'static [&'static str],
     &'static [&'static str],
 );
+/// The last patch: input, focus, dock glow, scene size, and one CRT look for the room and the flat desktop.
+const SCOPE: &str = "glass-snapshot-scope";
+const CRT_SHADER: &str = "usr/share/mios/shaderglass/crt/crt-geom.frag";
+/// What the last patch adds to each file for the CRT look of single windows.
+const CRT: &[(&str, &[&str])] = &[
+    (
+        "src/main.cpp",
+        &[
+            // A window has either the desktop's own shader or the room's scanlines, and neither over a pane.
+            "Compat::findWindowById(entity.id)",
+            "render.nativeGlass = !paneAttached && nativeRoomCrt(nativeOwner)",
+            "render.crtEnabled = !render.nativeGlass && !paneAttached",
+            // The next look goes to the window in view, if it is still there.
+            "targetCrtWindow(false)",
+            "!owner->mapped()",
+            "::Render::MiosShaderGlass::erase(owner)",
+            "g_roomCrtPresets[id]={PHLWINDOWREF(owner),next}",
+            "it->second.first.lock()!=owner",
+            // A window switched off stays off while the default is on.
+            "!crtOwnerExcluded(id,owner)",
+            "g_crtPeerDefaultSet?g_crtPeerDefault:g_crtWindows.empty()",
+            "g_crtOffOwners[id]=owner",
+            "g_crtWindows.erase(id)",
+            "fileOff.emplace(id,owner)",
+            "owner->backend().pid()==pid",
+            // The room and the flat desktop name a window's look alike.
+            "if(hasSharedCrtSelection(owner))",
+            "return sharedCrtPreset(owner)>=SharedCrtPreset::RoomCRTGeom",
+            "return sharedCrtPreset(owner)==SharedCrtPreset::NativeCRTGeom",
+            "sharedRoomCrtIndex(selected)%kCrtPresets.size()",
+            "::Render::MiosShaderGlass::hasSelection(owner)",
+            "::Render::MiosShaderGlass::selectedPreset(owner)",
+            // What miosd asks and is told.
+            "\"hypr3d\", \"crt_owner\"",
+            "lua_setfield(L,-2,\"result\")",
+            "lua_setfield(L,-2,\"enabled\")",
+            "lua_setfield(L,-2,\"preset\")",
+            "lua_setfield(L,-2,\"mode\")",
+            "lua_setfield(L,-2,\"error\")",
+        ],
+    ),
+    (
+        "src/Render/GLScene.cpp",
+        &[
+            // The look goes with every piece of a window, and pieces that differ are not drawn together.
+            "slab.front.nativeGlass = window.nativeGlass",
+            "slab.back.nativeGlass = slab.front.nativeGlass",
+            "front.nativeGlass = back.nativeGlass = poly.nativeGlass",
+            "ordered[j].nativeGlass == ordered[i].nativeGlass",
+            "slab.back.crtAppearance = slab.front.crtAppearance",
+            "front.crtAppearance = back.crtAppearance = poly.crtAppearance",
+            "ordered[j].crtAppearance == ordered[i].crtAppearance",
+            "glUniform1i(m_nativeGlass, ordered[i].nativeGlass ? 1 : 0)",
+            "glUniform1i(m_nativeGlass, feedback.nativeGlass ? 1 : 0)",
+            "ordered[i].crtEnabled && !ordered[i].nativeGlass",
+            // The installed shader; the room still opens without it.
+            "/usr/share/mios/shaderglass/crt/crt-geom.frag",
+            "native.find(\"uniform vec4 uGlassMetrics;\")",
+            "if (!sceneFS)\n        sceneFS = compileShader(GL_FRAGMENT_SHADER, sceneFragmentShader)",
+            // Picture, alpha and glass edge are bent alike.
+            "uNativeGlass && !tex_outside",
+            "miosCRTGeom(sample_coord, miosRoomSourceSize())",
+            "crtGeom_transform(crtGeom_vTexCoord)",
+            "crtCoverage = crtGeom_corner(edge_coord)",
+            "content.a = miosCRTNearest(edge_coord).a",
+            "coverage=min(coverage,crtCoverage)",
+            "C.rgb = corrected * C.a",
+            "hgMaterial(edge_coord)",
+            "miosCRTCoverageSDF(uv)",
+            "miosCRTGeometry(coord)",
+            "m_nativeContour.load(body)",
+            "m_nativeContour.clip(q)",
+            "m_nativeContour.inverse(q)",
+            "CRTContour::legacyInverse(q,M[0]/std::max(M[1],1.f),appearance.selected?appearance.radius:m_rq.crtRadius)",
+            // Scanlines lie on the window's own pixels.
+            "round(abs(uGlassUV.zw*uGlassSurface.zw)*vec2(textureSize(uTexture,0)))",
+            "crtPixel = edge_coord * crtSourceSize",
+            "crtFootprint=fwidth(crtPixel)",
+            "miosSVGScan(crtPixel.y,crtFootprint.y)",
+            "miosLegacyStripe(crtPixel.y,crtFootprint.y)",
+            "miosLegacyStripe(crtPixel.x,crtFootprint.x)",
+            "miosSVGMask(crtPixel,crtFootprint,25,brightFraction)",
+            "C.rgb *= miosLegacyCRTTransmission(row,col,uCrtScanlineWeight,uCrtDotmask)",
+            "(1.0 - 0.6 * depth) / (1.0 + 0.35 * depth)",
+        ],
+    ),
+];
+/// How one window is switched, and what is refused.
+const OWNER: &[&str] = &[
+    "before.enabled?\"off\":\"on\"",
+    "nativeRoomCrt(owner)&&(action==\"off\"||action==\"cycle\")",
+    "::Render::MiosShaderGlass::erase(owner)",
+    "::Render::MiosShaderGlass::set(owner,true)",
+    "MIOS_SHADERGLASS_PRESET_API",
+    "::Render::MiosShaderGlass::setPreset(owner,next)",
+    "SharedCrtPreset::RoomScanlinesClean ? SharedCrtPreset::NativeCRTGeom",
+    "attachedShaderPane(owner)",
+    "owner->backend().pid()!=pid",
+    "\"inactive\"",
+    "\"rejected\"",
+];
+/// The shared shader, with single spaces: only in the room is a window a part of a larger picture with soft edges.
+const CRT_IN_ROOM: &[&str] = &[
+    "#ifdef MIOS_NATIVE_GLASS vec2 miosRoomSourceSize(",
+    "round(abs(uGlassUV.zw * uGlassSurface.zw) * vec2(textureSize(tex, 0)))",
+    "uGlassUV.xy + vec2(uGlassSurface.x, 1.0 - uGlassSurface.y) * uGlassUV.zw",
+    "uGlassSurface.zw * vec2(uGlassUV.z, -uGlassUV.w)",
+    "0.5 / miosRoomSourceSize()",
+    "lo + span * clamp(uv, inset, vec2(1.0) - inset)",
+    "#ifdef MIOS_NATIVE_GLASS c.rgb = clamp(c.rgb / max(c.a, 0.0001), 0.0, miosCRTLimit()); #endif",
+    "#ifdef MIOS_NATIVE_GLASS vec2 source = miosRoomSourceSize(); #else",
+    "miosViewport = max(vec2(1.0), round(miosViewport))",
+    "vec2 source = miosViewport;",
+    "miosCRTGeometry(miosInputUV)",
+];
 const CRT_FILES: &[&str] = &[
     "src/HyprlandCompat/WindowCapture.cpp",
     "src/HyprlandCompat/WindowsCompat.cpp",
@@ -287,5 +486,20 @@ const FIXES: &[Fix] = &[
             "g_clientButtonLayer  = layer",
         ],
         &[],
+    ),
+    (
+        // A scene smaller than the screen is scaled up once, without smoothing or sharpening on top. Choosing a
+        // window's look no longer clears the whole screen's shader.
+        SCOPE,
+        &[
+            "sceneSubnative()",
+            "q.allowSubnativeScene ? 0.5f : 1.0f",
+            "s < floorScale",
+            "m_msaaDirtyCfg = true",
+            "ensureSceneFramebuffer(m_outputWidth, m_outputHeight, true)",
+            "!reconstruct && m_rq.fxaa",
+            "reconstruct ? 0.0f",
+        ],
+        &["decoration:screen_shader [[EMPTY]]"],
     ),
 ];

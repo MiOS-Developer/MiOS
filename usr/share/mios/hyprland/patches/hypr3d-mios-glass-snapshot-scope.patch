@@ -1,5 +1,5 @@
 # AI-hint: Ordered Hypr3D room input, focus handback, capture feedback, scene reconstruction, HDR, opacity, frost, damage reuse and snapshot scope. Preserves pinned upstream final tree 4a799291c1e76c3dcd48911627f1da2355390dcc (including tile sizing and native ShaderGlass owner-window selection and local atlas curvature and inverse display-space slab contour, per-owner preset cycling and client-local SVG scanlines and unified owner toggle/off/status, bounded linear HDR client-local SVG CRT transmission and shared per-owner 2D-room preset identity).
-# AI-related: usr/share/mios/mios.toml, tests/test-hypr3d-input-transitions.py, tests/test-hypr3d-dock-capture.py, tests/test-hypr3d-glass-snapshot-scope.py
+# AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/hyprland_and_3d/room.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/room_effects.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/glass.rs
 # Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch
 # MiOS room input for Hypr3D (applies after hypr3d-mios-pip-theatre.patch; spec docs/design/mios-global-bindings-final.md P1).
 # 
@@ -26,10 +26,10 @@
 # 
 # Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch
 # # AI-hint: Hypr3D 3D->2D keyboard transition (applies after hypr3d-mios-room-input.patch): leaving the room always hands the keyboard to a window. deactivate3D re-focuses, after the layout restore, the window the room had focused at exit; when the room had no aim focus (a quick 0.15-0.4 s re-toggle, or the crosshair on the floor) the window that had the keyboard in 2D when the room opened (saved by enter3D, kept across a re-entry during the exit); then the newest still-shown window in Hyprland's focus history; then the newest window on the room's monitor. Visible workspace, mapped, not no_focus only; never under a session lock. Without it clearAimFocus leaves the desktop with no focused window and typed keys go nowhere.
-# # AI-related: tests/test-hypr3d-input-transitions.py, tests/test-hypr3d-input-transitions-live.py, usr/share/mios/mios.toml [desktop.hyprland.hypr3d].patches, usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch
+# # AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/room_effects.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/room.rs, usr/share/mios/mios.toml [desktop.hyprland.hypr3d].patches, usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch
 # Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch
 # # AI-hint: Native dock capture glow uses padded exterior face-plane shadow polygons in existing BSP depth ordering; shared palette, soft opacity and bounded leases.
-# # AI-related: usr/share/mios/mios.toml [desktop.hyprland.hypr3d], usr/share/mios/quickshell/Config.qml, tests/test-hypr3d-dock-capture.py
+# # AI-related: usr/share/mios/mios.toml [desktop.hyprland.hypr3d], usr/share/mios/quickshell/Config.qml, src/mios-rs/mios-tests/src/hyprland_and_3d/room.rs
 # Consolidated from usr/share/mios/hyprland/patches/hypr3d-mios-scene-reconstruction.patch
 # MiOS Adaptive Rendering Fabric M3: opt-in subnative scene targets with native-grid bilinear reconstruction.
 # 

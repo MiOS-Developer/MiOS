@@ -874,8 +874,8 @@ impl App {
                 self.search.clone().unwrap_or_default().as_str(),
             ),
             Act::Family => {
-                let n = self.families.len();
-                self.family_override = Some(self.family_override.map(|i| (i + 1) % n).unwrap_or(0));
+                let shown = self.families.iter().position(|f| f == self.family());
+                self.family_override = Some(shown.map_or(0, |i| (i + 1) % self.families.len()));
                 self.status = format!("controller drawing: {}", self.family().title);
             }
             Act::Columns => {
@@ -4304,6 +4304,12 @@ mod tests {
             repeat: false,
         });
         assert_eq!(a.pad_dev, Some(1), "a release does not switch the drawing");
+        a.act(Act::Family);
+        assert_ne!(
+            a.family().id,
+            "xbox",
+            "the next family follows the shown one"
+        );
     }
 
     #[test]

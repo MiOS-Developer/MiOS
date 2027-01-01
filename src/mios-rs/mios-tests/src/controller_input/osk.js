@@ -62,7 +62,7 @@ handle('{"type":"control","control":"up","pressed":true}')
 assert.deepEqual(pressed, [["up", true]])
 
 // VirtualKeyboard: a key types through the bridge, and nothing without an active field.
-const keyboard = { targetInput: null, imBridge: { active: true, commit }, shiftActive: false, capsActive: false,
+const keyboard = { micOpen: false, targetInput: null, imBridge: { active: true, commit }, shiftActive: false, capsActive: false,
                    ctrlActive: false, altActive: false, superActive: false, clearTemporaryMods() {} }
 const { dispatchChar } = functions("VirtualKeyboard", ["dispatchChar"], keyboard)
 dispatchChar("x", "x")

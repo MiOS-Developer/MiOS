@@ -14,7 +14,8 @@ const TOML: &str = "usr/share/mios/mios.toml";
 const HOST: &str = "usr/share/mios/wallpaper/Host.qml";
 const LUA: &str = "usr/share/mios/hyprland/hyprland.lua";
 
-/// QML code must do what its rows say: (file, start of the code, [[names it uses, arguments, value, calls of "@" names]]).
+/// QML code must do what its rows say: (file, start of the code, [[names it uses, arguments, value or else what it
+/// changed, calls of "@" names]]).
 fn qml_gives(parts: &[(&str, &str, &str)]) -> Check {
     needs(&["node"])?;
     for (file, from, rows) in parts {
@@ -244,7 +245,11 @@ pub const CASES: &[Case] = &[
         let reads = "frameWindow = status.window || null";
         let asks = r#"["hyprctl", "mios-pacing", "status"]"#;
         let set = r#""desktop.topbar", "window_fps""#;
-        let shown = ["text: pill.fpsText", "window_fps: pill.windowFps"];
+        let shown = [
+            "text: pill.compactFps",
+            "Accessible.name: pill.fpsLabel",
+            "window_fps: pill.windowFps",
+        ];
         for (file, wanted) in [
             ("Config", &[reads][..]),
             ("Nested", &[reads, asks, set]),
@@ -283,10 +288,23 @@ pub const CASES: &[Case] = &[
             [{"remoteFrames": true, "outputFps": 59.94, "windowFps": 30}, [], "59.9 RDP FPS/30 FPS", []]]"#;
         let find = "function windowFpsFor(";
         let label = "readonly property string fpsText:";
+        // The bar itself has little room, and less while the sound level shares the place.
+        let short = r#"[
+            [{"remoteFrames": false, "outputFps": 144, "windowFps": 92, "sharingMeter": false}, [], "144/92", []],
+            [{"remoteFrames": false, "outputFps": 60, "windowFps": 0, "sharingMeter": false}, [], "60/0", []],
+            [{"remoteFrames": false, "outputFps": 144, "windowFps": -1, "sharingMeter": false}, [], "144 FPS", []],
+            [{"remoteFrames": false, "outputFps": -1, "windowFps": 30, "sharingMeter": false}, [], "—", []],
+            [{"remoteFrames": true, "outputFps": 59.94, "windowFps": -1, "sharingMeter": false}, [], "59.9", []],
+            [{"remoteFrames": false, "outputFps": 144, "windowFps": 92, "sharingMeter": true,
+              "soundGlyph": {"revealAmount": 0}}, [], "144/92", []],
+            [{"remoteFrames": false, "outputFps": 144, "windowFps": 92, "sharingMeter": true,
+              "soundGlyph": {"revealAmount": 0.5}}, [], "144", []]]"#;
+        let compact = "readonly property string compactFps:";
         qml_gives(&[
             ("usr/share/mios/quickshell/Config.qml", find, &rates),
             ("usr/share/mios/quickshell/Nested.qml", find, &rates),
             ("usr/share/mios/quickshell/PanelWindow.qml", label, labels),
+            ("usr/share/mios/quickshell/PanelWindow.qml", compact, short),
         ])
     }),
     ("the wallpaper steps once per shown frame", || {
@@ -294,66 +312,180 @@ pub const CASES: &[Case] = &[
             text(HOST),
             &[
                 r#"query["ctl"]"#,
-                "\n    property real fps:",
+                "\n    property real fps: launchFps\n",
                 "refFps: host.refFps",
                 r#"readonly property real refFps: num("ref", num("fps""#,
                 r#"xhr.open("GET", "file://" + host.ctl)"#,
+                "host.applyRate(xhr.responseText)",
+                // A wallpaper that gave up on the compositor tries it again; one that holds still has settled first.
+                "onTriggered: win.pacedRefused = false",
+                "interval: host.introMs + 1000\n                onTriggered: win.warming = false",
             ],
         )?;
         let daemon = text("tools/native/mios-wallpaperd/src/main.rs");
-        has(daemon, &[r#".env("QML_XHR_ALLOW_FILE_READ", "1")"#])?;
-        let rates = r#"[
-            [{"host": {"fps": 60, "refFps": 30}}, ["{\"wallpaper_fps\": 45}"], 45, []],
-            [{"host": {"fps": 60, "refFps": 30}}, ["{\"wallpaper_fps\": 0}"], 60, []],
-            [{"host": {"fps": 60, "refFps": 30}}, ["{\"wallpaper_fps\": 999}"], 240, []],
-            [{"host": {"fps": 60, "refFps": 30}}, [""], 30, []]]"#;
-        let told = r#"[
-            [{}, ["{\"wallpaper_paced\": true}"], true, []],
-            [{}, ["{\"wallpaper_paced\": \"yes\"}"], false, []],
-            [{}, [""], false, []]]"#;
-        let paced = r#"[
-            [{"pacedByCompositor": true, "pacedRefused": false, "fixedSteps": 0, "remoteOnly": false}, [], true, []],
-            [{"pacedByCompositor": true, "pacedRefused": true, "fixedSteps": 0, "remoteOnly": false}, [], false, []],
-            [{"pacedByCompositor": false, "pacedRefused": false, "fixedSteps": 0, "remoteOnly": false}, [], false, []],
-            [{"pacedByCompositor": true, "pacedRefused": false, "fixedSteps": 0, "remoteOnly": true}, [], false, []]]"#;
-        // Its own timer must rest while the compositor sets the pace, or every step is shown twice. A still picture
-        // for a viewer without a rate needs it only until the picture has settled.
-        let timer = r#"[
-            [{"host": {"fixedSteps": 0, "paced": true, "still": false}}, [], false, []],
-            [{"host": {"fixedSteps": 0, "paced": false, "still": false}}, [], true, []],
-            [{"host": {"fixedSteps": 0, "paced": false, "still": true, "settling": true}}, [], true, []],
-            [{"host": {"fixedSteps": 0, "paced": false, "still": true, "settling": false}}, [], false, []]]"#;
-        // A desktop watched only over a network plays the intro slowly and then holds its picture.
+        has(
+            daemon,
+            &[
+                "fn rate_query",
+                r#".env("QML_XHR_ALLOW_FILE_READ", "1")"#,
+                // Qt must wait longer than the slowest rate, or it draws without being asked to.
+                r#"CALLBACK_TIMEOUT: &str = "QT_WAYLAND_FRAME_CALLBACK_TIMEOUT""#,
+                "control.is_some() && env::var_os(CALLBACK_TIMEOUT).is_none()",
+                ".envs(callback_env)",
+            ],
+        )?;
+        let told = |fps: u32, paced: bool, state: &str, changed: Value| {
+            let host =
+                json!({"fps": fps, "launchFps": 30, "refFps": 24, "pacedByCompositor": paced});
+            json!([{"host": host, "console": {"info": "=null"}}, [state], changed, []])
+        };
+        let (on, off) = (r#""wallpaper_paced": true"#, r#""wallpaper_paced": "yes""#);
+        let state = |fps: &str, paced: &str| format!("{{\"wallpaper_fps\": {fps}, {paced}}}");
+        let rates = json!([
+            told(
+                60,
+                false,
+                &state("45", on),
+                json!({"host.fps": 45, "host.pacedByCompositor": true})
+            ),
+            told(
+                60,
+                true,
+                &state("45", off),
+                json!({"host.fps": 45, "host.pacedByCompositor": false})
+            ),
+            told(60, true, &state("60", on), Value::Null),
+            told(60, false, &state("999", off), json!({"host.fps": 240})),
+            // No cap means no pace either; without a state the rate is the one it was started with.
+            told(
+                60,
+                true,
+                &state("0", on),
+                json!({"host.pacedByCompositor": false})
+            ),
+            told(
+                60,
+                true,
+                "",
+                json!({"host.fps": 30, "host.pacedByCompositor": false})
+            ),
+            told(60, false, &state("-1", on), json!({"host.fps": 30})),
+        ])
+        .to_string();
+        let agreed = r#"[
+            [{"host": {"pacedByCompositor": true}, "remote": false}, [], true, []],
+            [{"host": {"pacedByCompositor": true}, "remote": true}, [], false, []],
+            [{"host": {"pacedByCompositor": false}, "remote": false}, [], false, []]]"#;
+        let callbacks = r#"[
+            [{"negotiated": true, "pacedRefused": false}, [], true, []],
+            [{"negotiated": true, "pacedRefused": true}, [], false, []],
+            [{"negotiated": false, "pacedRefused": false}, [], false, []]]"#;
+        let remote = r#"[
+            [{"modelData": {"name": "HEADLESS-1"}}, [], true, []],
+            [{"modelData": {"name": "DP-1"}}, [], false, []],
+            [{"modelData": null}, [], false, []]]"#;
+        // A screen watched only over a network plays the intro slowly and then holds its picture.
         let still = r#"[
-            [{"remoteOnly": true, "fixedSteps": 0, "remoteFps": 0}, [], true, []],
-            [{"remoteOnly": true, "fixedSteps": 0, "remoteFps": 2}, [], false, []],
-            [{"remoteOnly": false, "fixedSteps": 0, "remoteFps": 0}, [], false, []]]"#;
+            [{"host": {"remoteFps": 0}, "remote": true}, [], true, []],
+            [{"host": {"remoteFps": 2}, "remote": true}, [], false, []],
+            [{"host": {"remoteFps": 0}, "remote": false}, [], false, []]]"#;
+        let hold = r#"[
+            [{"host": {"speed": 0.4}, "remoteStill": true}, [], true, []],
+            [{"host": {"speed": 0}, "remoteStill": false}, [], true, []],
+            [{"host": {"speed": 0.4}, "remoteStill": false}, [], false, []]]"#;
+        let needs_rate = r#"[
+            [{"outputActive": true, "hold": true, "warming": true}, [], true, []],
+            [{"outputActive": true, "hold": true, "warming": false}, [], false, []],
+            [{"outputActive": true, "hold": false, "warming": false}, [], true, []],
+            [{"outputActive": false, "hold": false, "warming": true}, [], false, []]]"#;
         let rate = r#"[
-            [{"remoteOnly": true, "fixedSteps": 0, "fps": 60, "still": true, "remoteFps": 0}, [], 5, []],
-            [{"remoteOnly": true, "fixedSteps": 0, "fps": 60, "still": false, "remoteFps": 12}, [], 12, []],
-            [{"remoteOnly": false, "fixedSteps": 0, "fps": 60, "still": false, "remoteFps": 12}, [], 60, []]]"#;
+            [{"host": {"fps": 60, "remoteFps": 0}, "remote": true, "remoteStill": true}, [], 5, []],
+            [{"host": {"fps": 60, "remoteFps": 12}, "remote": true, "remoteStill": false}, [], 12, []],
+            [{"host": {"fps": 60, "remoteFps": 12}, "remote": false, "remoteStill": false}, [], 60, []]]"#;
+        let runs = |ready: bool, steps: u32, active: bool, wants: bool, pending: bool| {
+            let all = [ready, steps == 0, active, wants, !pending];
+            let host = json!({"fixedSteps": steps, "hasActiveOutput": active});
+            let win = json!({"needsRate": wants, "hdrPending": pending});
+            json!([{"ready": ready, "host": host, "win": win}, [], all == [true; 5], []])
+        };
+        let running = json!([
+            runs(true, 0, true, true, false),
+            runs(false, 0, true, true, false),
+            runs(true, 9, true, true, false),
+            runs(true, 0, false, true, false),
+            runs(true, 0, true, false, false),
+            runs(true, 0, true, true, true),
+        ])
+        .to_string();
         let frame = r#"[
-            [{"host": {"paced": true, "introMs": 0, "simTime": "@time"}, "win": {"visible": true, "update": "@update"},
-              "ocean": {"step": "@step"}}, [], null, ["time", "step", "update"]],
-            [{"host": {"paced": false}, "win": {"visible": true}}, [], null, []]]"#;
+            [{"win": {"callbacks": true, "running": true, "pacedSteps": 4, "advance": "@advance"}}, [],
+              {"win.pacedSteps": 5}, ["advance"]],
+            [{"win": {"callbacks": false, "running": true}}, [], null, []],
+            [{"win": {"callbacks": true, "running": false}}, [], null, []]]"#;
+        let wake = r#"[
+            [{"running": true, "waiting": true, "callbacks": true, "win": {"update": "@update"}}, [],
+              {"waiting": false}, ["update"]],
+            [{"running": true, "waiting": true, "callbacks": false, "advance": "@advance"}, [],
+              {"waiting": false}, ["advance"]],
+            [{"running": false, "waiting": true}, [], null, []]]"#;
+        // At 20 steps a second, a step is due 50 ms after the one before: (time now, paced by the compositor, a step
+        // is still drawn, the rate was read again) and what comes of it.
+        let advance = |now: u32,
+                       paced: bool,
+                       drawn: bool,
+                       read: bool,
+                       changed: Value,
+                       calls: Value| {
+            let host =
+                json!({"introMs": 0, "simTime": "=7", "rechecked": read, "readRate": "@read"});
+            let scope = json!({"running": true, "rate": 20, "callbacks": paced, "waiting": false,
+                "lastMs": 1000, "dueMs": 1050, "hold": false, "warming": false, "host": host,
+                "clock": {"stop": "=null"}, "Date": {"now": format!("={now}")}, "arm": "@wait",
+                "ocean": {"requested": drawn, "fps": 1, "intro": 0, "step": "@step"},
+                "win": {"update": "@update", "shownMs": 0}});
+            json!([scope, [], changed, calls])
+        };
+        let due = |now: u32, next: u32, fps: u32| json!({"lastMs": now, "dueMs": next, "ocean.fps": fps, "ocean.intro": 1});
+        let steps = json!([
+            // Either the compositor or the own timer asks for the next one, never both.
+            advance(1050, true, false, false, due(1050, 1100, 20), json!(["step", "update"])),
+            advance(1050, false, false, false, due(1050, 1100, 20), json!(["step", "wait"])),
+            // A little early is fine for the compositor only; much too early means nobody paces, so ask once.
+            advance(1040, true, false, false, due(1040, 1100, 25), json!(["step", "update"])),
+            advance(1040, false, false, false, Value::Null, json!(["wait"])),
+            advance(1010, true, false, false, json!({"host.rechecked": true}), json!(["read", "wait"])),
+            advance(1010, true, false, true, Value::Null, json!(["wait"])),
+            // A missed step is not made up for.
+            advance(1200, true, false, false, due(1200, 1250, 5), json!(["step", "update"])),
+            advance(1050, true, true, false, json!({"waiting": true}), json!([])),
+            [{"running": false}, [], null, []],
+        ])
+        .to_string();
         // Steps far above the rate mean nobody paces them: back to the timer, and try again later.
         let check = r#"[
-            [{"win": {"pacedSteps": 60}, "host": {"fps": 30, "refusePacing": "@refuse"}}, [], null, []],
-            [{"win": {"pacedSteps": 120}, "host": {"fps": 30, "refusePacing": "@refuse"}}, [], null, ["refuse"]]]"#;
+            [{"win": {"pacedSteps": 94, "refusePacing": "@refuse"}, "host": {"fps": 30}}, [],
+              {"win.pacedSteps": 0}, []],
+            [{"win": {"pacedSteps": 96, "refusePacing": "@refuse"}, "host": {"fps": 30}}, [],
+              {"win.pacedSteps": 0}, ["refuse"]]]"#;
         let refuse = r#"[
-            [{"host": {"pacedRefused": false, "fps": 30, "pacedRetry": {"restart": "@retry"}},
-              "console": {"warn": "@warn"}}, [60], null, ["warn", "retry"]]]"#;
+            [{"pacedRefused": false, "rate": 30, "modelData": {"name": "DP-1"}, "pacedRetry": {"restart": "@retry"},
+              "console": {"warn": "@warn"}}, [60], {"pacedRefused": true}, ["warn", "retry"]]]"#;
         let mesh = "usr/share/mios/wallpaper/MeshGradient.qml";
         let half = r#"[[{"ocean": {"refFps": 30, "fps": 60}}, [], 0.5, []]]"#;
         let checks = "onTriggered: {\n                    const rate";
         qml_gives(&[
-            (HOST, "function rateFrom(", rates),
-            (HOST, "function pacedFrom(", told),
-            (HOST, "readonly property bool paced:", paced),
-            (HOST, "        running:", timer),
-            (HOST, "readonly property bool still:", still),
+            (HOST, "function applyRate(", &rates),
+            (HOST, "readonly property bool negotiated:", agreed),
+            (HOST, "readonly property bool callbacks:", callbacks),
+            (HOST, "readonly property bool remote:", remote),
+            (HOST, "readonly property bool remoteStill:", still),
+            (HOST, "readonly property bool hold:", hold),
+            (HOST, "readonly property bool needsRate:", needs_rate),
             (HOST, "readonly property real rate:", rate),
+            (HOST, "readonly property bool running:", &running),
             (HOST, "onAfterAnimating: {", frame),
+            (HOST, "function wake(", wake),
+            (HOST, "function advance(", &steps),
             (HOST, checks, check),
             (HOST, "function refusePacing(", refuse),
             (mesh, "property real u_rate:", half),
