@@ -4,7 +4,7 @@
 // starts as the island itself (its drawn rectangle, radius and glass, ShellGeometry.drawnIslands, published by
 // PanelWindow.qml; on a mobile output wherever the island sits between the window tabs, and it follows it) and grows on
 // the island menus' morph (Emerge.qml, MeltPopup's gap below the bar, [desktop.notifications] morph_ms or [desktop.topbar]
-// popup_ms) into the card centred under the island, clamped one global edge margin inside the output; the content fades
+// popup_ms) into the card at the output's top centre, one global edge margin below the bar; the content fades
 // in over the second half. More notifications grow the same blob downward into a stack ([desktop.notifications]
 // max_visible; the oldest expires); a card leaving collapses out of it, the last one runs the morph backwards so the blob
 // melts back into the island. Nothing of it appears anywhere else: with no island on the output it emerges from the
@@ -27,7 +27,7 @@
 // usr/share/mios/quickshell/Emerge.qml, usr/share/mios/quickshell/MeltPopup.qml, usr/share/mios/quickshell/PanelWindow.qml,
 // usr/share/mios/quickshell/ShellGeometry.qml, usr/share/mios/quickshell/EdgeReveal.qml, usr/share/mios/quickshell/Glass.qml,
 // usr/share/mios/quickshell/Mobile.qml, usr/share/mios/quickshell/Theme.qml, usr/share/mios/quickshell/Shot.qml,
-// usr/share/mios/mios.toml [desktop.notifications] [desktop.topbar] [theme.shell], tests/test-notify-island.py
+// usr/share/mios/mios.toml [desktop.notifications] [desktop.topbar] [theme.shell], src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/notify.rs
 
 import QtQuick
 import QtQuick.Layouts
