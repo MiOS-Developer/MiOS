@@ -11,6 +11,7 @@ use std::{
 
 mod apps;
 mod flatpak;
+mod game_library;
 mod games;
 mod mons;
 mod portal;
@@ -88,6 +89,9 @@ fn theme_and_apps() {
         &[
             apps::CASES,
             flatpak::CASES,
+            game_library::CASES,
+            game_library::ports::CASES,
+            game_library::steam::CASES,
             games::CASES,
             mons::CASES,
             portal::CASES,

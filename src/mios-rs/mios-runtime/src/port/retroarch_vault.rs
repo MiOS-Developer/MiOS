@@ -5,8 +5,7 @@
 use crate::{
     port::{
         mios_game_catalogue::{
-            climbs, is_canonical, is_platform, is_serial, is_url, resolved, strip,
-            whole,
+            climbs, is_canonical, is_platform, is_serial, is_url, resolved, strip, whole,
         },
         mios_rdp_data::quoted,
     },

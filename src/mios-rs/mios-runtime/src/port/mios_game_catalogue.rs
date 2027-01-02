@@ -46,10 +46,9 @@ macro_rules! must {
 use must;
 macro_rules! pattern {
     ($name:ident, $text:literal) => {
-        static $name: std::sync::LazyLock<regex::Regex> =
-            std::sync::LazyLock::new(|| {
-                regex::Regex::new($text).unwrap_or_else(|why| unreachable!("{why}"))
-            });
+        static $name: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new($text).unwrap_or_else(|why| unreachable!("{why}"))
+        });
     };
 }
 use pattern;
@@ -60,7 +59,10 @@ pattern!(DROPPED, r"[^\p{L}\p{N}]+");
 pattern!(DATABASE, r"\A[\w ()+-]+\.lpl\z");
 pattern!(DISTRIBUTION, r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\z");
 pattern!(DRIVE, r"\A[A-Za-z]:[\\/]");
-pattern!(RESERVED, r"(?i)\A(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|\z)");
+pattern!(
+    RESERVED,
+    r"(?i)\A(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|\z)"
+);
 
 /// `text.strip()`: Python also counts the separators 0x1c to 0x1f as blanks.
 pub fn strip(text: &str) -> &str {
@@ -148,10 +150,7 @@ fn refuse_overrides(value: &Json) -> Outcome<()> {
                 && ["root", "path", "dir", "point"]
                     .iter()
                     .any(|part| word.contains(part));
-            if mounts
-                || PARTS.iter().any(|part| word.contains(part))
-                || WORDS.contains(&&*word)
-            {
+            if mounts || PARTS.iter().any(|part| word.contains(part)) || WORDS.contains(&&*word) {
                 return Err(format!("metadata-driven field {} refused", said(key)).into());
             }
             refuse_overrides(child)
@@ -278,7 +277,10 @@ fn launch_settings(snapshot: Option<&Path>, dolphin: bool) -> Outcome<(Json, Vec
         gaming.push(("retroarch", row(vec![("dolphin", own)])));
     }
     let mut all = vec![("gaming", row(gaming))];
-    if let Some(romm) = merged.get("containers").and_then(|all| all.get("mios-romm")) {
+    if let Some(romm) = merged
+        .get("containers")
+        .and_then(|all| all.get("mios-romm"))
+    {
         let container = picked(need(romm, "Container")?, &["Volume", "Mount"]);
         let service = need(need(&merged, "services")?, "romm")?;
         let keys = ["vault_mount", "steam_read_only_view", "private_export_root"];
@@ -476,10 +478,7 @@ fn row(items: Vec<(&str, Json)>) -> Json {
 fn listed(found: &Catalogue, variants: bool) -> Json {
     let rows = found.iter().map(|(id, entry)| {
         let discs = entry.discs.iter().map(|(number, disc)| {
-            let mut all = vec![
-                ("disc", Json::Int(*number)),
-                ("rel_path", text(&disc.path)),
-            ];
+            let mut all = vec![("disc", Json::Int(*number)), ("rel_path", text(&disc.path))];
             if variants {
                 let media = disc.media.iter().map(|path| {
                     row(vec![
@@ -620,7 +619,9 @@ fn playlist(
             let (path, _) = library.medium(entry, &disc.path)?;
             let rest = spoken(path.strip_prefix(&here)?)?;
             let odd = |part: &str| {
-                part.ends_with([' ', '.']) || RESERVED.is_match(part) || part.contains(['*', '?', '"'])
+                part.ends_with([' ', '.'])
+                    || RESERVED.is_match(part)
+                    || part.contains(['*', '?', '"'])
             };
             must!(
                 !(windows && rest.split('/').any(odd)),
@@ -628,7 +629,11 @@ fn playlist(
             );
             let shown = format!("{there}{sign}{}", rest.replace('/', sign));
             // Windows takes two names that differ in case for one.
-            let same = if windows { shown.to_lowercase() } else { shown.clone() };
+            let same = if windows {
+                shown.to_lowercase()
+            } else {
+                shown.clone()
+            };
             must!(seen.insert(same), "ambiguous projected media path");
             let mut label = entry.title.clone();
             if entry.discs.len() > 1 {
@@ -698,14 +703,19 @@ fn answer(asked: &Asked) -> Outcome<String> {
     let policy = Policy::of(&settings)?;
     // A machine that says it holds the library uses its own view or none: never the network instead, and
     // never for Windows.
-    let romm = settings.get("containers").and_then(|all| all.get("mios-romm"));
+    let romm = settings
+        .get("containers")
+        .and_then(|all| all.get("mios-romm"));
     let wanted = asked.backend.as_deref();
     let local = matches!(wanted, None | Some("romm-view")) && !asked.windows && romm.is_some();
     must!(
         local || wanted != Some("romm-view"),
         "the account RomM view requires its Linux host declaration"
     );
-    let set = policy.own.get("default_storage_backend").and_then(Json::as_str);
+    let set = policy
+        .own
+        .get("default_storage_backend")
+        .and_then(Json::as_str);
     let backend = match wanted {
         Some(named) => named,
         None if local => "romm-view",
@@ -717,7 +727,11 @@ fn answer(asked: &Asked) -> Outcome<String> {
     let records = Json::parse_unique(std::str::from_utf8(&bytes)?)?;
     let found = catalogue(&records, &policy)?;
     must!(
-        !asked.windows || matches!(asked.mode, Mode::Playlist(_) | Mode::Dolphin | Mode::Enrolled(..)),
+        !asked.windows
+            || matches!(
+                asked.mode,
+                Mode::Playlist(_) | Mode::Dolphin | Mode::Enrolled(..)
+            ),
         "Windows projection requires --playlist"
     );
     let said = match &asked.mode {
@@ -734,7 +748,10 @@ fn answer(asked: &Asked) -> Outcome<String> {
                 ("disc", Json::Int(disc)),
                 ("backend", text(backend)),
                 ("relative_path", text(path)),
-                ("argv", Json::List(argv.iter().map(|arg| text(arg)).collect())),
+                (
+                    "argv",
+                    Json::List(argv.iter().map(|arg| text(arg)).collect()),
+                ),
             ])
             .dumps(false, true));
         }
@@ -763,7 +780,14 @@ fn answer(asked: &Asked) -> Outcome<String> {
                 asked.library.is_none(),
                 "Steam enrollment cannot override the RomM mount"
             );
-            enroll::publish(asked, [shortcuts, receipt], &records, &settings, &identity, &bytes)?
+            enroll::publish(
+                asked,
+                [shortcuts, receipt],
+                &records,
+                &settings,
+                &identity,
+                &bytes,
+            )?
         }
     };
     Ok(said.pretty(2, false, true))
@@ -847,7 +871,9 @@ fn asked(args: &[String]) -> Result<Asked, String> {
         modes.push(name.to_owned());
         modes.dedup();
         if let [first, other, ..] = &modes[..] {
-            return Err(format!("argument {other}: not allowed with argument {first}"));
+            return Err(format!(
+                "argument {other}: not allowed with argument {first}"
+            ));
         }
         asked.mode = mode;
     }
@@ -919,9 +945,8 @@ fn choose(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let picked = launch_settings(None, false).and_then(|(settings, _)| {
-        choice::game(&settings, id, check)
-    });
+    let picked =
+        launch_settings(None, false).and_then(|(settings, _)| choice::game(&settings, id, check));
     match picked {
         Ok(()) => 0,
         Err(why) => {

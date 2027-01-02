@@ -2,13 +2,13 @@
 // AI-related: src/mios-rs/mios-runtime/src/port/mios_game_catalogue/steam.rs, usr/share/mios/mios.toml [gaming.catalogue]
 //! Only an account the settings turn on gets games, and only on platforms they turn on.
 use super::{
-    catalogue, game_id, has_controls, is_distribution, is_true, items, launch_settings, must, need,
-    pattern, relative, row, rows, spoken, steam, text, word, Asked, Entry, Policy,
-    DATABASE, RESERVED,
+    catalogue, game_id, has_controls, is_distribution, is_true, items, launch_settings,
     media::{
         home, installed, is_mounted, is_read_only, is_real, network_library, pinned, private_core,
         same_file, sha256, user, Library,
     },
+    must, need, pattern, relative, row, rows, spoken, steam, text, word, Asked, Entry, Policy,
+    DATABASE, RESERVED,
 };
 use crate::support::{run, Json, Outcome};
 use std::{
@@ -51,9 +51,15 @@ impl<'a> Account<'a> {
         );
         let accounts = need(profile, "accounts")?;
         let own = need(accounts, name)?;
-        for key in ["ownership_receipt", "retroarch_config", "standalone_save_root"] {
+        for key in [
+            "ownership_receipt",
+            "retroarch_config",
+            "standalone_save_root",
+        ] {
             let places = rows(accounts).iter().filter_map(|one| one.1.get(key));
-            let places: Vec<&Path> = places.map(|at| Path::new(at.as_str().unwrap_or(""))).collect();
+            let places: Vec<&Path> = places
+                .map(|at| Path::new(at.as_str().unwrap_or("")))
+                .collect();
             let distinct: HashSet<&&Path> = places.iter().collect();
             must!(
                 distinct.len() == places.len() && places.iter().all(|at| at.is_absolute()),
@@ -142,10 +148,7 @@ impl<'a> Account<'a> {
             .join("\n")
             .replace("__SID__", sid)
             .replace("__PATH__", &self.native(path)?.replace('\'', "''"));
-        must!(
-            powershell(&script)? == "OK",
-            "Windows account ACL refused"
-        );
+        must!(powershell(&script)? == "OK", "Windows account ACL refused");
         Ok(())
     }
     fn read(&self, path: &Path) -> Outcome<Vec<u8>> {
@@ -165,10 +168,7 @@ impl<'a> Account<'a> {
         );
         let mut bytes = Vec::new();
         file.by_ref().take(steam::MAX + 1).read_to_end(&mut bytes)?;
-        must!(
-            bytes.len() as u64 == about.size(),
-            "Windows input changed"
-        );
+        must!(bytes.len() as u64 == about.size(), "Windows input changed");
         Ok(bytes)
     }
     fn check_idle(&self) -> Outcome<()> {
@@ -190,7 +190,13 @@ impl<'a> Account<'a> {
     }
 }
 fn powershell(script: &str) -> Outcome<String> {
-    let args = [POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", script];
+    let args = [
+        POWERSHELL,
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        script,
+    ];
     let done = run(&args, None, Some(Duration::from_secs(15)))?;
     must!(
         done.code == 0 && !done.timed_out,
@@ -325,12 +331,12 @@ impl Account<'_> {
         let app = steam::app_id(exe.as_bytes(), title.as_bytes());
         let database = match &*game.platform {
             "nds" => word(options, "database")?,
-            platform => word(need(need(&self.policy.own, "playlists")?, platform)?, "database")?,
+            platform => word(
+                need(need(&self.policy.own, "playlists")?, platform)?,
+                "database",
+            )?,
         };
-        must!(
-            DATABASE.is_match(database),
-            "invalid platform database"
-        );
+        must!(DATABASE.is_match(database), "invalid platform database");
         let set = database.trim_end_matches(".lpl");
         self.pictures(record, app, set, title, art)?;
         let grid = self.grid();
@@ -346,7 +352,10 @@ impl Account<'_> {
         })
     }
     fn grid(&self) -> PathBuf {
-        self.steam.join("userdata").join(self.name).join("config/grid")
+        self.steam
+            .join("userdata")
+            .join(self.name)
+            .join("config/grid")
     }
     fn launch(&self, game: &Entry, options: &Json, rom: &Path) -> Outcome<String> {
         let core = Path::new(&game.core);
@@ -394,7 +403,9 @@ impl Account<'_> {
         let program = Path::new(WRAPPER).canonicalize()?;
         installed(&program)?;
         pinned(&program, word(self.profile, "steam_input_wrapper_sha256")?)?;
-        Ok(format!("{WRAPPER} --steam-input-launch -- %command% {command}"))
+        Ok(format!(
+            "{WRAPPER} --steam-input-launch -- %command% {command}"
+        ))
     }
     fn pictures(
         &self,
@@ -501,7 +512,9 @@ pub fn publish(
     must!(
         asked.windows
             || receipt.starts_with(home()?.join(".local/share/mios/mios-retroarch"))
-                && receipt.parent().is_some_and(|folder| folder.ends_with(bound))
+                && receipt
+                    .parent()
+                    .is_some_and(|folder| folder.ends_with(bound))
                 && (title == "owned.json" || title == "mios-enrolled.json"),
         "wrong Linux receipt binding"
     );
@@ -555,7 +568,8 @@ pub fn publish(
         let prior = Json::parse_unique(std::str::from_utf8(&account.read(baseline)?)?)?;
         let same = |(id, item): &(String, Json)| {
             let now = entries.get(id);
-            let of = |key| item.get(key).is_some() && now.and_then(|now| now.get(key)) == item.get(key);
+            let of =
+                |key| item.get(key).is_some() && now.and_then(|now| now.get(key)) == item.get(key);
             ["appid", "gameid", "name"].into_iter().all(of)
         };
         must!(
@@ -563,9 +577,8 @@ pub fn publish(
             "legacy enrollment receipt does not preserve original IDs"
         );
     }
-    let count = |table: &Json| -> Outcome<i64> {
-        Ok(i64::try_from(rows(need(table, "entries")?).len())?)
-    };
+    let count =
+        |table: &Json| -> Outcome<i64> { Ok(i64::try_from(rows(need(table, "entries")?).len())?) };
     let plan = account.plan(&records, &original, &owned)?;
     let before = count(&owned)?;
     if plan.shortcuts == original {
@@ -619,7 +632,11 @@ pub fn publish(
                 Ok(_) => Some(account.read(&job.path)?),
                 Err(_) => None,
             };
-            let wanted = if index < done { Some(&job.new) } else { job.old.as_ref() };
+            let wanted = if index < done {
+                Some(&job.new)
+            } else {
+                job.old.as_ref()
+            };
             same &= now.as_ref() == wanted;
         }
         must!(same, "enrollment inputs changed");
@@ -654,7 +671,14 @@ pub fn publish(
     let put = |done: &mut usize| -> Outcome<()> {
         for job in &jobs {
             let (now, new) = (*done, job.old.is_none());
-            steam::replace(&job.path, &job.new, held(&job.path)?, new, &mut || guard(now), &read)?;
+            steam::replace(
+                &job.path,
+                &job.new,
+                held(&job.path)?,
+                new,
+                &mut || guard(now),
+                &read,
+            )?;
             *done += 1;
         }
         guard(*done)?;
@@ -698,15 +722,18 @@ fn pictures(grid: &Path, plan: &Plan) -> Outcome<Vec<Job>> {
         let app = name.split(|c: char| !c.is_ascii_digit()).next();
         let app: u64 = app.unwrap_or_default().parse()?;
         let signed = i64::try_from(app)? - (1 << 32);
-        let aliases = [app.to_string(), signed.to_string(), steam::long_id(app).to_string()];
+        let aliases = [
+            app.to_string(),
+            signed.to_string(),
+            steam::long_id(app).to_string(),
+        ];
         let taken = |file: &String| {
-            let mut rest = aliases.iter().filter_map(|alias| file.strip_prefix(&**alias));
+            let mut rest = aliases
+                .iter()
+                .filter_map(|alias| file.strip_prefix(&**alias));
             rest.any(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
         };
-        must!(
-            !there.iter().any(taken),
-            "existing artwork collision"
-        );
+        must!(!there.iter().any(taken), "existing artwork collision");
         jobs.push(Job {
             path: grid.join(name),
             old: None,
@@ -729,7 +756,9 @@ fn transaction(
     for job in jobs {
         files.push(Json::List(vec![
             text(spoken(&job.path)?),
-            job.old.as_ref().map_or(Json::Null, |old| text(&sha256(old))),
+            job.old
+                .as_ref()
+                .map_or(Json::Null, |old| text(&sha256(old))),
             text(&sha256(&job.new)),
         ]));
     }

@@ -403,8 +403,8 @@ pub const CASES: &[Case] = &[
             let name = Path::new(file).file_stem().unwrap().to_str().unwrap();
             parts.insert(name, comment.replace_all(text(file), ""));
         }
-        // Config, Nested and SecretPrompt start on their own; no panel uses the portal client yet.
-        let mut queue = vec!["Config", "Nested", "SecretPrompt", "PortalData"];
+        // Config, Nested, SecretPrompt and PlayMode start on their own; no panel uses the portal client yet.
+        let mut queue = vec!["Config", "Nested", "SecretPrompt", "PlayMode", "PortalData"];
         let mut seen = BTreeSet::new();
         while let Some(name) = queue.pop() {
             if seen.insert(name) {

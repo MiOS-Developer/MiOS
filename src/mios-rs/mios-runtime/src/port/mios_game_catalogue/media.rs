@@ -216,7 +216,9 @@ pub fn network_library(policy: &Policy, backend: &str, wanted: Option<&Path>) ->
         "unsupported storage backend"
     );
     let source = need(need(&policy.own, "mounts")?, backend)?;
-    let mount: PathBuf = Path::new(word(source, "mount_point")?).components().collect();
+    let mount: PathBuf = Path::new(word(source, "mount_point")?)
+        .components()
+        .collect();
     must!(
         mount.is_absolute() && mount.parent().is_some() && is_mounted(&mount),
         "Vault mount is unavailable"
@@ -270,14 +272,18 @@ fn romm_roots(settings: &Json) -> Outcome<(PathBuf, PathBuf)> {
         found.cloned().collect()
     };
     let service = need(need(settings, "services")?, "romm")?;
-    let lower: PathBuf = Path::new(word(service, "vault_mount")?).components().collect();
+    let lower: PathBuf = Path::new(word(service, "vault_mount")?)
+        .components()
+        .collect();
     let direct = onto("/romm/library/roms");
     let mut library = onto(LIBRARY);
     let source = if service.get("steam_read_only_view").is_some() {
         // The container and the desktop have separate read-only views. What the container keeps for
         // itself, its firmware included, is no folder of games.
         let export = service.get("private_export_root").and_then(Json::as_str);
-        let (bound, others) = binds.into_iter().partition(|bind: &String| bind.contains(LIBRARY));
+        let (bound, others) = binds
+            .into_iter()
+            .partition(|bind: &String| bind.contains(LIBRARY));
         binds = others;
         let bound: Vec<String> = bound;
         for bind in &bound {
@@ -336,10 +342,7 @@ fn romm_roots(settings: &Json) -> Outcome<(PathBuf, PathBuf)> {
         let [source, _, "ro"] = volume[..] else {
             return Err("one read-only RomM ROM volume required".into());
         };
-        must!(
-            library.is_empty(),
-            "one read-only RomM ROM volume required"
-        );
+        must!(library.is_empty(), "one read-only RomM ROM volume required");
         below_home(source).ok_or("account-local RomM projection required")?
     };
     must!(
@@ -489,13 +492,17 @@ pub fn medium(
 fn tracks(path: &Path, size: u64) -> Outcome<Vec<PathBuf>> {
     must!(size <= MIB, "oversized CUE");
     let text = fs::read_to_string(path)?;
-    let breaks = |c: char| matches!(c, '\n'..='\r' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}');
+    let breaks =
+        |c: char| matches!(c, '\n'..='\r' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}');
     let lines = text.trim_start_matches('\u{feff}').split(breaks);
     let mut tracks = Vec::new();
     for line in lines.filter(|line| TRACK.is_match(line)) {
         let found = BINARY.captures(line);
         let found = found.ok_or("unsupported CUE file reference")?;
-        let name = found.get(1).or(found.get(2)).map_or("", |name| name.as_str());
+        let name = found
+            .get(1)
+            .or(found.get(2))
+            .map_or("", |name| name.as_str());
         let track = path.with_file_name(relative(name)?);
         must!(
             !name.contains('/')
@@ -515,7 +522,9 @@ fn tracks(path: &Path, size: u64) -> Outcome<Vec<PathBuf>> {
 fn dolphin_rule(own: Option<&Json>, serial: &str, revision: u8) -> Outcome<Json> {
     let none = Json::Dict(Vec::new());
     let own = own.unwrap_or(&none);
-    let enabled = own.get("prefer_verified_widescreen").unwrap_or(&Json::Bool(false));
+    let enabled = own
+        .get("prefer_verified_widescreen")
+        .unwrap_or(&Json::Bool(false));
     let rules = own.get("wide_profiles").unwrap_or(&none);
     must!(
         matches!((enabled, rules), (Json::Bool(_), Json::Dict(_))),

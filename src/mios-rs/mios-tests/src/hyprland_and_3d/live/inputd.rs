@@ -555,8 +555,42 @@ fn private_settings() -> Check {
     ensure(actions == json!([SHADERGLASS]), what, actions)
 }
 
+/// The window that asks how a game is to run hears each press of the gamepad once, whoever reads the pad.
+fn steps_of_a_choice() -> Check {
+    let mut pad = Pad::new("dualsense")?;
+    let _held = grab(&pad.node)?.ok_or("the pad has another reader")?;
+    let id = Path::new("/sys/class/input").join(pad.node.file_name().unwrap());
+    let of = |name: &str| fs::read_to_string(id.join("device/id").join(name));
+    let kind = format!("0x{}/0x{}", of("vendor")?.trim(), of("product")?.trim());
+    let mut steps = Command::new("bash");
+    steps.args([
+        "tools/lib/miosd.sh",
+        "mios-game-catalogue",
+        "--gamepad-steps",
+    ]);
+    steps.env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", kind);
+    let mut steps = steps.current_dir(repo()).stdout(Stdio::piped()).spawn()?;
+    pause(2.0);
+    pad.tap(SOUTH)?;
+    pad.tap(START)?;
+    pad.flick(0x10, 1, 0.3)?;
+    pad.tap(NORTH)?;
+    pad.tap(EAST)?;
+    end(&mut steps, 0.0);
+    let heard = String::from_utf8(steps.wait_with_output()?.stdout)?;
+    ensure(
+        heard == "launch\nlaunch\nmove\ncancel\n",
+        "each press counts once",
+        heard,
+    )
+}
+
 pub const CASES: &[Case] = &[
     ("the bridge reads private settings", private_settings),
+    (
+        "the choice of a game's runtime hears the gamepad",
+        steps_of_a_choice,
+    ),
     ("an xpad navigates every free window", || navigates("xpad")),
     ("a DualSense navigates every free window", || {
         navigates("dualsense")

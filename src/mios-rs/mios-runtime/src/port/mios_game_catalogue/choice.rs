@@ -2,9 +2,9 @@
 // AI-related: src/mios-rs/mios-runtime/src/port/mios_game_catalogue.rs, usr/share/mios/quickshell/PlayMode.qml, tools/native/mios-inputd/src/main.rs
 //! Only the settings say what may run. What the window was opened with must still hold when it is answered.
 use super::{
-    catalogue, is_retroarch, is_true, items, launch_command, media, must, pattern,
-    relative, resolved, row, rows, spoken, text, word, Entry, Policy,
+    catalogue, is_retroarch, is_true, items, launch_command, media,
     media::{home, installed, is_read_only, is_real, may, pinned, private_core, user, Library},
+    must, pattern, relative, resolved, row, rows, spoken, text, word, Entry, Policy,
 };
 use crate::support::{Json, Outcome};
 use std::{
@@ -29,10 +29,7 @@ pattern!(PROJECT, r"\A[a-z0-9][a-z0-9-]{0,63}\z");
 pattern!(RELEASE, r"\A[0-9]+(\.[0-9]+){1,3}\z");
 pattern!(APPIMAGE, r"\A[A-Za-z0-9_-]+\.appimage\z");
 pattern!(DATA, r"\A[A-Za-z0-9_-]+\.o2r\z");
-pattern!(
-    PACKAGE,
-    r"\A[A-Za-z0-9][A-Za-z0-9_.-]*\.(zip|appimage)\z"
-);
+pattern!(PACKAGE, r"\A[A-Za-z0-9][A-Za-z0-9_.-]*\.(zip|appimage)\z");
 pattern!(CONFIG, r"\A[a-z0-9_-]+\.json\z");
 pattern!(EVENT, r"\A/dev/input/event[0-9]+\z");
 pattern!(PAD_ID, r"\A0x[0-9a-f]{4}/0x[0-9a-f]{4}\z");
@@ -57,9 +54,7 @@ pub fn ways(
     let (path, _) = library.medium(entry, &medium.path)?;
     let about = path.metadata()?;
     must!(
-        is_read_only(&path)?
-            && about.dev() == library.view.metadata()?.dev()
-            && about.nlink() == 1,
+        is_read_only(&path)? && about.dev() == library.view.metadata()?.dev() && about.nlink() == 1,
         "trusted read-only game required"
     );
     let Some(port) = policy.port(id).filter(|port| !rows(port).is_empty()) else {
@@ -79,10 +74,7 @@ pub fn ways(
         .into_iter()
         .filter_map(|(name, way)| Some((name, way.ok()?)));
     let ready: BTreeMap<_, _> = ready.collect();
-    must!(
-        !ready.is_empty(),
-        "neither verified runtime is available"
-    );
+    must!(!ready.is_empty(), "neither verified runtime is available");
     library.recheck()?;
     must!(
         library.is_same_device()? && is_read_only(&library.view)?,
@@ -109,7 +101,13 @@ fn emulated(policy: &Policy, port: &Json, entry: &Entry, medium: &Path) -> Outco
         pinned(&own, word(port, "private_core_sha256")?)?;
         own
     };
-    let argv = [&*policy.launcher, "-f", "-L", spoken(&core)?, spoken(medium)?];
+    let argv = [
+        &*policy.launcher,
+        "-f",
+        "-L",
+        spoken(&core)?,
+        spoken(medium)?,
+    ];
     Ok(Way {
         argv: argv.map(str::to_owned).to_vec(),
         work: None,
@@ -136,15 +134,15 @@ fn installed_port(port: &Json, medium: &Path, library: &Library) -> Outcome<Way>
         "native package must share the read-only library"
     );
     pinned(&package, word(port, "package_sha256")?)?;
-    let program = Path::new("/opt/mios/games").join(project).join(release).join(app);
+    let program = Path::new("/opt/mios/games")
+        .join(project)
+        .join(release)
+        .join(app);
     installed(&program)?;
     pinned(&program, word(port, "appimage_sha256")?)?;
     must!(may(&program, libc::X_OK), "port is not executable");
     let work = home()?.join(".local/share/mios/native-ports").join(project);
-    must!(
-        resolved(&work)? == work,
-        "redirected port data directory"
-    );
+    must!(resolved(&work)? == work, "redirected port data directory");
     must!(
         !work.exists() || is_private(&work)?,
         "private port data directory required"
@@ -154,10 +152,7 @@ fn installed_port(port: &Json, medium: &Path, library: &Library) -> Outcome<Way>
         Err(_) => true,
         Ok(about) => {
             must!(
-                about.is_file()
-                    && about.size() > 0
-                    && about.nlink() == 1
-                    && about.uid() == user(),
+                about.is_file() && about.size() > 0 && about.nlink() == 1 && about.uid() == user(),
                 "invalid private port data"
             );
             false
@@ -165,7 +160,12 @@ fn installed_port(port: &Json, medium: &Path, library: &Library) -> Outcome<Way>
     };
     // On its first run a port takes the game itself, and makes its data out of it.
     let mut argv = vec![spoken(&program)?.to_owned()];
-    argv.extend(first.then(|| spoken(medium)).transpose()?.map(str::to_owned));
+    argv.extend(
+        first
+            .then(|| spoken(medium))
+            .transpose()?
+            .map(str::to_owned),
+    );
     Ok(Way {
         argv,
         work: Some(work),
@@ -204,20 +204,22 @@ pub fn records(policy: &Policy, library: &Library) -> Outcome<Vec<u8>> {
         return Ok(fs::read(&path)?);
     }
     // Step by step from an open folder, so that none of them can be swapped for a link on the way.
-    let trusted = |file: &File| -> Outcome<bool> {
-        let about = file.metadata()?;
-        Ok([0, user()].contains(&about.uid())
-            && about.mode() & 0o022 == 0
-            && about.dev() == device)
-    };
+    let trusted =
+        |file: &File| -> Outcome<bool> {
+            let about = file.metadata()?;
+            Ok([0, user()].contains(&about.uid())
+                && about.mode() & 0o022 == 0
+                && about.dev() == device)
+        };
     let mut folder = open(root, libc::O_DIRECTORY)?;
     for part in ["assets", "mios", "catalogue.json"] {
-        must!(
-            trusted(&folder)?,
-            "untrusted Vault catalogue directory"
-        );
+        must!(trusted(&folder)?, "untrusted Vault catalogue directory");
         let below = format!("/proc/self/fd/{}/{part}", folder.as_raw_fd());
-        let kind = if part.contains('.') { libc::O_NONBLOCK } else { libc::O_DIRECTORY };
+        let kind = if part.contains('.') {
+            libc::O_NONBLOCK
+        } else {
+            libc::O_DIRECTORY
+        };
         folder = open(Path::new(&below), kind)?;
     }
     let mut file = folder;
@@ -230,9 +232,12 @@ pub fn records(policy: &Policy, library: &Library) -> Outcome<Vec<u8>> {
         "untrusted Vault writer manifest"
     );
     let mut data = Vec::new();
-    Read::by_ref(&mut file).take(LIMIT + 1).read_to_end(&mut data)?;
+    Read::by_ref(&mut file)
+        .take(LIMIT + 1)
+        .read_to_end(&mut data)?;
     let now = path.symlink_metadata()?;
-    let changed = |about: &fs::Metadata| (about.ino(), about.dev(), about.ctime(), about.ctime_nsec());
+    let changed =
+        |about: &fs::Metadata| (about.ino(), about.dev(), about.ctime(), about.ctime_nsec());
     must!(
         data.len() as u64 == about.size() && changed(&about) == changed(&now) && is_real(&path)?,
         "Vault catalogue changed while reading"
@@ -241,14 +246,22 @@ pub fn records(policy: &Policy, library: &Library) -> Outcome<Vec<u8>> {
 }
 fn open(path: &Path, flags: i32) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
-    options.read(true).custom_flags(flags | libc::O_NOFOLLOW).open(path)
+    options
+        .read(true)
+        .custom_flags(flags | libc::O_NOFOLLOW)
+        .open(path)
 }
 
 /// Asks how this game is to run and becomes that program, or with `check` only says what is possible.
 pub fn game(settings: &Json, id: &str, check: bool) -> Outcome<()> {
     let policy = Policy::of(settings)?;
-    let romm = settings.get("containers").and_then(|all| all.get("mios-romm"));
-    let set = policy.own.get("default_storage_backend").and_then(Json::as_str);
+    let romm = settings
+        .get("containers")
+        .and_then(|all| all.get("mios-romm"));
+    let set = policy
+        .own
+        .get("default_storage_backend")
+        .and_then(Json::as_str);
     let backend = match romm {
         Some(_) => "romm-view",
         None => set.unwrap_or("smb"),
@@ -258,7 +271,9 @@ pub fn game(settings: &Json, id: &str, check: bool) -> Outcome<()> {
     let listed = Json::parse_unique(std::str::from_utf8(&raw)?)?;
     let mut found = catalogue(&listed, &policy)?;
     let entry = found.remove(id).ok_or("unknown game identity")?;
-    let port = policy.port(id).ok_or("not a managed dual-runtime shortcut")?;
+    let port = policy
+        .port(id)
+        .ok_or("not a managed dual-runtime shortcut")?;
     let disc = super::whole(port.get("disc")).ok_or("invalid disc number")?;
     let first = ways(id, &entry, &policy, &library, disc)?;
     if check {
@@ -295,7 +310,10 @@ pub fn game(settings: &Json, id: &str, check: bool) -> Outcome<()> {
         // What the port saves is this person's alone.
         // SAFETY: umask only takes a number.
         unsafe { libc::umask(0o077) };
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(work)?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(work)?;
         must!(
             resolved(work)? == *work && is_private(work)?,
             "unsafe port data directory"
@@ -337,8 +355,14 @@ fn pick(title: &str, label: &str, modes: &[&str], cover: Option<&Path>) -> Outco
     let asked = row(vec![
         ("title", text(title)),
         ("label", text(label)),
-        ("modes", Json::List(modes.iter().map(|mode| text(mode)).collect())),
-        ("cover", text(&cover.map_or("".into(), Path::to_string_lossy))),
+        (
+            "modes",
+            Json::List(modes.iter().map(|mode| text(mode)).collect()),
+        ),
+        (
+            "cover",
+            text(&cover.map_or("".into(), Path::to_string_lossy)),
+        ),
     ]);
     // Not standard output: there Quickshell writes its log.
     let answer = tempfile::Builder::new().prefix("mios-play-").tempfile()?;
@@ -363,10 +387,7 @@ fn start_full_screen(port: &Json, work: &Path) -> Outcome<()> {
         return Ok(());
     }
     let name = word(port, "config")?;
-    must!(
-        CONFIG.is_match(name),
-        "invalid port configuration file"
-    );
+    must!(CONFIG.is_match(name), "invalid port configuration file");
     let path = work.join(name);
     if let Ok(about) = path.symlink_metadata() {
         must!(
@@ -454,13 +475,19 @@ fn virtual_pads(hidden: &[&str]) -> Outcome<Vec<(String, String)>> {
         for event in events()? {
             let about = event.join("device");
             let read = |name: &str| fs::read_to_string(about.join(name));
-            if !event.canonicalize()?.starts_with("/sys/devices/virtual/input")
+            if !event
+                .canonicalize()?
+                .starts_with("/sys/devices/virtual/input")
                 || read("name")?.trim() != wanted
             {
                 continue;
             }
             let node = Path::new("/dev/input").join(event.file_name().unwrap_or_default());
-            let kind = format!("0x{}/0x{}", read("id/vendor")?.trim(), read("id/product")?.trim());
+            let kind = format!(
+                "0x{}/0x{}",
+                read("id/vendor")?.trim(),
+                read("id/product")?.trim()
+            );
             let kind = kind.to_lowercase();
             let pad = (spoken(&node)?.to_owned(), kind);
             if node.symlink_metadata()?.file_type().is_char_device()
@@ -572,7 +599,8 @@ impl Pad {
                 let (low, high) = (i64::from(about.minimum), i64::from(about.maximum));
                 let middle = (low + high) / 2;
                 // As far as 17000 of the 32767 that SDL counts to.
-                pad.axes.push((axis, middle, (high - middle) * 17_000 / 32_767));
+                pad.axes
+                    .push((axis, middle, (high - middle) * 17_000 / 32_767));
             }
         }
         Some(pad)
@@ -597,7 +625,10 @@ impl Pad {
     fn axis(&self, axis: u32) -> std::io::Result<libc::input_absinfo> {
         // SAFETY: the structure is plain integers.
         let mut about: libc::input_absinfo = unsafe { std::mem::zeroed() };
-        self.ask(libc::_IOR::<libc::input_absinfo>(E, 0x40 + axis), &mut about)?;
+        self.ask(
+            libc::_IOR::<libc::input_absinfo>(E, 0x40 + axis),
+            &mut about,
+        )?;
         Ok(about)
     }
     fn ask<T>(&self, request: libc::Ioctl, answer: &mut T) -> std::io::Result<()> {
@@ -609,5 +640,6 @@ impl Pad {
     }
 }
 fn has(bits: &[u8], number: usize) -> bool {
-    bits.get(number / 8).is_some_and(|byte| byte >> (number % 8) & 1 == 1)
+    bits.get(number / 8)
+        .is_some_and(|byte| byte >> (number % 8) & 1 == 1)
 }

@@ -223,7 +223,7 @@ pub(super) const CASES: &[Case] = &[
         stand_in(
             &steam_dir,
             "steam-launch-wrapper",
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" \"$SteamAppId\" > \"$HOME/started\"\nexit 7\n",
+            "#!/bin/sh\n{ printf '%s\\n' \"$@\"; env | grep -e ^Steam -e ^SDL_ | sort; } > \"$HOME/started\"\nexit 7\n",
         );
         let steam_dir = steam_dir.display().to_string();
         let line = |text: &str| -> Vec<OsString> {
@@ -232,14 +232,24 @@ pub(super) const CASES: &[Case] = &[
         };
         // Steam's helpers and the game go on as given, also when its name is not UTF-8.
         let wrapped = "STEAM/steam-launch-wrapper -- STEAM/reaper SteamLaunch AppId=4021 --";
+        let input = [
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x054c/0x0ce6,"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+            ("SDL_JOYSTICK_HIDAPI", "1"),
+            ("SteamAppId", "0"),
+        ];
         for start in ["/usr/bin/retroarch", "/usr/bin/retroarch -f"] {
             let mut args = line(&format!("-- {wrapped} {start} -L /cores/a.so"));
             args.push(OsString::from_vec(b"/roms/a b\xff.chd".into()));
-            let done = steam(tree.0.path(), &args)
-                .env("SteamAppId", "4021")
-                .done()?;
+            let run = input
+                .iter()
+                .fold(steam(tree.0.path(), &args), |run, (name, value)| {
+                    run.env(name, value)
+                });
+            let done = run.done()?;
             assert_eq!(done.code, 7, "{}", done.err);
-            args.push("4021".into());
+            args.extend(input.map(|(name, value)| format!("{name}={value}").into()));
             let want = args[2..].join(OsStr::new("\n"));
             let started = fs::read(tree.at("started"))?;
             assert_eq!(started.trim_ascii_end(), want.as_encoded_bytes());
@@ -272,6 +282,7 @@ pub(super) const CASES: &[Case] = &[
             &wrapped.replace("4021", ""),
             &format!("{} {game}", wrapped.replace("4021", "")),
             &format!("{} {game}", wrapped.replace("4021", "40x")),
+            &format!("{} {game}", wrapped.replace("4021", "-1")),
             &format!("{} {game}", wrapped.replace("4021", "12345678901")),
             &format!("{} {game}", wrapped.replace("STEAM/reaper", "/bin/reaper")),
             &format!("{} {game}", wrapped.replace("STEAM/r", "STEAM//r")),
@@ -284,6 +295,11 @@ pub(super) const CASES: &[Case] = &[
                 .refused("expected the managed RetroArch command")
                 .map_err(|e| format!("{bad}: {e}"))?;
         }
+        // One argument with a blank in it.
+        let mut args = line(&format!("-- {wrapped} {game}"));
+        let app = args.iter().position(|arg| arg == "AppId=4021").unwrap();
+        args[app] = "AppId=1 --help".into();
+        steam(tree.0.path(), &args).refused("expected the managed RetroArch command")?;
         assert!(!tree.at("started").exists());
         Ok(())
     }),
@@ -369,7 +385,7 @@ pub(super) const CASES: &[Case] = &[
         for [set, why] in rows(
             r#"
             {"title": "Liquid"} | conflicting verified titles for psx:SLUS-00594: 'Solid' and 'Liquid'
-            {"rel_path": "b"} | conflicting ROM paths for psx:SLUS-00594 disc 1
+            {"rel_path": "b"} | conflicting media for psx:SLUS-00594 disc 1
             {"disc": 2} | has conflicting title/disc identities: psx:SLUS-00594 disc 1 and psx:SLUS-00594 disc 2
             {"serial": "SLUS-2"} | has conflicting title/disc identities: psx:SLUS-00594 disc 1 and psx:SLUS-2 disc 1"#,
         ) {
@@ -404,60 +420,6 @@ pub(super) const CASES: &[Case] = &[
         }
         Ok(())
     }),
-    (
-        "the launch command stays inside the mounted library",
-        || {
-            let tree = Tree::new();
-            write(&tree.at("games/psx/Solid (Disc 1).chd"), "x");
-            symlink("/etc/passwd", tree.at("games/psx/out"))?;
-            symlink("Solid (Disc 1).chd", tree.at("games/psx/in"))?;
-            let launch = |path: &str, args: &[&str]| {
-                let records = json!([record(json!({"rel_path": path}))]).to_string();
-                catalogue(&tree, LIBRARY, &records)
-                    .args(["--mount-root"])
-                    .args([tree.at("games")])
-                    .args(["--launch-id", "psx:SLUS-00594"])
-                    .args(args)
-            };
-            let real = tree
-                .at("games")
-                .canonicalize()?
-                .join("psx/Solid (Disc 1).chd");
-            for (path, args, backend) in [
-                ("psx/Solid (Disc 1).chd", &[][..], "smb"),
-                ("psx/in", &["--backend=nfs"], "nfs"),
-            ] {
-                let said: Value = serde_json::from_str(&launch(path, args).ok()?)?;
-                let core = "/usr/lib64/libretro/swanstation_libretro.so";
-                assert_eq!(
-                    said,
-                    json!({
-                        "game_id": "psx:SLUS-00594", "title": "Solid", "disc": 1, "backend": backend,
-                        "relative_path": path, "argv": ["/usr/bin/retroarch", "-L", core, real],
-                    })
-                );
-            }
-            for (path, args, why) in [
-                ("psx/out", &[][..], "resolved ROM path escapes mount root"),
-                (
-                    "a",
-                    &["--backend", "ftp"],
-                    "unsupported storage backend 'ftp'",
-                ),
-                ("a", &["--disc", "2"], "disc 2 not found"),
-                ("a", &["--disc", "0"], "invalid disc number: 0"),
-                (
-                    "a",
-                    &["--launch-id", "psx:NONE"],
-                    "unknown game_id: psx:NONE",
-                ),
-                ("a", &["--copy"], "unrecognized arguments: --copy"),
-            ] {
-                launch(path, args).refused(why)?;
-            }
-            Ok(())
-        },
-    ),
     (
         "the shipped state copies are off and go through no network",
         || {

@@ -2,11 +2,12 @@
 // AI-related: src/mios-rs/mios-runtime/src/port/mios_game_catalogue.rs, src/mios-rs/mios-runtime/src/port/mios_game_catalogue/enroll.rs
 //! A person's own shortcuts stay byte for byte as they are: nothing is written that was not read and compared.
 use super::{
-    catalogue, choice, folded, items, launch_settings, must, need, pattern, row, rows, said, spoken,
-    text, word, Asked, Catalogue, Entry, Policy, Step,
+    catalogue, choice, folded, items, launch_settings,
     media::{
         home, installed, is_read_only, is_real, is_sha256, may, same_file, sha256, user, Library,
     },
+    must, need, pattern, row, rows, said, spoken, text, word, Asked, Catalogue, Entry, Policy,
+    Step,
 };
 use crate::support::{Json, Outcome};
 use flate2::Crc;
@@ -157,10 +158,7 @@ impl<'a> Reader<'a> {
                 }
                 _ => return Err("unsupported shortcut field type".into()),
             };
-            must!(
-                rows.insert(key, value).is_none(),
-                "duplicate shortcut key"
-            );
+            must!(rows.insert(key, value).is_none(), "duplicate shortcut key");
         }
     }
 }
@@ -344,14 +342,15 @@ fn check_chooser(
     library: &Library,
 ) -> Outcome<()> {
     let policy = Policy::of(settings)?;
-    let script = home()?.join(
-        ".local/share/mios/mios-retroarch/mios-port-selector/mios-choose.py",
-    );
+    let script = home()?.join(".local/share/mios/mios-retroarch/mios-port-selector/mios-choose.py");
     let name = spoken(&script)?;
     let folder = spoken(script.parent().unwrap_or(&script))?;
     let is = |key: &str, wanted: String| shortcut.bytes(key) == Some(wanted.as_bytes());
     let none = ["shortcutpath", "flatpakappid", "devkit", "devkitgameid"];
-    let pin = policy.own.get("steam_selector_sha256").and_then(Json::as_str);
+    let pin = policy
+        .own
+        .get("steam_selector_sha256")
+        .and_then(Json::as_str);
     let first = policy.port(id).and_then(|port| port.get("disc")) == Some(&Json::Int(1));
     must!(
         first
@@ -360,7 +359,9 @@ fn check_chooser(
             && PLAIN_ID.is_match(id)
             && is("startdir", format!("\"{folder}\""))
             && is("launchoptions", format!("-I -B \"{name}\" --game-id {id}"))
-            && none.iter().all(|key| shortcut.get(key).is_none_or(Field::is_empty))
+            && none
+                .iter()
+                .all(|key| shortcut.get(key).is_none_or(Field::is_empty))
             && pin.is_some_and(is_sha256)
             && Some(&*sha256(&read(&script)?)) == pin,
         "unapproved Steam chooser"
@@ -434,7 +435,10 @@ fn moved(
             (1, 0, options.to_owned())
         } else {
             let (disc, path, tracks) = played(options, entry, &library, lower)?;
-            let (kept, _) = options.trim_end_matches('"').rsplit_once('"').unwrap_or_default();
+            let (kept, _) = options
+                .trim_end_matches('"')
+                .rsplit_once('"')
+                .unwrap_or_default();
             let new = format!("{kept}\"{}\"", spoken(&path)?);
             must!(
                 !new.contains(['%', '$', '#', ';', '`', '|', '<', '>', '\\'])
@@ -446,7 +450,10 @@ fn moved(
         };
         if new != options {
             let place = shortcuts.options.get(index);
-            edits.push((place.ok_or("inconsistent launch field")?.clone(), new.clone().into_bytes()));
+            edits.push((
+                place.ok_or("inconsistent launch field")?.clone(),
+                new.clone().into_bytes(),
+            ));
         }
         changes.push(row(vec![
             ("game_id", text(id)),
@@ -537,7 +544,9 @@ pub fn read(path: &Path) -> Outcome<Vec<u8>> {
         "account file replaced"
     );
     let mut bytes = Vec::new();
-    Read::by_ref(&mut file).take(MAX + 1).read_to_end(&mut bytes)?;
+    Read::by_ref(&mut file)
+        .take(MAX + 1)
+        .read_to_end(&mut bytes)?;
     must!(
         !bytes.is_empty() && bytes.len() as u64 <= MAX,
         "invalid Steam file size"
@@ -575,7 +584,8 @@ pub fn replace(
     new.write_all(data)?;
     if !create {
         let mode = path.symlink_metadata()?.mode() & 0o777;
-        new.as_file().set_permissions(Permissions::from_mode(mode))?;
+        new.as_file()
+            .set_permissions(Permissions::from_mode(mode))?;
     }
     new.as_file().sync_all()?;
     guard()?;
@@ -584,10 +594,7 @@ pub fn replace(
         false => new.persist(path)?,
     };
     folder.sync_all()?;
-    must!(
-        readback(path)? == data,
-        "Steam publication readback failed"
-    );
+    must!(readback(path)? == data, "Steam publication readback failed");
     Ok(())
 }
 
@@ -625,7 +632,10 @@ impl Inputs<'_> {
         }
         let hashes = [&plan[0].1, &plan[1].1].map(Clone::clone);
         let receipts = [receipt, &updated].map(|bytes| text(&sha256(bytes)));
-        for (key, value) in ["ownership_before", "ownership_after"].iter().zip(&receipts) {
+        for (key, value) in ["ownership_before", "ownership_after"]
+            .iter()
+            .zip(&receipts)
+        {
             plan.push((key.to_string(), value.clone()));
         }
         let context = [
@@ -675,11 +685,19 @@ impl Inputs<'_> {
     fn check_places(&self, library: &Library) -> Outcome<()> {
         let home = home()?;
         let account = account_of(self.shortcuts);
-        let place = [".local/share/Steam/userdata", account, "config/shortcuts.vdf"];
+        let place = [
+            ".local/share/Steam/userdata",
+            account,
+            "config/shortcuts.vdf",
+        ];
         let kept = home.join(".local/share/mios/mios-retroarch");
-        let end = [Path::new("mios-steam"), Path::new(&binding(account)), Path::new("owned.json")]
-            .iter()
-            .collect::<PathBuf>();
+        let end = [
+            Path::new("mios-steam"),
+            Path::new(&binding(account)),
+            Path::new("owned.json"),
+        ]
+        .iter()
+        .collect::<PathBuf>();
         must!(
             is_account(account)
                 && self.shortcuts == place.iter().fold(home, |path, part| path.join(part))
@@ -719,10 +737,7 @@ pub fn publication(inputs: &Inputs) -> Outcome<Json> {
         let pair = [read(inputs.shortcuts)?, read(inputs.receipt)?];
         return Ok(inputs.plan(&pair)?.1);
     };
-    must!(
-        is_sha256(token),
-        "supply the preview transaction digest"
-    );
+    must!(is_sha256(token), "supply the preview transaction digest");
     check_idle()?;
     let library = Library::romm(inputs.settings)?;
     inputs.check_places(&library)?;
@@ -816,4 +831,47 @@ pub fn check_vault_file(library: &Library, path: &Path) -> Outcome<()> {
         "untrusted read-only Vault file"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shortcut(name: &str, options: &str) -> Shortcut {
+        let exe = "\"/usr/bin/retroarch\"";
+        Shortcut {
+            app: app_id(exe.as_bytes(), name.as_bytes()),
+            name: name.into(),
+            exe: exe.into(),
+            folder: "\"/usr/bin\"".into(),
+            icon: String::new(),
+            options: options.into(),
+            platform: "PlayStation".into(),
+        }
+    }
+    fn refused(data: &[u8], new: Shortcut, why: &str) {
+        let error = append(data, &[new]).err().map(|error| error.to_string());
+        assert_eq!(error.as_deref(), Some(why));
+    }
+
+    #[test]
+    fn a_new_shortcut_comes_after_the_others_and_only_once() {
+        let none = b"\0shortcuts\0\x08\x08";
+        let first = append(none, &[shortcut("First title", "-L a b")]).unwrap();
+        let both = append(&first, &[shortcut("Second title", "-L a c")]).unwrap();
+        assert!(both.starts_with(&first[..first.len() - 2]));
+        assert_eq!(append(&both, &[]).unwrap(), both);
+        let rows = Shortcuts::read(&both).unwrap().rows;
+        assert_eq!(rows["1"].bytes("appname"), Some(&b"Second title"[..]));
+        let collision = "unmanaged collision or invalid new shortcut";
+        refused(&both, shortcut("Second title", "-L a c"), collision);
+        refused(&both, shortcut("second  TITLE", "-L a c"), collision);
+        let wrong = Shortcut {
+            app: 123,
+            ..shortcut("Third title", "-L a d")
+        };
+        refused(&both, wrong, collision);
+        let broken = shortcut("Third title", "-L a\0d");
+        refused(&both, broken, "invalid shortcut string");
+    }
 }
