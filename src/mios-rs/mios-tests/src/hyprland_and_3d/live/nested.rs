@@ -489,7 +489,12 @@ fn fits_and_zooms() -> Check {
     let table: toml::Table = saved.parse()?;
     let step = &table["desktop"]["hyprland"]["monitors"][name]["scale"];
     let off = step.as_float().unwrap_or_default() - scale(&session);
-    ensure(off.abs() < 1e-6, "the saved scale is live", (step, &output))?;
+    // Hyprland tells a scale with two decimals.
+    ensure(
+        off.abs() < 0.006,
+        "the saved scale is live",
+        (step, &output),
+    )?;
     ensure(saved.starts_with(kept), "other settings are kept", &saved)?;
     let mode = format!("{:o}", fs::metadata(&settings)?.mode() & 0o777);
     ensure(mode == "600", "the settings stay private", mode)?;

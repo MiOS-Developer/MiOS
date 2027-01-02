@@ -128,6 +128,18 @@ const SCOPE_USE: &str = r#"
     ~CForeignSnapshotScope() { hyprglassSnapshotScope(0);
 "#;
 
+// Rotated and oversized copies have the format of the window's snapshot, and a change of it replaces the texture.
+const HDR_COPIES: &str = r#"
+    == src/HyprlandCompat/WindowCapture.cpp
+    out->alloc(W, H, isFp16(fb) ? DRM_FORMAT_ABGR16161616F : DRM_FORMAT_ABGR8888)
+    == src/HyprlandCompat/WindowCapture.cpp
+    bigFp16 != isFp16(fb)
+    == src/HyprlandCompat/WindowCapture.cpp
+    (fp16 ? GL_RGBA16F : GL_RGBA8)
+    == src/HyprlandCompat/WindowCapture.cpp
+    * (fp16 ? 8 : 4)
+"#;
+
 // A fullscreen window's tab takes input, also under MiOS' own bars; + and a drag leave fullscreen first; a click beside
 // the tab is the client's; and a Hypr3D snapshot is left alone before anything is drawn.
 const TAB: &str = r#"
@@ -360,7 +372,7 @@ pub const CASES: &[Case] = &[
                 "hyprland-screenshare-no-monitor hyprland-surface-decorations hyprland-touch-routing",
             ),
             ("hyprglass", "hyprglass-mios-glass hyprglass-surface-decorations"),
-            ("hypr3d", "hypr3d-mios-pip-theatre hypr3d-mios-glass-snapshot-scope"),
+            ("hypr3d", "hypr3d-mios-pip-theatre hypr3d-mios-glass-snapshot-scope hypr3d-mios-resample"),
         ] {
             let listed = setting(&["desktop", "hyprland", part, "patches"]).as_array().unwrap();
             let listed: Vec<&str> = listed.iter().filter_map(Value::as_str).collect();
@@ -368,8 +380,9 @@ pub const CASES: &[Case] = &[
             let found: Vec<_> = listed.iter().filter(|p| order.iter().any(|o| o == *p)).collect();
             assert_eq!(found, order.iter().collect::<Vec<_>>());
             assert!(listed.iter().all(|p| repo().join(p).is_file()), "{listed:?}");
-            // It wraps the capture scope every earlier patch built.
-            assert!(part != "hypr3d" || listed.last() == order.last().map(String::as_str).as_ref());
+            // The scope wraps the captures every earlier patch built; the resampler only changes the final draw.
+            let last = part != "hypr3d" || listed.iter().rev().take(3).eq(order.iter().rev());
+            assert!(last, "{listed:?}");
         }
         Ok(())
     }),
@@ -381,6 +394,39 @@ pub const CASES: &[Case] = &[
         follows(patch("hyprglass-mios-glass"), SCOPE)?;
         follows(patch("hypr3d-mios-glass-snapshot-scope"), SCOPE_USE)
     }),
+    ("a copy of an HDR window keeps its light", || {
+        // Measured on b550: 8 bits turn 3.0 into 1.0.
+        follows(patch("hypr3d-mios-glass-snapshot-scope"), HDR_COPIES)
+    }),
+    (
+        "light is bounded by the screen's peak, where 1.0 is 80 nits",
+        || {
+            // Colours outside sRGB are negative there, so the lower bound follows the peak.
+            let of = |name: &str, file: &str| {
+                let of_file = |part: &&str| part.starts_with(file);
+                let part = patch(name).split("diff --git a/").find(of_file).unwrap();
+                let added = part.lines().filter_map(|line| line.strip_prefix('+'));
+                added.map(|line| format!("{line}\n")).collect::<String>()
+            };
+            let room = of("hypr3d-mios-glass-snapshot-scope", "src/main.cpp");
+            has(&room, &["v.luminances.max) / v.getTFMaxLuminance()"])?;
+            lacks(&room, &["/ v.luminances.reference"])?;
+            let glass = of("hyprglass-adaptive-budget", "src/GlassRenderer.cpp");
+            has(&glass, &["value.getTFMaxLuminance()"])?;
+            // The blur and the glass program both get the limit.
+            assert_eq!(glass.matches("hdrCeilingOf(ctx)").count(), 2);
+            let shader = of("hyprglass-adaptive-budget", "src/Shaders.hpp");
+            has(
+                &shader,
+                &[
+                    "color = clamp(color, backdropFloor, backdropPeak);",
+                    "hdrCeiling > 1.0 ? -hdrCeiling : 0.0",
+                ],
+            )?;
+            assert_eq!(shader.matches("bounded(texture(").count(), 3);
+            Ok(())
+        },
+    ),
     ("each finger's touch goes to the window it began on", || {
         let routing = patch("hyprland-touch-routing");
         for event in "target->m_events.unmap target->m_events.destroy e.device->m_events.destroy \

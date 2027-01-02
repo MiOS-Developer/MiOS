@@ -91,13 +91,39 @@ pub const CASES: &[Case] = &[
             ("crt_curvature", true),
             ("crt_scanlines", true),
             ("crt_default_on", false),
-            // Drawing the scene below the screen's size is the person's own choice.
-            ("allow_subnative_scene", false),
+            // Only adaptive quality draws the scene below the screen's size; the resampler then rebuilds it.
+            ("allow_subnative_scene", true),
         ] {
             assert_eq!(render[key].as_bool(), Some(on), "{key}");
         }
+        assert_eq!(render["resample"].as_str(), Some("learned"));
+        // It needs multisampled edges.
+        assert!(render["subnative_msaa"].as_integer().unwrap() >= 2);
         Ok(())
     }),
+    (
+        "a scene drawn smaller is rebuilt by the shared filter",
+        || {
+            let patch = lines("resample", "", '+');
+            let filter = super::part(&patch, "RESAMPLER = \"/", "\"");
+            let call = "vec4 miosResample(sampler2D source, vec2 uv, vec4 clip, float learned)";
+            has(text(filter), &[call])?;
+            has(
+                &patch,
+                &[
+                    "miosResample(uTexture, uv, vec4(0.0, 0.0, 1.0, 1.0),",
+                    // Only a file that nobody but root can write is used.
+                    "st.st_uid == 0",
+                    "S_IWGRP | S_IWOTH",
+                    "sceneSubnative() && m_msaaSamples >= 2 ? m_rq.resample : 0",
+                    "std::max(m_rq.msaa, m_rq.subnativeMsaa)",
+                    "glGetUniformLocation(m_blitProgram, \"uResample\")",
+                    "glUniform1i(m_blitResample, sceneResampler())",
+                    r#"{"off", "spatial", "learned"}"#,
+                ],
+            )
+        },
+    ),
     ("the plugin keeps its rendering fixes", || {
         let crt = lines("crt", "", '+');
         let render = hypr3d(&["config", "render"]).as_table().unwrap();

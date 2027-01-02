@@ -113,12 +113,16 @@ pub const CASES: &[Case] = &[
             let of = setting(&["desktop", "hyprland", "compositor"]);
             let paths = of["patches"].as_array().unwrap().iter();
             let paths = paths.map(|path| path.as_str().unwrap());
-            let wanted = "screenshare-no-monitor surface-decorations touch-routing focus-dwell sdr-white-level shaderglass";
+            let wanted = "screenshare-no-monitor surface-decorations touch-routing focus-dwell sdr-white-level shaderglass \
+                          deep-color auto-hdr-disconnect mios-resample xwayland-text-size";
             let wanted = wanted
                 .split(' ')
                 .map(|name| format!("{PATCHES}/hyprland-{name}.patch"));
             assert!(paths.eq(wanted), "{of}");
-            assert_eq!(of["release_tag"].as_str(), Some("mios13"));
+            let library = format!("{PATCHES}/aquamarine-mios-density.patch");
+            let libraries = toml::Table::from_iter([("aquamarine".into(), vec![library].into())]);
+            assert_eq!(of["library_patches"].as_table(), Some(&libraries));
+            assert_eq!(of["release_tag"].as_str(), Some("mios18"));
             Ok(())
         },
     ),

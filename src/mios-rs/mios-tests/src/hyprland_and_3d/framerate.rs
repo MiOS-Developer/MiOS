@@ -1,6 +1,7 @@
 // AI-hint: Tests of frame rates: the rates of each power state and their way to the compositor, the wallpaper, the 3D view and the top bar, the timing for a 90 Hz screen, and where game windows open.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, usr/share/mios/hyprland/plugins/mios-pacing, usr/share/mios/wallpaper/Host.qml, src/mios-rs/miosd/src/framerate.rs, tests/fixtures/framerate/qml-part.mjs
 use super::{
+    found,
     live::{needs, Fallible},
     part,
     room::lines,
@@ -210,12 +211,44 @@ pub const CASES: &[Case] = &[
             let make = run("make").dir(&plugin).limit(110);
             let make = make.args(["-W", "pacing.hpp", "test"]);
             let make = make.args(["TEST=./gate", "GUARD_TEST=./guard"]);
+            let make = make.args(["TIMER_TEST=./timer", "TIMELINE_TEST=./timeline"]);
+            let passed = [
+                "all tests passed",
+                "PASS gpu_timer_test",
+                "PASS timeline_test",
+            ];
             match rule {
-                "" => has(&make.ok()?, &["all tests passed"])?,
+                "" => has(&make.ok()?, &passed)?,
                 _ => drop(make.refused("FAIL")?),
             }
         }
         Ok(())
+    }),
+    ("the room's GPU passes are all ones the timer knows", || {
+        // A name the timer does not know is silently not timed.
+        let timer = text(&format!("{PACING}/gpu_timer.hpp"));
+        let known = found(r#""(\w+)""#, part(timer, "NAMES{", "};"));
+        let of_the_room = ["room_", "glass_", "dome_"];
+        let known = known.into_iter();
+        let known = known.filter(|name| of_the_room.iter().any(|start| name.starts_with(start)));
+        let room = lines("glass-snapshot-scope", "", '+');
+        let used = r#"(?:CGpuPass\s+PASS\{(?:glass \? )?|in_place, |emplace\()"(\w+)""#;
+        assert_eq!(found(used, &room), known.collect());
+        let plugin = setting(&["desktop", "framerate", "pacing_plugin"]);
+        let plugin = setting(&["desktop", "hyprland", plugin.as_str().unwrap(), "config"]);
+        assert_eq!(plugin["gpu_timers"].as_bool(), Some(true));
+        for call in ["mios_gpu_pass_enter", "mios_gpu_pass_leave"] {
+            has(&room, &[&format!("\"{call}\"")])?;
+            has(text(&format!("{PACING}/main.cpp")), &[&format!("{call}(")])?;
+        }
+        // The room finds the plugin by this name.
+        has(
+            text(&format!("{PACING}/Makefile")),
+            &["-soname,mios-pacing.so"],
+        )?;
+        has(&room, &[r#"dlopen("mios-pacing.so", RTLD_NOLOAD"#])?;
+        // The driver's flag for a break clears when it is read, so only the plugin may read it.
+        lacks(&room, &["GL_GPU_DISJOINT"])
     }),
     ("the plugin tells both top bars the window's rate", || {
         let code = text(&format!("{PACING}/main.cpp"));

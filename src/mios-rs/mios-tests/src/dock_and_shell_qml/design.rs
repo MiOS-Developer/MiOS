@@ -914,6 +914,18 @@ pub const CASES: &[Case] = &[
             ),
         ])
     }),
+    ("the displays app imports only from its own folder", || {
+        // Quickshell refuses a script outside the folder it starts from, and the app then does not open.
+        let folder = "usr/share/mios/displays";
+        let import = Regex::new(r#"(?m)^import "([^"]+)""#)?;
+        let names = import.captures_iter(text(&format!("{folder}/Displays.qml")));
+        let names: Vec<_> = names.map(|name| name.extract::<1>().1[0]).collect();
+        assert!(names.contains(&"Brightness.js"), "{names:?}");
+        for name in names {
+            assert!(!name.contains("..") && repo().join(folder).join(name).exists(), "{name}");
+        }
+        Ok(())
+    }),
     ("greeter, displays, launcher and window corners share the shell's rounding", || {
         let radius = number(&shipped(), "desktop.hyprland.config.decoration.rounding");
         let pad = Tokens::of(&shipped()).panel_pad();

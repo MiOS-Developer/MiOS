@@ -9,6 +9,7 @@ mod framerate;
 mod glass;
 mod lamp;
 mod live;
+mod outputs;
 mod pip;
 mod room;
 mod room_effects;
@@ -36,6 +37,7 @@ fn hyprland_and_3d() {
             framerate::CASES,
             glass::CASES,
             lamp::CASES,
+            outputs::CASES,
             pip::CASES,
             room::CASES,
             room_effects::CASES,

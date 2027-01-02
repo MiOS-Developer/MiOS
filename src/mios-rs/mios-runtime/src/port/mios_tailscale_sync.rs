@@ -3947,6 +3947,111 @@ cat "$FAKE_DIR/ping-$way"
         assert_eq!(plan[0].0, "conflict");
     }
 
+    /// The host tier that docs/research/mios-gaming-rollout.md gives for RomM, over the shipped
+    /// settings. Nothing is published here.
+    #[test]
+    fn the_host_tier_for_romm_makes_one_private_pinned_service() {
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+        let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
+        let mut base = Value::Table(toml::Table::new());
+        let shipped = read("usr/share/mios/mios.toml");
+        merge_layer(&mut base, Some(shipped.as_bytes()), root).unwrap();
+        let guide = read("docs/research/mios-gaming-rollout.md");
+        let section = guide.split_once("## Private RomM service on one host\n");
+        let layer = section.unwrap().1.split_once("```toml\n").unwrap().1;
+        let layer = layer.split_once("```").unwrap().0;
+        let node = |ports: &str, more: &str| {
+            let mut data = base.clone();
+            for layer in [layer, ports, more] {
+                merge_layer(&mut data, Some(layer.as_bytes()), root).unwrap();
+            }
+            mios_resolver::ports::derive_ports(&mut data);
+            Node::new(data, "", Places::default())
+        };
+        let romm = |node: &Node| {
+            let (services, errors, settings) = node.services();
+            assert_eq!(errors, [""; 0]);
+            let mut services = services.into_iter();
+            let service = services.find(|service| service.svc == "svc:romm").unwrap();
+            (service, settings.unwrap().drain_s)
+        };
+        let plain = node("", "");
+        let (mut service, drain_s) = romm(&plain);
+        assert_eq!(service.data, "pinned");
+        assert_eq!(service.hosts, ["host:mios-b550"]);
+        let [ep] = &service.endpoints[..] else {
+            panic!("{service:?}");
+        };
+        let (ep, key) = (ep.clone(), ep.key());
+        assert!(ep.require_auth && ep.probes.contains(&"/api/roms".to_owned()));
+        // No open route of the machine and no second publisher in the cluster; other routes stay.
+        let route = plain.at("tailscale.serve.routes.romm.enabled");
+        assert_eq!(route, Some(&Value::Boolean(false)));
+        let cluster = plain.at("k3s.tailscale_operator.services.romm.enabled");
+        assert!(!truthy(cluster));
+        let mut shipped = base.clone();
+        mios_resolver::ports::derive_ports(&mut shipped);
+        let before = Node::new(shipped, "", Places::default()).routes();
+        let shown = |(eps, errors): (Vec<Endpoint>, Vec<String>)| format!("{eps:?} {errors:?}");
+        assert_eq!(shown(before), shown(plain.routes()));
+        assert_eq!(
+            ep.serve(Some(&service.svc), false).join(" "),
+            "serve --bg --service=svc:romm --https=443 --set-path=/ http://127.0.0.1:19081"
+        );
+        let blade = BTreeSet::from(["tag:mios-blade".to_owned()]);
+        for (host, hosted) in [
+            ("mios-b550", true),
+            ("mios-x570", false),
+            ("mios-x570-dev", false),
+        ] {
+            let names = BTreeSet::from([host.to_owned()]);
+            assert_eq!(selects(&service.hosts, &blade, &names), hosted, "{host}");
+        }
+        for broken in [
+            "tailscale.services.romm.hosts = [\"tag:mios-blade\"]",
+            "tailscale.services.romm.hosts = [\"host:mios-b550\", \"host:mios-x570\"]",
+            "tailscale.serve.routes.romm.require_auth = false",
+        ] {
+            let (_, errors, _) = node("", broken).services();
+            assert!(
+                errors.iter().any(|e| e.contains("svc:romm")),
+                "{broken}: {errors:?}"
+            );
+        }
+
+        // An upstream that opens the library is refused, one that is silent is down.
+        let open = Answers::default();
+        open.lock().unwrap().insert("*".into(), 200);
+        for (port, want) in [
+            (upstream("127.0.0.1:0", open), "Refused"),
+            (dead_port(), "Down"),
+            (login_upstream(), "Up"),
+        ] {
+            let node = node(&format!("ports.romm = {port}"), "");
+            let (mut asked, _) = romm(&node);
+            node.gate_service(&mut asked);
+            assert!(format!("{:?}", asked.state).starts_with(want), "{asked:?}");
+        }
+        // A handler somebody else made stays; our own is drained when the upstream is silent.
+        let mine = Owned::from([(format!("svc:romm|{key}"), ep.target.clone())]);
+        for (state, target, owned, action) in [
+            (State::Up, "http://127.0.0.1:1", Owned::new(), "conflict"),
+            (State::Down, &ep.target, mine, "drain"),
+        ] {
+            service.state = state;
+            let handlers = Owned::from([(key.clone(), target.to_owned())]);
+            let live = (
+                BTreeMap::from([("svc:romm".to_owned(), handlers)]),
+                BTreeMap::new(),
+            );
+            let names = BTreeSet::from(["svc:romm".to_owned()]);
+            let desired = std::slice::from_ref(&service);
+            let plan = plan_services(desired, &live, &owned, Some(&names), 0.0, drain_s);
+            let plan: Vec<_> = plan.iter().map(|(a, svc, _)| (*a, svc.as_str())).collect();
+            assert_eq!(plan, [(action, "svc:romm")]);
+        }
+    }
+
     #[test]
     fn an_answer_that_never_ends_is_none() {
         let argv = ["sh", "-c", "echo '{}'; exec sleep 60"].map(str::to_owned);
