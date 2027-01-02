@@ -2279,6 +2279,11 @@ fields = [
 { key = "theme.font.size", label = "Font size" },
 { key = "appearance.cursor_theme", label = "Mouse pointer" },
 { key = "appearance.cursor_size", label = "Size of the mouse pointer" },
+{ key = "desktop.hyprland.dynamic-cursors.enabled", label = "Animate the pointer" },
+{ key = "desktop.hyprland.dynamic-cursors.config.tilt.full", label = "Maximum pointer tilt (degrees)", min = 1, max = 90 },
+{ key = "desktop.hyprland.dynamic-cursors.config.tilt.window", label = "Pointer motion smoothing (ms)", min = 1, max = 500 },
+{ key = "desktop.hyprland.dynamic-cursors.config.tilt.limit", label = "Speed for maximum tilt (px/s)", min = 1, max = 50000 },
+{ key = "terminal.caret.blinking", label = "Terminal caret blinking", options = ["On", "Off", "Always", "Never"] },
 { key = "desktop.topbar.clock_24h", label = "24-hour clock" },
 { key = "desktop.topbar.show_seconds", label = "Show seconds" },
 { key = "desktop.topbar.week_starts_on", label = "The week starts on", text = "0 is Sunday, 1 is Monday." },
@@ -6952,6 +6957,24 @@ overrides = [
 { name = "mios-fx-modal", match = { modal = true }, open = "none-open", close = "none-close" },
 { name = "mios-fx-portals", match = { class = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$" }, open = "none-open", close = "none-close" },
 ]
+[desktop.hyprland.dynamic-cursors]
+enabled = true
+source_repository = "https://github.com/VirtCode/hypr-dynamic-cursors.git"
+path = "/usr/lib64/mios/dynamic-cursors.so"
+patches = ["usr/share/mios/hyprland/patches/dynamic-cursors-mios-hypr3d.patch", "usr/share/mios/hyprland/patches/dynamic-cursors-mios-sdk.patch"]
+[desktop.hyprland.dynamic-cursors.compatibility]
+hyprland_version = "0.57.2"
+revision = "244cf683175f43c4144c8131972b810deaa7b977"
+reason = "Upstream hyprpm mapping for 0.57.2. Recheck the cursorChanged signal, warp guard and hook ownership with Hypr3D before upgrading."
+[desktop.hyprland.dynamic-cursors.config]
+mode = "tilt"
+ignore_warps = true
+[desktop.hyprland.dynamic-cursors.config.shake]
+enabled = false
+[desktop.hyprland.dynamic-cursors.config.tilt]
+full = 18
+window = 80
+limit = 5000
 [desktop.hyprland.mios-wobbly]
 enabled = true
 source_path = "usr/share/mios/hyprland/plugins/mios-wobbly"
@@ -10145,6 +10168,8 @@ tuis = [
 { id = "fastfetch", label = "System summary", section = "mios", mode = "popup", vt_ok = true, hold = true, argv = ["fastfetch"] },
 { id = "blade-headless", label = "Headless Blade (on/off)", section = "options", mode = "popup", vt_ok = true, hold = true, argv = ["/usr/bin/miosd", "headless", "toggle"] },
 ]
+[terminal.caret]
+blinking = "On"
 [terminal.startup]
 auto_attach = true
 verb = "mini"

@@ -61,6 +61,14 @@ class GPUTerminalManager:
         if data is None:
             data = self.data if self.data is not None else mios_toml.load_merged(mios_toml.layer_paths())
         pad_x, pad_y = alacritty_padding(data)
+        # On lets applications choose a steady caret. Never also blocks an application
+        # from starting a blink when motion is disabled across the desktop.
+        blink = mios_toml.section(data, "terminal.caret").get("blinking")
+        if blink is not None and blink not in ("On", "Off", "Always", "Never"):
+            raise ValueError("terminal.caret.blinking must be On, Off, Always or Never")
+        animations = mios_toml.section(data, "desktop.hyprland.config.animations")
+        if animations.get("enabled") is False:
+            blink = "Never"
         font = mios_toml.section(data, "theme.font")
         theme = mios_toml.section(data, "theme")
         opacity = float(theme.get("opacity", 50)) / 100.0 if theme.get("acrylic", True) else 1.0
@@ -78,6 +86,8 @@ class GPUTerminalManager:
             "[font]",
             f"size = {float(font['size'])}",
         ]
+        if blink is not None:
+            lines += ["", "[cursor.style]", f"blinking = {json.dumps(blink)}"]
         colors = mios_toml.colors(data)
         lines += ["", "[colors]", f"transparent_background_colors = {str(bool(theme.get('acrylic', True))).lower()}", "", "[colors.primary]", f"background = {json.dumps(colors['bg'])}",
                   f"foreground = {json.dumps(colors['fg'])}", "", "[colors.cursor]",

@@ -4239,6 +4239,11 @@ fields = [
   { key = "theme.font.size", label = "Font size" },
   { key = "appearance.cursor_theme", label = "Mouse pointer" },
   { key = "appearance.cursor_size", label = "Size of the mouse pointer" },
+  { key = "desktop.hyprland.dynamic-cursors.enabled", label = "Animate the pointer" },
+  { key = "desktop.hyprland.dynamic-cursors.config.tilt.full", label = "Maximum pointer tilt (degrees)", min = 1, max = 90 },
+  { key = "desktop.hyprland.dynamic-cursors.config.tilt.window", label = "Pointer motion smoothing (ms)", min = 1, max = 500 },
+  { key = "desktop.hyprland.dynamic-cursors.config.tilt.limit", label = "Speed for maximum tilt (px/s)", min = 1, max = 50000 },
+  { key = "terminal.caret.blinking", label = "Terminal caret blinking", options = ["On", "Off", "Always", "Never"] },
   { key = "desktop.topbar.clock_24h", label = "24-hour clock" },
   { key = "desktop.topbar.show_seconds", label = "Show seconds" },
   { key = "desktop.topbar.week_starts_on", label = "The week starts on", text = "0 is Sunday, 1 is Monday." },
@@ -16581,6 +16586,31 @@ overrides = [
   { name = "mios-fx-portals", match = { class = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$" }, open = "none-open", close = "none-close" },
 ]
 
+# Pointer motion is visual only. Hypr3D owns relative movement and client surfaces.
+# Leave scale, theme and hardware cursor selection to the compositor.
+[desktop.hyprland.dynamic-cursors]
+enabled = true
+source_repository = "https://github.com/VirtCode/hypr-dynamic-cursors.git"
+path = "/usr/lib64/mios/dynamic-cursors.so"
+patches = [
+  "usr/share/mios/hyprland/patches/dynamic-cursors-mios-hypr3d.patch",
+  "usr/share/mios/hyprland/patches/dynamic-cursors-mios-sdk.patch",
+]
+[desktop.hyprland.dynamic-cursors.compatibility]
+hyprland_version = "0.57.2"
+revision = "244cf683175f43c4144c8131972b810deaa7b977"
+reason = "Upstream hyprpm mapping for 0.57.2. Recheck the cursorChanged signal, warp guard and hook ownership with Hypr3D before upgrading."
+
+[desktop.hyprland.dynamic-cursors.config]
+mode = "tilt"
+ignore_warps = true
+[desktop.hyprland.dynamic-cursors.config.shake]
+enabled = false
+[desktop.hyprland.dynamic-cursors.config.tilt]
+full = 18       # maximum degrees in either direction
+window = 80     # velocity averaging window (ms)
+limit = 5000    # horizontal speed at full tilt (px/s)
+
 # Wobbly windows (Compiz-style): mios-wobbly, MiOS-original plugin source in the tree. While a
 # floating window moves, Hyprland renders it into a work buffer and the plugin redraws it through a
 # grid x grid mesh shaped by a 5x5 spring-mass Bezier patch (grab point pinned to the cursor while
@@ -20547,6 +20577,10 @@ scrollback_rows     = 9000
 frame_width         = 80      # = cols, edge-to-edge (unified)
 frame_height        = 19      # = rows - 1, reserves 1 row for prompt
 right_margin        = 0       # 0 = edge-to-edge. Was 1 (slack against WT first-paint
+
+# Alacritty accepts application cursor controls with On or Off. Never keeps a steady caret.
+[terminal.caret]
+blinking = "On"
 
 [terminal.startup]
 auto_attach = true

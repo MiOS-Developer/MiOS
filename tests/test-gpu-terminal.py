@@ -46,6 +46,31 @@ class TestGPUTerminal(unittest.TestCase):
         self.assertIn(f"opacity = {expected_opacity:.2f}", conf)
         self.assertEqual(tomllib.loads(conf)["font"], {"normal": {"family": font["family"]}, "size": float(font["size"])})
 
+    def test_caret_blink_respects_user_and_reduced_motion(self):
+        def caret():
+            return tomllib.loads(self.mgr.generate_alacritty_config())["cursor"]["style"]
+
+        self.assertEqual(caret(), {"blinking": "On"})
+        with tempfile.TemporaryDirectory(prefix="mios-caret-") as tmp:
+            user = os.path.join(tmp, "mios.toml")
+            for override, expected in [
+                ('[terminal.caret]\nblinking = "Off"', "Off"),
+                ('[terminal.caret]\nblinking = "Always"', "Always"),
+                ('[terminal.caret]\nblinking = "Never"', "Never"),
+                ('[desktop.hyprland.config.animations]\nenabled = false', "Never"),
+            ]:
+                with self.subTest(override=override), _env(user):
+                    with open(user, "w", encoding="utf-8") as fh:
+                        fh.write(override)
+                    self.assertEqual(caret(), {"blinking": expected})
+
+    def test_caret_legacy_and_invalid_settings(self):
+        data = _with_padding("3")
+        self.assertNotIn("cursor", tomllib.loads(self.mgr.generate_alacritty_config(data)))
+        data["terminal"] = {"caret": {"blinking": "Pulse"}}
+        with self.assertRaisesRegex(ValueError, "terminal.caret.blinking"):
+            self.mgr.generate_alacritty_config(data)
+
     def test_padding_from_user_tier(self):
         with tempfile.TemporaryDirectory(prefix="mios-test-gpu-") as tmp:
             user = os.path.join(tmp, "mios.toml")
