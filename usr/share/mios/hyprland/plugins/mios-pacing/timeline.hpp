@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -112,21 +113,27 @@ namespace MiosTimeline {
                 m_previousNs = 0;
                 return;
             }
-            const auto PREVIOUS = shownNs > m_previousNs ? m_previousNs : 0;
-            m_previousNs        = shownNs;
+            // Only consecutive hardware timestamps at the same fixed refresh share a deadline.
+            // A repeated or regressed timestamp cannot seed the next interval either.
+            const auto   BASELINE = refreshHz == m_previousHz ? m_previousNs : 0;
+            const double INTERVAL = refreshHz > 0 ? 1e9 / refreshHz : 0;
+            const bool   VALID    = !adaptive && shownNs > BASELINE && INTERVAL > 0 && std::isfinite(INTERVAL);
+            m_previousNs          = VALID ? shownNs : 0;
+            m_previousHz          = refreshHz;
             m_history.push_back({.frame      = frame.frame,
                                  .beganNs    = frame.beganNs,
                                  .shownNs    = shownNs,
-                                 .previousNs = PREVIOUS,
+                                 .previousNs = VALID ? BASELINE : 0,
                                  .seenNs     = seenNs,
-                                 .intervalNs = refreshHz > 0 ? 1e9 / refreshHz : 0,
+                                 .intervalNs = INTERVAL,
                                  .adaptive   = adaptive});
             if (m_history.size() > HISTORY)
                 m_history.pop_front();
         }
 
         void resetStats() {
-            counters = {};
+            counters     = {};
+            m_previousNs = 0;
             m_history.clear();
         }
 
@@ -178,5 +185,6 @@ namespace MiosTimeline {
         std::deque<SFrame>     m_inflight; // oldest first
         std::deque<SPresented> m_history;
         int64_t                m_previousNs = 0;
+        double                 m_previousHz = 0;
     };
 }

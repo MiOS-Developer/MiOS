@@ -34,6 +34,28 @@ static std::string report(const CJoin& j, std::map<uint64_t, uint64_t> gpu, int6
     return j.json(now, gpu.empty() ? 0 : gpu.rbegin()->first, [&](uint64_t f) { return gpu.contains(f) ? std::optional{gpu[f]} : std::nullopt; });
 }
 
+// A fixed-refresh verdict needs two presentations on the same clock. Use the
+// 89.976 Hz case, with enough GPU work to miss a real deadline on the next frame.
+constexpr double HZ = 89.976;
+
+static void checkRestart(CJoin& j) {
+    constexpr int64_t  GAP = 44'457'000;
+    constexpr uint64_t GPU = 34'715'000;
+    for (uint64_t frame = 1; frame <= 2; ++frame) {
+        const auto SHOWN = T0 + static_cast<int64_t>(frame) * GAP;
+        j.rendered(frame, SHOWN - GAP + MS);
+        j.result(frame, true);
+        j.presented(frame, true, SHOWN, SHOWN, HZ, false);
+        const auto R = report(j, {{1, GPU}, {2, GPU}}, SHOWN);
+        if (frame == 1)
+            CHECK(has(R, "\"last\":{\"frame\":1,\"verdict\":\"no_clock\""));
+        else {
+            CHECK(has(R, "\"gpu_late\":1,"));
+            CHECK(has(R, "\"last\":{\"frame\":2,\"verdict\":\"gpu_late\""));
+        }
+    }
+}
+
 int main() {
     // ---- verdicts (10 ms interval)
     CHECK(verdict(at(1, 10), 4 * MS) == EVerdict::OnTime);
@@ -55,6 +77,34 @@ int main() {
     p.frame = 0; // direct scanout
     CHECK(verdict(p, std::nullopt) == EVerdict::Unsampled);
 
+    { // no fixed deadline spans adaptive sync
+        CJoin j;
+        j.committed();
+        j.presented(0, true, T0, T0, HZ, true);
+        CHECK(has(report(j, {}, T0), "\"adaptive_sync\":1,"));
+        checkRestart(j);
+    }
+    for (const double OLD_HZ : {60.0, 0.0}) { // a different or unknown refresh rate
+        CJoin j;
+        j.committed();
+        j.presented(0, true, T0, T0, OLD_HZ, false);
+        checkRestart(j);
+    }
+    for (const int64_t STAMP : {T0, T0 - MS}) { // a bad timestamp cannot seed the next interval
+        CJoin j;
+        j.committed();
+        j.presented(0, true, T0, T0, HZ, false);
+        j.committed();
+        j.presented(0, true, STAMP, T0 + MS, HZ, false);
+        checkRestart(j);
+    }
+    { // a measurement reset starts a fresh interval
+        CJoin j;
+        j.committed();
+        j.presented(0, true, T0, T0, HZ, false);
+        j.resetStats();
+        checkRestart(j);
+    }
     { // synchronous commits carry ID 0
         CJoin j;
         j.committed(); // a commit without a render
