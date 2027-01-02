@@ -30,6 +30,7 @@ $ mios-dotfiles-render diff
 [mios-dotfiles-render] diff portal-autoconfig-installed: no linux HOME target -- skipping
 [mios-dotfiles-render] diff fapolicyd-rules: no linux HOME target -- skipping
 [mios-dotfiles-render] diff design-reference: no linux HOME target -- skipping
+[mios-dotfiles-render] diff ventoy-menu: no linux HOME target -- skipping
 [mios-dotfiles-render] diff cockpit-branding: no linux HOME target -- skipping
 [mios-dotfiles-render] diff term-osc: no linux HOME target -- skipping
 [mios-dotfiles-render] diff btop-conf: WOULD-write /nonexistent-golden-home/.config/btop/btop.conf [create]

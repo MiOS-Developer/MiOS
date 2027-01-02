@@ -1,6 +1,5 @@
 ```console
 $ mios-dotfiles-render check
-? 1
 [mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
 [mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
 [mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
@@ -13,20 +12,6 @@ $ mios-dotfiles-render check
 [mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
 [mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
 [mios-sync-theme] WARNING: /nonexistent-golden-mios-gen keymap-overlay: [Errno 2] No such file or directory: '/nonexistent-golden-mios-gen'
-    oh-my-posh: usr/share/mios/oh-my-posh/mios.omp.json drifted from SSOT projection (line 50: committed='"background": "#1A407F",' projected='"background": "#425780",')
-    rofi: usr/share/mios/rofi/config.rasi drifted from SSOT projection (line 8: committed='background-color: #28226280;' projected='background-color: #36345080;')
-    hyprlock: etc/xdg/hypr/hyprlock.conf drifted from SSOT projection (line 18: committed='color = rgb(282262)' projected='color = rgb(363450)')
-    quickshell: usr/share/mios/quickshell/Theme.qml drifted from SSOT projection (line 26: committed='property string bg:      "#282262"' projected='property string bg:      "#363450"')
-    fastfetch: usr/share/mios/fastfetch/config.jsonc drifted from SSOT projection (line 45: committed='//   yellow = ansi_3_yellow = cursor   (sunset orange #F35C15)' projected='//   yellow = ansi_3_yellow = cursor   (sunset orange #D4A98F)')
-    web: usr/share/mios/theme/mios-web.css drifted from SSOT projection (line 12: committed='accent-color: #1A407F !important;' projected='accent-color: #425780 !important;')
-    gecko-chrome: usr/share/mios/theme/gecko-userChrome.css drifted from SSOT projection (line 8: committed='--mios-chrome-fill: color-mix(in srgb, #282262 22%, transparent);' projected='--mios-chrome-fill: color-mix(in srgb, #363450 22%, transparent);')
-    cockpit-branding: usr/share/cockpit/branding/mios/branding.css drifted from SSOT projection (line 20: committed='--mios-cockpit-raised: color-mix(in srgb, #282262, #E7DFD3 8%);' projected='--mios-cockpit-raised: color-mix(in srgb, #363450, #E7DFD3 8%);')
-    term-osc: usr/share/mios/theme/mios-colors.sh drifted from SSOT projection (line 3: committed='# Palette applied (rendered from SSOT [colors]): bg #282262 fg #E7DFD3 accent #1A407F' projected='# Palette applied (rendered from SSOT [colors]): bg #363450 fg #E7DFD3 accent #425780')
-    vscode-colors: usr/share/mios/theme/fixtures/vscode-settings.expected.json drifted from SSOT projection (line 6: committed='"editor.background": "#282262",' projected='"editor.background": "#363450",')
-    gitconfig-live: usr/share/mios/theme/fixtures/gitconfig.expected.gitconfig drifted from SSOT projection (line 4: committed='name = MiOS Operator' projected='name = User')
-    windows-terminal: usr/share/mios/theme/fixtures/windows-terminal-settings.expected.json drifted from SSOT projection (line 45: committed='"background": "#282262",' projected='"background": "#363450",')
-    windows-registry: usr/share/mios/theme/fixtures/windows-registry.expected.json drifted from SSOT projection (line 3: committed='"Background": "#282262",' projected='"Background": "#363450",')
-    code-server-terminal: usr/share/mios/themes/code-server-terminal.css drifted from SSOT projection (line 16: committed='--mios-glass-bg: color-mix(in srgb, #282262 88%, transparent);' projected='--mios-glass-bg: color-mix(in srgb, #363450 88%, transparent);')
-[mios-dotfiles-render] FAIL: 14 surface(s) drifted -- re-run `mios-sync-theme` / `mios-gen sync-dotfiles` (or fix the template) so every surface projects from the SSOT
+[mios-dotfiles-render] PASS: 44 theme surface(s) match the SSOT projection
 
 ```

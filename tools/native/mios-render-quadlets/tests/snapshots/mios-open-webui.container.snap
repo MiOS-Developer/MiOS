@@ -7,7 +7,7 @@ expression: "std::fs::read_to_string(u).unwrap()"
 # /usr/share/containers/systemd/mios-open-webui.container
 
 [Unit]
-After=network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-webtools-firstboot.service mios-wsl-init.service mios-shared-data@open-webui.service
+After=network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-wsl-init.service mios-shared-data@open-webui.service
 ConditionPathExists=/etc/mios/hermes/api.env
 Description='MiOS' Open WebUI
 Requires=mios-shared-data@open-webui.service

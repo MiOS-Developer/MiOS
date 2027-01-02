@@ -930,19 +930,19 @@ mod tests {
     /// A stand-in tmux client: `body` is POSIX sh that sees the real argv.
     #[cfg(unix)]
     fn fake_tmux(name: &str, body: &str) -> (std::path::PathBuf, String) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("mios-launch-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("tmux");
-        std::fs::write(
-            &path,
-            format!(
-                "#!/bin/sh\necho \"$*\" >> \"{}/argv\"\n{body}\n",
-                dir.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (text, path) = (dir.join("tmux.sh"), dir.join("tmux"));
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> \"{}/argv\"\n{body}\n",
+            dir.display()
+        );
+        std::fs::write(&text, script).unwrap();
+        // Another process writes the program: a child that a test started meanwhile would inherit
+        // this one's open file, and nobody can run a file that is open for writing.
+        let mut copy = std::process::Command::new("install");
+        let copied = copy.args(["-m755", "-T", "--"]).args([&text, &path]);
+        assert!(copied.status().unwrap().success(), "{}", path.display());
         (dir, path.to_string_lossy().into_owned())
     }
 

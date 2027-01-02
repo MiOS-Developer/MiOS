@@ -7,7 +7,7 @@ expression: "std::fs::read_to_string(u).unwrap()"
 # /usr/share/containers/systemd/mios-searxng.container
 
 [Unit]
-After=network-online.target mios-webtools-firstboot.service
+After=network-online.target
 ConditionPathIsDirectory=/etc/mios/searxng
 Description='MiOS' SearXNG metasearch (privacy-respecting search proxy)
 StartLimitBurst=5

@@ -585,7 +585,8 @@ fn cockpit_is_one_native_proxy_with_both_configured_listeners() {
         assert_eq!(listeners, expected);
         assert_eq!(
             units["cockpit.socket.d/listen.conf"],
-            "[Socket]\nListenStream=\nListenStream=0.0.0.0:19090\nFreeBind=yes\nReusePort=yes\n"
+            "# AI-hint: Cockpit listens on the address and port of [network] and [ports] instead of its own default.\n\
+             [Socket]\nListenStream=\nListenStream=0.0.0.0:19090\nFreeBind=yes\nReusePort=yes\n"
         );
         let service = &units["mios-cockpit-link.service"];
         for wanted in [
@@ -986,6 +987,7 @@ fn kargs(line: &str) -> String {
 /// A root whose kargs.d holds each `(file name, content)`.
 fn kargs_tree(dropins: &[(&str, String)]) -> Tree {
     let tree = Tree::new(&[]);
+    tree.write(SSOT_PATH, &SSOT);
     for (name, body) in dropins {
         tree.write(&format!("usr/lib/bootc/kargs.d/{name}"), body);
     }
@@ -1091,6 +1093,13 @@ fn the_uki_cmdline_refuses_bad_and_contradictory_drop_ins() {
         }
         assert_eq!(tree.read(UKI_CMDLINE), "known-good\n", "{reason}");
     }
+
+    // A tree without settings is refused by the file's name, not judged by another tree's settings.
+    let bare = kargs_tree(&[base("")]);
+    fs::remove_file(bare.path().join(SSOT_PATH)).unwrap();
+    let err = bare.deploy_error(DeploymentKind::UkiCmdline, true);
+    let file = bare.path().join(SSOT_PATH).display().to_string();
+    assert!(err.contains(&format!("{file}: No such file")), "{err}");
 
     // The check also reads the command line already on disk.
     let missing = "missing required CPU mitigation";
