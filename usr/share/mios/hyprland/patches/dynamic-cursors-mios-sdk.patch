@@ -1,0 +1,34 @@
+--- a/Makefile
++++ b/Makefile
+@@ -4,10 +4,13 @@
+ HEADER_FILES := $(wildcard ./src/*.hpp ./src/*/*.hpp ./src/*/*/*.hpp)
+ 
+ OBJECT_FILES := $(patsubst ./src/%.cpp, out/%.o, $(SOURCE_FILES))
+-CXXFLAGS := -Wall -fPIC -std=c++26 -g \
+-	$(shell pkg-config --cflags hyprland pixman-1 libdrm | sed 's#-I\([^ ]*/hyprland\)\($$\| \)#-I\1 -I\1/src #g')
++# The MiOS producer supplies the exact compositor SDK and matching Lua.
++ifeq ($(strip $(INCLUDES)),)
++    $(error build with mios-gen build-hyprland-plugin)
++endif
++CXXFLAGS := -Wall -fPIC -std=c++26 -O2 $(INCLUDES)
+ 
+-OUTPUT=out/$(PLUGIN_NAME).so
++OUTPUT=$(PLUGIN_NAME).so
+ 
+ ifeq ($(CXX),g++)
+     CXXFLAGS += --no-gnu-unique
+@@ -18,12 +21,12 @@
+ all: $(OUTPUT)
+ 
+ $(OUTPUT): $(OBJECT_FILES)
+-	$(CXX) -shared $^ $(LDFLAGS) -o $@
++	$(CXX) $(LDFLAGS) $^ $(LIBS) -o $@
+ 
+ # Compile step (object file per .cpp)
+ out/%.o: ./src/%.cpp
+ 	@mkdir -p $(dir $@)
+-	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(EXTRA_CXXFLAGS) -c $< -o $@
++	$(CXX) $(CXXFLAGS) $(EXTRA_CXXFLAGS) -c $< -o $@
+ 
+ clean:
+ 	$(RM) $(OUTPUT) $(OBJECT_FILES)
