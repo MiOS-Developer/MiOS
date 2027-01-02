@@ -15110,7 +15110,7 @@ rust_builder   = "docker.io/library/rust:slim"
 # the released target until the new tag is published and operator-key verified.
 name           = "ghcr.io/mios-developer/mios"
 # Repositories whose `tag` is published and operator-key verified. `ref` and the
-# devcontainer FROM default must name one of them (tools/ci-suites.py
+# devcontainer FROM default must name one of them (mios-gate ci-suites.py
 # image_release_violations). Add a new `name` here only after an anonymous pull of
 # name:tag succeeds and its signature verifies; only then may `ref` move to it.
 released       = ["ghcr.io/mios-developer/mios"]
@@ -18285,7 +18285,7 @@ ceph                     = "v21"     # quay.io has no "latest"; must be the rele
 # read either via MIOS_<svc>_VERSION / MIOS_<svc>_IMAGE.
 # ----------------------------------------------------------------------------
 # [image.streams] -- update channels. CI takes its tag plan from this table
-# (tools/ci-suites.py --tag-plan); a host follows one channel with
+# (mios-gate ci-suites.py --tag-plan); a host follows one channel with
 #   bootc switch --tag <stream>  (once)   then   bootc upgrade --apply --soft-reboot=auto
 # testing = every boot-tested main push; stable = a promoted digest (re-tag, never
 # rebuilt); dated = immutable YYYYMMDD tag per publish, never moved.
@@ -30303,7 +30303,7 @@ diffoscope_report = "determinism-diffoscope.txt"
 [ci.job_timeout_minutes]
 # Job-level timeout-minutes for every job in .github/workflows/*.yml, keyed by
 # job name. Without one a hung job holds its runner for GitHub's 360-minute
-# default. tools/ci-suites.py --check fails when a job lacks the key or carries
+# default. mios-gate ci-suites.py --check fails when a job lacks the key or carries
 # a value other than this table's; a job that calls a reusable workflow cannot
 # take the key, so the called workflow's jobs are listed instead.
 # Values: the longest observed run of each job in the Actions run history,
@@ -30465,7 +30465,7 @@ packages = ["bubblewrap", "composefs", "systemd", "python3-pillow", "dotnet-sdk-
 packages-microsoft-com-prod = ["dotnet*", "aspnetcore*", "netstandard*"]
 
 [ci.tier_matrix]
-# The job matrix tools/ci-suites.py --matrix emits for the workflow, cheapest
+# The job matrix mios-gate ci-suites.py --matrix emits for the workflow, cheapest
 # first: the static tier (SSOT lint, no build, no image) runs before the
 # setup-heavy tiers, so a cheap failure stops the run before a long setup.
 # Must name every [ci.tiers] table exactly once; --check enforces it.

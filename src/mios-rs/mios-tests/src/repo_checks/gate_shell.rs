@@ -456,7 +456,7 @@ fn every_suite_runs_somewhere() -> Check {
         ),
     ];
     let program = |root: &Path, option: &str| {
-        let run = run("python3").args(["tools/ci-suites.py", option]);
+        let run = native("mios-gate").args(["ci-suites.py", option]);
         run.env("MIOS_DRIFT_ROOT", root)
     };
     for (most, more, wanted) in rows {

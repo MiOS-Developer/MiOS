@@ -604,10 +604,9 @@ fn every_locked_crate_is_vetted() {
     }
 }
 
-/// A tool that exists as the Python file CI runs and as its Rust port in mios-gate.
-fn both(tool: &str) -> [Run; 2] {
-    let python = run("python3").args(["-B", &format!("tools/{tool}")]);
-    [python, native("mios-gate").args([tool])]
+/// The suite registry of this checkout.
+fn suites() -> Run {
+    native("mios-gate").args(["ci-suites.py"])
 }
 
 const AUDIT_CARGO: &str = r#"#!/bin/sh
@@ -844,14 +843,12 @@ const TOOLS: &[Case] = &[
             for step in [["init", "-q"], ["add", "-A"]] {
                 run("git").args(step).dir(dir.path()).ok()?;
             }
-            for tool in both("ci-suites.py") {
-                let check = tool.args(["--check"]).env("MIOS_DRIFT_ROOT", dir.path());
-                // The tree has no CI workflows, so the check must get as far as refusing that.
-                let all = check.refused(".github/workflows/mios-ci.yml is missing")?;
-                match listed {
-                    true => lacks(&all, &[suite])?,
-                    false => has(&all, &[&missed])?,
-                }
+            let check = suites().args(["--check"]).env("MIOS_DRIFT_ROOT", dir.path());
+            // The tree has no CI workflows, so the check must get as far as refusing that.
+            let all = check.refused(".github/workflows/mios-ci.yml is missing")?;
+            match listed {
+                true => lacks(&all, &[suite])?,
+                false => has(&all, &[&missed])?,
             }
         }
         Ok(())
@@ -862,28 +859,22 @@ const TOOLS: &[Case] = &[
             streams["update_command"],
             "bootc upgrade --apply --soft-reboot=auto"
         );
-        for tool in both("ci-suites.py") {
-            assert_eq!(
-                tool.args(["--tag-plan", "20261217"]).ok()?,
-                "testing\nstable\n20261217\n"
-            );
-        }
-        for tool in both("ci-suites.py") {
-            assert!(matches(
-                r"^testing\nstable\n\d{8}\n$",
-                &tool.args(["--tag-plan"]).ok()?
-            ));
-        }
+        assert_eq!(
+            suites().args(["--tag-plan", "20261217"]).ok()?,
+            "testing\nstable\n20261217\n"
+        );
+        assert!(matches(
+            r"^testing\nstable\n\d{8}\n$",
+            &suites().args(["--tag-plan"]).ok()?
+        ));
         for gone in ["testing", "stable", "dated"] {
             let mut streams = streams.clone();
             streams.as_object_mut().unwrap().remove(gone);
             let dir = tempfile::tempdir()?;
             let ssot = json!({"image": {"streams": streams}, "ci": {"suite_timeout_s": 1}});
             write(&dir.path().join(SSOT), &toml::to_string(&ssot)?);
-            for tool in both("ci-suites.py") {
-                let tool = tool.args(["--tag-plan"]).env("MIOS_ROOT", dir.path());
-                tool.refused(&format!("[image.streams] lacks {gone}:"))?;
-            }
+            let plan = suites().args(["--tag-plan"]).env("MIOS_ROOT", dir.path());
+            plan.refused(&format!("[image.streams] lacks {gone}:"))?;
         }
         Ok(())
     }),

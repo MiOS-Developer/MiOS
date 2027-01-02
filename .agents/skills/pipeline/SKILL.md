@@ -23,7 +23,7 @@ src/mios-rs/target/debug/mios-gate ratchet-direction --root /workspaces/MiOS
 
 ## Step 3: Tests and regressions
 ```bash
-python3 tools/ci-suites.py --check
+bash tools/lib/native.sh mios-gate ci-suites.py --check
 python3 tests/<test-name>.py        # each affected test
 ```
 Run targeted tier 1 tests for the changed domains. Every change needs two

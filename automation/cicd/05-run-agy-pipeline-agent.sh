@@ -30,7 +30,7 @@ run_pipeline_agent() {
         agy_bin="agy"
     else
         log "WARN: Antigravity CLI ('agy') not found on PATH; running standing gates fallback"
-        python3 "${REPO_ROOT}/tools/ci-suites.py" --check
+        bash "${REPO_ROOT}/tools/lib/native.sh" mios-gate ci-suites.py --check
         local gate_bin=""
         for b in \
             "${REPO_ROOT}/src/mios-rs/target/release/mios-gate" \
