@@ -361,17 +361,23 @@ pub(super) const CASES: &[Case] = &[
                 source("k3s.cluster.cluster_cidr"),
                 source("k3s.cluster.service_cidr"),
             ];
-            let policy = [
-                "policy target=\"ACCEPT\"".into(),
-                "ingress-zone name=\"mios-pods\"".into(),
-                format!(
-                    "egress-zone name=\"{}\"",
-                    word("network.firewalld_default_zone")
-                ),
-            ];
+            // Fedora's zones for network cards. The default zone of the settings is applied nowhere, and the
+            // tailnet and the container bridges sit in "trusted": pods must not reach them this way.
+            let uplinks =
+                "public FedoraWorkstation FedoraServer home work internal external".split(' ');
+            let mut policy: BTreeSet<_> = uplinks
+                .map(|zone| format!("egress-zone name=\"{zone}\""))
+                .collect();
+            policy.extend(
+                [
+                    "policy target=\"ACCEPT\"",
+                    "ingress-zone name=\"mios-pods\"",
+                ]
+                .map(String::from),
+            );
             // Nothing more is in them: a service, a rule or a port would open the host.
             assert_eq!(elements(pods), zone.into());
-            assert_eq!(elements(out), policy.into());
+            assert_eq!(elements(out), policy);
             for more in [
                 "<service name=\"ssh\"/>",
                 "<rule/>",

@@ -1,9 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- AI-hint: Lets k3s pods (zone mios-pods) start connections out through the host's default zone ([network].firewalld_default_zone). Opens nothing inbound; flannel already masquerades pod traffic. Without it, cluster DNS cannot forward outside names and pods get "no route to host". -->
-<!-- AI-related: usr/share/mios/mios.toml, usr/lib/firewalld/zones/mios-pods.xml, src/mios-rs/mios-tests/src/network_and_tailnet/firewall.rs -->
+<!-- AI-hint: Lets k3s pods (zone mios-pods) start connections out through the zones Fedora puts uplink NICs in. Opens nothing inbound; flannel already masquerades pod traffic. -->
+<!-- AI-related: usr/lib/firewalld/zones/mios-pods.xml, src/mios-rs/mios-tests/src/network_and_tailnet/firewall.rs -->
+<!-- Not trusted, libvirt, drop or block: the tailnet and container bridges usually sit in trusted, so pods get the internet
+     and the home network, but not the tailnet. Nothing applies [network].firewalld_default_zone, so this cannot follow it. -->
 <policy target="ACCEPT">
   <short>MiOS K3s pods out</short>
-  <description>Lets K3s pods start connections to the network. Opens nothing inbound. Flannel already masquerades pod traffic.</description>
+  <description>Lets K3s pods start connections out through the host's uplink zones. Opens nothing inbound. Flannel already masquerades pod traffic.</description>
   <ingress-zone name="mios-pods"/>
-  <egress-zone name="drop"/>
+  <egress-zone name="public"/>
+  <egress-zone name="FedoraWorkstation"/>
+  <egress-zone name="FedoraServer"/>
+  <egress-zone name="home"/>
+  <egress-zone name="work"/>
+  <egress-zone name="internal"/>
+  <egress-zone name="external"/>
 </policy>
