@@ -37,7 +37,7 @@ MIOSD = Path(os.environ.get("MIOS_TMUX_OS_MIOSD", str(BIN / "miosd")))
 DESKTOP_TMUX = Path(os.environ["MIOS_TMUX_OS_TMUX"]) if os.environ.get("MIOS_TMUX_OS_TMUX") else None
 DESKTOP_TMUX_SHA256 = os.environ.get("MIOS_TMUX_OS_TMUX_SHA256", "")
 SSOT = tomllib.loads(VENDOR.read_text())
-OPERATOR_SOCKET = SSOT["keybindings"]["socket_name"]
+OPERATOR_SOCKET = SSOT["terminal"]["desktop"]["namespace"]
 PREFIX = "mios-tmuxos-test-"
 
 LAUNCHER_OFF = """
@@ -943,7 +943,7 @@ enabled = false
         run_snippet()
         self.assertTrue(canary(), "a server that is not the human socket is never re-sourced")
         # Positive control: make this server the human socket in the test SSOT; a digest change re-sources it.
-        h.host.write_text(BASE_HOST + f'\n[keybindings]\nsocket_name = "{h.inner}"\n[terminal]\nsocket_root = "{h.dir}"\n')
+        h.host.write_text(BASE_HOST + f'\n[terminal.desktop]\nnamespace = "{h.inner}"\nsocket_root = "{h.dir}"\n')
         run_snippet()
         self.assertTrue(canary(), "the human server whose loaded digest matches this render is not re-sourced")
         h.I("set", "-g", "@mios-conf-digest", "stale")

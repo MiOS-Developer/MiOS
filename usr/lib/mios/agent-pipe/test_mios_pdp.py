@@ -236,6 +236,19 @@ def t_peercred_never_from_a_header():
     resp = chain(req({"type": "http", "is_unix_socket": True, "peercred": (42, 4242, 4242)}, {}), up)
     check("an unlisted unix-socket uid gets 401", getattr(resp, "status_code", None) == 401 and up.ran == 0)
 
+    # mios-mcp.service calls this socket as mios-ai: its uid comes from sysusers, never from a second literal.
+    sysusers = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../sysusers.d/50-mios.conf")
+    with open(sysusers, encoding="utf-8") as fh:
+        rows = [line.split() for line in fh if line.startswith("u ")]
+    uids = {row[1]: int(row[2].split(":")[0]) for row in rows if row[2].split(":")[0].isdigit()}
+    up = _Upstream()
+    r = req({"type": "http", "is_unix_socket": True, "peercred": (42, uids["mios-ai"], uids["mios-ai"])}, {})
+    chain(r, up)
+    check("the mios-ai service account is admitted on the unix socket",
+          up.ran == 1 and getattr(r.state, "mios_principal", None) == f"peercred:uid={uids['mios-ai']}")
+    unowned = sorted(_auth.ALLOWED_LOCAL_UIDS - {0, 1000} - set(uids.values()))
+    check("every admitted service uid belongs to a declared account", not unowned, f"no account owns {unowned}")
+
 
 def _run_extra_auth():
     before = _fails
