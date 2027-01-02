@@ -30694,6 +30694,11 @@ unit = [
     "tests/test-service-families.py",
     "tests/test-sysmon-vfio-adversarial.py",
     "tests/test-hypr3d-crt.py",
+    "tests/test-aquamarine-mios-density.py",
+    "tests/test-hyprland-auto-hdr-disconnect.py",
+    "tests/test-hyprland-deep-color.py",
+    "tests/test-hyprland-mios-resample.py",
+    "tests/test-hyprland-xwayland-text-size.py",
     # Opt-in live suites (MIOS_LIVE_NESTED=1 inside a MiOS desktop session; each prints "skip:" and exits 0
     # otherwise) and real-binary suites (candidate binaries via MIOS_GEN / MIOS_CONTROLS / MIOS_MIOSD / ...).
     "tests/test-remote-own-desktop.py",

@@ -624,8 +624,8 @@
     {
       "path": "definitions/pipeline/SKILL.md",
       "source": "/.agents/skills/pipeline/SKILL.md",
-      "sha256": "3eab050db315cb63c81f7ced112a8d182f82301d75ab7ce52ec6bf4bcd95b397",
-      "bytes": 2179,
+      "sha256": "ecec9a2ffb8840c11d4849d7947cdc2c8be69b1c107aef6d76c8dbbffe9a4c94",
+      "bytes": 2200,
       "kind": "instruction-skill"
     },
     {
@@ -813,8 +813,8 @@
     {
       "path": "context/.agents/rules/AGENTS.md",
       "source": "/.agents/rules/AGENTS.md",
-      "sha256": "f63a8e937edef7e52bc6b6307a9109c93d7dee87804623bfa45220e86048decb",
-      "bytes": 6852,
+      "sha256": "30109bccf92d6a8f4db49f9384ea689fe5831eea3b071028a427a290365ea4d9",
+      "bytes": 6873,
       "kind": "context"
     },
     {

@@ -347,7 +347,7 @@ pub fn add_library_patches(
     Ok(out.join("\n") + "\n")
 }
 
-/// The one source archive of `lib` in an unpacked SRPM, and the directory it unpacks to (aquamarine-0.16.0.tar.gz).
+/// The one source archive of `lib` in an unpacked SRPM, and the directory it unpacks to (`<lib>-<version>.tar.gz`).
 fn library_source(names: &[String], lib: &str) -> Result<(String, String), String> {
     let found: Vec<_> = names
         .iter()
