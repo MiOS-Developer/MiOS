@@ -325,6 +325,34 @@ def verify_gamecube_ciso(path: pathlib.Path, serial: str) -> None:
                 raise ValueError("truncated or unexpected GameCube CISO payload")
 
 
+def _verify_3ds_cartridge(path: pathlib.Path, serial: str) -> None:
+    """Accept only complete, unencrypted retail NCSD cartridges with a matching product code."""
+    size = path.stat().st_size
+    if not re.fullmatch(r"[A-Z0-9]{4}", serial) or path.stat().st_nlink != 1:
+        raise ValueError("unverified 3DS cartridge")
+    # The media header describes the first application partition in 512-byte units.
+    # Reject nonstandard layouts before seeking into an untrusted image.
+    with path.open("rb") as stream:
+        stream.seek(0x100)
+        outer = stream.read(0x100)
+        if (len(outer) != 0x100 or outer[:4] != b"NCSD" or outer[0x8e] != 0
+                or int.from_bytes(outer[4:8], "little") * 512 != size):
+            raise ValueError("invalid 3DS media header")
+        offset = int.from_bytes(outer[0x20:0x24], "little") * 512
+        length = int.from_bytes(outer[0x24:0x28], "little") * 512
+        if offset < 0x4000 or length < 512 or offset + length > size:
+            raise ValueError("invalid 3DS application bounds")
+        stream.seek(offset + 0x100)
+        inner = stream.read(0x100)
+    if (len(inner) != 0x100 or inner[:4] != b"NCCH" or inner[0x8e] != 0
+            or int.from_bytes(inner[4:8], "little") * 512 != length
+            or inner[8:16] == bytes(8) or inner[8:16] != outer[8:16]
+            or inner[0x50:0x60] != (b"CTR-P-" + serial.encode("ascii")).ljust(16, b"\0")):
+        raise ValueError("3DS application identity mismatch")
+    if not inner[0x8f] & 0x04:
+        raise ValueError("encrypted 3DS content is unavailable")
+
+
 def media_path(root: pathlib.Path, rel: str, platform: str, serial: str = "", *,
                companions: list[pathlib.Path] | None = None) -> pathlib.Path:
     parts = validate_rel_path(rel).parts
@@ -336,6 +364,11 @@ def media_path(root: pathlib.Path, rel: str, platform: str, serial: str = "", *,
     suffix = path.suffix.casefold()
     if suffix in {".7z", ".zip", ".rar"}:
         raise ValueError("archive is catalogue-only, implicit extraction refused")
+    if platform == "3ds" or suffix in {".3ds", ".cci"}:
+        if platform != "3ds" or suffix not in {".3ds", ".cci"} or parts[1] != suffix[1:]:
+            raise ValueError("3DS cartridge must use its matching format directory")
+        _verify_3ds_cartridge(path, serial)
+        return path
     if platform == "nds" or suffix == ".nds":
         with path.open("rb") as stream:
             header = stream.read(512)
@@ -564,6 +597,28 @@ def _matches(path, digest):
         raise ValueError("different edition or unverified installation")
 
 
+def _package_digest(profile):
+    """A direct AppImage release is byte-identical to its installed binary."""
+    if profile["package"].endswith(".appimage"):
+        binary = profile["appimage_sha256"]
+        if profile.get("package_sha256", binary) != binary:
+            raise ValueError("conflicting AppImage release pins")
+        return binary
+    return profile["package_sha256"]
+
+
+def _private_core_digest(policy, profile, platform):
+    """Use only a reviewed platform pin or a matching legacy title pin."""
+    pins = policy.get("private_core_sha256", {})
+    if not isinstance(pins, dict):
+        raise ValueError("invalid private core pins")
+    if platform not in pins:
+        return profile["private_core_sha256"]
+    if profile.get("private_core_sha256", pins[platform]) != pins[platform]:
+        raise ValueError("conflicting private core pins")
+    return pins[platform]
+
+
 def _port_launch(profile, medium, root):
     """A title may carry a release package, but only a system installation can execute."""
     slug, version = profile["project"], profile["release"]
@@ -578,7 +633,7 @@ def _port_launch(profile, medium, root):
     package = medium.parent / ".native" / slug / "linux-x86_64" / archive
     if package.stat().st_dev != root.stat().st_dev or not os.statvfs(package).f_flag & os.ST_RDONLY:
         raise ValueError("native package must share the read-only library")
-    _matches(package, profile["package_sha256"])
+    _matches(package, _package_digest(profile))
     binary = pathlib.Path("/opt/mios/games") / slug / version / app
     installed_binary(binary)
     _matches(binary, profile["appimage_sha256"])
@@ -619,7 +674,7 @@ def _chooser_core(policy, profile, entry, medium):
             st = parent.stat()
             if st.st_uid != os.getuid() or st.st_mode & 0o022:
                 raise ValueError("untrusted private core directory")
-        _matches(core, profile["private_core_sha256"])
+        _matches(core, _private_core_digest(policy, profile, entry["platform"]))
     return [str(launcher), "-f", "-L", str(core), str(medium)], None
 
 
@@ -1079,8 +1134,10 @@ def playlist(catalogue, policy, backend, requested, platform, target, *, host=No
     if target == "windows":
         # Derive the UNC path only from the trusted local distro and checked mount.
         # An arbitrary UNC server would allow remote authentication from the client.
-        if "wsl_distribution" in cfg:
-            distro = cfg["wsl_distribution"]
+        if "wsl_distribution" in cfg or ("windows_root" not in cfg and "wsl_distribution" in policy):
+            distro = cfg.get("wsl_distribution", policy.get("wsl_distribution"))
+            if not isinstance(distro, str):
+                raise ValueError("invalid local WSL distribution")
             if ("windows_root" in cfg or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", distro)
                     or distro.endswith(".") or not re.fullmatch(r"[a-z0-9_-]+", platform)
                     or any(not re.fullmatch(r"[A-Za-z0-9_-]+", part) for part in root.parts[1:])):
@@ -1863,6 +1920,18 @@ def _steam_enroll_read(path, *, target, native, account_cfg):
     return blob
 
 
+def _handheld_catalogue(payload: bytes) -> list[dict[str, Any]]:
+    """One handheld platform per configured supplement. Core eligibility is checked separately."""
+    rows = json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_json_object)
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        raise ValueError("invalid supplemental catalogue")
+    platform = rows[0].get("platform")
+    if (platform not in ("nds", "3ds")
+            or any(not isinstance(row, dict) or row.get("platform") != platform for row in rows)):
+        raise ValueError("unsupported supplemental catalogue")
+    return rows
+
+
 def steam_enroll_publish(args, records, doc, ssot_bytes, record_bytes):
     """Opt-in account enrollment. Existing path migration remains unchanged."""
     import fcntl
@@ -1906,9 +1975,9 @@ def steam_enroll_publish(args, records, doc, ssot_bytes, record_bytes):
         path = metadata / validate_rel_path(rel)
         check_metadata(path)
         payload = path.read_bytes()
-        extra = json.loads(payload.decode(),object_pairs_hook=_unique_json_object)
-        if not isinstance(extra,list) or any(r["platform"]!="nds" for r in extra) or path in source_files:
-            raise ValueError("unsupported supplemental catalogue")
+        if path in source_files:
+            raise ValueError("duplicate supplemental catalogue")
+        extra = _handheld_catalogue(payload)
         records = records + extra
         source_files[path] = payload
 

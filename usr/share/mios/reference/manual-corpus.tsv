@@ -13947,6 +13947,7 @@ tests/test-gamemode-placement-gate.py			1	7	ba41f0747902	STAY	local-scoped		0			
 tests/test-gaming-catalogue-launcher.py			1	12	08863af3b4e8	STAY	local-scoped		0				0
 tests/test-gaming-catalogue-launcher.py			1	11	8b9d7ace417f	STAY	local-scoped		0				0
 tests/test-gaming-catalogue-launcher.py			3	17	8df947be55c9	STAY	ai-header		0				0
+tests/test-gaming-catalogue-launcher.py			1	9	946a105c2a37	STAY	local-scoped		0				0
 tests/test-gaming-catalogue-launcher.py			1	10	e5501be51648	STAY	local-scoped		0				0
 tests/test-gaming-catalogue-launcher.py			2	20	f2969c16e07a	STAY	local-scoped		0				0
 tests/test-gaming-catalogue-launcher.py			1	13	f2dfee293a8c	STAY	local-scoped		0				0
@@ -45724,6 +45725,7 @@ usr/libexec/mios/mios-game-catalogue			6	50	07517d390d8c	MIGRATE	narrative-ratio
 usr/libexec/mios/mios-game-catalogue			3	31	08ff2c8bfd74	STAY	midsize-why		0				0
 usr/libexec/mios/mios-game-catalogue			1	9	097ed1a93117	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			1	14	0d11f2f95fcc	STAY	local-scoped		0				0
+usr/libexec/mios/mios-game-catalogue			1	12	14ae46bcf891	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			1	9	1684c0354258	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			1	13	1d826e989206	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			1	12	20a636c97094	STAY	local-scoped		0				0
@@ -45731,6 +45733,7 @@ usr/libexec/mios/mios-game-catalogue			6	44	2473d1af0892	MIGRATE	narrative-ratio
 usr/libexec/mios/mios-game-catalogue			1	11	270989aaa150	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			1	10	2d50c8b9c77f	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			1	8	32d670eafabb	STAY	local-scoped		0				0
+usr/libexec/mios/mios-game-catalogue			1	11	3e99c10c9843	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			1	9	43ced9026251	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			2	23	4779dc858e58	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			1	12	4a9f65d634a3	STAY	local-scoped		0				0
@@ -45745,6 +45748,7 @@ usr/libexec/mios/mios-game-catalogue			1	11	7795ce2ace6e	STAY	local-scoped		0			
 usr/libexec/mios/mios-game-catalogue			2	20	7c611ed9a665	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			2	24	7dad5cfb8f75	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			1	12	7fe34f58952c	STAY	local-scoped		0				0
+usr/libexec/mios/mios-game-catalogue			2	20	810010da9f82	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			6	62	81497641f0f7	MIGRATE	narrative-rationale		0				0
 usr/libexec/mios/mios-game-catalogue			2	20	866e788d40be	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			1	12	8aefbecffc8d	STAY	local-scoped		0				0
@@ -45753,8 +45757,10 @@ usr/libexec/mios/mios-game-catalogue			1	10	927baeed16ec	STAY	local-scoped		0			
 usr/libexec/mios/mios-game-catalogue			5	37	957066d617be	STAY	midsize-why		0				0
 usr/libexec/mios/mios-game-catalogue			3	24	9fe187e29262	STAY	ai-header		0				0
 usr/libexec/mios/mios-game-catalogue			1	12	a44276741e50	STAY	local-scoped		0				0
+usr/libexec/mios/mios-game-catalogue			1	12	a9f58b9a4c17	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			5	31	ab098f90b36d	STAY	midsize-why		0				0
 usr/libexec/mios/mios-game-catalogue			5	27	ab9fa45aab03	STAY	midsize-why		0				0
+usr/libexec/mios/mios-game-catalogue			1	10	b4eeea6b9dd5	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			1	11	b50e5a72dad5	STAY	local-scoped		0				0
 usr/libexec/mios/mios-game-catalogue			3	32	b82f116b18b3	MIGRATE	midsize-narrative		0				0
 usr/libexec/mios/mios-game-catalogue			1	10	bc382a2ea8bd	STAY	local-scoped		0				0
@@ -57881,6 +57887,7 @@ usr/share/mios/mios.toml			1	7	ef9041a24b8b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	69	ef9b6beebafd	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:ef9b6beebafd	69	0
 usr/share/mios/mios.toml			1	4	f001f86b5e6c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	23	f007effd896f	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			4	50	f00b92b21f7d	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			5	45	f0111d977e07	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	6	f0150326ab16	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	20	f01d1b643e83	STAY	local-scoped		0				0

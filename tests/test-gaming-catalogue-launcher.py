@@ -1005,6 +1005,102 @@ method = "native_menu"
             with self.assertRaises(ValueError):
                 tool["media_path"](self.root, rel, platform, serial)
 
+    @staticmethod
+    def _sample_3ds():
+        # Header-only synthetic identifiers. No game data or key material.
+        data = bytearray(0x5000)
+        data[0x100:0x110] = b"NCSD" + (40).to_bytes(4, "little") + b"TEST-001"
+        data[0x120:0x128] = (32).to_bytes(4, "little") + (8).to_bytes(4, "little")
+        data[0x4100:0x4110] = b"NCCH" + (8).to_bytes(4, "little") + b"TEST-001"
+        data[0x4150:0x415a] = b"CTR-P-TSTE"
+        data[0x418f] = 4
+        return data
+
+    def test_3ds_media_identity_and_projection(self):
+        for fmt in ("3ds", "cci"):
+            rel = f"3ds/{fmt}/Example/Example.{fmt}"
+            path = self.root / rel
+            path.parent.mkdir(parents=True)
+            path.write_bytes(self._sample_3ds())
+            self.assertEqual(tool["media_path"](self.root, rel, "3ds", "TSTE"), path)
+            with self.assertRaises(ValueError):
+                tool["media_path"](self.root, rel, "3ds", "TSTJ")
+            with self.assertRaises(ValueError):
+                tool["media_path"](self.root, rel, "nds", "TSTE")
+            alias = path.with_name("Extra." + fmt)
+            alias.hardlink_to(path)
+            with self.assertRaises(ValueError):
+                tool["media_path"](self.root, rel, "3ds", "TSTE")
+
+    def test_3ds_rejects_bad_headers_encrypted_or_redirected_media(self):
+        rel = "3ds/3ds/Game/Game.3ds"
+        target = self.root / rel
+        target.parent.mkdir(parents=True)
+        for bit in (0x100, 0x104, 0x108, 0x120, 0x124, 0x18e, 0x4100, 0x4104, 0x4108, 0x4150, 0x418e, 0x418f):
+            with self.subTest(header=hex(bit)):
+                buf = self._sample_3ds()
+                buf[bit] ^= 4
+                target.write_bytes(buf)
+                with self.assertRaises(ValueError):
+                    tool["media_path"](self.root, rel, "3ds", "TSTE")
+        target.write_bytes(self._sample_3ds()[:-1])
+        with self.assertRaises(ValueError):
+            tool["media_path"](self.root, rel, "3ds", "TSTE")
+        target.write_bytes(self._sample_3ds())
+        for ext in ("cci", "iso", "7z"):
+            other = target.with_suffix("." + ext)
+            other.write_bytes(self._sample_3ds())
+            with self.assertRaises(ValueError):
+                tool["media_path"](self.root, other.relative_to(self.root).as_posix(), "3ds", "TSTE")
+
+    def test_explicit_handheld_supplements(self):
+        parse = tool["_handheld_catalogue"]
+        for system in ("nds", "3ds"):
+            rows = [dict(platform=system, serial=serial) for serial in ("TSTE", "TSTJ")]
+            self.assertEqual(parse(json.dumps(rows).encode()), rows)
+        for bad in (None, {}, [], ["3ds"], [{"platform": "ps2"}],
+                    [{"platform": "3ds"}, {"platform": "nds"}], [{"platform": "nds"}, None]):
+            with self.assertRaises(ValueError):
+                parse(json.dumps(bad).encode())
+        with self.assertRaises(ValueError):
+            parse(b'[{"platform":"nds","platform":"3ds"}]')
+
+    def test_direct_appimage_pin_does_not_relax_archive_verification(self):
+        digest = tool["_package_digest"]
+        cfg = {"package": "release.appimage", "appimage_sha256": "a" * 64}
+        self.assertEqual(digest(cfg), "a" * 64)
+        self.assertEqual(digest(dict(cfg, package_sha256="a" * 64)), "a" * 64)
+        with self.assertRaises(ValueError):
+            digest(dict(cfg, package_sha256="b" * 64))
+        cfg["package"] = "release.zip"
+        with self.assertRaises(KeyError):
+            digest(cfg)
+        self.assertEqual(digest(dict(cfg, package_sha256="b" * 64)), "b" * 64)
+
+    def test_private_core_digest_cannot_cross_platforms_or_change_pins(self):
+        digest = tool["_private_core_digest"]
+        cfg = {"private_core_sha256": {"n64": "a" * 64}}
+        self.assertEqual(digest(cfg, {}, "n64"), "a" * 64)
+        self.assertEqual(digest({}, {"private_core_sha256": "b" * 64}, "n64"), "b" * 64)
+        with self.assertRaises(KeyError):
+            digest(cfg, {}, "psx")
+        with self.assertRaises(ValueError):
+            digest(cfg, {"private_core_sha256": "b" * 64}, "n64")
+
+    def test_shared_distro_projection_and_explicit_local_drive(self):
+        source = self.ssot.read_text().replace("[gaming.catalogue]",
+                                               '[gaming.catalogue]\nwsl_distribution = "Example-Distro"')
+        self.ssot.write_text(source)
+        args = ("--playlist", "psx", "--target", "windows")
+        with patch("os.statvfs", return_value=SimpleNamespace(f_flag=os.ST_RDONLY)):
+            self.assertTrue(self.cli(*args, success=True)["items"][0]["path"].startswith("V:\\"))
+            source = source.replace(r"windows_root = 'V:\roms\psx'", "")
+            self.ssot.write_text(source)
+            result = self.cli(*args, success=True)["items"][0]["path"]
+            self.assertTrue(result.startswith("\\\\wsl.localhost\\Example-Distro\\"))
+            self.ssot.write_text(source.replace("Example-Distro", "../invalid"))
+            self.cli(*args)
+
     def test_native_metadata_cannot_select_a_program(self):
         for key in ("native_ports", "appimage", "package_path", "native_PATH"):
             source = copy.deepcopy(self.records)
