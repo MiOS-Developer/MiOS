@@ -423,8 +423,10 @@ pub fn resolve_one(
         && sep
         && (default.contains("${MIOS_PORTS_") || default.contains("${MIOS_PORT_"))
     {
+        // Both sides fully expanded: an SSOT value may itself reference another
+        // key (cdp_url = "http://127.0.0.1:${MIOS_PORTS_CHROME_CDP}").
         let expanded_default = ssot_expand(default, ssot_exports);
-        if expanded_default != ssot {
+        if expanded_default != ssot_expand(&ssot, ssot_exports) {
             return Err(format!(
                 "{name}: SSOT {ssot:?} != template {default:?} ({expanded_default:?})"
             ));
