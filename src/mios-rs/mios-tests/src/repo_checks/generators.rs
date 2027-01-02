@@ -200,7 +200,31 @@ pub const CASES: &[Case] = &[
         },
     ),
     (
-        "the sync plan renders what check_edge_generators compares",
+        "a sync step comes after the steps whose files it reads",
+        || {
+            let steps = setting(&["generation", "sync", "steps"]);
+            let ids = steps.as_array().unwrap().iter();
+            let ids: Vec<_> = ids.map(|step| step["id"].as_str().unwrap()).collect();
+            let at = |id: &str| ids.iter().position(|i| *i == id).expect(id);
+            for (writes, reads) in [
+                ("keybindings.projection", "dotfiles.projection"),
+                ("deployment.projection", "indexes.projection"),
+                ("deployment.projection", "names.registry"),
+                ("security.policy", "names.registry"),
+                ("toolchain.pin", "names.registry"),
+                ("deployment.projection", "manual.sections"),
+                ("manual.sections", "manpages.projection"),
+                ("manual.sections", "ai.metadata"),
+                ("corpus.ledger", "ai.metadata"),
+                ("names.registry", "ai.metadata"),
+            ] {
+                assert!(at(writes) < at(reads), "{reads} runs before {writes}");
+            }
+            Ok(())
+        },
+    ),
+    (
+        "the sync plan renders what check_edge_generators compares, and both phone apps",
         || {
             let missing = |steps: &str| -> Vec<String> {
                 let rows = setting(&["laws", "projection_registry", "surfaces"]);
@@ -210,6 +234,12 @@ pub const CASES: &[Case] = &[
                 let names = edge.map(|row| row["generator"].as_str().unwrap());
                 let scripts = names.filter(|name| name.ends_with(".py"));
                 let names = scripts.map(|name| name.rsplit('/').next().unwrap().to_owned());
+                let others = [
+                    "mios-portal-edge",
+                    "render-ios-portal-themes.py",
+                    "render-android-portal-themes.py",
+                ];
+                let names = names.chain(others.map(String::from));
                 names.filter(|name| !steps.contains(name)).collect()
             };
             let steps = setting(&["generation", "sync", "steps"]).to_string();

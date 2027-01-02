@@ -2338,29 +2338,14 @@ check_metal_vfio() {
 }
 
 check_router_parity() {
-    local test_script="$ROOT/usr/lib/mios/agent-pipe/test_mios_router_parity.py"
-    local corpus_file="$ROOT/usr/lib/mios/agent-pipe/tests/router_corpus.json"
-    if [[ ! -f "$test_script" || ! -f "$corpus_file" ]]; then
-        _violation "Router parity test or corpus missing ($test_script or $corpus_file)"
-        return 1
-    fi
-    if ! python3 "$test_script" >/dev/null 2>&1; then
-        _violation "test_mios_router_parity.py failed on router_corpus.json"
-        return 1
-    fi
-
-    # `local x=$(cmd)` returns the status of `local`, not of cmd, so the
-    # scan below was unconditionally treated as passing. Declared separately.
-    local py_res py_rc=0
-    py_res=$(_native_check mios-gate router-intent-coverage "$corpus_file" "$ROOT") || py_rc=$?
-
-    if [[ $py_rc -ne 0 ]]; then
-        printf '%s\n' "$py_res" >&2
-        _violation "server.py or agent-pipe routing code contains an intent == branch not represented in router_corpus.json"
-        return 1
-    fi
-
-    echo "[98-drift-checks]   Router Stage-2 parity gate satisfied"
+    local out rc=0 corpus=usr/lib/mios/agent-pipe/tests/router_corpus.json
+    [[ -f "$ROOT/$corpus" ]] || { _violation "$corpus is missing, so no row says where a plan goes"; return 1; }
+    # The router the server runs, asked for every row.
+    out="$("$_self_dir/../tools/lib/native.sh" mios-agent-relay run mios-router-parity --root "$ROOT" 2>&1)" \
+        || { _violations_from "" "$out" || :; rc=1; }
+    out="$(_gate_check router-intent-coverage)" || { _violations_from "" "$out" || :; rc=1; }
+    (( rc == 0 )) || return 1
+    echo "[98-drift-checks]   agent-pipe's router and $corpus agree"
 }
 
 check_council_gate_ssot() {

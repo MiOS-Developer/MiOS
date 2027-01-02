@@ -4,6 +4,7 @@
 bg = "#282262"
 fg = "#e7dfd3"
 canvas = "#282262"
+ink = "#202124"
 accent = "#1A407F"
 cursor = "#F35C15"
 success = "#3E7765"

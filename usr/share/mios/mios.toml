@@ -27183,12 +27183,12 @@ template = "usr/share/mios/theme/templates/mios-design.html.tmpl"
 target   = "usr/share/doc/mios/reference/mios-design.html"
 literals = "js"
 
-# Cockpit selects branding/<os-release ID>; logo.png/favicon.ico/apple-touch-icon.png link to usr/share/mios/branding/icon.png.
 # The Ventoy start menu of the field drive: its colours are [colors].warning and [colors].accent.
 [dotfiles.registry.ventoy-menu]
 template = "usr/share/mios/theme/templates/ventoy.json.tmpl"
 target   = "usr/share/mios/ventoy/ventoy.json"
 
+# Cockpit selects branding/<os-release ID>; logo.png/favicon.ico/apple-touch-icon.png link to usr/share/mios/branding/icon.png.
 [dotfiles.registry.cockpit-branding]
 template = "usr/share/mios/theme/templates/cockpit-branding.css.tmpl"
 target   = "usr/share/cockpit/branding/mios/branding.css"
@@ -32053,9 +32053,10 @@ calls = [{ tool = "mios-gen", args = ["render-hyprland", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "desktop.projection"
 calls = [{ tool = "mios-gen", args = ["render-desktop", "--root", "{root}"] }]
+# Before dotfiles.projection, which copies these keys into the editor settings.
 [[generation.sync.steps]]
-id = "manpages.projection"
-calls = [{ tool = "mios-gen", args = ["render-manpages", "--root", "{root}", "--validate"] }]
+id = "keybindings.projection"
+calls = [{ tool = "mios-unit-gen", args = ["keybindings", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "dotfiles.projection"
 calls = [
@@ -32075,13 +32076,14 @@ calls = [
   { tool = "miosd", args = ["run", "mios-theme-render", "--gtk", "--config-root", "{root}/etc/skel/.config"] },
   { tool = "mios-install", args = ["run", "wt_profile_inject.py", "--write-fixture", "{root}"] },
   { tool = "mios-install", args = ["run", "render_spec.py", "--write-oem-logo"] },
-  { script = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py", args = ["--write-fixture", "{root}"] },
+  { tool = "mios-agent-relay", args = ["run", "mios-portal-edge", "--write-fixture", "{root}"] },
 ]
 # The product tree src/mios-portal is part of dotfiles.projection ([dotfiles.registry.portal-*]).
 [[generation.sync.steps]]
 id = "portal.projection"
 calls = [
   { tool = "mios-gen", args = ["render-ios-portal-themes.py", "--out", "tools/mios-portal-ios"] },
+  { tool = "mios-gen", args = ["render-android-portal-themes.py", "--out", "tools/mios-portal-app/app/src/main/res"] },
 ]
 [[generation.sync.steps]]
 id = "wsl.reference"
@@ -32113,22 +32115,11 @@ calls = [{ tool = "miosd", args = ["render-nut", "--toml", "{root}/usr/share/mio
 id = "quadlets.projection"
 calls = [{ tool = "mios-gen", args = ["pod-quadlets", "--root", "{root}"] }]
 [[generation.sync.steps]]
-id = "names.registry"
-calls = [{ tool = "mios-gen", args = ["names-registry", "--root", "{root}"] }]
-[[generation.sync.steps]]
 id = "topology.matrix"
 calls = [{ tool = "mios-gen", args = ["metal-vs-hosted", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "atlas.projection"
 calls = [{ tool = "mios-gen", args = ["atlas", "--root", "{root}"] }]
-[[generation.sync.steps]]
-id = "indexes.projection"
-calls = [
-  { tool = "mios-gen", args = ["gate-index", "--root", "{root}"] },
-  { tool = "mios-gen", args = ["pipeline-index", "--root", "{root}"] },
-  { tool = "mios-gen", args = ["adr-index", "--root", "{root}"] },
-  { tool = "mios-gen", args = ["roadmap-index", "--root", "{root}"] },
-]
 [[generation.sync.steps]]
 id = "boundaries.manifest"
 calls = [{ tool = "mios-gen", args = ["pipe-boundaries", "--root", "{root}"] }]
@@ -32144,7 +32135,6 @@ calls = [
   { tool = "mios-unit-gen", args = ["uki-cmdline", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["cockpit", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["bootc-install", "--root", "{root}"] },
-  { tool = "mios-unit-gen", args = ["keybindings", "--root", "{root}"] },
 ]
 [[generation.sync.steps]]
 id = "security.policy"
@@ -32162,9 +32152,28 @@ calls = [{ tool = "mios-toolchain-pin" }]
 [[generation.sync.steps]]
 id = "ai.config"
 calls = [{ tool = "mios-ai-config", args = ["--root", "{root}"] }]
+# These two read the files that the steps above write.
+[[generation.sync.steps]]
+id = "indexes.projection"
+calls = [
+  { tool = "mios-gen", args = ["gate-index", "--root", "{root}"] },
+  { tool = "mios-gen", args = ["pipeline-index", "--root", "{root}"] },
+  { tool = "mios-gen", args = ["adr-index", "--root", "{root}"] },
+  { tool = "mios-gen", args = ["roadmap-index", "--root", "{root}"] },
+]
+[[generation.sync.steps]]
+id = "names.registry"
+calls = [{ tool = "mios-gen", args = ["names-registry", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "env.baseline"
 calls = [{ tool = "mios-gen", args = ["env-snapshot", "--root", "{root}", "--out", "{root}/usr/share/mios/reference/env-baseline.txt"] }]
+# The tables the manual derives from the settings and the units; the man pages copy pages that hold them.
+[[generation.sync.steps]]
+id = "manual.sections"
+calls = [{ tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "render"] }]
+[[generation.sync.steps]]
+id = "manpages.projection"
+calls = [{ tool = "mios-gen", args = ["render-manpages", "--root", "{root}", "--validate"] }]
 # Agent roles (.agents/agents/*.md + usr/share/mios/ai/mios-workspace-agent.md) to every CLI's native agent files.
 [[generation.sync.steps]]
 id = "agents.projection"
@@ -32181,15 +32190,14 @@ calls = [{ tool = "miosd", args = ["run", "mios-ai-manifest-gen", "--root", "{ro
 id = "ai.surface"
 calls = [{ tool = "mios-gen", args = ["server-routes", "--root", "{root}"] }]
 [[generation.sync.steps]]
-id = "ai.metadata"
-calls = [{ tool = "mios-gen", args = ["ai-metadata", "--root", "{root}"] }]
-[[generation.sync.steps]]
 id = "corpus.ledger"
 calls = [
-  { tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "render"] },
   { tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "ledger", "--write"] },
   { tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "coverage", "--write-floor"] },
 ]
+[[generation.sync.steps]]
+id = "ai.metadata"
+calls = [{ tool = "mios-gen", args = ["ai-metadata", "--root", "{root}"] }]
 # The published SKILLS archive, packed from the skill trees SKILLS/MANIFEST.json names (source_files);
 # last, after every step that may rewrite a packed source.
 [[generation.sync.steps]]

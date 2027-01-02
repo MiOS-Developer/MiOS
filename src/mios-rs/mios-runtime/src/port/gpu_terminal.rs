@@ -141,8 +141,30 @@ fn padding(data: &Value) -> Outcome<(u64, u64)> {
     Ok((left, top))
 }
 
+/// The caret's table. On lets a program choose a steady caret; Never also keeps a program from
+/// starting to blink, which is what a desktop without motion needs.
+fn caret(data: &Value) -> Outcome<String> {
+    let blinking = match at(data, "terminal.caret.blinking") {
+        None => None,
+        Some(Value::String(own)) if ["On", "Off", "Always", "Never"].contains(&own.as_str()) => {
+            Some(own.as_str())
+        }
+        Some(_) => return Err("terminal.caret.blinking must be On, Off, Always or Never".into()),
+    };
+    let motion = at(data, "desktop.hyprland.config.animations.enabled").and_then(Value::as_bool);
+    let blinking = if motion == Some(false) {
+        Some("Never")
+    } else {
+        blinking
+    };
+    Ok(blinking.map_or_else(String::new, |own| {
+        format!("\n[cursor.style]\nblinking = \"{own}\"\n")
+    }))
+}
+
 fn render(data: &Value) -> Outcome<String> {
     let (x, y) = padding(data)?;
+    let caret = caret(data)?;
     let acrylic = at(data, "theme.acrylic")
         .and_then(Value::as_bool)
         .unwrap_or(true);
@@ -177,7 +199,7 @@ family = '{family}'
 
 [font]
 size = {size}
-
+{caret}
 [colors]
 transparent_background_colors = {acrylic}
 
@@ -396,6 +418,24 @@ white = "#FFFFFF"
                 is("window.padding.y", Value::Integer(y));
             }
         }
+
+        for (user, want) in [
+            ("", "On"),
+            ("[terminal.caret]\nblinking = \"Off\"", "Off"),
+            ("[terminal.caret]\nblinking = \"Always\"", "Always"),
+            ("[terminal.caret]\nblinking = \"Never\"", "Never"),
+            (
+                "[desktop.hyprland.config.animations]\nenabled = false",
+                "Never",
+            ),
+        ] {
+            let text = render(&merged(user)).unwrap();
+            let table = format!("\n\n[cursor.style]\nblinking = \"{want}\"\n\n[colors]\n");
+            assert!(text.contains(&table), "{user}");
+        }
+        let pulse = merged("[terminal.caret]\nblinking = \"Pulse\"");
+        let error = render(&pulse).unwrap_err().to_string();
+        assert!(error.starts_with("terminal.caret.blinking"), "{error}");
 
         let path = root.path().join(GOLDEN);
         assert_eq!(fixture(&shipped, &path, false).unwrap(), 1, "missing");
