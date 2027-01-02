@@ -115,7 +115,7 @@ async def inbound_auth_mw(request, call_next):
     return await call_next(request)
 
 
-# Local uids the agent-pipe unix socket admits: root, the service uid and the operator.
+# Local uids the agent-pipe unix socket admits: root, mios-ai (usr/lib/sysusers.d/50-mios.conf) and the operator.
 ALLOWED_LOCAL_UIDS = frozenset((0, 850, 1000))
 
 

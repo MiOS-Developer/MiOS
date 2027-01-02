@@ -855,6 +855,18 @@ fn on_socket(
     (got, serving)
 }
 
+#[test]
+fn the_socket_admits_accounts_that_the_image_has() {
+    let accounts = include_str!("../../../../../usr/lib/sysusers.d/50-mios.conf");
+    let uid = |line: &str| {
+        let mut words = line.strip_prefix("u ")?.split_whitespace();
+        let (name, id) = (words.next()?, words.next()?);
+        Some((name.to_owned(), id.split(':').next()?.parse::<u32>().ok()?))
+    };
+    let uids: std::collections::HashMap<_, _> = accounts.lines().filter_map(uid).collect();
+    assert_eq!(ALLOWED_LOCAL_UIDS, [0, uids["mios-ai"], 1000]);
+}
+
 #[tokio::test]
 async fn the_gate_leads_each_person_to_their_own_service() {
     let folder = tempfile::tempdir().unwrap();
