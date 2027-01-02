@@ -5176,7 +5176,10 @@ assert(pcall(preview) == false)
             }
             if let Some(v) = spec.get("bitdepth") {
                 // Any other number would be read by the compositor as 8 bits without a word.
-                if !v.as_integer().is_some_and(|b| matches!(b, 8 | 10 | 12 | 16)) {
+                if !v
+                    .as_integer()
+                    .is_some_and(|b| matches!(b, 8 | 10 | 12 | 16))
+                {
                     return Err(format!(
                         "desktop.hyprland.monitors.{output}.bitdepth must be 8, 10, 12 or 16"
                     ));
@@ -9853,7 +9856,13 @@ end
             let msaa = |d: &Value, p: Option<&str>| {
                 hypr3d_session_config(d, p, "").unwrap()["render"]["msaa"].as_integer()
             };
-            for (value, want) in [(None, 0), (Some(0), 0), (Some(4), 4), (Some(3), 0), (Some(99), 0)] {
+            for (value, want) in [
+                (None, 0),
+                (Some(0), 0),
+                (Some(4), 4),
+                (Some(3), 0),
+                (Some(99), 0),
+            ] {
                 let render = d["desktop"]["hyprland"]["hypr3d"]["config"]["render"]
                     .as_table_mut()
                     .unwrap();

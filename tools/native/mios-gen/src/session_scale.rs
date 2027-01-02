@@ -120,7 +120,11 @@ impl Queue {
         }
     }
     fn render(self) -> String {
-        format!("{} {}", if self.reset { "reset" } else { "step" }, self.steps)
+        format!(
+            "{} {}",
+            if self.reset { "reset" } else { "step" },
+            self.steps
+        )
     }
     fn add(self, dir: Dir) -> Queue {
         match dir {
@@ -595,11 +599,7 @@ mod tests {
             "1920x1080 1.0 -> 1.2, the first whole-logical scale >= 1.125"
         );
         assert_eq!(step_scale(1920, 1080, 3.0, 1, &R), None, "upper end");
-        assert_eq!(
-            step_scale(1920, 1080, 0.5, -1, &R),
-            None,
-            "lower end"
-        );
+        assert_eq!(step_scale(1920, 1080, 0.5, -1, &R), None, "lower end");
         assert_eq!(step_scale(1920, 1080, 1.0, 0, &R), None);
         assert_eq!(
             step_scale(1920, 1080, 1.0, 2, &R),
@@ -629,7 +629,9 @@ mod tests {
     #[test]
     fn presses_gather_while_a_worker_runs_and_none_is_lost() {
         let d = tempfile::tempdir().unwrap();
-        let worker = enqueue(d.path(), Dir::Up).unwrap().expect("first press works");
+        let worker = enqueue(d.path(), Dir::Up)
+            .unwrap()
+            .expect("first press works");
         for dir in [Dir::Up, Dir::Up, Dir::Down] {
             assert!(enqueue(d.path(), dir).unwrap().is_none(), "the worker runs");
         }
