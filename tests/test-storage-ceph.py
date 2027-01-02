@@ -195,7 +195,29 @@ class TestCephFSProvision(unittest.TestCase):
             content = f.read()
         self.assertIn("pam_exec.so", content)
         self.assertIn("mios-cephfs-provision", content)
-        self.assertIn("validate %u %g", content)
+        # pam_exec expands nothing: the user comes from PAM_USER, and only when the session opens.
+        self.assertNotIn("%u", content)
+        self.assertIn("type=open_session", content)
+        self.assertIn('validate "$PAM_USER"]', content)
+
+    def test_login_check_runs_only_where_cephfs_is_on(self):
+        # Every login runs system-auth; the check starts a program, so a missing list file must skip it without one.
+        with open(os.path.join(_ROOT, "usr", "lib", "pam.d", "system-auth"), encoding="utf-8") as f:
+            lines = [l.split() for l in f if l.strip() and not l.startswith("#")]
+        at = [i for i, l in enumerate(lines) if "mios-cephfs-provision" in " ".join(l)]
+        self.assertEqual(len(at), 1, "system-auth must run the CephFS check exactly once")
+        with open(os.path.join(_ROOT, "usr", "lib", "pam.d", "mios-cephfs-auth"), encoding="utf-8") as f:
+            ceph_line = [l.split() for l in f if "mios-cephfs-provision" in l and not l.startswith("#")][0]
+        self.assertEqual(lines[at[0]], ceph_line, "system-auth and mios-cephfs-auth must run the same check")
+        gate = lines[at[0] - 1]
+        # A jump on failure would make every logout fail: at close libpam replays the chain and the gate's own
+        # result becomes the stack's. So the gate jumps on success only (file missing or user listed).
+        self.assertEqual(gate[:3], ["session", "[success=1", "default=ignore]"])
+        self.assertEqual(gate[3], "pam_listfile.so")
+        for arg in ("item=user", "sense=allow", "file=/etc/mios/pam/cephfs-skip-users", "onerr=succeed"):
+            self.assertIn(arg, gate[4:])
+        with open(os.path.join(_ROOT, "usr", "libexec", "mios", "ceph-bootstrap.sh"), encoding="utf-8") as f:
+            self.assertIn('PAM_GATE="${MIOS_CEPH_PAM_GATE:-/etc/mios/pam/cephfs-skip-users}"', f.read())
 
 
 # ============================================================================
@@ -327,7 +349,7 @@ class _Machine:
         self.env = dict(os.environ, STUB=tmp, PATH=f"{tmp}/bin:{os.environ['PATH']}", MIOS_TOML_GET=f"{tmp}/bin/toml-get",
                         MIOS_MEMINFO=f"{tmp}/meminfo", MIOS_CEPH_ETC=f"{tmp}/etc", MIOS_CEPH_VAR=f"{tmp}/var", MIOS_UNIT_DIR=f"{tmp}/units",
                         MIOS_SHARED_STAGING=f"{tmp}/staging", MIOS_SHARED_WAIT_S="0", MIOS_SHARED_NEWEST=f"{tmp}/newest",
-                        MIOS_CEPH_WAIT_S="0",
+                        MIOS_CEPH_WAIT_S="0", MIOS_CEPH_PAM_GATE=f"{tmp}/pam/cephfs-skip-users",
                         # mios-shared-data reads a folder through the real resolver: the shipped mios.toml, this machine's
                         # [storage.shared.folders] as its host layer, no user layer, no database and no installed binary.
                         MIOS_LIB=os.path.join(_ROOT, "usr/lib/mios"), MIOS_TOML_ROOT=_ROOT, MIOS_HOST_TOML=f"{tmp}/host.toml",
@@ -484,6 +506,17 @@ esac
         self.assertEqual(m.run("ceph-bootstrap.sh").returncode, 0)
         self.assertEqual(m.calls(), "")
         self.assertFalse(os.path.exists(os.path.join(m.dir, "var", ".bootstrapped")))
+        self.assertFalse(os.path.exists(os.path.join(m.dir, "pam", "cephfs-skip-users")), "login check turned on while CephFS is off")
+
+    def test_cephfs_on_turns_the_login_check_on(self):
+        m = self.machine(self.ON_B550)
+        gate = os.path.join(m.dir, "pam", "cephfs-skip-users")
+        self.assertEqual(m.decide("login_check_on").returncode, 0)
+        self.assertTrue(os.path.isfile(gate), "CephFS is on but the login check stays off")
+        with open(gate, "w", encoding="utf-8") as f:
+            f.write("svc-backup\n")                  # an operator's skip list survives a second run
+        self.assertEqual(m.decide("login_check_on").returncode, 0)
+        self.assertEqual(m.read("pam/cephfs-skip-users"), "svc-backup\n")
 
     def test_a_refusal_changes_nothing(self):
         m = self.machine(self.ON_B550)

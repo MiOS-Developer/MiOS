@@ -11,6 +11,8 @@ CONF="$CEPH_ETC/ceph.conf"
 ADMIN_KEY="$CEPH_ETC/ceph.client.admin.keyring"
 SHARED_CLIENT=client.mios-shared   # mounts /services only; mios-shared-data uses it
 SHARED_KEY="$CEPH_ETC/ceph.$SHARED_CLIENT.keyring"
+# Its presence turns on the CephFS check at login in system-auth (pam_listfile); it lists accounts the check skips.
+PAM_GATE="${MIOS_CEPH_PAM_GATE:-/etc/mios/pam/cephfs-skip-users}"
 
 log() { printf '[ceph-bootstrap] %s\n' "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
@@ -352,6 +354,9 @@ check() {
     return "$failed"
 }
 
+# system-auth runs the CephFS login check only where this file exists; CephFS being on here is what creates it.
+login_check_on() { [[ -e "$PAM_GATE" ]] || install -D -m 0644 /dev/null "$PAM_GATE"; }
+
 main() {
     if [[ "$(cfg enable false)" != true ]]; then
         log "disabled by [storage.cephfs].enable"
@@ -366,6 +371,7 @@ main() {
         firewall) firewall ;;
         run)
             check || die "nothing was changed"
+            login_check_on
             cluster_exists || create_cluster
             prepare_osd_device "$(cfg osd_device)" "$(cfg osd_volume)"
             FSID="$(sed -n 's/^[[:space:]]*fsid[[:space:]]*=[[:space:]]*//p' "$CONF")"
