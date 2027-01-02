@@ -4,7 +4,7 @@ use super::support::{at, present, repr, repr_list, repr_str, ssot, text, under, 
 use super::support::{Check, Ctx, Walk, SSOT};
 use regex::Regex;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{absolute, Path};
+use std::path::Path;
 use std::rc::Rc;
 
 pub const CHECKS: &[super::Named] = &[
@@ -94,16 +94,12 @@ fn accounts(ctx: &Ctx) -> Result<Check, String> {
     ))
 }
 
-/// Operands: `[CORPUS [ROOT]]`.
+const PIPE: &str = "src/mios-rs/mios-agent-pipe/src";
+
 fn intents(ctx: &Ctx) -> Result<Check, String> {
-    let full = |p: &Path| absolute(p).map_err(|e| format!("{}: {e}", p.display()));
-    let root = full(ctx.args.get(1).map_or(&ctx.root, |r| Path::new(r)))?;
-    let pipe = root.join("usr/lib/mios/agent-pipe");
-    let corpus = match ctx.args.first() {
-        Some(path) => full(Path::new(path))?,
-        None => pipe.join("tests/router_corpus.json"),
-    };
-    if !present(&root, &corpus)? {
+    let root = &ctx.root;
+    let corpus = root.join("usr/lib/mios/agent-pipe/tests/router_corpus.json");
+    if !present(root, &corpus)? {
         return Ok(Check::pass("skipped: this tree has no router corpus"));
     }
     let rows: Vec<serde_json::Map<String, serde_json::Value>> =
@@ -114,49 +110,54 @@ fn intents(ctx: &Ctx) -> Result<Check, String> {
         .map(|intent| intent.trim().to_lowercase())
         .collect();
 
-    let mut sources = Vec::new();
-    let server = pipe.join("server.py");
-    if present(&root, &server)? {
-        sources.push(server);
+    if !present(root, &root.join(PIPE).join("routing/router.rs"))? {
+        return Err(format!("no router under {PIPE}"));
     }
-    let package = pipe.join("mios_pipe");
-    let pattern = format!(
-        "{}/**/*.py",
-        glob::Pattern::escape(&package.to_string_lossy())
-    );
-    let visible = glob::MatchOptions {
-        require_literal_leading_dot: true,
-        ..glob::MatchOptions::default()
-    };
-    for path in glob::glob_with(&pattern, visible).map_err(|e| e.to_string())? {
-        sources.push(path.map_err(|e| e.to_string())?);
-    }
-    sources.retain(|p| {
-        let test = p
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().contains("test_"));
-        p.is_file() && !test
-    });
-    if sources.is_empty() {
-        return Err(format!("no routing source under {}", pipe.display()));
-    }
-
-    let branch =
-        regex(r#"(?:intent\s*==|get\s*\(\s*["']intent["']\s*\)\s*==)\s*["']([a-zA-Z0-9_]+)["']"#)?;
+    let pattern = glob::Pattern::escape(&root.join(PIPE).to_string_lossy());
+    let sources = glob::glob(&format!("{pattern}/**/*.rs")).map_err(|e| e.to_string())?;
     let mut unmapped = BTreeSet::new();
-    for path in &sources {
-        for found in branch.captures_iter(&text(path)?) {
-            let intent = found[1].to_lowercase();
-            if !known.contains(&intent) {
-                unmapped.insert((intent, under(path, &root)));
-            }
-        }
+    for path in sources {
+        let path = path.map_err(|e| e.to_string())?;
+        let rel = under(&path, root);
+        let code = crate::version_literals::rust_code(root, &rel, &text(&path)?)?;
+        let named = named_intents(&code)?;
+        let named = named.into_iter().filter(|one| !known.contains(one));
+        unmapped.extend(named.map(|intent| format!("unmapped intent: {intent} in {rel}")));
     }
-    let findings = unmapped
-        .iter()
-        .map(|(intent, path)| format!("unmapped intent: {intent} in {path}"))
-        .collect();
+    let findings = unmapped.into_iter().collect();
     Ok(Check::of(findings, "every routed intent has a corpus row"))
+}
+
+/// The intents that formatted Rust code tells apart: by `==` and `!=`, in a `match` or `matches!`, or as members of a list.
+fn named_intents(code: &str) -> Result<BTreeSet<String>, String> {
+    // `intent.as_str()`, `plan["intent"]`, `plan.get("intent").and_then(Value::as_str)`
+    let compared = regex(
+        r#"\bintent\b["\])]*(?:\s*\.\w+\([\w:]*\))*\s*[!=]=\s*(?:&|json!\(|Some\()?("\w+")"#,
+    )?;
+    let one_of = regex(r"\[([^\[\]]*)\]\s*\.contains\([^;{}]*?\bintent\b")?;
+    let matches = regex(r"matches!\([^,;{}]*\bintent\b[^,;{}]*,((?:[^()]|\([^()]*\))*)\)")?;
+    let block = regex(r"(?m)^( *)(?:[^ \n].*)?\bmatch [^{}]*\bintent\b[^{}]*\{$")?;
+    let mut places: Vec<&str> = Vec::new();
+    for form in [&compared, &one_of, &matches] {
+        places.extend(
+            form.captures_iter(code)
+                .filter_map(|found| found.get(1))
+                .map(|at| at.as_str()),
+        );
+    }
+    for found in block.captures_iter(code) {
+        let (indent, from) = (&found[1], found.get(0).map_or(0, |all| all.end()));
+        let body = code[from..].split(&format!("\n{indent}}}")).next();
+        // An arm begins one step further in; its pattern ends before a guard or the arrow.
+        let arms = body.unwrap_or_default().lines().filter_map(|line| {
+            let arm = line.strip_prefix(indent)?.strip_prefix("    ")?;
+            (!arm.starts_with(' ')).then_some(arm)
+        });
+        places.extend(arms.filter_map(|arm| arm.split("=>").next()?.split(" if ").next()));
+    }
+    let word = regex(r#""(\w+)""#)?;
+    let words = places.iter().flat_map(|place| word.captures_iter(place));
+    Ok(words.map(|found| found[1].to_lowercase()).collect())
 }
 
 fn memory_guard(ctx: &Ctx) -> Result<Check, String> {
@@ -1041,9 +1042,10 @@ mod tests {
     const SCHEMA: &str = "usr/share/mios/postgres/schema-init.sql";
     const CORPUS: &str = "usr/lib/mios/agent-pipe/tests/router_corpus.json";
     const SERVER: &str = "usr/lib/mios/agent-pipe/server.py";
-    const ROUTE: &str = "usr/lib/mios/agent-pipe/mios_pipe/a/route.py";
+    const ROUTER: &str = "src/mios-rs/mios-agent-pipe/src/routing/router.rs";
+    const CHAT: &str = "src/mios-rs/mios-agent-pipe/src/routing/chat.rs";
     const KNOWLEDGE: &str = "usr/lib/mios/agent-pipe/mios_pipe/memory/knowledge.py";
-    const TREE: [(&str, &str); 6] = [
+    const TREE: [(&str, &str); 7] = [
         (
             SSOT,
             "[pgvector]\nmemory_guard_mode = \"log\"\nmemguard_judge_mode = \"model\"\n[ai]\nendpoint = \"http://localhost:8080/v1\"\n",
@@ -1058,9 +1060,13 @@ mod tests {
         ),
         (
             SERVER,
-            "if intent == 'chat': pass\npg.get(\"memory_guard_mode\", \"log\")\n",
+            "if intent == 'python': pass\npg.get(\"memory_guard_mode\", \"log\")\n",
         ),
-        (ROUTE, "if d.get(\"intent\") == \"Chat\": pass\n"),
+        (
+            ROUTER,
+            "fn route() {\n    let to = match intent.as_str() {\n        \"chat\" if off => \"agent\",\n        \"Chat\" => to(\n            \"talk\",\n        ),\n        other => \"none\",\n    };\n}\n",
+        ),
+        (CHAT, "// intent == \"gone\"\nmod plan;\n#[cfg(test)]\nmod cases;\nfn a() { plan[\"intent\"] == \"chat\" }\n#[cfg(test)]\nmod tests {\n    fn b() { plan[\"intent\"] == \"launch\" }\n}\n"),
         (KNOWLEDGE, "MEMORY_GUARD_MODE = mode()\n"),
     ];
     const NOT_TOML: &str = "cannot run: failed to parse <root>/usr/share/mios/mios.toml: *";
@@ -1077,7 +1083,7 @@ mod tests {
         const ENDPOINT_OK: &[&str] = &["clean: the vendor [ai].endpoint is local"];
         const SECRETS_OK: &[&str] = &["clean: no secret shape or plaintext temp secret found"];
         const LAUNCH: &[&str] =
-            &["unmapped intent: launch in usr/lib/mios/agent-pipe/mios_pipe/a/route.py"];
+            &["unmapped intent: launch in src/mios-rs/mios-agent-pipe/src/routing/router.rs"];
 
         // The shapes are assembled here so that this file holds none.
         let body = "Ab1+".repeat(16);
@@ -1134,34 +1140,37 @@ mod tests {
                 &["cannot run: <root>/usr/share/mios/postgres/schema-init.sql: Is a directory*"],
             ),
             ("every intent", INTENTS, &[], INTENTS_OK),
-            ("a routed intent without a row", INTENTS, &[Swap(ROUTE, "Chat", "Launch")], LAUNCH),
+            ("an arm without a row", INTENTS, &[Swap(ROUTER, "Chat", "Launch")], LAUNCH),
+            ("one of several in an arm", INTENTS, &[Swap(ROUTER, "\"Chat\" =>", "\"chat\"\n        | \"launch\" =>")], LAUNCH),
             (
-                "one in the server and one in a new module",
+                "a comparison and a new file",
                 INTENTS,
                 &[
-                    Swap(SERVER, "'chat'", "'bogus'"),
-                    Untracked("usr/lib/mios/agent-pipe/mios_pipe/new.py", "intent == \"extra\""),
+                    Swap(CHAT, "== \"chat\"", "!= \"bogus\""),
+                    Untracked("src/mios-rs/mios-agent-pipe/src/chat/new.rs", "fn c() -> bool {\n    plan.get(\"intent\").and_then(Value::as_str) == Some(\"extra\")\n}\n"),
                 ],
                 &[
-                    "unmapped intent: bogus in usr/lib/mios/agent-pipe/server.py",
-                    "unmapped intent: extra in usr/lib/mios/agent-pipe/mios_pipe/new.py",
+                    "unmapped intent: bogus in src/mios-rs/mios-agent-pipe/src/routing/chat.rs",
+                    "unmapped intent: extra in src/mios-rs/mios-agent-pipe/src/chat/new.rs",
                 ],
             ),
             (
-                "a test module routes nothing",
+                "a member of a list",
                 INTENTS,
-                &[Write("usr/lib/mios/agent-pipe/mios_pipe/test_a.py", "intent == 'launch'")],
+                &[Write(ROUTER, "fn r() {\n    [\"chat\", \"launch\"].contains(&intent.as_str())\n}\n")],
+                LAUNCH,
+            ),
+            (
+                "a pattern of matches!",
+                INTENTS,
+                &[Write(ROUTER, "fn r() {\n    matches!(plan.intent.as_deref(), Some(\"chat\") | Some(\"launch\"))\n}\n")],
+                LAUNCH,
+            ),
+            (
+                "a test file routes nothing",
+                INTENTS,
+                &[Write("src/mios-rs/mios-agent-pipe/src/routing/chat/cases.rs", "fn t() { intent == \"launch\" }\n")],
                 INTENTS_OK,
-            ),
-            (
-                "the corpus and the tree as operands",
-                INTENTS,
-                &[
-                    Write("sub/other.json", r#"[{"input": {"intent": "launch"}}]"#),
-                    Write("sub/usr/lib/mios/agent-pipe/server.py", "intent == 'launch' or intent == 'extra'"),
-                    Args(&["<root>/sub/other.json", "<root>/sub"]),
-                ],
-                &["unmapped intent: extra in usr/lib/mios/agent-pipe/server.py"],
             ),
             (
                 "a corpus of something else",
@@ -1170,16 +1179,16 @@ mod tests {
                 &["cannot run: <root>/usr/lib/mios/agent-pipe/tests/router_corpus.json: invalid type*"],
             ),
             (
-                "no routing source",
+                "no router",
                 INTENTS,
-                &[Without(SERVER), Without("usr/lib/mios/agent-pipe/mios_pipe")],
-                &["cannot run: no routing source under <root>/usr/lib/mios/agent-pipe"],
+                &[Without(ROUTER)],
+                &["cannot run: no router under src/mios-rs/mios-agent-pipe/src"],
             ),
             (
-                "a routing source that cannot be read",
+                "the router deleted",
                 INTENTS,
-                &[Gone(SERVER)],
-                &["cannot run: usr/lib/mios/agent-pipe/server.py is tracked but missing*"],
+                &[Gone(ROUTER)],
+                &["cannot run: src/mios-rs/mios-agent-pipe/src/routing/router.rs is tracked but missing*"],
             ),
             (
                 "a tree that never had the corpus",

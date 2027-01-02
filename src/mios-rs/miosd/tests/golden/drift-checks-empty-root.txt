@@ -430,7 +430,7 @@ bash: <ROOT>/automation/lint-shell.sh: No such file or directory
 [miosd:drift] Summary: 1/1 | PASS 0 FAIL 1 MISSING 0 SKIP 0 | elapsed 0s | INCOMPLETE/FAILED
 [98-drift-checks] VIOLATION: check_clevis_luks: (67) clevis LUKS generator missing: usr/libexec/mios/mios-clevis-luks-gen
 [98-drift-checks] VIOLATION: check_metal_vfio: (68) MiOS-Metal vfio generator script missing
-[98-drift-checks] VIOLATION: check_router_parity: Router parity test or corpus missing (<ROOT>/usr/lib/mios/agent-pipe/test_mios_router_parity.py or <ROOT>/usr/lib/mios/agent-pipe/tests/router_corpus.json)
+[98-drift-checks] VIOLATION: check_router_parity: usr/lib/mios/agent-pipe/tests/router_corpus.json is missing, so no row says where a plan goes
 [98-drift-checks] VIOLATION: check_council_gate_ssot: [agent_pipe.council] keys missing or have no code consumer
 [98-drift-checks] VIOLATION: check_containerfile_pinned_clones: [miosd:drift] Running native drift checks at root: <ROOT>
 [98-drift-checks] VIOLATION: [miosd:drift] [1/1 FAIL +0s] check_containerfile_pinned_clones: Containerfile ref audit read only 0 non-empty of 0 files; expected at least five
