@@ -516,5 +516,24 @@ class TheLauncherKeepsTheTokenOffArgv(unittest.TestCase):
         with open(LAUNCH, encoding="utf-8") as fh:
             self.assertNotIn("$RANDOM", fh.read())
 
+
+class TheSessionListStaysFresh(unittest.TestCase):
+    """mios-portal-sessions.timer signs in on every MiOS peer, so it runs as rarely as the Portal's stale limit allows."""
+
+    def units(self):
+        return {k: ssot()["user_units"][f"mios-portal-sessions.{k}"] for k in ("timer", "service")}
+
+    def test_the_list_is_replaced_before_it_reads_stale(self):
+        units = self.units()
+        timer = units["timer"]["Timer"]
+        seconds = [int(re.fullmatch(r"(\d+)s?", str(v)).group(1))
+                   for v in (timer["OnUnitActiveSec"], timer["AccuracySec"], units["service"]["Service"]["TimeoutStartSec"])]
+        self.assertLess(sum(seconds), ssot()["portal"]["status"]["stale_after_s"])
+
+    def test_system_accounts_do_not_run_it(self):
+        for name, unit in self.units().items():
+            self.assertEqual(unit["Unit"]["ConditionUser"], "!@system", name)
+
+
 if __name__ == "__main__":
     unittest.main()

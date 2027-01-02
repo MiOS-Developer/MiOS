@@ -3033,7 +3033,7 @@ goal_state    = ".devloop/goal_state.json"  # repo-relative goal record (last go
 goal_docs     = ".devloop/GOALS*.md"        # repo-relative glob of declared target finished states
 refresh_s     = 15    # poll cadence every client uses (the payload carries it); also caps a first-poll retry backoff
 cache_s       = 10    # server-side aggregate cache: < refresh_s
-stale_after_s = 120   # a snapshot older than this reads "stale": > mios-podman-ps.timer and [mcp.agents.observation] cadences
+stale_after_s = 120   # a snapshot older than this reads "stale": > mios-podman-ps.timer and [mcp.agents.observation] cadences, and > interval + accuracy + start timeout of mios-portal-sessions
 task_rows     = 8     # in-progress and ready task rows shown
 agent_rows    = 12    # agent and subagent rows shown (online first)
 probe_timeout_s = 20  # host constant read by the root spec writer, per probe (bootc, git): 2x < the vendor tier's [units."mios-podman-ps.service"] TimeoutStopSec
@@ -33356,7 +33356,7 @@ WantedBy = "default.target"
 comment = "# AI-hint: Publishes the operator's global session inventory (miosd sessions --publish: the --list inventory of tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.\n# AI-related: src/mios-rs/miosd/src/sessions.rs (/usr/bin/miosd), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, mios.toml [portal.home] [portal.status] [terminal.sessions]"
 Description = "MiOS session inventory for the Portal home"
 ConditionGroup = "mios-ai"
-ConditionUser = "!mios-ai"
+ConditionUser = "!@system"
 ConditionPathExists = "${MIOS_TERMINAL_SESSIONS_PROGRAM}"
 [user_units."mios-portal-sessions.service".Service]
 Type = "oneshot"
@@ -33368,10 +33368,10 @@ TimeoutStartSec = 30
 comment = "# AI-hint: Refreshes the Portal home's session inventory (mios-portal-sessions.service) while the operator's user manager runs.\n# AI-related: src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), mios.toml [portal.home]"
 Description = "MiOS session inventory refresh for the Portal home"
 ConditionGroup = "mios-ai"
-ConditionUser = "!mios-ai"
+ConditionUser = "!@system"
 [user_units."mios-portal-sessions.timer".Timer]
 OnActiveSec = "5s"
-OnUnitActiveSec = "30s"
+OnUnitActiveSec = "80s"
 AccuracySec = "5s"
 Unit = "mios-portal-sessions.service"
 [user_units."mios-portal-sessions.timer".Install]

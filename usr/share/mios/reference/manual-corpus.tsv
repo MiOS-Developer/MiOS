@@ -18605,6 +18605,7 @@ tests/test-portal-r08-green.py			1	15	7434ac26040a	STAY	local-scoped		0				0
 tests/test-portal-r08-green.py			3	28	7962910698d3	STAY	midsize-why		0				0
 tests/test-portal-r08-green.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-portal-r08-green.py			1	8	fc3f7dc92ad7	STAY	local-scoped		0				0
+tests/test-portal-settings.py			1	19	182593505142	STAY	local-scoped		0				0
 tests/test-portal-settings.py			1	19	19d6c194cd0e	STAY	local-scoped		0				0
 tests/test-portal-settings.py			1	14	2923c5d424d6	STAY	local-scoped		0				0
 tests/test-portal-settings.py			2	37	5503ba5b9702	STAY	midsize-why		0				0
@@ -57649,6 +57650,7 @@ usr/share/mios/mios.toml			1	10	e34c5d3eab42	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	11	e36176375ed8	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	2	e3686b0985e7	DROP	banner		0				0
 usr/share/mios/mios.toml			1	6	e36bf5b7ddad	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	18	e373c14c34c6	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	14	e37935832b2e	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	12	e384fa792410	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			5	59	e3983277c527	STAY	midsize-why		0				0
@@ -57856,7 +57858,6 @@ usr/share/mios/mios.toml			1	15	ec11f9ba8bc7	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	22	ec23d4b272d6	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	ec26c866376f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	17	ec26fb3b95c4	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml			1	11	ec2c73759917	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	ec34e7382096	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	ec34e7382096	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	ec34e7382096	STAY	inline-scoped		0				0
