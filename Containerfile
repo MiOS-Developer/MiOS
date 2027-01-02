@@ -132,6 +132,9 @@ ARG MIOS_BAKE_BOUND_IMAGES=0
 # restore omitted index entries after provisioning; retain copied edits and exclude caches.
 # [packages.self-build] is installed first: every profile carries it, and
 # 55-native-build.sh in toolchain mode builds with it.
+# Full compares the vendor TOML byte for byte. Validate the copied index's
+# size budget before sync can regenerate it, then check both the projection
+# and the installed copy against the read-only context.
 # source-stage restores every tracked file this build removed; bootc refuses any
 # bound-images.d entry that is not a symlink, so its .gitkeep goes again.
 # /.claude/commands is untracked; the devcontainer render (--render-shims) copies it from /.agents/workflows.
@@ -176,6 +179,8 @@ RUN --mount=type=bind,from=core-context,source=/ctx,target=/ctx,ro \
     ${DNF_BIN:-dnf5} clean metadata 2>/dev/null || ${DNF_BIN:-dnf} clean metadata 2>/dev/null || true; \
     install_packages_strict base; \
     install_packages_strict self-build; \
+    cmp /ctx/usr/share/mios/mios.toml /tmp/build/usr/share/mios/mios.toml; \
+    mios-size-ceiling --root /tmp/build --check; \
     _portal_plan="$(mktemp)"; \
     if [ -n "${MIOS_PROFILES_DEFAULT:-}" ]; then \
         MIOS_ROOT=/ctx /usr/bin/miosd build --list --profile "$MIOS_PROFILES_DEFAULT" >"$_portal_plan"; \
@@ -204,6 +209,7 @@ RUN --mount=type=bind,from=core-context,source=/ctx,target=/ctx,ro \
     export MIOS_IDENTITY_USERNAME MIOS_IDENTITY_HOSTNAME MIOS_AI_MODEL MIOS_AI_EMBED_MODEL MIOS_PROFILES_DEFAULT MIOS_BAKE_BOUND_IMAGES; \
     echo "[build] MIOS_BAKE_BOUND_IMAGES=${MIOS_BAKE_BOUND_IMAGES}"; \
     mios-gen sync --root /tmp/build; \
+    cmp /ctx/usr/share/mios/mios.toml /tmp/build/usr/share/mios/mios.toml; \
     CTX=/tmp/build bash /tmp/build/automation/01-system-files-overlay.sh; \
     install_packages_strict mcp; \
     python3.13 /tmp/build/usr/libexec/mios/mios-mcp-server --install-native --source-root /tmp/build; \
@@ -211,6 +217,7 @@ RUN --mount=type=bind,from=core-context,source=/ctx,target=/ctx,ro \
     chmod +x /usr/libexec/mios/copy-build-log.sh 2>/dev/null || true; \
     CTX=/tmp/build MIOS_QUADLET_DEPLOY_ROOT=/ /tmp/build/automation/build.sh; \
     /usr/bin/mios-gen source-stage --source /ctx --root / --projection /tmp/build; \
+    cmp /usr/share/mios/mios.toml /ctx/usr/share/mios/mios.toml; \
     /usr/bin/miosd workspace --root /tmp/build code-workspace; \
     rm -f /usr/lib/bootc/bound-images.d/.gitkeep; \
     bash /.devcontainer/setup-devcontainer.sh --render-shims; \
