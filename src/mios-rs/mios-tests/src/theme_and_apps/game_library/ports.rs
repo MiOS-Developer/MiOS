@@ -224,8 +224,10 @@ pub const CASES: &[Case] = &[
         "a port runs only from the checked cartridge and installation",
         || {
             let machine = machine()?;
-            let has_only =
-                |mode: &str| -> Check { Ok(assert_eq!(machine.modes()?["modes"], json!([mode]))) };
+            let has_only = |mode: &str| -> Check {
+                assert_eq!(machine.modes()?["modes"], json!([mode]));
+                Ok(())
+            };
             let check = || machine.person(&["--game-id", PORT, "--check"]);
             // One way is enough, none is not.
             machine.root(&format!("chmod -x {APP}"))?;

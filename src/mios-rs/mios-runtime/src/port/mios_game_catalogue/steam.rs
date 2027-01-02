@@ -380,6 +380,9 @@ fn check_chooser(
     Ok(())
 }
 
+/// The digest of every command as it was, by its shortcut.
+type Commands = Vec<(String, Json)>;
+
 /// The shortcuts with each ROM path on the read-only view, and what was changed. It adds no shortcut and
 /// changes no core: the receipt holds the digest of every command as it was.
 fn moved(
@@ -387,7 +390,7 @@ fn moved(
     settings: &Json,
     data: &[u8],
     owned: &Json,
-) -> Outcome<(Vec<u8>, Vec<(String, Json)>)> {
+) -> Outcome<(Vec<u8>, Commands)> {
     let library = Library::romm(settings)?;
     let lower = library.lower.as_ref().ok_or("no Vault folder")?;
     let policy = Policy::of(settings)?;

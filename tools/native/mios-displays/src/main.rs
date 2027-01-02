@@ -1960,7 +1960,7 @@ mod save_tests {
             ..Default::default()
         };
         let ten = output("XRGB2101010");
-        let rule = ask(12).validate(&[ten.clone()]).unwrap();
+        let rule = ask(12).validate(std::slice::from_ref(&ten)).unwrap();
         assert!(model::lua_rule(&rule).contains("bitdepth = 12, cm = \"hdr\""));
         // A compositor that stays at 10 or drops to 8 bits has not done what was asked, so the change reverts.
         assert!(!shows(&ten, &rule));
@@ -1969,10 +1969,19 @@ mod save_tests {
         assert!(shows(&deep, &rule));
         assert_eq!(model::active_color_mode("hdr", deep.bitdepth), "HDR");
         assert_eq!(Rule::of(&deep).bitdepth, 12);
-        assert!(shows(&deep, &ask(16).validate(&[ten.clone()]).unwrap()));
-        assert!(!shows(&deep, &ask(10).validate(&[deep.clone()]).unwrap()));
+        assert!(shows(
+            &deep,
+            &ask(16).validate(std::slice::from_ref(&ten)).unwrap()
+        ));
+        assert!(!shows(
+            &deep,
+            &ask(10).validate(std::slice::from_ref(&deep)).unwrap()
+        ));
         for refused in [0, 8, 11, 14] {
-            assert!(ask(refused).validate(&[ten.clone()]).is_err(), "{refused}");
+            assert!(
+                ask(refused).validate(std::slice::from_ref(&ten)).is_err(),
+                "{refused}"
+            );
         }
     }
 

@@ -12,7 +12,7 @@ fn app_id(exe: &str, name: &str) -> u32 {
     for byte in exe.bytes().chain(name.bytes()) {
         sum ^= u32::from(byte);
         for _ in 0..8 {
-            sum = sum >> 1 ^ (sum & 1) * 0xedb8_8320;
+            sum = (sum >> 1) ^ ((sum & 1) * 0xedb8_8320);
         }
     }
     !sum | 0x8000_0000
@@ -540,7 +540,10 @@ pub const CASES: &[Case] = &[
                 account.refuses(&steps[1], "Permission denied")?;
                 fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
                 let (vdf, receipt) = account.files();
-                assert!(vdf == account.raw && receipt != account.ledger.to_string());
+                assert!(
+                    vdf == account.raw
+                        && serde_json::from_str::<Value>(&receipt)? != account.ledger
+                );
                 assert_eq!(fs::read_dir(folder)?.count(), 1);
                 let done = machine.says(&account.args(retry))?;
                 assert_eq!(done["files_updated"], 1);
@@ -571,7 +574,9 @@ pub const CASES: &[Case] = &[
             })?;
             fs::remove_file(machine.tree.at("hook"))?;
             let (vdf, receipt) = account.files();
-            assert!(vdf == account.raw && receipt != account.ledger.to_string());
+            assert!(
+                vdf == account.raw && serde_json::from_str::<Value>(&receipt)? != account.ledger
+            );
             machine.root(MOUNTS.lines().nth(1).unwrap())?;
             assert_eq!(machine.says(&account.args(&steps[0]))?["files_updated"], 1);
             assert!(account.files() == (account.raw.clone(), account.ledger.to_string()));
@@ -887,10 +892,11 @@ core_sha256 = "{}"
                 machine.with(from, to, |m| m.refuses(&plan, why))?;
             }
             machine.with("psx]\nenabled = true", "psx]\nenabled = false", |m| {
-                Ok(assert_eq!(
+                assert_eq!(
                     m.says(&plan)?,
                     json!({"titles": 1, "enrolled": 0, "files_updated": 0})
-                ))
+                );
+                Ok(())
             })?;
             for (key, to, why) in [
                 ("/media/0/size", json!(8), "unadmitted media"),

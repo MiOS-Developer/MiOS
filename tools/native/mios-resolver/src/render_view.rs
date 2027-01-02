@@ -551,8 +551,7 @@ impl RenderViews {
 
     /// Forget every view that is not in `live`.
     pub fn retain(&mut self, live: &[ViewKey]) {
-        self.views
-            .retain(|_, e| live.iter().any(|k| *k == e.state.key));
+        self.views.retain(|_, e| live.contains(&e.state.key));
     }
 
     fn entry(&mut self, key: &ViewKey) -> Result<&mut Entry, String> {

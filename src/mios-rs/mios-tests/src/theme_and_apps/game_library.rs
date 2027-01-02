@@ -720,7 +720,8 @@ pub(super) const CASES: &[Case] = &[
             machine.settings += WIDE;
             assert_eq!(profiles(&machine, &[])?, menu);
             machine.with("GABCDEr1", "GABCDEr0", |m| {
-                Ok(assert_eq!(profiles(m, &[])?, original))
+                assert_eq!(profiles(m, &[])?, original);
+                Ok(())
             })?;
             machine.with(
                 "method = \"native_menu\"",
@@ -744,7 +745,8 @@ pub(super) const CASES: &[Case] = &[
                         "method": "bundled_gecko", "name": name, "game_ini_sha256": digest,
                         "requires": "verified_core_and_system_data",
                     });
-                    Ok(assert_eq!(profiles(m, &[])?, wanted(display)))
+                    assert_eq!(profiles(m, &[])?, wanted(display));
+                    Ok(())
                 })?;
             }
             let good = rule("16:9 Widescreen v2", &digest, "");
@@ -762,10 +764,8 @@ pub(super) const CASES: &[Case] = &[
                 machine.with("widescreen = true", "widescreen = false", |m| {
                     let text = m.settings.replace("method = \"native_menu\"", &off);
                     m.tree.put("off.toml", &text);
-                    Ok(assert_eq!(
-                        profiles(m, &["--ssot", &m.at("off.toml")])?,
-                        original
-                    ))
+                    assert_eq!(profiles(m, &["--ssot", &m.at("off.toml")])?, original);
+                    Ok(())
                 })?;
             }
             // Another disc than the file holds, and two games that would share their settings files.
