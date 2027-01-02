@@ -1362,6 +1362,20 @@ fn test_the_whole_unit_tree_is_projected() {
     }
 }
 
+/// Lingering service accounts belong to mios-ai too, but have no workspace chats to deliver to.
+/// The observer creates the relay directory first, and delivery refuses one others can read.
+#[test]
+fn workspace_delivery_skips_service_accounts_and_its_relay_directory_starts_private() {
+    let rendered = mios_unit_gen::render_user_units(&ssot()).unwrap();
+    let has = |unit: &str, line: &str| rendered[unit].lines().any(|l| l == line);
+    let delivery = "mios-workspace-dispatch.service";
+    assert!(has(delivery, "ConditionGroup=mios-ai"));
+    assert!(has(delivery, "ConditionUser=!@system"));
+    for unit in [delivery, "mios-status-agents.service"] {
+        assert!(has(unit, "UMask=0077"), "{unit}");
+    }
+}
+
 #[test]
 fn launcher_condition_uses_the_configured_operator_uid() {
     let mut source: toml::Value = toml::from_str(&ssot()).unwrap();
