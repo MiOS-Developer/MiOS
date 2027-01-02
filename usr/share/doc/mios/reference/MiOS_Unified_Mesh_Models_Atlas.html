@@ -1500,6 +1500,7 @@ window.MIOS_SSOT = {
         "mios-selkies",
         "mios-llm-igpu",
         "mios-keys",
+        "mios-inputd-broker",
         "mios-compositor"
       ]
     },
@@ -1576,7 +1577,7 @@ window.MIOS_SSOT = {
           "env": {
             "GUACD_HOSTNAME": "localhost",
             "GUACD_PORT": "${MIOS_PORTS_GUACD}",
-            "GUACAMOLE_HOME": "/etc/guacamole"
+            "GUACAMOLE_HOME": "${MIOS_GUACAMOLE_TEMPLATE_MOUNT}"
           },
           "host_path": {
             "name": "guacamole-home",

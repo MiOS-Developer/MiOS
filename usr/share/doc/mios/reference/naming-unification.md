@@ -280,7 +280,6 @@ distinct capabilities, and each is defined once.
 | `system` | `MIOS_SYSTEM_` |
 | `mons_install` | `MIOS_MONS_INSTALL_` |
 | `mons` | `MIOS_MONS_` |
-| `mons_verify` | `MIOS_MONS_VERIFY_` |
 | `mons_persistence` | `MIOS_MONS_PERSISTENCE_` |
 | `node` | `MIOS_NODE_` |
 | `diff_accrual` | `MIOS_DIFF_ACCRUAL_` |
