@@ -54,7 +54,7 @@ afterwards.
 |---|---|---|
 | Daily (`mios-doc-distill.timer`, 03:30) | scrape → sanitize → distil → render | the manual pages and derived sections |
 | Every `just drift-gate` / CI | `ledger --check`, `render --check`, ratchet + landing gates | nothing; fails on drift |
-| `tools/sync-generated.sh` | ledger and ratchet floor, last | the corpus census |
+| `tools/sync-generated.sh` | render, then the man pages; ledger and ratchet floor near the end | the derived sections and the corpus census |
 
 The timer **no-ops on a booted host**: `/usr` is read-only there and an immutable
 image has no new comments to scrape, so it degrades open with a log line rather

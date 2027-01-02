@@ -200,6 +200,30 @@ pub const CASES: &[Case] = &[
         },
     ),
     (
+        "a sync step comes after the steps whose files it reads",
+        || {
+            let steps = setting(&["generation", "sync", "steps"]);
+            let ids = steps.as_array().unwrap().iter();
+            let ids: Vec<_> = ids.map(|step| step["id"].as_str().unwrap()).collect();
+            let at = |id: &str| ids.iter().position(|i| *i == id).expect(id);
+            for (writes, reads) in [
+                ("keybindings.projection", "dotfiles.projection"),
+                ("deployment.projection", "indexes.projection"),
+                ("deployment.projection", "names.registry"),
+                ("security.policy", "names.registry"),
+                ("toolchain.pin", "names.registry"),
+                ("deployment.projection", "manual.sections"),
+                ("manual.sections", "manpages.projection"),
+                ("manual.sections", "ai.metadata"),
+                ("corpus.ledger", "ai.metadata"),
+                ("names.registry", "ai.metadata"),
+            ] {
+                assert!(at(writes) < at(reads), "{reads} runs before {writes}");
+            }
+            Ok(())
+        },
+    ),
+    (
         "the sync plan renders what check_edge_generators compares, and both phone apps",
         || {
             let missing = |steps: &str| -> Vec<String> {
