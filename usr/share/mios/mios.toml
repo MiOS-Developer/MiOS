@@ -6403,6 +6403,9 @@ roots = [
 manifest_path = "/etc/fapolicyd/trust.d/mios-native"
 # fapolicyd.conf integrity: sha256 pins each trusted file to its hash, so a binary overlaid at a trusted path is denied (task_2134).
 integrity = "sha256"
+# fapolicyd.conf report_interval (s): with reports on, fapolicyd also rechecks held opens while it is busy. At 0 it rechecks
+# them only after a full second without events, so on a busy machine one program can hold up another for minutes.
+report_interval = 2
 max_path_bytes = 400
 
 [security.fapolicyd_apps]

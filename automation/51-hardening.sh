@@ -40,6 +40,16 @@ for _fc in /usr/lib/fapolicyd/fapolicyd.conf /etc/fapolicyd/fapolicyd.conf; do
     else printf 'integrity = %s\n' "${_integ}" >> "$_fc" || true; fi
 done
 
+# fapolicyd report_interval from the SSOT ([security.fapolicyd_trust].report_interval, default 2), on both copies like
+# integrity above. 0 leaves held opens waiting for as long as the machine stays busy.
+_rpt="$(sed -n '/^\[security\.fapolicyd_trust\]/,/^\[/{s/^report_interval *= *\([0-9][0-9]*\).*/\1/p}' "${_h51}/usr/share/mios/mios.toml" 2>/dev/null | head -n1)"
+_rpt="${_rpt:-2}"
+for _fc in /usr/lib/fapolicyd/fapolicyd.conf /etc/fapolicyd/fapolicyd.conf; do
+    [[ -f "$_fc" ]] || continue
+    if grep -q '^report_interval *=' "$_fc"; then sed -i "s/^report_interval *=.*/report_interval = ${_rpt}/" "$_fc" || true
+    else printf 'report_interval = %s\n' "${_rpt}" >> "$_fc" || true; fi
+done
+
 if command -v fagenrules &>/dev/null; then
     mios_log "Pre-generate fapolicyd trust database"
     # The package's own ownership: root owns the policy and trust, the daemon reads them as group

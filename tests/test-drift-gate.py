@@ -1602,6 +1602,23 @@ def _section_task_2134():
                         self.assertEqual(len(re.findall(r"(?m)^integrity = sha256$", t)), want)
                         self.assertNotIn("integrity = none", t)
                 finally: shutil.rmtree(d)
+        def test_report_interval(self):
+            sec = rd("usr/share/mios/mios.toml").split("[security.fapolicyd_trust]")[1].split("\n[")[0]
+            want = re.search(r"(?m)^report_interval = ([1-9]\d*)$", sec)
+            self.assertTrue(want, "0 leaves held opens waiting while the machine is busy")
+            line = f"report_interval = {want.group(1)}"
+            self.assertRegex(rd("usr/lib/fapolicyd/fapolicyd.conf"), rf"(?m)^{line}$")
+            m = re.search(r"(_rpt=.*?\ndone\n)", rd("automation/51-hardening.sh"), re.S)
+            self.assertTrue(m)
+            for start in ("report_interval = 0\n", "permissive = 0\n"):
+                d = tempfile.mkdtemp()
+                try:
+                    c = f"{d}/etc/fapolicyd/fapolicyd.conf"; os.makedirs(os.path.dirname(c)); open(c, "w").write(start)
+                    body = m.group(1).replace("/usr/lib/fapolicyd", d + "/usr/lib/fapolicyd").replace(" /etc/fapolicyd", " " + d + "/etc/fapolicyd")
+                    r = subprocess.run(["bash", "-c", f'set -e\n_h51="{ROOT}"\n' + body], capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(re.findall(r"(?m)^report_interval.*$", open(c).read()), [line])
+                finally: shutil.rmtree(d)
         def test_missing_conf_degrades_open(self):
             s = rd("automation/51-hardening.sh"); m = re.search(r"(_integ=.*?\ndone\n)", s, re.S)
             r = subprocess.run(["bash", "-c", f'set -e\n_h51="{ROOT}"\n' + m.group(1)], capture_output=True)
