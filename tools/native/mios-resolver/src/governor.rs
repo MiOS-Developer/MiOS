@@ -265,8 +265,8 @@ impl ViewGovernor {
     fn observe(
         &mut self,
         a: &Adaptive,
-        now_ms: u64,
-        late: bool,
+        // the time, and whether the last look came late
+        (now_ms, late): (u64, bool),
         budget: Option<&Budget>,
         e: Option<&Evidence>,
         load: Option<&Reading>,
@@ -520,8 +520,7 @@ impl Governor {
             let before = view.step;
             let (gate, pressure) = view.observe(
                 cx.policy,
-                now_ms,
-                late,
+                (now_ms, late),
                 budget.as_ref(),
                 evidence.as_ref(),
                 cx.load,
