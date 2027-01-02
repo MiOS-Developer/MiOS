@@ -1609,6 +1609,10 @@ def g():
     #[test]
     fn missing_references_come_from_the_gate() {
         use std::os::unix::fs::PermissionsExt;
+        // A gate these name would answer for the one of this test.
+        for name in ["MIOS_GATE_BIN", "MIOS_NATIVE_BIN_DIR"] {
+            std::env::remove_var(name);
+        }
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_str().unwrap();
         let gate = dir.path().join("src/mios-rs/target/release/mios-gate");
