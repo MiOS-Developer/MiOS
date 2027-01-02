@@ -1,0 +1,1046 @@
+AI-hint: MiOS patch for Hyprglass: upscales glass sampled at a quarter of the native density (bicubic or a small trained network), halves in two steps below half density, and generates the backdrops between two real samples. Only what is seen through glass; counted apart in `hyprctl hyprglass stats`.
+AI-related: usr/share/mios/mios.toml, usr/share/mios/hyprland/glass-scaler/weights.txt, tools/native/xtask/src/glass_scaler.rs, usr/share/doc/mios/framerate.md
+
+diff --git a/Makefile b/Makefile
+index 2588b37..657614e 100644
+--- a/Makefile
++++ b/Makefile
+@@ -27,7 +27,7 @@ ifneq ($(shell $(CXX) --version 2>/dev/null | grep -c 'Free Software Foundation'
+ endif
+ 
+ TARGET = hyprglass.so
+-SOURCES = src/main.cpp src/LoadGuard.cpp src/GlassDecoration.cpp src/GlassPassElement.cpp src/GlassRenderer.cpp src/GlassLayerSurface.cpp src/GlassLayerPassElement.cpp src/GlassLayerCompositeElement.cpp src/BackgroundDamageObserver.cpp src/PluginConfig.cpp src/ShaderManager.cpp src/Diagnostics.cpp src/GlassSubsurfaceState.cpp src/GlassSubsurfacePassElement.cpp src/GlassSubsurfaceCompositeElement.cpp src/ItemHints.cpp src/MemfdLoad.cpp src/GlassSnapshotElement.cpp src/Frost.cpp src/Contour.cpp src/GeometryEvents.cpp src/SurfaceContrast.cpp src/ContrastMeter.cpp src/MiosGlass.cpp
++SOURCES = src/main.cpp src/LoadGuard.cpp src/GlassDecoration.cpp src/GlassPassElement.cpp src/GlassRenderer.cpp src/GlassLayerSurface.cpp src/GlassLayerPassElement.cpp src/GlassLayerCompositeElement.cpp src/BackgroundDamageObserver.cpp src/PluginConfig.cpp src/ShaderManager.cpp src/Diagnostics.cpp src/GlassSubsurfaceState.cpp src/GlassSubsurfacePassElement.cpp src/GlassSubsurfaceCompositeElement.cpp src/ItemHints.cpp src/MemfdLoad.cpp src/GlassSnapshotElement.cpp src/Frost.cpp src/Contour.cpp src/GeometryEvents.cpp src/SurfaceContrast.cpp src/ContrastMeter.cpp src/MiosGlass.cpp src/MiosBackdrop.cpp
+ OBJ = $(SOURCES:.cpp=.o)
+ HEADERS = $(wildcard src/*.hpp)
+ 
+diff --git a/src/Diagnostics.cpp b/src/Diagnostics.cpp
+index 32c0c2e..948814c 100644
+--- a/src/Diagnostics.cpp
++++ b/src/Diagnostics.cpp
+@@ -66,6 +66,8 @@ constexpr std::array<std::string_view, STAGE_COUNT> STAGE_NAMES = {
+     "layer_composite",
+     "subsurface_sample",
+     "subsurface_composite",
++    "reconstruct_backdrop",
++    "generate_backdrop",
+ };
+ 
+ // Only one GL_TIME_ELAPSED query may be open across the whole GL context at
+@@ -295,14 +297,15 @@ std::string formatStats(IPC::Socket1::eOutputFormat format) {
+                 "\"layerGlassDraws\": {}, \"layerCacheHits\": {}, \"layerCacheMisses\": {}, \"layerDeferredResamples\": {}, "
+                 "\"subsurfaceGlassDraws\": {}, \"subsurfaceCacheHits\": {}, \"subsurfaceCacheMisses\": {}, \"subsurfaceDeferredResamples\": {}, "
+                 "\"xrayCopies\": {}, \"xrayDeferredResamples\": {}, \"xrayEvictions\": {}, "
+-                "\"frostRebuilds\": {}, \"contourRebuilds\": {}, \"contrastPasses\": {}, \"contrastReadbacks\": {}, \"contrastGainMin\": {:.3f}, \"contrastGainMax\": {:.3f}, \"blurPasses\": {}, "
++                "\"frostRebuilds\": {}, \"contourRebuilds\": {}, \"contrastPasses\": {}, \"contrastReadbacks\": {}, \"backdropGenerated\": {}, \"backdropReconstructed\": {}, \"backdropLearned\": {}, \"contrastGainMin\": {:.3f}, \"contrastGainMax\": {:.3f}, \"blurPasses\": {}, "
+                 "\"sampledMegapixels\": {:.3f}, \"glassMegapixels\": {:.3f}, \"stageTimersAvgMicroseconds\": {{",
+                 escapeJSONStrings(monitorLabel(id)), counters.frames, counters.windowGlassDraws, counters.windowOpaqueSkipped,
+                 counters.windowCacheHits, counters.windowCacheMisses, counters.windowDeferredResamples, counters.windowPassDiscarded,
+                 counters.layerGlassDraws, counters.layerCacheHits, counters.layerCacheMisses, counters.layerDeferredResamples,
+                 counters.subsurfaceGlassDraws, counters.subsurfaceCacheHits, counters.subsurfaceCacheMisses, counters.subsurfaceDeferredResamples,
+                 counters.xrayCopies, counters.xrayDeferredResamples, counters.xrayEvictions,
+-                counters.frostRebuilds, counters.contourRebuilds, counters.contrastPasses, counters.contrastReadbacks, counters.contrastGainMin,
++                counters.frostRebuilds, counters.contourRebuilds, counters.contrastPasses, counters.contrastReadbacks,
++                counters.backdropGenerated, counters.backdropReconstructed, counters.backdropLearned, counters.contrastGainMin,
+                 counters.contrastGainMax, counters.blurPasses,
+                 counters.sampledMegapixels, counters.glassMegapixels);
+ 
+@@ -334,21 +337,23 @@ std::string formatStats(IPC::Socket1::eOutputFormat format) {
+         out += "  (no frames recorded yet)\n";
+ 
+     out += std::format(
+-        "\n  {:<14} {:>8} {:>10} {:>12} {:>9} {:>9} {:>10} {:>9} {:>12} {:>10} {:>10} {:>11} {:>10} {:>12} {:>11} {:>11} {:>10} {:>11} {:>11} {:>10} {:>12} {:>11} {:>11} {:>13} {:>14} {:>14}\n",
++        "\n  {:<14} {:>8} {:>10} {:>12} {:>9} {:>9} {:>10} {:>9} {:>12} {:>10} {:>10} {:>11} {:>10} {:>12} {:>11} {:>11} {:>10} {:>11} {:>11} {:>10} {:>12} {:>11} {:>11} {:>13} {:>14} {:>14} {:>13} {:>13} {:>13}\n",
+         "monitor", "frames", "win_draws", "opaque_skip", "win_hit", "win_miss", "win_defer", "win_disc", "layer_draws", "layer_hit",
+         "layer_miss", "layer_defer", "sub_draws", "sub_hit", "sub_miss", "sub_defer", "xray_copy", "xray_defer", "xray_evict", "blur_pass",
+-        "sampled_mpx", "glass_mpx", "frost_build", "contour_build", "contrast_pass", "contrast_read");
++        "sampled_mpx", "glass_mpx", "frost_build", "contour_build", "contrast_pass", "contrast_read",
++        "bg_generated", "bg_upscaled", "bg_learned");
+ 
+     for (const auto& [id, counters] : s_counters) {
+         out += std::format(
+-            "  {:<14} {:>8} {:>10} {:>12} {:>9} {:>9} {:>10} {:>9} {:>12} {:>10} {:>10} {:>11} {:>10} {:>12} {:>11} {:>11} {:>10} {:>11} {:>11} {:>10} {:>12.2f} {:>11.2f} {:>11} {:>13} {:>14} {:>14}\n",
++            "  {:<14} {:>8} {:>10} {:>12} {:>9} {:>9} {:>10} {:>9} {:>12} {:>10} {:>10} {:>11} {:>10} {:>12} {:>11} {:>11} {:>10} {:>11} {:>11} {:>10} {:>12.2f} {:>11.2f} {:>11} {:>13} {:>14} {:>14} {:>13} {:>13} {:>13}\n",
+             monitorLabel(id), counters.frames, counters.windowGlassDraws, counters.windowOpaqueSkipped, counters.windowCacheHits,
+             counters.windowCacheMisses, counters.windowDeferredResamples, counters.windowPassDiscarded, counters.layerGlassDraws,
+             counters.layerCacheHits, counters.layerCacheMisses, counters.layerDeferredResamples,
+             counters.subsurfaceGlassDraws, counters.subsurfaceCacheHits, counters.subsurfaceCacheMisses, counters.subsurfaceDeferredResamples,
+             counters.xrayCopies, counters.xrayDeferredResamples, counters.xrayEvictions,
+             counters.blurPasses, counters.sampledMegapixels, counters.glassMegapixels, counters.frostRebuilds, counters.contourRebuilds,
+-            counters.contrastPasses, counters.contrastReadbacks);
++            counters.contrastPasses, counters.contrastReadbacks, counters.backdropGenerated, counters.backdropReconstructed,
++            counters.backdropLearned);
+ 
+         if (counters.frames > 0) {
+             const double frames = static_cast<double>(counters.frames);
+@@ -642,6 +647,17 @@ void recordContrastReadback(MONITORID monitor) {
+     countersFor(monitor).contrastReadbacks++;
+ }
+ 
++void recordGeneratedBackdrop(MONITORID monitor) {
++    countersFor(monitor).backdropGenerated++;
++}
++
++void recordReconstructedBackdrop(MONITORID monitor, bool learned) {
++    auto& counters = countersFor(monitor);
++    counters.backdropReconstructed++;
++    if (learned)
++        counters.backdropLearned++;
++}
++
+ void recordContrastGain(MONITORID monitor, float lowest, float highest) {
+     auto& counters = countersFor(monitor);
+     counters.frameGainMin = std::min(counters.frameGainMin, lowest);
+diff --git a/src/Diagnostics.hpp b/src/Diagnostics.hpp
+index ef16797..4d32202 100644
+--- a/src/Diagnostics.hpp
++++ b/src/Diagnostics.hpp
+@@ -45,6 +45,11 @@ struct SMonitorCounters {
+     // Gain: reduction passes run on a surface's sample, and the readbacks of their cells that completed.
+     uint64_t contrastPasses         = 0;
+     uint64_t contrastReadbacks      = 0;
++    // MiOS: backdrop pictures generated between two real samples (a cache miss is a real sample), and quarter-density
++    // samples brought back to half density, by any method and by the learned one.
++    uint64_t backdropGenerated      = 0;
++    uint64_t backdropReconstructed  = 0;
++    uint64_t backdropLearned        = 0;
+     // The lowest and highest gain alpha drawn in the last finished frame; -1 when none was.
+     float    contrastGainMin        = -1.0f;
+     float    contrastGainMax        = -1.0f;
+@@ -82,6 +87,8 @@ void recordFrostRebuild(MONITORID monitor);
+ void recordContourRebuild(MONITORID monitor);
+ void recordContrastPass(MONITORID monitor);
+ void recordContrastReadback(MONITORID monitor);
++void recordGeneratedBackdrop(MONITORID monitor);
++void recordReconstructedBackdrop(MONITORID monitor, bool learned);
+ // The gain alphas a surface draws with this frame, lowest and highest.
+ void recordContrastGain(MONITORID monitor, float lowest, float highest);
+ void recordBlurPasses(MONITORID monitor, uint64_t passes);
+@@ -120,6 +127,8 @@ enum class EStage : int {
+     LayerComposite,
+     SubsurfaceSample,
+     SubsurfaceComposite,
++    ReconstructBackdrop, // windows only, like the first three: a layer's share is in its sample and composite stages
++    GenerateBackdrop,
+     Count,
+ };
+ 
+diff --git a/src/GlassDecoration.cpp b/src/GlassDecoration.cpp
+index 74f922d..3024737 100644
+--- a/src/GlassDecoration.cpp
++++ b/src/GlassDecoration.cpp
+@@ -413,6 +413,16 @@ void CGlassDecoration::markBackgroundDirty() {
+ }
+ 
+ void CGlassDecoration::flushDeferredResample(std::chrono::steady_clock::time_point now) {
++    // MiOS: nothing redrew the pane since its last generated backdrop, so the real one is still owed
++    if (const auto due = m_backdrop.due()) {
++        if (now < *due)
++            BackgroundDamageObserver::deferResample(*due);
++        else {
++            m_backdrop.finish();
++            damageGlassBox(m_window.lock());
++        }
++    }
++
+     if (!m_deferredResampleAt)
+         return;
+ 
+@@ -487,6 +497,15 @@ bool CGlassDecoration::wantsBackgroundResample(Render::CRenderContext& ctx, PHLM
+     return false;
+ }
+ 
++bool CGlassDecoration::onlyBackgroundDirty(Render::CRenderContext& ctx, PHLMONITOR monitor, const CBox& windowBox, bool xray) {
++    if (!m_backgroundDirty)
++        return false;
++    m_backgroundDirty = false;
++    const bool other  = wantsBackgroundResample(ctx, monitor, windowBox, xray);
++    m_backgroundDirty = true;
++    return !other;
++}
++
+ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monitor, const float& alpha, bool xray, bool captureOnly, bool cachedOnly) {
+     // Belt and braces: draw() already refuses to queue a pass element for a foreign
+     // render, but a caller that reaches renderPass() during one anyway must not sample
+@@ -600,6 +619,13 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+             float blurStrength   = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
+             float downscale        = GlassRenderer::intermediateDownscale(resolveContext.config, blurStrength);
+ 
++            // MiOS: only what lies behind the pane changed, and only the rate limit decides when it is sampled again:
++            // the steps up to this sample can be generated. Anything else shows its sample at once.
++            const int64_t resampleFps = resolveContext.config.windowsLiveResampleFps ? **resolveContext.config.windowsLiveResampleFps : 0;
++            const bool    generate    = MiosBackdrop::generates() && resampleFps > 0 && !captureOnly && !m_frost.active() &&
++                onlyBackgroundDirty(ctx, monitor, windowBox, xray);
++            m_backdrop.keep(m_sampleFramebuffer, generate);
++
+             GlassRenderer::sampleBackground(ctx, m_sampleFramebuffer, xray ? snapshot : source, windowBox, m_sampleMap, downscale);
+ 
+             // Only here, on a real (non-cached) sample: blending onto a cache-hit
+@@ -610,6 +636,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+ 
+             float blurRadius     = blurStrength * 12.0f / downscale;
+             int blurIterations   = std::clamp(static_cast<int>(resolvePresetInt(resolveContext, &SPresetValues::blurIterations, &SOverridableConfig::blurIterations)), 1, 5);
++            const int presetIterations = blurIterations;
+ 
+             if (resolveContext.config.blurFold && **resolveContext.config.blurFold) {
+                 const GlassRenderer::SFoldedBlur folded = GlassRenderer::foldBlurPasses(blurRadius, blurIterations);
+@@ -618,6 +645,12 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+             }
+ 
+             GlassRenderer::blurBackground(ctx, m_sampleFramebuffer, blurRadius, blurIterations, source);
++            m_backdrop.sampled(ctx, m_sampleFramebuffer,
++                               {.downscale = m_sampleMap.downscale,
++                                .blurSigma = MiosBackdrop::blurSigmaFor(blurStrength, presetIterations),
++                                .live      = generate,
++                                .interval  = std::chrono::nanoseconds(generate ? 1'000'000'000 / resampleFps : 0)},
++                               source);
+ 
+             m_frost.sampleChanged();
+             m_contrast.sampleChanged();
+@@ -714,7 +747,12 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+         return;
+     }
+ 
+-    GlassRenderer::applyGlassEffect(ctx, m_sampleFramebuffer, source,
++    const auto backdrop = m_backdrop.picture(ctx, m_sampleFramebuffer,
++                                             cachedOnly || GlassRenderer::damageCoversBox(windowBox, source, ctx.m_data.damage), source);
++    if (const auto due = m_backdrop.due())
++        BackgroundDamageObserver::deferResample(*due);
++
++    GlassRenderer::applyGlassEffect(ctx, backdrop, source,
+                                      windowBox, glassAlpha,
+                                      std::array<float, 4>{cornerRadius, cornerRadius, cornerRadius, cornerRadius},
+                                      roundingPower, m_sampleMap, resolveContext, nullptr, focusLight,
+diff --git a/src/GlassDecoration.hpp b/src/GlassDecoration.hpp
+index ec178d8..cbd0f05 100644
+--- a/src/GlassDecoration.hpp
++++ b/src/GlassDecoration.hpp
+@@ -3,6 +3,7 @@
+ #include "ContrastMeter.hpp"
+ #include "Frost.hpp"
+ #include "GlassRenderer.hpp"
++#include "MiosBackdrop.hpp"
+ #include "PluginConfig.hpp"
+ 
+ #include <chrono>
+@@ -78,6 +79,7 @@ class CGlassDecoration : public IHyprWindowDecoration {
+   private:
+     PHLWINDOWREF m_window;
+     SP<Render::IFramebuffer> m_sampleFramebuffer;
++    MiosBackdrop::CBackdrop  m_backdrop;
+     GlassRenderer::SSampleMap m_sampleMap;
+ 
+     // Last geometry seen in updateWindow(), to detect real moves/resizes
+@@ -87,6 +89,8 @@ class CGlassDecoration : public IHyprWindowDecoration {
+     // Window background cache state.
+     bool m_hasCachedSample = false;
+     bool m_backgroundDirty = false;
++    // MiOS: the pending resample is owed to live content behind the window alone
++    [[nodiscard]] bool onlyBackgroundDirty(Render::CRenderContext& ctx, PHLMONITOR monitor, const CBox& windowBox, bool xray);
+     // The cached sample came from the x-ray snapshot: switching x-ray on or off
+     // must not reuse a sample of the other.
+     bool m_cachedFromSnapshot = false;
+diff --git a/src/GlassLayerSurface.cpp b/src/GlassLayerSurface.cpp
+index af0e657..c8ea57f 100644
+--- a/src/GlassLayerSurface.cpp
++++ b/src/GlassLayerSurface.cpp
+@@ -411,6 +411,16 @@ void CGlassLayerSurface::flushDeferredResample(std::chrono::steady_clock::time_p
+             break;
+     }
+ 
++    // MiOS: nothing redrew the pane since its last generated backdrop, so the real one is still owed
++    if (const auto due = m_backdrop.due()) {
++        if (now < *due)
++            BackgroundDamageObserver::deferResample(*due);
++        else {
++            m_backdrop.finish();
++            damageGain();
++        }
++    }
++
+     if (!m_deferredResampleAt)
+         return;
+ 
+@@ -456,6 +466,15 @@ bool CGlassLayerSurface::wantsBackgroundResample(PHLMONITOR monitor, const CBox&
+            xray != m_cachedFromSnapshot;
+ }
+ 
++bool CGlassLayerSurface::onlyBackgroundDirty(PHLMONITOR monitor, const CBox& layerBox, bool xray) {
++    if (!m_backgroundDirty)
++        return false;
++    m_backgroundDirty = false;
++    const bool other  = wantsBackgroundResample(monitor, layerBox, xray);
++    m_backgroundDirty = true;
++    return !other;
++}
++
+ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONITOR monitor, float alpha, bool xray) {
+     auto& shaderManager = g_pGlobalState->shaderManager;
+     shaderManager.initializeIfNeeded();
+@@ -538,6 +557,12 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
+         float blurStrength   = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
+         float downscale        = GlassRenderer::intermediateDownscale(resolveContext.config, blurStrength);
+ 
++        // MiOS: as in CGlassDecoration::renderPass(), the steps up to a rate-limited live sample can be generated
++        const auto&   liveConfig  = g_pGlobalState->config;
++        const int64_t resampleFps = liveConfig.layersLiveResampleFps ? **liveConfig.layersLiveResampleFps : 0;
++        const bool    generate    = MiosBackdrop::generates() && resampleFps > 0 && !budgetChanged && onlyBackgroundDirty(monitor, *layerBox, xray);
++        m_backdrop.keep(m_sampleFramebuffer, generate);
++
+         GlassRenderer::sampleBackground(ctx, m_sampleFramebuffer, xray ? snapshot : source, sampleBox, m_sampleMap, downscale);
+         // only here: a deferred or cached frame keeps compositing the old texture
+         m_cachedRegionSampleBox = regionSampleBox;
+@@ -545,6 +570,7 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
+ 
+         float blurRadius     = blurStrength * 12.0f / downscale;
+         int blurIterations   = std::clamp(static_cast<int>(resolvePresetInt(resolveContext, &SPresetValues::blurIterations, &SOverridableConfig::blurIterations)), 1, 5);
++        const int presetIterations = blurIterations;
+ 
+         if (resolveContext.config.blurFold && **resolveContext.config.blurFold) {
+             const GlassRenderer::SFoldedBlur folded = GlassRenderer::foldBlurPasses(blurRadius, blurIterations);
+@@ -553,6 +579,12 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
+         }
+ 
+         GlassRenderer::blurBackground(ctx, m_sampleFramebuffer, blurRadius, blurIterations, source);
++        m_backdrop.sampled(ctx, m_sampleFramebuffer,
++                           {.downscale = m_sampleMap.downscale,
++                            .blurSigma = MiosBackdrop::blurSigmaFor(blurStrength, presetIterations),
++                            .live      = generate,
++                            .interval  = std::chrono::nanoseconds(generate ? 1'000'000'000 / resampleFps : 0)},
++                           source);
+ 
+         m_contrast.sampleChanged();
+ 
+@@ -900,8 +932,12 @@ void CGlassLayerSurface::compositeAndRestore(Render::CRenderContext& ctx, PHLMON
+ 
+     // The glass shader composites both the glass effect and the surface content
+     // in a single pass: glass behind, surface on top, using the temp FBO alpha.
++    const auto backdrop = m_backdrop.picture(ctx, m_sampleFramebuffer, GlassRenderer::damageCoversBox(*layerBox, target, ctx.m_data.damage), target);
++    if (const auto due = m_backdrop.due())
++        BackgroundDamageObserver::deferResample(*due);
++
+     GlassRenderer::applyGlassEffect(ctx,
+-                                     m_sampleFramebuffer, target,
++                                     backdrop, target,
+                                      box, alpha,
+                                      std::array<float, 4>{cornerRadius, cornerRadius, cornerRadius, cornerRadius},
+                                      roundingPower, m_sampleMap, resolveContext,
+diff --git a/src/GlassLayerSurface.hpp b/src/GlassLayerSurface.hpp
+index 49a4dd0..f02b4ac 100644
+--- a/src/GlassLayerSurface.hpp
++++ b/src/GlassLayerSurface.hpp
+@@ -3,6 +3,7 @@
+ #include "ContrastMeter.hpp"
+ #include "Contour.hpp"
+ #include "GlassRenderer.hpp"
++#include "MiosBackdrop.hpp"
+ #include "PluginConfig.hpp"
+ 
+ #include <array>
+@@ -121,10 +122,13 @@ class CGlassLayerSurface {
+     WP<Desktop::View::CPopup> m_popup;
+     ETarget      m_target = ETarget::SURFACE;
+     SP<Render::IFramebuffer> m_sampleFramebuffer;
++    MiosBackdrop::CBackdrop  m_backdrop;
+     SP<Render::IFramebuffer> m_surfaceTempFramebuffer;
+     GlassRenderer::SSampleMap m_sampleMap;
+     bool         m_hasCachedSample = false;
+     bool         m_backgroundDirty = false;
++    // MiOS: the pending resample is owed to live content behind the layer alone
++    [[nodiscard]] bool onlyBackgroundDirty(PHLMONITOR monitor, const CBox& layerBox, bool xray);
+     std::chrono::steady_clock::time_point m_lastDirtyMark{};
+     // A mark the rate limit held back: the last change of a burst must still land.
+     std::optional<std::chrono::steady_clock::time_point> m_deferredResampleAt;
+diff --git a/src/GlassRenderer.cpp b/src/GlassRenderer.cpp
+index 18d7125..b1ed6ff 100644
+--- a/src/GlassRenderer.cpp
++++ b/src/GlassRenderer.cpp
+@@ -313,7 +313,31 @@ void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sam
+         glClear(GL_COLOR_BUFFER_BIT);
+     }
+ 
+-    g_pHyprOpenGL->bindFramebuffer(GL_READ_FRAMEBUFFER, fbId(sourceFramebuffer));
++    // MiOS: a linear blit reads 2 x 2 texels, so below half density it skips most of them and text behind the glass
++    // shimmers. Two halvings read them all.
++    SP<Render::IFramebuffer> from = sourceFramebuffer;
++    if (map.downscale > 2.0f && srcX1 - srcX0 > 1 && srcY1 - srcY0 > 1) {
++        const int halfWidth  = (srcX1 - srcX0 + 1) / 2;
++        const int halfHeight = (srcY1 - srcY0 + 1) / 2;
++        auto&     half       = g_pGlobalState->miosHalfFramebuffer;
++        if (!half)
++            half = g_pHyprRenderer->createFB("hyprglass-mios-half");
++        if (half->m_size.x < halfWidth || half->m_size.y < halfHeight || half->m_drmFormat != sourceFramebuffer->m_drmFormat)
++            half->alloc(std::max(halfWidth, static_cast<int>(half->m_size.x)), std::max(halfHeight, static_cast<int>(half->m_size.y)),
++                        sourceFramebuffer->m_drmFormat);
++        if (half->isAllocated() && half->getTexture()) {
++            g_pHyprOpenGL->bindFramebuffer(GL_READ_FRAMEBUFFER, fbId(sourceFramebuffer));
++            g_pHyprOpenGL->bindFramebuffer(GL_DRAW_FRAMEBUFFER, fbId(half));
++            glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, 0, 0, halfWidth, halfHeight, GL_COLOR_BUFFER_BIT, GL_LINEAR);
++            from  = half;
++            srcX0 = 0;
++            srcY0 = 0;
++            srcX1 = halfWidth;
++            srcY1 = halfHeight;
++        }
++    }
++
++    g_pHyprOpenGL->bindFramebuffer(GL_READ_FRAMEBUFFER, fbId(from));
+     g_pHyprOpenGL->bindFramebuffer(GL_DRAW_FRAMEBUFFER, fbId(sampleFramebuffer));
+     glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1,
+                       dstX0, dstY0, dstX1, dstY1,
+diff --git a/src/Globals.hpp b/src/Globals.hpp
+index 5f8f065..f438ab4 100644
+--- a/src/Globals.hpp
++++ b/src/Globals.hpp
+@@ -46,6 +46,8 @@ struct SGlobalState {
+ 
+     // Shared blur temp framebuffer (reused across all decorations since they render sequentially)
+     SP<Render::IFramebuffer> blurTempFramebuffer;
++    // MiOS: first half of a two-step downscale below half density (GlassRenderer::sampleBackground), grown on demand
++    SP<Render::IFramebuffer> miosHalfFramebuffer;
+ 
+     // Per-monitor temp FBO for subsurface item glass and layer popup glass, shared
+     // serially by every glassed item and popup on that monitor in a frame — a copy
+diff --git a/src/MiosBackdrop.cpp b/src/MiosBackdrop.cpp
+new file mode 100644
+index 0000000..1ae9b56
+--- /dev/null
++++ b/src/MiosBackdrop.cpp
+@@ -0,0 +1,218 @@
++#include "MiosBackdrop.hpp"
++
++#include "Diagnostics.hpp"
++#include "Globals.hpp"
++#include "MiosBackdropShaders.hpp"
++
++#include <GLES3/gl32.h>
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <format>
++#include <hyprland/src/helpers/Color.hpp>
++#include <hyprland/src/output/Monitor.hpp>
++#include <hyprland/src/plugins/PluginAPI.hpp>
++#include <hyprland/src/render/OpenGL.hpp>
++#include <hyprland/src/render/gl/GLFramebuffer.hpp>
++
++using namespace Render::GL;
++
++namespace MiosBackdrop {
++
++namespace {
++
++// Compiled on first use, reported once when the driver refuses it, never retried before a reload.
++struct SProgram {
++    SP<CShader> shader;
++    bool        ready  = false;
++    bool        failed = false;
++    GLint       from = -1, amount = -1, blur = -1;
++};
++
++struct SPrograms {
++    SProgram mix, spatial, learned;
++};
++SPrograms s_programs;
++
++SProgram* usable(SProgram& program, const std::string& source, const char* what) {
++    if (program.ready)
++        return &program;
++    if (program.failed)
++        return nullptr;
++    program.shader = makeShared<CShader>();
++    // dynamic: a program the driver rejects comes back false instead of aborting the compositor
++    if (!program.shader->createProgram(g_pHyprOpenGL->m_shaders->TEXVERTSRC, source, true, true)) {
++        program.failed = true;
++        program.shader.reset();
++        HyprlandAPI::addNotification(PHANDLE, std::format("[{}] {} failed to compile, the glass is drawn without it", PLUGIN_NAME, what),
++                                     CHyprColor{1.0, 0.6, 0.2, 1.0}, 8000);
++        return nullptr;
++    }
++    const auto id  = program.shader->program();
++    program.from   = glGetUniformLocation(id, "from");
++    program.amount = glGetUniformLocation(id, "amount");
++    program.blur   = glGetUniformLocation(id, "blur");
++    program.ready  = true;
++    return &program;
++}
++
++GLuint framebufferId(const SP<Render::IFramebuffer>& framebuffer) {
++    return dynamic_cast<CGLFramebuffer*>(framebuffer.get())->getFBID();
++}
++
++bool allocate(SP<Render::IFramebuffer>& target, const char* name, int width, int height, DRMFormat format) {
++    if (!target)
++        target = g_pHyprRenderer->createFB(name);
++    if (target->m_size.x != width || target->m_size.y != height || target->m_drmFormat != format)
++        target->alloc(width, height, format);
++    if (target->isAllocated() && target->getTexture())
++        return true;
++    target.reset();
++    return false;
++}
++
++void capOff(GLenum cap, const char* what) {
++    g_pHyprOpenGL->setCapStatus(cap, false);
++    if (glIsEnabled(cap)) {
++        glDisable(cap);
++        Diagnostics::recordStateDesync(what);
++    }
++}
++
++// One full-size pass from `input` into `target`, with the state handling of GlassRenderer::blurBackground().
++template <typename Uniforms>
++void draw(const SProgram& program, const SP<Render::IFramebuffer>& input, const SP<Render::IFramebuffer>& target,
++          const SP<Render::IFramebuffer>& caller, Uniforms&& uniforms) {
++    static constexpr std::array<float, 9> FULLSCREEN_PROJECTION = {2.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, -1.0f, -1.0f, 1.0f};
++
++    g_pHyprRenderer->blend(false);
++    capOff(GL_SCISSOR_TEST, "scissor on before a backdrop pass");
++    capOff(GL_STENCIL_TEST, "stencil on before a backdrop pass");
++
++    auto shader = g_pHyprOpenGL->useShader(program.shader);
++    shader->setUniformMatrix3fv(SHADER_PROJ, 1, GL_FALSE, FULLSCREEN_PROJECTION);
++    shader->setUniformInt(SHADER_TEX, 0);
++    uniforms();
++    glBindVertexArray(shader->getUniformLocation(SHADER_SHADER_VAO));
++    g_pHyprOpenGL->setViewport(0, 0, static_cast<int>(target->m_size.x), static_cast<int>(target->m_size.y));
++    g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, framebufferId(target));
++    g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
++    input->getTexture()->bind();
++    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++
++    g_pHyprRenderer->blend(true);
++    g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, framebufferId(caller));
++    glBindVertexArray(0);
++    g_pHyprOpenGL->setViewport(0, 0, static_cast<int>(caller->m_size.x), static_cast<int>(caller->m_size.y));
++}
++
++MONITORID monitorOf(const Render::CRenderContext& ctx) {
++    const auto monitor = ctx.m_data.pMonitor.lock();
++    return monitor ? monitor->m_id : -1;
++}
++
++} // namespace
++
++bool generates() {
++    const auto& option = g_pGlobalState->config.backdropGenerate;
++    return option && **option;
++}
++
++EUpscale upscale() {
++    const auto&   option = g_pGlobalState->config.backdropUpscale;
++    const int64_t value  = option ? **option : 0;
++    return value == 2 ? EUpscale::LEARNED : value == 1 ? EUpscale::SPATIAL : EUpscale::OFF;
++}
++
++float blurSigmaFor(float blurStrength, int iterations) {
++    return 4.0f * std::max(blurStrength, 0.0f) * std::sqrt(static_cast<float>(std::max(iterations, 1)));
++}
++
++void CBackdrop::keep(SP<Render::IFramebuffer>& sample, bool generate) {
++    if (!generate || !sample) {
++        m_from.reset();
++        m_mixed.reset();
++        m_ramp.cancel();
++        return;
++    }
++    if (m_ramp.active && m_ramp.shown <= 0.0f)
++        return; // the pane still shows m_from
++    if (m_ramp.active && m_mixed)
++        std::swap(m_from, m_mixed);
++    else if (m_scaled)
++        std::swap(m_from, m_scaled);
++    else
++        std::swap(m_from, sample);
++}
++
++void CBackdrop::sampled(Render::CRenderContext& ctx, const SP<Render::IFramebuffer>& sample, const SSampled& info,
++                        const SP<Render::IFramebuffer>& caller) {
++    const auto wanted = info.downscale >= 4.0f ? upscale() : EUpscale::OFF;
++    bool       scaled = false;
++    if (wanted != EUpscale::OFF && sample && sample->getTexture() && caller) {
++        // before the allocation and the pass: a program's first use rebinds the vertex array
++        const bool trained = info.blurSigma >= Learned::SIGMA_MIN && info.blurSigma <= Learned::SIGMA_MAX;
++        SProgram*  program = wanted == EUpscale::LEARNED && trained ? usable(s_programs.learned, learnedSource(), "The learned glass upscaler") : nullptr;
++        const bool learned = program != nullptr;
++        if (!program)
++            program = usable(s_programs.spatial, spatialSource(), "The glass upscaler");
++        const int width  = static_cast<int>(sample->m_size.x) * 2;
++        const int height = static_cast<int>(sample->m_size.y) * 2;
++        if (program && allocate(m_scaled, "hyprglass-mios-scaled", width, height, sample->m_drmFormat)) {
++            Diagnostics::CScopedStageTimer stageTimer(ctx, Diagnostics::EStage::ReconstructBackdrop);
++            draw(*program, sample, m_scaled, caller, [&] {
++                if (program->blur != -1)
++                    glUniform1f(program->blur, (info.blurSigma - Learned::SIGMA_CENTRE) * 2.0f);
++            });
++            Diagnostics::recordReconstructedBackdrop(monitorOf(ctx), learned);
++            scaled = true;
++        }
++    }
++    if (!scaled)
++        m_scaled.reset();
++
++    if (info.live && m_from && sample && m_from->m_drmFormat == sample->m_drmFormat)
++        m_ramp.begin(std::chrono::steady_clock::now(), info.interval);
++    else
++        m_ramp.cancel();
++}
++
++SP<Render::IFramebuffer> CBackdrop::picture(Render::CRenderContext& ctx, const SP<Render::IFramebuffer>& sample, bool whole,
++                                            const SP<Render::IFramebuffer>& caller) {
++    const auto& newest = m_scaled ? m_scaled : sample;
++    const float before = m_ramp.shown;
++    const float amount = m_ramp.step(std::chrono::steady_clock::now(), whole);
++    if (amount >= 1.0f || !m_from || !m_from->getTexture() || !newest || !newest->getTexture() || !caller)
++        return newest;
++    if (amount <= 0.0f)
++        return m_from;
++    if (amount == before && m_mixed && m_mixed->getTexture())
++        return m_mixed;
++
++    SProgram* program = usable(s_programs.mix, mixSource(), "Generated glass frames");
++    if (!program ||
++        !allocate(m_mixed, "hyprglass-mios-between", static_cast<int>(newest->m_size.x), static_cast<int>(newest->m_size.y), newest->m_drmFormat)) {
++        m_ramp.cancel();
++        return newest;
++    }
++
++    Diagnostics::CScopedStageTimer stageTimer(ctx, Diagnostics::EStage::GenerateBackdrop);
++    draw(*program, newest, m_mixed, caller, [&] {
++        g_pHyprOpenGL->setActiveTexture(GL_TEXTURE1);
++        m_from->getTexture()->bind();
++        glUniform1i(program->from, 1);
++        glUniform1f(program->amount, amount);
++    });
++    Diagnostics::recordGeneratedBackdrop(monitorOf(ctx));
++    return m_mixed;
++}
++
++void destroy() noexcept {
++    for (auto* program : {&s_programs.mix, &s_programs.spatial, &s_programs.learned}) {
++        if (program->ready)
++            program->shader->destroy();
++    }
++    s_programs = {};
++}
++
++} // namespace MiosBackdrop
+diff --git a/src/MiosBackdrop.hpp b/src/MiosBackdrop.hpp
+new file mode 100644
+index 0000000..12ccf6f
+--- /dev/null
++++ b/src/MiosBackdrop.hpp
+@@ -0,0 +1,63 @@
++#pragma once
++
++#include "MiosBackdropRamp.hpp"
++
++#include <hyprland/src/SharedDefs.hpp>
++#include <hyprland/src/render/Framebuffer.hpp>
++#include <hyprland/src/render/Renderer.hpp>
++
++// MiOS (hyprglass-backdrop-reconstruction.patch): what a pane draws in place of its raw backdrop sample.
++//  - A quarter-density sample is brought back to half density by a small learned network, or by bicubic weights.
++//  - Between two samples the pane shows generated steps from the last picture to the new one.
++// Only the backdrop seen through glass is ever generated. Windows, text, the cursor and the pane's edge are drawn
++// from the real frame at full density, and a pane that moves or changes size shows its real sample at once.
++namespace MiosBackdrop {
++
++enum class EUpscale : int {
++    OFF     = 0,
++    SPATIAL = 1, // bicubic
++    LEARNED = 2, // the trained kernel where the blur is one it was trained for, else bicubic
++};
++
++struct SSampled {
++    float                    downscale = 1.0f;
++    float                    blurSigma = 0.0f; // of the whole blur, native pixels
++    bool                     live      = false; // only the content behind the pane changed, under the rate limit
++    std::chrono::nanoseconds interval{};        // of that rate limit
++};
++
++class CBackdrop {
++  public:
++    // Call right before a new sample is taken into `sample`. With `generate`, the picture the pane shows now is kept
++    // as the start of the next step and `sample` gets another framebuffer; otherwise nothing is kept.
++    void keep(SP<Render::IFramebuffer>& sample, bool generate);
++
++    // Call once `sample` was taken and blurred. `caller` is bound again afterwards, as blurBackground() does.
++    void sampled(Render::CRenderContext& ctx, const SP<Render::IFramebuffer>& sample, const SSampled& info,
++                 const SP<Render::IFramebuffer>& caller);
++
++    // The picture for this draw. `whole`: this frame redraws all of the pane.
++    [[nodiscard]] SP<Render::IFramebuffer> picture(Render::CRenderContext& ctx, const SP<Render::IFramebuffer>& sample, bool whole,
++                                                   const SP<Render::IFramebuffer>& caller);
++
++    // When the last generated step has to give way to the sample, if nothing redraws the pane before.
++    [[nodiscard]] std::optional<SRamp::Time> due() const { return m_ramp.due(); }
++    // Show the sample from the next draw on; the caller redraws the whole pane.
++    void finish() { m_ramp.cancel(); }
++
++  private:
++    SP<Render::IFramebuffer> m_scaled; // the sample at half density; null = the sample is drawn as it is
++    SP<Render::IFramebuffer> m_from;   // what the pane showed when the newest sample arrived
++    SP<Render::IFramebuffer> m_mixed;  // the last generated step
++    SRamp                    m_ramp;
++};
++
++[[nodiscard]] bool     generates();
++[[nodiscard]] EUpscale upscale();
++// Total blur of a preset in native pixels: sigma is radius / 3 per pass, and passes add in quadrature.
++[[nodiscard]] float blurSigmaFor(float blurStrength, int iterations);
++
++// With the GL context current, before the plugin unloads.
++void destroy() noexcept;
++
++} // namespace MiosBackdrop
+diff --git a/src/MiosBackdropRamp.hpp b/src/MiosBackdropRamp.hpp
+new file mode 100644
+index 0000000..f7f7166
+--- /dev/null
++++ b/src/MiosBackdropRamp.hpp
+@@ -0,0 +1,106 @@
++#pragma once
++
++#include <algorithm>
++#include <chrono>
++#include <optional>
++
++// MiOS: when an in-between backdrop is due and how far it has come (MiosBackdrop.hpp). No renderer types, so the
++// rules are checked at compile time below.
++namespace MiosBackdrop {
++
++// A pane samples its backdrop at live_resample_fps and is redrawn more often. Each new sample is reached in steps
++// instead of a jump: 0 is the picture the pane showed when the sample arrived, 1 is the sample.
++struct SRamp {
++    using Time = std::chrono::steady_clock::time_point;
++    using Span = std::chrono::steady_clock::duration;
++
++    bool                active = false;
++    float               shown  = 1.0f;
++    Time                start{};
++    Span                span{};
++    std::optional<Time> lastWhole; // the last time all of the pane was redrawn
++
++    // A sample that arrived `now`. The time since the last full redraw already counts: a backdrop redrawn no more
++    // often than it is sampled shows each sample at once, with nothing generated and nothing held back.
++    constexpr void begin(Time now, Span interval) {
++        const Span waited = lastWhole ? std::clamp(now - *lastWhole, Span::zero(), interval) : interval;
++        active            = interval > Span::zero();
++        shown             = active ? 0.0f : 1.0f;
++        start             = now - waited;
++        span              = interval;
++    }
++
++    constexpr void cancel() {
++        active = false;
++        shown  = 1.0f;
++    }
++
++    // How much of the new sample this draw shows. `whole`: this frame redraws all of the pane. A partial redraw keeps
++    // the last amount, or the redrawn part would stand out from the rest.
++    constexpr float step(Time now, bool whole) {
++        if (!whole)
++            return shown;
++        lastWhole = now;
++        if (!active)
++            return shown;
++        const float amount = static_cast<float>(std::chrono::duration<double>(now - start) / std::chrono::duration<double>(span));
++        if (amount >= 1.0f)
++            cancel();
++        else
++            shown = std::max(amount, shown);
++        return shown;
++    }
++
++    // When the sample must be reached, if nothing redraws the pane before.
++    [[nodiscard]] constexpr std::optional<Time> due() const {
++        return active ? std::optional<Time>(start + span) : std::nullopt;
++    }
++};
++
++namespace RampChecks {
++constexpr SRamp::Time at(int ms) {
++    return SRamp::Time(std::chrono::milliseconds(ms));
++}
++constexpr SRamp drawnAt(int ms) {
++    SRamp r;
++    r.step(at(ms), true);
++    return r;
++}
++// redrawn every 20 ms, sampled every 100: steps of a fifth, then the sample itself
++constexpr bool stepsToTheSample() {
++    SRamp r = drawnAt(0);
++    r.begin(at(20), std::chrono::milliseconds(100));
++    float last = 0.0f;
++    for (int ms = 20; ms < 100; ms += 20) {
++        const float now = r.step(at(ms), true);
++        if (!(now > last) || now >= 1.0f || !r.due())
++            return false;
++        last = now;
++    }
++    return r.step(at(100), true) == 1.0f && !r.active && !r.due();
++}
++static_assert(stepsToTheSample());
++// redrawn only when sampled: no delay
++constexpr bool slowBackdropIsImmediate() {
++    SRamp r = drawnAt(0);
++    r.begin(at(200), std::chrono::milliseconds(100));
++    return r.step(at(200), true) == 1.0f && !r.due();
++}
++static_assert(slowBackdropIsImmediate());
++// a partial redraw neither moves nor ends the step
++constexpr bool partialRedrawKeepsTheAmount() {
++    SRamp r = drawnAt(0);
++    r.begin(at(20), std::chrono::milliseconds(100));
++    const float before = r.step(at(20), true);
++    return r.step(at(90), false) == before && r.step(at(500), false) == before && r.due() == at(100) && r.step(at(500), true) == 1.0f;
++}
++static_assert(partialRedrawKeepsTheAmount());
++constexpr bool neverDrawnIsImmediate() {
++    SRamp r;
++    r.begin(at(20), std::chrono::milliseconds(100));
++    return r.step(at(20), true) == 1.0f;
++}
++static_assert(neverDrawnIsImmediate());
++} // namespace RampChecks
++
++} // namespace MiosBackdrop
+diff --git a/src/MiosBackdropShaders.hpp b/src/MiosBackdropShaders.hpp
+new file mode 100644
+index 0000000..debd518
+--- /dev/null
++++ b/src/MiosBackdropShaders.hpp
+@@ -0,0 +1,169 @@
++#pragma once
++
++#include <string>
++
++// MiOS: the fragment programs of MiosBackdrop.cpp.
++namespace MiosBackdrop {
++
++// ── 2x upscale ───────────────────────────────────────────────────────────────
++// Every output pixel is a weighted mean of the 4 x 4 texels around it, clamped to their range: brightness above white,
++// the negative values that hold wide-gamut colour and premultiplied alpha all pass through, and no edge overshoots.
++// Mirroring the patch puts each of the four output positions between texel 1, its own, and texel 2.
++inline const std::string UPSCALE_HEAD = R"GLSL(#version 300 es
++precision highp float;
++precision highp int;
++
++uniform sampler2D tex;
++layout(location = 0) out vec4 fragColor;
++
++// bicubic (Catmull-Rom) at a quarter texel
++const vec4 CUBIC = vec4(-0.0703125, 0.8671875, 0.2265625, -0.0234375);
++
++vec4 texel[16];
++
++void fetchPatch() {
++    ivec2 at   = ivec2(gl_FragCoord.xy);
++    ivec2 side = (at & 1) * 2 - 1;
++    ivec2 last = textureSize(tex, 0) - 1;
++    for (int i = 0; i < 16; i++)
++        texel[i] = texelFetch(tex, clamp((at >> 1) + side * (ivec2(i & 3, i >> 2) - 1), ivec2(0), last), 0);
++}
++
++void blendPatch(vec4 weights[4]) {
++    vec4 sum = vec4(0.0), lo = texel[0], hi = texel[0];
++    for (int i = 0; i < 16; i++) {
++        sum += texel[i] * weights[i >> 2][i & 3];
++        lo = min(lo, texel[i]);
++        hi = max(hi, texel[i]);
++    }
++    fragColor = clamp(sum, lo, hi);
++}
++)GLSL";
++
++inline const std::string SPATIAL_MAIN = R"GLSL(
++void main() {
++    fetchPatch();
++    blendPatch(vec4[4](CUBIC * CUBIC.x, CUBIC * CUBIC.y, CUBIC * CUBIC.z, CUBIC * CUBIC.w));
++}
++)GLSL";
++
++// The trained part: 304 weights that correct the bicubic ones from the patch's brightness pattern. Trained on generated
++// pictures only, for a blur of SIGMA_MIN..SIGMA_MAX native pixels. Made by `cargo run --release -p xtask -- glass-scaler
++// --glsl` from usr/share/mios/hyprland/glass-scaler/weights.txt in the MiOS repository; do not edit by hand.
++namespace Learned {
++inline constexpr float SIGMA_MIN    = 0.85f;
++inline constexpr float SIGMA_MAX    = 2.0f;
++inline constexpr float SIGMA_CENTRE = 1.41421356f;
++} // namespace Learned
++
++inline const std::string LEARNED_WEIGHTS = R"GLSL(
++const mat4 W1[8] = mat4[8](
++    mat4(-0.019342, 0.021320, -0.025262, -0.031340, 0.030778, 0.273289, 0.198936, 0.100335, -0.139861, -0.148540, -0.191700, 0.073811, -0.089733, 0.055674, 0.043746, -0.012558),
++    mat4(-0.921695, 0.132176, 0.302030, 0.030383, 0.711539, 0.713437, -0.217466, -1.464423, -1.087245, 0.100677, -0.115176, -0.119145, -0.215543, -0.036398, -0.107580, 0.105317),
++    mat4(-0.189363, -0.167746, 0.043734, 0.059209, 0.292408, 0.292031, 0.044599, -0.193751, 0.366334, 0.233378, -0.028769, 0.068033, -0.049281, -0.068635, 0.092937, 0.053672),
++    mat4(-0.087545, 0.035162, 0.023798, -0.124523, -0.014988, -0.134642, -0.098247, 0.025864, -0.059290, -0.089622, -0.088603, 0.013516, -0.074176, 0.006951, 0.031288, -0.053299),
++    mat4(-0.050993, -0.032066, 0.035191, -0.047379, 0.047564, -0.645193, -0.268448, -0.130053, -0.001555, -0.293499, 0.051254, 0.081453, -0.017909, 0.001009, 0.012114, 0.009311),
++    mat4(0.120653, 0.137153, -0.233402, -0.147398, -0.498219, 0.869042, 0.754502, -0.612314, -0.170528, 0.223637, 0.706238, 0.414029, 0.016107, -0.021311, 0.234821, -0.242065),
++    mat4(0.011394, -0.117211, -0.075164, -0.051014, -0.162684, -0.904953, 0.170133, 0.438178, -0.782236, 0.405911, 0.056294, 0.168992, -0.049018, -0.075275, -0.085851, -0.203325),
++    mat4(-0.012553, -0.077294, 0.044262, 0.020231, 0.032822, -0.408525, -0.040435, -0.218935, -0.033720, -0.137087, -0.020493, -0.054255, 0.000844, -0.018829, 0.069936, -0.027020)
++);
++const vec4 B1[2] = vec4[2](
++    vec4(-0.426617, -0.258469, -0.099450, -0.929823),
++    vec4(-0.217134, -0.548356, -0.330459, -0.449216)
++);
++const vec4 S1[2] = vec4[2](
++    vec4(-0.026498, -0.079660, -0.054335, 0.046080),
++    vec4(-0.079200, -0.001655, -0.053933, -0.095282)
++);
++const mat4 W2[8] = mat4[8](
++    mat4(0.001169, 0.005887, 0.046867, -0.003743, 0.069288, 0.170350, 0.064752, -0.035656, -0.019461, 0.147137, 0.030155, -0.030175, 0.188811, 0.776960, 0.194735, 0.115403),
++    mat4(0.017940, 0.086493, 0.054683, 0.025668, -0.027907, -0.506183, -0.172750, -0.045949, -0.028814, 0.110638, 0.077884, 0.039426, -0.063670, 0.156621, 0.001158, -0.011192),
++    mat4(-0.623669, -0.104115, 0.801621, 0.033092, 0.117375, 0.306945, -0.219980, 0.016814, -0.009806, -0.179158, 0.167670, -0.059908, 0.615780, 0.148186, -0.619686, 0.212680),
++    mat4(0.097270, -0.611259, -0.123703, 0.064522, -0.052889, 0.042685, -0.038975, -0.023711, 0.068509, -0.652345, 0.227843, 0.132507, 0.165469, 0.413529, 0.043178, -0.244360),
++    mat4(-0.061855, 0.017475, -0.045861, -0.015512, 0.018515, -0.455428, -0.219349, -0.011096, -0.046778, -0.025792, 0.098885, -0.016607, 0.190812, -0.813972, -0.641602, 0.149768),
++    mat4(0.049853, -0.194050, 0.622016, 0.052553, -0.018361, 0.701511, -0.066365, -0.042206, 0.001719, -0.062555, -0.102740, 0.069073, -0.038772, -0.145199, -0.153208, -0.132643),
++    mat4(-0.033900, -0.010456, -0.014446, -0.003549, 0.010651, 0.087136, -0.005253, 0.041344, -0.024414, -0.066203, -0.058206, -0.040494, 0.022892, 0.159121, -0.001398, -0.005317),
++    mat4(0.031629, 0.084493, 0.059153, 0.033066, -0.080495, -0.003636, -0.076837, -0.041413, -0.032695, -0.068093, -0.010364, -0.074392, -0.030873, -0.176809, -0.006778, -0.096604)
++);
++const vec4 B2[4] = vec4[4](
++    vec4(0.010503, 0.042377, 0.004293, 0.004616),
++    vec4(0.033700, -0.012517, 0.001558, -0.009139),
++    vec4(0.010395, -0.013006, -0.012390, -0.003200),
++    vec4(-0.005237, -0.014955, -0.013584, -0.007451)
++);
++const vec4 S2[4] = vec4[4](
++    vec4(0.009410, 0.050555, 0.015484, 0.011150),
++    vec4(0.038447, -0.067941, 0.043312, 0.004854),
++    vec4(0.015565, 0.007146, 0.019858, 0.010891),
++    vec4(0.011634, 0.011856, 0.012439, 0.014500)
++);
++)GLSL";
++
++inline const std::string LEARNED_MAIN = R"GLSL(
++uniform float blur; // (sigma - SIGMA_CENTRE) * 2
++
++void main() {
++    fetchPatch();
++
++    vec4  luma[4];
++    float lo = 1e20, hi = -1e20;
++    for (int i = 0; i < 4; i++) {
++        for (int j = 0; j < 4; j++)
++            luma[i][j] = dot(texel[i * 4 + j].rgb, vec3(0.2126, 0.7152, 0.0722));
++        lo = min(lo, min(min(luma[i].x, luma[i].y), min(luma[i].z, luma[i].w)));
++        hi = max(hi, max(max(luma[i].x, luma[i].y), max(luma[i].z, luma[i].w)));
++    }
++    // a flat patch has no pattern to read: every kernel gives the same colour
++    float scale = hi - lo > 1e-6 ? 1.0 / (hi - lo) : 0.0;
++
++    vec4 hidden[2] = vec4[2](B1[0] + S1[0] * blur, B1[1] + S1[1] * blur);
++    for (int i = 0; i < 4; i++) {
++        vec4 feature = sqrt(max(luma[i] - lo, 0.0) * scale) - 0.5;
++        hidden[0] += W1[i] * feature;
++        hidden[1] += W1[4 + i] * feature;
++    }
++    hidden[0] = max(hidden[0], 0.1 * hidden[0]);
++    hidden[1] = max(hidden[1], 0.1 * hidden[1]);
++
++    vec4  change[4];
++    float mean = 0.0;
++    for (int i = 0; i < 4; i++) {
++        change[i] = B2[i] + S2[i] * blur + W2[i * 2] * hidden[0] + W2[i * 2 + 1] * hidden[1];
++        mean += dot(change[i], vec4(0.0625));
++    }
++
++    // the changes sum to zero, so the weights still sum to one
++    vec4 weights[4];
++    for (int i = 0; i < 4; i++)
++        weights[i] = CUBIC * CUBIC[i] + change[i] - mean;
++    blendPatch(weights);
++}
++)GLSL";
++
++inline std::string spatialSource() {
++    return UPSCALE_HEAD + SPATIAL_MAIN;
++}
++
++inline std::string learnedSource() {
++    return UPSCALE_HEAD + LEARNED_WEIGHTS + LEARNED_MAIN;
++}
++
++// ── in-between pictures ──────────────────────────────────────────────────────
++inline std::string mixSource() {
++    return R"GLSL(#version 300 es
++precision highp float;
++
++uniform sampler2D tex;  // the newest sample
++uniform sampler2D from; // what the pane showed when it arrived
++uniform float amount;
++
++in vec2 v_texcoord;
++layout(location = 0) out vec4 fragColor;
++
++void main() {
++    fragColor = mix(texture(from, v_texcoord), texture(tex, v_texcoord), amount);
++}
++)GLSL";
++}
++
++} // namespace MiosBackdrop
+diff --git a/src/PluginConfig.cpp b/src/PluginConfig.cpp
+index 5e9512b..530b9cf 100644
+--- a/src/PluginConfig.cpp
++++ b/src/PluginConfig.cpp
+@@ -78,6 +78,8 @@ void registerConfig(HANDLE handle) {
+     addConfigValue<Config::Values::Float>(handle, ConfigKeys::EDGE_PASS, Config::FLOAT{1.0});
+     addConfigValue<Config::Values::Float>(handle, ConfigKeys::EDGE_PASS_WIDTH, Config::FLOAT{28.0});
+     addConfigValue<Config::Values::Float>(handle, ConfigKeys::INTERMEDIATE_SCALE, Config::FLOAT{0.0});
++    addConfigValue<Config::Values::Int>(handle, ConfigKeys::BACKDROP_UPSCALE, Config::INTEGER{0});
++    addConfigValue<Config::Values::Bool>(handle, ConfigKeys::BACKDROP_GENERATE, false);
+     addConfigValue<Config::Values::Bool>(handle, ConfigKeys::BLUR_FOLD, true);
+     addConfigValue<Config::Values::String>(handle, ConfigKeys::DEFAULT_THEME, Config::STRING{"dark"});
+     addConfigValue<Config::Values::String>(handle, ConfigKeys::DEFAULT_PRESET, Config::STRING{"default"});
+@@ -369,6 +371,8 @@ void initConfigPointers(HANDLE handle, SPluginConfig& config) {
+     config.edgePass          = getStaticPtr<Config::FLOAT>(handle, ConfigKeys::EDGE_PASS);
+     config.edgePassWidth     = getStaticPtr<Config::FLOAT>(handle, ConfigKeys::EDGE_PASS_WIDTH);
+     config.intermediateScale = getStaticPtr<Config::FLOAT>(handle, ConfigKeys::INTERMEDIATE_SCALE);
++    config.backdropUpscale   = getStaticPtr<Config::INTEGER>(handle, ConfigKeys::BACKDROP_UPSCALE);
++    config.backdropGenerate  = getStaticPtr<Config::BOOL>(handle, ConfigKeys::BACKDROP_GENERATE);
+     config.blurFold          = getStaticPtr<Config::BOOL>(handle, ConfigKeys::BLUR_FOLD);
+     config.xpMode            = getBoolPtr(handle, "render:xp_mode");
+     config.animationsEnabled = getBoolPtr(handle, "animations:enabled");
+diff --git a/src/PluginConfig.hpp b/src/PluginConfig.hpp
+index e048f73..ab68086 100644
+--- a/src/PluginConfig.hpp
++++ b/src/PluginConfig.hpp
+@@ -104,6 +104,8 @@ inline constexpr auto EDGE_PASS           = "plugin:hyprglass:edge_pass";
+ // smaller side, exactly as the glass pane under it.
+ inline constexpr auto EDGE_PASS_WIDTH     = "plugin:hyprglass:edge_pass_width";
+ inline constexpr auto INTERMEDIATE_SCALE = "plugin:hyprglass:intermediate_scale";
++inline constexpr auto BACKDROP_UPSCALE  = "plugin:hyprglass:backdrop_upscale";
++inline constexpr auto BACKDROP_GENERATE = "plugin:hyprglass:backdrop_generate";
+ inline constexpr auto BLUR_FOLD           = "plugin:hyprglass:blur_fold";
+ 
+ // Performance diagnostics
+@@ -461,6 +463,8 @@ struct SPluginConfig {
+     Config::FLOAT* const*   intermediateScale = nullptr; // MiOS: 0 auto, 0.25..1 native backdrop scale
+     // Derives a smaller blur pass count from the requested radius (GlassRenderer::
+     // foldBlurPasses) instead of always running blur_iterations passes at full radius.
++    Config::INTEGER* const* backdropUpscale   = nullptr; // MiOS: quarter-density glass, 0 as sampled, 1 bicubic, 2 learned
++    Config::BOOL* const*    backdropGenerate  = nullptr; // MiOS: steps between two backdrop samples (MiosBackdrop.hpp)
+     Config::BOOL* const*    blurFold          = nullptr;
+     // Hyprland's render:xp_mode: no wallpaper or bottom layers are drawn, so
+     // there is nothing for x-ray to show.
+diff --git a/src/main.cpp b/src/main.cpp
+index 0164d92..3462ffc 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -2,6 +2,7 @@
+ #include "Diagnostics.hpp"
+ #include "GeometryEvents.hpp"
+ #include "GlassDecoration.hpp"
++#include "MiosBackdrop.hpp"
+ #include "MiosGlass.hpp"
+ #include "GlassLayerCompositeElement.hpp"
+ #include "GlassLayerPassElement.hpp"
+@@ -1051,5 +1052,6 @@ APICALL EXPORT void PLUGIN_EXIT() {
+     g_pGlobalState->layerSurfaces.clear();
+     g_pGlobalState->subsurfaceGlass.clear();
+     g_pGlobalState->shaderManager.destroy();
++    MiosBackdrop::destroy();
+     g_pGlobalState.reset();
+ }

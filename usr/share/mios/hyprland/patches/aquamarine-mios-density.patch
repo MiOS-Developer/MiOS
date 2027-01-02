@@ -1,0 +1,252 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8558e2e..cc7eebe 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -113,6 +113,8 @@ protocolwayland()
+ 
+ protocolnew("stable/xdg-shell" "xdg-shell" false)
+ protocolnew("stable/linux-dmabuf" "linux-dmabuf-v1" false)
++protocolnew("stable/viewporter" "viewporter" false)
++protocolnew("staging/fractional-scale" "fractional-scale-v1" false)
+ 
+ # Generate hwdata info
+ pkg_get_variable(HWDATA_DIR hwdata pkgdatadir)
+diff --git a/include/aquamarine/backend/Wayland.hpp b/include/aquamarine/backend/Wayland.hpp
+index 7e6636f..cb50ff2 100644
+--- a/include/aquamarine/backend/Wayland.hpp
++++ b/include/aquamarine/backend/Wayland.hpp
+@@ -12,6 +12,12 @@
+ #include <linux-dmabuf-v1.hpp>
+ #include <tuple>
+ 
++// MiOS: declared here, so a consumer needs no further generated header
++class CCWpViewporter;
++class CCWpViewport;
++class CCWpFractionalScaleManagerV1;
++class CCWpFractionalScaleV1;
++
+ namespace Aquamarine {
+     class CBackend;
+     class CWaylandBackend;
+@@ -67,6 +73,12 @@ namespace Aquamarine {
+         void                                              applyConfigure();
+         void                                              onEnter(Hyprutils::Memory::CSharedPointer<CCWlPointer> pointer, uint32_t serial);
+ 
++        // MiOS: pixels per logical pixel of the host. Without viewporter and fractional-scale it stays 1.
++        double                    density() const;
++        Hyprutils::Math::Vector2D logicalSize(const Hyprutils::Math::Vector2D& pixels) const;
++        void                      updateMode();
++        void                      sendCursor(Hyprutils::Memory::CSharedPointer<CCWlPointer> pointer, uint32_t serial);
++
+         // frame loop — unified scheduler shared with DRM. See CFrameScheduler.
+         CFrameScheduler                                              sched;
+         Hyprutils::Signal::CHyprSignalListener                       frameReadyListener;
+@@ -83,6 +95,7 @@ namespace Aquamarine {
+             Hyprutils::Memory::CSharedPointer<CCWlBuffer>  cursorWlBuffer;
+             uint32_t                                       serial = 0;
+             Hyprutils::Math::Vector2D                      hotspot;
++            Hyprutils::Memory::CSharedPointer<CCWpViewport> viewport;
+         } cursorState;
+ 
+         struct {
+@@ -93,6 +106,13 @@ namespace Aquamarine {
+             Hyprutils::Math::Vector2D                        surfaceSize;
+             Hyprutils::Math::Vector2D                        pendingSize;
+             bool                                             announced = false;
++            Hyprutils::Memory::CSharedPointer<CCWpViewport>          viewport;
++            Hyprutils::Memory::CSharedPointer<CCWpFractionalScaleV1> fractionalScale;
++            uint32_t                                                 scale120 = 120;
++            // the mode and the one before it: pixels, and the logical size they fill
++            struct {
++                Hyprutils::Math::Vector2D pixels, logical;
++            } mode, lastMode;
+         } waylandState;
+ 
+         friend class CWaylandBackend;
+@@ -185,6 +205,8 @@ namespace Aquamarine {
+             Hyprutils::Memory::CSharedPointer<CCWlCompositor>             compositor;
+             Hyprutils::Memory::CSharedPointer<CCZwpLinuxDmabufV1>         dmabuf;
+             Hyprutils::Memory::CSharedPointer<CCZwpLinuxDmabufFeedbackV1> dmabufFeedback;
++            Hyprutils::Memory::CSharedPointer<CCWpViewporter>             viewporter;
++            Hyprutils::Memory::CSharedPointer<CCWpFractionalScaleManagerV1> fractionalScale;
+ 
+             // control
+             bool dmabufFailed = false;
+diff --git a/src/backend/Wayland.cpp b/src/backend/Wayland.cpp
+index 6af7b93..073300d 100644
+--- a/src/backend/Wayland.cpp
++++ b/src/backend/Wayland.cpp
+@@ -2,6 +2,8 @@
+ #include <aquamarine/backend/Wayland.hpp>
+ #include <wayland.hpp>
+ #include <xdg-shell.hpp>
++#include <viewporter.hpp>
++#include <fractional-scale-v1.hpp>
+ #include "Shared.hpp"
+ #include "FormatUtils.hpp"
+ #include <chrono>
+@@ -67,6 +69,8 @@ Aquamarine::CWaylandBackend::~CWaylandBackend() {
+     pointers.clear();
+     idleCallbacks.clear();
+ 
++    waylandState.fractionalScale.reset();
++    waylandState.viewporter.reset();
+     waylandState.dmabufFeedback.reset();
+     waylandState.dmabuf.reset();
+     waylandState.shm.reset();
+@@ -138,6 +142,13 @@ bool Aquamarine::CWaylandBackend::start() {
+                 backend->log(AQ_LOG_ERROR, "Wayland backend cannot start: zwp_linux_dmabuf_v1 init failed");
+                 waylandState.dmabufFailed = true;
+             }
++        } else if (NAME == "wp_viewporter") {
++            TRACE(backend->log(AQ_LOG_TRACE, std::format("  > binding to global: {} (version {}) with id {}", name, 1, id)));
++            waylandState.viewporter = makeShared<CCWpViewporter>((wl_proxy*)wl_registry_bind((wl_registry*)waylandState.registry->resource(), id, &wp_viewporter_interface, 1));
++        } else if (NAME == "wp_fractional_scale_manager_v1") {
++            TRACE(backend->log(AQ_LOG_TRACE, std::format("  > binding to global: {} (version {}) with id {}", name, 1, id)));
++            waylandState.fractionalScale = makeShared<CCWpFractionalScaleManagerV1>(
++                (wl_proxy*)wl_registry_bind((wl_registry*)waylandState.registry->resource(), id, &wp_fractional_scale_manager_v1_interface, 1));
+         }
+     });
+     waylandState.registry->setGlobalRemove([this](CCWlRegistry* r, uint32_t id) { backend->log(AQ_LOG_DEBUG, std::format("Global {} removed", id)); });
+@@ -536,10 +547,31 @@ Aquamarine::CWaylandOutput::CWaylandOutput(const std::string& name_, Hyprutils::
+         // Retain the acknowledged size for consumers that attach their listeners later.
+         if (modes.empty())
+             modes.emplace_back(makeShared<SOutputMode>(SOutputMode{.refreshRate = 60000, .preferred = true}));
+-        modes.front()->pixelSize = waylandState.pendingSize;
++        updateMode();
+         applyConfigure();
+     });
+ 
++    // MiOS: draw as many pixels as the host asks for and let it place them on the configured logical size. The host
++    // scales the picture once then, and a window rule can ask for a denser one than the host's own output.
++    if (backend->waylandState.viewporter && backend->waylandState.fractionalScale) {
++        waylandState.viewport        = makeShared<CCWpViewport>(backend->waylandState.viewporter->sendGetViewport(waylandState.surface->resource()));
++        waylandState.fractionalScale = makeShared<CCWpFractionalScaleV1>(backend->waylandState.fractionalScale->sendGetFractionalScale(waylandState.surface->resource()));
++        waylandState.fractionalScale->setPreferredScale([this](CCWpFractionalScaleV1* r, uint32_t scale) {
++            if (scale == 0 || scale == waylandState.scale120)
++                return;
++
++            backend->backend->log(AQ_LOG_DEBUG, std::format("Output {}: preferred scale {}/120", name, scale));
++            waylandState.scale120 = scale;
++
++            // before the first configure there is no size to change yet
++            if (modes.empty())
++                return;
++
++            updateMode();
++            applyConfigure();
++        });
++    }
++
+     waylandState.xdgToplevel = makeShared<CCXdgToplevel>(waylandState.xdgSurface->sendGetToplevel());
+ 
+     if (!waylandState.xdgToplevel->resource()) {
+@@ -578,6 +610,37 @@ Aquamarine::CWaylandOutput::CWaylandOutput(const std::string& name_, Hyprutils::
+     backend->backend->log(AQ_LOG_DEBUG, std::format("Output {}: initialized", name));
+ }
+ 
++double Aquamarine::CWaylandOutput::density() const {
++    return waylandState.viewport ? waylandState.scale120 / 120.0 : 1.0;
++}
++
++Vector2D Aquamarine::CWaylandOutput::logicalSize(const Vector2D& pixels) const {
++    // The configured size exactly, not one that lost a pixel on the way to the buffer and back. A buffer drawn before
++    // the last change keeps the size it was drawn for.
++    for (const auto& m : {waylandState.mode, waylandState.lastMode}) {
++        if (pixels == m.pixels)
++            return m.logical;
++    }
++
++    // a mode the consumer chose itself
++    const auto SIZE = (pixels / density()).round();
++    return {std::max(SIZE.x, 1.0), std::max(SIZE.y, 1.0)};
++}
++
++void Aquamarine::CWaylandOutput::updateMode() {
++    const auto     SIZE = (waylandState.pendingSize * density()).round();
++    const Vector2D PIXELS{std::max(SIZE.x, 1.0), std::max(SIZE.y, 1.0)};
++
++    if (PIXELS != waylandState.mode.pixels)
++        waylandState.lastMode = waylandState.mode;
++    waylandState.mode        = {.pixels = PIXELS, .logical = waylandState.pendingSize};
++    modes.front()->pixelSize = PIXELS;
++
++    // A logical pixel is 1/96 inch, so the consumer can tell a dense window from a large one.
++    if (waylandState.viewport)
++        physicalSize = waylandState.pendingSize * 25.4 / 96.0;
++}
++
+ void Aquamarine::CWaylandOutput::applyConfigure() {
+     if (!backend->backend->ready || !swapchain || modes.empty())
+         return;
+@@ -608,6 +671,12 @@ Aquamarine::CWaylandOutput::~CWaylandOutput() {
+     events.destroy.emit();
+     // frameIdle captures a raw this and may still be queued; pull it before we die.
+     backend->backend->removeIdleEvent(frameIdle);
++    if (waylandState.fractionalScale)
++        waylandState.fractionalScale->sendDestroy();
++    if (waylandState.viewport)
++        waylandState.viewport->sendDestroy();
++    if (cursorState.viewport)
++        cursorState.viewport->sendDestroy();
+     if (waylandState.xdgToplevel)
+         waylandState.xdgToplevel->sendDestroy();
+     if (waylandState.xdgSurface)
+@@ -706,6 +775,10 @@ bool Aquamarine::CWaylandOutput::commit() {
+     waylandState.surface->sendAttach(wlBuffer->waylandState.buffer.get(), 0, 0);
+     waylandState.surface->sendDamageBuffer(0, 0, INT32_MAX, INT32_MAX);
+ 
++    const auto LOGICAL = waylandState.viewport ? logicalSize(STATE.buffer->size) : STATE.buffer->size;
++    if (waylandState.viewport)
++        waylandState.viewport->sendSetDestination((int32_t)LOGICAL.x, (int32_t)LOGICAL.y);
++
+     // Register the next wl_surface.frame callback as part of this commit's pending state,
+     // but only if one isn't already pending. A consumer that commits twice in quick
+     // succession (e.g. cursor + buffer) shares the in-flight callback — when it fires,
+@@ -722,7 +795,7 @@ bool Aquamarine::CWaylandOutput::commit() {
+     }
+ 
+     waylandState.surface->sendCommit();
+-    waylandState.surfaceSize = STATE.buffer->size;
++    waylandState.surfaceSize = LOGICAL; // the host's pointer coordinates are logical
+ 
+     // Flush immediately: commit() runs from the consumer's render path, outside
+     // dispatchEvents() (which flushes only at its top). Without this the buffer commit and
+@@ -847,6 +920,14 @@ bool Aquamarine::CWaylandOutput::setCursor(Hyprutils::Memory::CSharedPointer<IBu
+         return false;
+     }
+ 
++    // The consumer draws the cursor for its own pixels: show it at the size it has there.
++    if (waylandState.viewport) {
++        if (!cursorState.viewport)
++            cursorState.viewport = makeShared<CCWpViewport>(backend->waylandState.viewporter->sendGetViewport(cursorState.cursorSurface->resource()));
++        const auto SIZE = (buffer->size / density()).round();
++        cursorState.viewport->sendSetDestination((int32_t)std::max(SIZE.x, 1.0), (int32_t)std::max(SIZE.y, 1.0));
++    }
++
+     cursorState.cursorSurface->sendSetBufferScale(1);
+     cursorState.cursorSurface->sendSetBufferTransform(WL_OUTPUT_TRANSFORM_NORMAL);
+     cursorState.cursorSurface->sendAttach(cursorState.cursorWlBuffer.get(), 0, 0);
+@@ -855,7 +936,7 @@ bool Aquamarine::CWaylandOutput::setCursor(Hyprutils::Memory::CSharedPointer<IBu
+ 
+     // this may fail if we are not in focus
+     if (!backend->pointers.empty() && cursorState.serial)
+-        backend->pointers.at(0)->pointer->sendSetCursor(cursorState.serial, cursorState.cursorSurface.get(), cursorState.hotspot.x, cursorState.hotspot.y);
++        sendCursor(backend->pointers.at(0)->pointer, cursorState.serial);
+ 
+     return true;
+ }
+@@ -870,7 +951,12 @@ void Aquamarine::CWaylandOutput::onEnter(SP<CCWlPointer> pointer, uint32_t seria
+     if (!cursorState.cursorSurface)
+         return;
+ 
+-    pointer->sendSetCursor(serial, cursorState.cursorSurface.get(), cursorState.hotspot.x, cursorState.hotspot.y);
++    sendCursor(pointer, serial);
++}
++
++void Aquamarine::CWaylandOutput::sendCursor(SP<CCWlPointer> pointer, uint32_t serial) {
++    const auto HOTSPOT = (cursorState.hotspot / density()).round();
++    pointer->sendSetCursor(serial, cursorState.cursorSurface.get(), (int32_t)HOTSPOT.x, (int32_t)HOTSPOT.y);
+ }
+ 
+ Hyprutils::Math::Vector2D Aquamarine::CWaylandOutput::cursorPlaneSize() {

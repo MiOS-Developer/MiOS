@@ -8,10 +8,16 @@ pub mod plan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use mios_resolver::framerate::{ppd_profile_for_tuned, Inputs, Policy, State};
+use mios_resolver::governor::{self, Governor};
+use mios_resolver::pressure::{Reading, Sampler};
+use mios_resolver::render_view::{
+    self, Capabilities, PolicyId, RenderViews, Setting, Settings, Transport, ViewKey, Viewport,
+};
 use serde_json::Value as Json;
 use toml::Value;
 use zbus::Connection;
@@ -32,6 +38,15 @@ pub enum FramerateCommand {
     Apply {
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Read-only: what the renderer would give one view of the running daemon for a render request (JSON, protocol 1 or
+    /// 2): the version both sides speak, the complete settings and a reason for every field that differs. Changes nothing
+    Negotiate {
+        /// e.g. '{"version":2,"scale":1.0,"reconstruction":"spatial"}'
+        request: String,
+        /// the output the view is on (default: the only one)
+        #[arg(long)]
+        output: Option<String>,
     },
     /// Persist the unlocked opt-in ("at risk": no cap) in the user tier and tell the running daemon (SIGHUP)
     SetUnlocked {
@@ -71,6 +86,7 @@ pub async fn run(cmd: &FramerateCommand) -> Result<(), String> {
         FramerateCommand::Serve => serve().await,
         FramerateCommand::Status { json } => status(*json).await,
         FramerateCommand::Apply { dry_run } => apply_once(*dry_run).await,
+        FramerateCommand::Negotiate { request, output } => negotiate(request, output.as_deref()),
         FramerateCommand::SetUnlocked { state, no_reload } => set_unlocked(state, *no_reload),
         FramerateCommand::ConfirmMode { reset } => confirm_mode(*reset),
         FramerateCommand::Modeline {
@@ -102,7 +118,10 @@ fn log(msg: &str) {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub policy: Policy,
-    pub scene_base: Option<f64>,
+    /// the room's scale and sample count as `mios-gen hyprland-3d-toggle` resolves them, so leaving a reduced scene
+    /// restores the operator's own setting for this hardware profile
+    pub scene_base: Setting<f64>,
+    pub msaa: Setting<i64>,
     pub allow_subnative: bool,
     pub require_vrr: bool,
     pub pinned: BTreeSet<String>,
@@ -174,20 +193,24 @@ impl Config {
             .unwrap_or("preferred")
             .trim()
             .to_owned();
-        let render = ["desktop", "hyprland", "hypr3d", "config", "render"]
-            .iter()
-            .try_fold(doc, |v, k| v.get(*k));
-        let scene_base = render
-            .and_then(|v| v.get("scale"))
-            .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
-            .filter(|v| (1.0..=4.0).contains(v));
-        let allow_subnative = render
-            .and_then(|v| v.get("allow_subnative_scene"))
-            .and_then(Value::as_bool)
-            == Some(true);
+        let session = std::env::var("MIOS_DESKTOP_HARDWARE_PROFILE").ok();
+        let profile = render_view::hardware_profile(
+            doc,
+            session.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            &std::fs::read_to_string("/proc/cmdline").unwrap_or_default(),
+        )
+        .ok();
+        let scene_base =
+            render_view::scene_scale(doc, profile.as_deref()).unwrap_or_else(|why| Setting {
+                requested: None,
+                effective: render_view::NATIVE_SCALE,
+                reason: Some(why),
+            });
+        let msaa = render_view::session_multisampling(doc, None);
         Ok(Some(Config {
             scene_base,
-            allow_subnative,
+            allow_subnative: render_view::allow_subnative(doc),
+            msaa,
             policy,
             require_vrr,
             pinned,
@@ -938,134 +961,243 @@ struct Server {
     confirm: ModeConfirm,
     /// a verified modeset waiting for the operator (restored at its deadline)
     pending: Option<PendingMode>,
-    pressure: Pressure,
+    /// judges every output's GPU time; its ceilings are applied in `auto` and only reported in `shadow`
+    governor: Governor,
+    /// when the governor looks next
+    observe_at: Option<Instant>,
+    started: Instant,
     applied: Option<(Plan, Consumers)>,
+    views: RenderViews,
+    /// the last answer of the GPU timer probe (None: never answered)
+    gpu_timer: Option<bool>,
+    load: Option<LoadThread>,
     seq: u64,
     wake: Option<Instant>,
 }
 
-// Presentation gaps are a pressure estimate, not direct GPU pass timings.
-// Only one unambiguous fixed-refresh output can steer this global cadence.
-#[derive(Default)]
-struct Pressure {
-    level: usize,
-    bad: u32,
-    healthy: Option<Instant>,
-    last: Option<Instant>,
-    serial: Option<u64>,
-    target: String,
-    sample: Option<f64>,
-    next: Option<Instant>,
-}
-impl Pressure {
-    fn observe(
-        &mut self,
-        policy: &mios_resolver::framerate::Adaptive,
-        now: Instant,
-        status: &Json,
-    ) -> bool {
-        let interval = Duration::from_millis(policy.observation_ms);
-        let late = self
-            .next
-            .is_some_and(|at| now.saturating_duration_since(at) > interval);
-        self.next = Some(now + interval);
-        let value = (|| {
-            if status.get("enabled")?.as_bool() != Some(true)
-                || status.get("hooked")?.as_bool() != Some(true)
-            {
-                return None;
-            }
-            let [out] = status.get("outputs")?.as_array()?.as_slice() else {
-                return None;
-            };
-            let name = out.get("name")?.as_str()?;
-            if name.is_empty()
-                || out.get("cap")?.as_u64()? != 0
-                || out.get("vrr_active")?.as_bool()?
-            {
-                return None;
-            }
-            let p = out.get("presentation")?;
-            if p.get("source")?.as_str()? != "aquamarine-present"
-                || !p.get("valid")?.as_bool()?
-                || !p.get("vsync")?.as_bool()?
-                || p.get("vrr_active")?.as_bool()?
-            {
-                return None;
-            }
-            let age = p.get("age_ms")?.as_f64()?;
-            let n = p.get("samples")?.as_u64()?;
-            let serial = p.get("serial")?.as_u64()?;
-            let missed = p.get("missed_intervals")?.as_u64()?;
-            // Demand-driven clients can legitimately present at a lower cadence.
-            // Reject windows not dominated by refresh-rate presentations.
-            let deadline = p.get("deadline_ms")?.as_f64()?;
-            let median = p.get("p50_ms")?.as_f64()?;
-            let p95 = p.get("p95_ms")?.as_f64()?;
-            if deadline <= 0.0
-                || median < deadline * 0.5
-                || median >= deadline * 1.5
-                || p95 < median
-                || p95 >= deadline * 4.0
-            {
-                return None;
-            }
+type Measured = Arc<Mutex<Option<(Instant, Reading)>>>;
 
-            if !(0.0..=policy.observation_ms as f64).contains(&age) || n == 0 || serial == 0 {
-                return None;
+/// The load sampler on its own thread, so a slow /proc read never delays a tier change. Dropping it ends the thread.
+struct LoadThread {
+    every: Duration,
+    latest: Measured,
+    _stop: std::sync::mpsc::Sender<()>,
+}
+
+impl LoadThread {
+    fn start(proc_root: &Path, every: Duration) -> LoadThread {
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let latest = Measured::default();
+        let out = latest.clone();
+        let mut sampler = Sampler::new(proc_root);
+        std::thread::spawn(move || {
+            let mut last = Instant::now();
+            loop {
+                let now = Instant::now();
+                let reading = sampler.sample(now - last);
+                last = now;
+                *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, reading));
+                if stopped.recv_timeout(every) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    return;
+                }
             }
-            if name != self.target {
-                self.target = name.to_owned();
-                self.serial = None;
-                self.healthy = None;
-                self.bad = 0;
-            }
-            if self.serial.is_some_and(|s| serial <= s) {
-                return None;
-            }
-            self.serial = Some(serial);
-            Some(missed as f64 / n.checked_add(missed)? as f64)
-        })();
-        self.sample = value;
-        if late || value.is_none() {
-            self.healthy = None;
-            self.bad = 0;
-            return false;
-        }
-        let ratio = value.unwrap_or_default();
-        let ready = self.last.is_none_or(|t| {
-            now.duration_since(t) >= Duration::from_millis(policy.allocation_hold_ms)
         });
-        if ratio >= policy.miss_fraction {
-            self.healthy = None;
-            self.bad = self.bad.saturating_add(1);
-            if self.level < 2 && ready && self.bad >= policy.fast_degrade_windows {
-                self.level += 1;
-            } else {
-                return false;
-            }
-        } else {
-            self.bad = 0;
-            if ratio > policy.recover_fraction || self.level == 0 {
-                self.healthy = None;
-                return false;
-            }
-            let since = *self.healthy.get_or_insert(now);
-            if !ready || now.duration_since(since) < Duration::from_millis(policy.recover_hold_ms) {
-                return false;
-            }
-            self.level -= 1;
+        LoadThread {
+            every,
+            latest,
+            _stop: stop,
         }
-        self.last = Some(now);
-        self.healthy = None;
-        self.bad = 0;
-        true
     }
+
+    /// The latest reading with its age, None once it is older than three intervals.
+    fn current(&self) -> Option<(Duration, Reading)> {
+        let latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, reading) = latest.as_ref()?;
+        let age = at.elapsed();
+        (age <= self.every * 3).then(|| (age, reading.clone()))
+    }
+
+    fn fresh(&self) -> Option<Json> {
+        self.current()
+            .map(|(age, r)| serde_json::json!({"age_ms": age.as_millis() as u64, "reading": r}))
+    }
+}
+
+/// Whether the driver can time GPU passes, from `hyprctl mios-pacing status`. None while nothing was probed: the timers
+/// are off, no frame was rendered yet, or the plugin is older.
+fn gpu_timer_probe(status: &Json) -> Option<bool> {
+    let timer = status.get("gpu")?.get("timer")?;
+    if timer.get("enabled")?.as_bool() != Some(true) {
+        return None;
+    }
+    if timer.get("supported")?.as_bool()? {
+        return Some(true);
+    }
+    match timer.get("reason")?.as_str()? {
+        "not-probed" | "no-context" => None,
+        _ => Some(false),
+    }
+}
+
+/// Stage what the plan asks of every enabled output, keyed by account, compositor instance, output and geometry. Views
+/// of unplugged outputs are dropped.
+fn stage_views(
+    views: &mut RenderViews,
+    cfg: &Config,
+    session: &str,
+    mons: &[Monitor],
+    p: &Plan,
+    gpu_timer: Option<bool>,
+) -> Vec<ViewKey> {
+    let policy = PolicyId {
+        account: unsafe { libc::getuid() },
+        session: session.to_owned(),
+        view: "desktop".into(),
+    };
+    let mut reasons = BTreeMap::new();
+    for (field, why) in [
+        ("scale", &cfg.scene_base.reason),
+        ("msaa", &cfg.msaa.reason),
+    ] {
+        if let Some(why) = why {
+            reasons.insert(field.to_owned(), why.clone());
+        }
+    }
+    let scale = match p.scene_scale {
+        Some((scale, _)) => scale,
+        None => cfg.scene_base.effective,
+    };
+    if scale < cfg.scene_base.effective {
+        reasons.insert("scale".into(), "reduced under presentation pressure".into());
+    }
+    let keys: Vec<ViewKey> = mons
+        .iter()
+        .filter(|m| !m.disabled && !m.mirror)
+        .filter_map(|m| {
+            let key = views.observe(
+                &policy,
+                &m.name,
+                Transport::of_output(&m.name, cfg.policy.excluded(&m.name)),
+                Viewport::of_mode(m.width, m.height, m.transform)?,
+                Capabilities {
+                    format: (!m.format.is_empty()).then(|| m.format.clone()),
+                    gpu_timer,
+                    ..Capabilities::default()
+                },
+            );
+            let want = Settings {
+                scale,
+                msaa: cfg.msaa.effective,
+                ..Settings::default()
+            };
+            views.stage(&key, want, reasons.clone()).ok()?;
+            Some(key)
+        })
+        .collect();
+    views.retain(&keys);
+    keys
+}
+
+/// Without the 3D room nothing rescales or multisamples an output, so native settings are what is on screen. With it,
+/// its only report is one host-wide file that cannot tell two seats apart, so the update stays unconfirmed.
+fn settle_views(views: &mut RenderViews, keys: &[ViewKey], room: bool) {
+    for key in keys {
+        let done = if room {
+            views.reject(key, "the 3D room does not report its settings per session")
+        } else {
+            views.commit(key, Settings::default())
+        };
+        if let Err(e) = done {
+            log(&format!("view: {e}"));
+        }
+    }
+}
+
+fn view_line(v: &render_view::ViewState) -> String {
+    let show = |s: &Settings| {
+        let scene = v.viewport.scene(s.scale);
+        format!(
+            "{}x{} scale {} msaa {} {}",
+            scene.width,
+            scene.height,
+            s.scale,
+            s.msaa,
+            s.reconstruction.as_str()
+        )
+    };
+    let mut line = format!(
+        "  view {} #{} ({:?}) {}x{}: requested {}; applied {}",
+        v.key.output,
+        v.key.generation,
+        v.transport,
+        v.viewport.width,
+        v.viewport.height,
+        show(&v.requested),
+        v.applied
+            .as_ref()
+            .map(show)
+            .unwrap_or_else(|| "unconfirmed".into())
+    );
+    for (field, why) in &v.reasons {
+        line += &format!("; {field}: {why}");
+    }
+    line
 }
 
 impl Server {
     fn state_path(&self) -> PathBuf {
         self.cfg.policy.state_path(&runtime_dir())
+    }
+
+    /// Let the governor judge every output and log its steps. True when one changed: the next evaluation applies it in
+    /// `auto`, or only publishes it in `shadow`.
+    fn observe(&mut self, now: Instant, status: &Json) -> bool {
+        let policy = &self.cfg.policy;
+        let Some(a) = policy.adaptive.as_ref() else {
+            return false;
+        };
+        let load = self.load.as_ref().and_then(LoadThread::current);
+        let cx = governor::Context {
+            policy: a,
+            requested_hz: self.applied.as_ref().map_or(0, |(p, _)| p.rates.desktop_hz),
+            scene: self.cfg.allow_subnative && self.applied.as_ref().is_some_and(|(_, c)| c.hypr3d),
+            load: load.as_ref().map(|(_, r)| r),
+        };
+        let at = now.saturating_duration_since(self.started).as_millis() as u64;
+        let changed = self.governor.observe(&cx, at, status, |name| {
+            Transport::of_output(name, policy.excluded(name)) == Transport::Remote
+        });
+        let verb = if a.automatic() {
+            "adaptive: {output} goes"
+        } else {
+            "shadow: {output} would go"
+        };
+        for (output, t) in &changed {
+            log(&format!(
+                "{} from step {} to {} (GPU p95 {:.2} ms, budget {:.2} ms, frame {})",
+                verb.replace("{output}", output),
+                t.from,
+                t.to,
+                t.gpu_p95_ms,
+                t.frame_ms,
+                t.serial
+            ));
+        }
+        !changed.is_empty()
+    }
+
+    /// Sample only while the adaptive policy runs, at its interval.
+    fn sample_load(&mut self) {
+        let want = self
+            .cfg
+            .policy
+            .adaptive
+            .as_ref()
+            .filter(|a| a.observes() && a.sample_ms > 0 && !self.cfg.policy.unlocked)
+            .map(|a| Duration::from_millis(a.sample_ms));
+        if self.load.as_ref().map(|l| l.every) != want {
+            self.load = want.map(|every| LoadThread::start(Path::new("/proc"), every));
+        }
     }
 
     fn connect_hypr(&mut self) {
@@ -1104,6 +1236,7 @@ impl Server {
     /// Read every input, plan, and apply what changed (or everything when `force`).
     async fn evaluate(&mut self, force: bool) {
         self.wake = None;
+        self.sample_load();
         if self.hypr.is_none() {
             self.connect_hypr();
         }
@@ -1125,6 +1258,8 @@ impl Server {
         let Some(h) = self.hypr.as_ref() else {
             // No compositor: publish the tier anyway (Host.qml, the next login), nothing to apply (and nothing paces
             // the wallpaper: it keeps its own timer).
+            self.views.retain(&[]);
+            self.gpu_timer = None;
             let p = plan::plan(&self.cfg.policy, &inputs, &[], &Env::default());
             self.publish(&p, &inputs, Consumers::default());
             return;
@@ -1140,36 +1275,26 @@ impl Server {
         let c = consumers(h);
         let mut p = plan::plan(&self.cfg.policy, &inputs, &mons, &self.env(c, src.covered));
         if let Some(a) = self.cfg.policy.adaptive.as_ref() {
-            a.constrain(&mut p.rates, self.pressure.level);
-            // Only reduce an opted-in scene after the decor-only band.
-            if c.hypr3d
-                && a.automatic()
-                && self.cfg.allow_subnative
-                && !self.cfg.policy.unlocked
-                && self.pressure.level == 2
-                && self.cfg.scene_base.is_some()
-            {
-                p.scene_scale = a.scene_min_scale.map(|scale| (scale, true));
+            let steers = a.automatic() && !self.cfg.policy.unlocked;
+            let to = if steers {
+                self.governor.in_force().1
+            } else {
+                Default::default()
+            };
+            a.constrain(&mut p.rates, &to);
+            // The scene is the ladder's last step, and only where the operator allowed a reduced one.
+            if c.hypr3d && self.cfg.allow_subnative {
+                let base = self.cfg.scene_base.effective;
+                p.scene_scale = to.scene_scale.map(|scale| (scale.min(base), true));
             }
-            if c.hyprglass
-                && (a.automatic()
-                    || self
-                        .applied
-                        .as_ref()
-                        .is_some_and(|(old, _)| old.glass_scale.is_some()))
-            {
+            let scaled = self
+                .applied
+                .as_ref()
+                .is_some_and(|(old, _)| old.glass_scale.is_some());
+            if c.hyprglass && (a.automatic() || scaled) {
                 if let Ok(opt) = h.json("getoption plugin:hyprglass:intermediate_scale") {
                     if opt.get("float").and_then(Json::as_f64).is_some() {
-                        p.glass_scale = Some(
-                            if !a.automatic()
-                                || self.cfg.policy.unlocked
-                                || self.pressure.level == 0
-                            {
-                                0.0
-                            } else {
-                                a.glass_scale[self.pressure.level - 1]
-                            },
-                        );
+                        p.glass_scale = Some(to.glass_scale.unwrap_or(0.0));
                     }
                 }
             }
@@ -1189,8 +1314,28 @@ impl Server {
                 .as_ref()
                 .is_some_and(|(old, _)| old.scene_scale.is_some())
         {
-            p.scene_scale = self.cfg.scene_base.map(|s| (s, self.cfg.allow_subnative));
+            p.scene_scale = Some((self.cfg.scene_base.effective, self.cfg.allow_subnative));
         }
+        let session = h
+            .dir()
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // Asked until it answers: a driver does not change under a running compositor.
+        if c.pacing && self.gpu_timer.is_none() {
+            self.gpu_timer = h
+                .json("mios-pacing status")
+                .ok()
+                .and_then(|s| gpu_timer_probe(&s));
+        }
+        let keys = stage_views(
+            &mut self.views,
+            &self.cfg,
+            &session,
+            &mons,
+            &p,
+            self.gpu_timer,
+        );
         let changed = self
             .applied
             .as_ref()
@@ -1228,9 +1373,15 @@ impl Server {
                 }
                 Err(e) => {
                     log(&format!("eval: {e}"));
+                    for key in &keys {
+                        let _ = self.views.reject(key, &format!("eval: {e}"));
+                    }
                     self.applied = None;
                 }
             }
+        }
+        if self.applied.is_some() {
+            settle_views(&mut self.views, &keys, c.hypr3d);
         }
         self.modes(&mons, &p).await;
         // The wallpaper is announced as paced only once the throttle is applied (else Host.qml would step per frame
@@ -1506,13 +1657,26 @@ impl Server {
             .policy
             .adaptive
             .as_ref()
-            .is_some_and(|a| a.automatic())
+            .is_some_and(|a| a.observes())
             && !self.cfg.policy.unlocked
         {
+            // In shadow no step is in force, whatever the governor would do.
+            let steers = self
+                .cfg
+                .policy
+                .adaptive
+                .as_ref()
+                .is_some_and(|a| a.automatic());
+            let band = if steers {
+                self.governor.in_force().0
+            } else {
+                0
+            };
             s.adaptive = Some(
-                serde_json::json!({"version":1,"band":self.pressure.level,"last_window_miss_estimate_at_apply":self.pressure.sample,"requested_rates_accepted":self.applied.as_ref().is_some_and(|(ap,_)|ap==p),"requested_glass_scale":p.glass_scale,"requested_scene_scale":p.scene_scale.map(|v|v.0)}),
+                serde_json::json!({"version":1,"steers":steers,"band":band,"requested_rates_accepted":self.applied.as_ref().is_some_and(|(ap,_)|ap==p),"requested_glass_scale":p.glass_scale,"requested_scene_scale":p.scene_scale.map(|v|v.0),"load":self.load.as_ref().and_then(LoadThread::fresh),"governor":self.governor.report(!steers)}),
             );
         }
+        s.views = self.views.states();
         if let Err(e) = write_atomic(&self.state_path(), s.to_json().as_bytes(), 0o644) {
             log(&format!("state: {e}"));
         }
@@ -1564,7 +1728,12 @@ async fn serve() -> Result<(), String> {
         gate: ModesetGate::default(),
         baseline: BTreeMap::new(),
         set: BTreeMap::new(),
-        pressure: Pressure::default(),
+        views: RenderViews::default(),
+        governor: Governor::default(),
+        observe_at: None,
+        started: Instant::now(),
+        gpu_timer: None,
+        load: None,
         applied: None,
         seq: 0,
         wake: None,
@@ -1592,8 +1761,8 @@ async fn serve() -> Result<(), String> {
             .policy
             .adaptive
             .as_ref()
-            .filter(|a| a.automatic() && !srv.cfg.policy.unlocked && srv.hypr.is_some())
-            .map(|_| srv.pressure.next.unwrap_or_else(Instant::now));
+            .filter(|a| a.observes() && !srv.cfg.policy.unlocked && srv.hypr.is_some())
+            .map(|_| srv.observe_at.unwrap_or_else(Instant::now));
         let next = [
             sample_at,
             dirty,
@@ -1627,7 +1796,8 @@ async fn serve() -> Result<(), String> {
             Ok(Some(Ev::Hup)) => match Config::load() {
                 Ok(Some(c)) => {
                     log("SSOT reloaded");
-                    srv.pressure = Pressure::default();
+                    srv.governor = Governor::default();
+                    srv.observe_at = None;
                     srv.cfg = c;
                     srv.confirm = read_confirm();
                     force = true;
@@ -1661,16 +1831,19 @@ async fn serve() -> Result<(), String> {
         }
         if sample_at.is_some_and(|at| now >= at) {
             if let (Some(h), Some(a)) = (&srv.hypr, &srv.cfg.policy.adaptive) {
+                let interval = Duration::from_millis(a.observation_ms);
                 match h.json("mios-pacing status") {
                     Ok(status) => {
-                        if srv.pressure.observe(a, now, &status) {
+                        srv.observe_at = Some(now + interval);
+                        if srv.observe(now, &status) {
                             dirty = Some(now);
                         }
                     }
                     Err(_) => {
-                        srv.pressure.observe(a, now, &Json::Null);
-                        srv.pressure.next =
-                            Some(Instant::now() + Duration::from_secs(srv.cfg.policy.self_check_s));
+                        // No evidence keeps the step; without the plugin there is no reason to ask often.
+                        let pause = Duration::from_secs(srv.cfg.policy.self_check_s);
+                        srv.observe_at = Some(Instant::now() + pause);
+                        srv.observe(now, &Json::Null);
                     }
                 }
             }
@@ -1750,6 +1923,9 @@ fn print_state(s: &State, header: &str) {
                 .unwrap_or_default()
         );
     }
+    for v in &s.views {
+        println!("{}", view_line(v));
+    }
     if let Some(p) = std::fs::read_to_string(pending_path())
         .ok()
         .and_then(|t| serde_json::from_str::<Json>(&t).ok())
@@ -1807,6 +1983,71 @@ async fn status(json: bool) -> Result<(), String> {
             src.profile, src.battery, src.gaming
         );
     }
+    Ok(())
+}
+
+/// The live windows (address, pid) of `hyprctl clients`.
+fn live_windows(clients: &Json) -> Vec<(String, i64)> {
+    clients
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c.get("mapped").and_then(Json::as_bool) != Some(false))
+        .filter_map(|c| {
+            Some((
+                c.get("address")?.as_str()?.to_owned(),
+                c.get("pid")?.as_i64()?,
+            ))
+        })
+        .collect()
+}
+
+/// The reply for one of `views`. `windows` is asked only for a request that names a window; without an answer the
+/// window counts as gone.
+fn answer(
+    views: &[render_view::ViewState],
+    output: Option<&str>,
+    request: &Json,
+    windows: impl FnOnce() -> Option<Vec<(String, i64)>>,
+) -> Result<render_view::Reply, String> {
+    let mut found = views
+        .iter()
+        .filter(|v| output.is_none_or(|o| v.key.output == o));
+    let view = match (found.next(), found.next()) {
+        (Some(v), None) => v,
+        (None, _) => return Err("no such view".into()),
+        _ => return Err("several views: name one with --output".into()),
+    };
+    let current = view.applied.clone().unwrap_or_default();
+    let mut reply = render_view::negotiate(request, &current, &view.capabilities)?;
+    if let Some(scope @ render_view::EffectScope::Window { .. }) = &reply.settings.scope {
+        let held = match windows() {
+            Some(live) => scope.resolve(&live),
+            None => Setting {
+                reason: Some("the live windows are unknown".into()),
+                ..scope.resolve(&[])
+            },
+        };
+        if let Some(why) = held.reason {
+            reply.reasons.insert("scope".into(), why);
+        }
+        reply.settings.scope = Some(held.effective);
+    }
+    Ok(reply)
+}
+
+fn negotiate(request: &str, output: Option<&str>) -> Result<(), String> {
+    let request: Json = serde_json::from_str(request).map_err(|e| format!("request: {e}"))?;
+    let cfg = Config::load()?.ok_or("[desktop.framerate] is absent or disabled")?;
+    let state = State::read_live(&cfg.policy.state_path(&runtime_dir()), Path::new("/"))
+        .ok_or("mios-framerate is not running: no view to negotiate for")?;
+    let reply = answer(&state.views, output, &request, || {
+        Some(live_windows(&Hypr::connect().ok()?.json("clients").ok()?))
+    })?;
+    println!(
+        "{}",
+        serde_json::to_string(&reply).map_err(|e| e.to_string())?
+    );
     Ok(())
 }
 
@@ -2026,60 +2267,45 @@ mod tests {
             .unwrap()
             .expect("[desktop.framerate] enabled in the SSOT");
         assert!(c.require_vrr && c.pinned.is_empty());
-        // Replayed fixed-refresh bursts; stale sequences and VRR are never health.
-        let ap: mios_resolver::framerate::Adaptive = toml::from_str(
-            r#"
-enabled = true
-mode = "auto"
-observation_ms = 500
-fast_degrade_windows = 3
-recover_hold_ms = 8000
-allocation_hold_ms = 2000
-miss_fraction = 0.08
-recover_fraction = 0.01
-glass_scale = [0.75,0.5]
-glass_ceiling_hz = [20,10]
-wallpaper_ceiling_hz = [15,5]
-preserve_native_shell = true
-direct_scanout = "preserve"
-"#,
-        )
-        .unwrap();
-        let mut gov = Pressure::default();
-        let start = Instant::now();
-        let mut tick = |n: u64, serial: u64, misses: u64, vrr: bool| {
-            let data = serde_json::json!({"enabled":true,"hooked":true,"outputs":[{"name":"test","cap":0,"vrr_active":vrr,"presentation":{"source":"aquamarine-present","valid":true,"vsync":true,"vrr_active":vrr,"serial":serial,"samples":32,"deadline_ms":10.0,"p50_ms":10.0,"p95_ms":20.0,"missed_intervals":misses,"age_ms":2}}]});
-            gov.observe(
-                &ap,
-                start + Duration::from_millis(n * ap.observation_ms),
-                &data,
-            );
-            gov.level
+        // The shipped policy steers, in the ladder's order, and keeps the desktop rate.
+        let ap = c
+            .policy
+            .adaptive
+            .clone()
+            .expect("[desktop.framerate.adaptive]");
+        assert!(ap.automatic() && ap.observes());
+        let inputs = Inputs {
+            gaming: true,
+            on_battery: false,
+            profile: None,
         };
-        assert_eq!(tick(0, 1, 10, false), 0);
-        assert_eq!(tick(1, 2, 10, false), 0);
-        assert_eq!(tick(2, 3, 10, false), 1);
-        for n in 3..18 {
-            assert_eq!(tick(n, n + 1, 0, false), 1);
+        let full = c.policy.plan(&inputs, Some(144));
+        let ladder = governor::ladder(&ap, false);
+        let mut before = full.clone();
+        for step in &ladder {
+            let mut rates = full.clone();
+            ap.constrain(&mut rates, step);
+            assert_eq!(
+                (rates.desktop_hz, rates.cap_hz),
+                (full.desktop_hz, full.cap_hz)
+            );
+            assert!(
+                rates.glass_fps <= before.glass_fps && rates.wallpaper_fps <= before.wallpaper_fps
+            );
+            before = rates;
         }
-        assert_eq!(tick(18, 18, 0, false), 1);
-        assert_eq!(tick(19, 20, 0, true), 1);
-        for n in 20..36 {
-            assert_eq!(tick(n, n + 1, 0, false), 1);
+        assert!(before.glass_fps < full.glass_fps && before.wallpaper_fps < full.wallpaper_fps);
+        // Shadow watches like auto and lowers nothing. Native does neither.
+        for (mode, watches) in [("shadow", true), ("native", false)] {
+            let quiet = mios_resolver::framerate::Adaptive {
+                mode: mode.into(),
+                ..ap.clone()
+            };
+            let mut rates = full.clone();
+            quiet.constrain(&mut rates, &ladder[ladder.len() - 1]);
+            assert_eq!(rates, full, "{mode}");
+            assert_eq!((quiet.observes(), quiet.automatic()), (watches, false));
         }
-        assert_eq!(tick(36, 37, 0, false), 0);
-        let mut tier = c.policy.plan(
-            &Inputs {
-                gaming: true,
-                on_battery: false,
-                profile: None,
-            },
-            Some(144),
-        );
-        let before = (tier.desktop_hz, tier.cap_hz);
-        ap.constrain(&mut tier, 2);
-        assert_eq!(before, (tier.desktop_hz, tier.cap_hz));
-        assert!(tier.glass_fps <= 10 && tier.wallpaper_fps <= 5);
 
         let mut policy = c.policy.clone();
         policy.gaming.fullscreen_game = false;
@@ -2129,6 +2355,194 @@ direct_scanout = "preserve"
         doc["desktop"]["hyprland"]["mios-pacing"]["config"]["require_vrr"] =
             Value::String("yes".into());
         assert!(Config::from_ssot(&doc).unwrap_err().contains("require_vrr"));
+    }
+
+    #[test]
+    fn the_gpu_timer_counts_as_probed_only_once_the_driver_answered() {
+        let status = |timer: &str| {
+            gpu_timer_probe(
+                &serde_json::from_str(&format!(r#"{{"gpu":{{"timer":{timer}}}}}"#)).unwrap(),
+            )
+        };
+        assert_eq!(
+            status(r#"{"enabled":true,"supported":true,"reason":""}"#),
+            Some(true)
+        );
+        assert_eq!(
+            status(r#"{"enabled":true,"supported":false,"reason":"no-extension"}"#),
+            Some(false)
+        );
+        for unknown in [
+            r#"{"enabled":true,"supported":false,"reason":"not-probed"}"#,
+            r#"{"enabled":true,"supported":false,"reason":"no-context"}"#,
+            r#"{"enabled":false,"supported":true,"reason":""}"#,
+            "{}",
+        ] {
+            assert_eq!(status(unknown), None, "{unknown}");
+        }
+        assert_eq!(gpu_timer_probe(&serde_json::json!({"version": 1})), None);
+    }
+
+    #[test]
+    fn a_client_learns_what_its_view_would_get() {
+        let view = |output: &str| render_view::ViewState {
+            key: ViewKey {
+                policy: PolicyId {
+                    account: 1000,
+                    session: "seat-a".into(),
+                    view: "desktop".into(),
+                },
+                output: output.into(),
+                generation: 1,
+            },
+            transport: Transport::of_output(output, false),
+            viewport: Viewport::of_mode(1920, 1080, 0).unwrap(),
+            requested: Settings::default(),
+            applied: Some(Settings {
+                scale: 1.5,
+                ..Settings::default()
+            }),
+            reasons: BTreeMap::new(),
+            capabilities: Capabilities {
+                gpu_timer: Some(true),
+                ..Capabilities::default()
+            },
+        };
+        let none = || -> Option<Vec<(String, i64)>> { panic!("no window was named") };
+        let views = [view("DP-1"), view("DP-2")];
+        let want = serde_json::json!({"version": 2, "reconstruction": "spatial"});
+        assert!(answer(&views, None, &want, none)
+            .unwrap_err()
+            .contains("--output"));
+        assert!(answer(&views, Some("DP-9"), &want, none).is_err());
+        let got = answer(&views, Some("DP-2"), &want, none).unwrap();
+        assert_eq!(
+            got.settings.scale, 1.5,
+            "an absent field keeps what is applied"
+        );
+        assert_eq!(
+            got.settings.reconstruction,
+            render_view::Reconstruction::Native
+        );
+        let why = &got.reasons["reconstruction"];
+        assert!(
+            why.contains("shaders") && !why.contains("gpu_timer"),
+            "{why}"
+        );
+
+        let clients = serde_json::json!([
+            {"address": "0xa", "pid": 7, "mapped": true},
+            {"address": "0xb", "pid": 8, "mapped": false},
+        ]);
+        let live = live_windows(&clients);
+        assert_eq!(live, [("0xa".to_owned(), 7)]);
+        let scope = |address: &str, pid: i64, live: Option<Vec<(String, i64)>>| {
+            let ask = serde_json::json!({"version": 2, "scope": {"scope": "window", "address": address, "pid": pid}});
+            let r = answer(&views[..1], None, &ask, || live).unwrap();
+            (r.settings.scope.unwrap(), r.reasons.contains_key("scope"))
+        };
+        use render_view::EffectScope;
+        let held = EffectScope::Window {
+            address: "0xa".into(),
+            pid: 7,
+        };
+        assert_eq!(scope("0xa", 7, Some(live.clone())), (held, false));
+        for (address, pid, live) in [
+            ("0xa", 9, Some(live.clone())),
+            ("0xb", 8, Some(live)),
+            ("0xa", 7, None),
+        ] {
+            assert_eq!(
+                scope(address, pid, live),
+                (EffectScope::Off, true),
+                "never the canvas"
+            );
+        }
+    }
+
+    #[test]
+    fn views_follow_the_framebuffer_and_report_only_what_is_confirmed() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        ))
+        .unwrap();
+        let mut doc: Value = text.parse().unwrap();
+        let mut cfg = Config::from_ssot(&doc).unwrap().unwrap();
+        assert_eq!((cfg.scene_base.effective, cfg.msaa.effective), (1.0, 0));
+        let mons = plan::parse_monitors(&serde_json::json!([
+            {"name":"DP-1","width":2560,"height":1440,"refreshRate":60.0,"scale":1.5,"transform":1,"currentFormat":"XRGB8888"},
+            {"name":"HEADLESS-MIOS-RDP","width":1170,"height":2532,"refreshRate":60.0,"scale":3.0,"transform":0},
+            {"name":"DP-2","width":1920,"height":1080,"refreshRate":60.0,"disabled":true}
+        ]));
+        let mut p = plan::plan(&cfg.policy, &Inputs::default(), &mons, &Env::default());
+        let mut views = RenderViews::default();
+        let keys = stage_views(&mut views, &cfg, "seat-a", &mons, &p, None);
+        assert_eq!(keys.len(), 2, "a disabled output is no view");
+        settle_views(&mut views, &keys, false);
+        let v = views.get(&keys[0]).unwrap();
+        assert_eq!((v.viewport.width, v.viewport.height), (1440, 2560));
+        assert_eq!(v.applied, Some(Settings::default()));
+        assert!(v.reasons.is_empty(), "{:?}", v.reasons);
+        assert_eq!(views.get(&keys[1]).unwrap().transport, Transport::Remote);
+
+        // the room scales one policy; its result is not confirmed, and the line says so
+        cfg.scene_base = Setting {
+            requested: Some(1.5),
+            effective: 1.5,
+            reason: None,
+        };
+        p.scene_scale = Some((0.75, true));
+        let again = stage_views(&mut views, &cfg, "seat-a", &mons, &p, None);
+        assert_eq!(again, keys, "the same geometry keeps its generation");
+        settle_views(&mut views, &again, true);
+        let v = views.get(&keys[0]).unwrap();
+        assert_eq!(v.requested.scale, 0.75);
+        assert_eq!(
+            v.applied,
+            Some(Settings::default()),
+            "the last confirmed settings stay"
+        );
+        assert!(v.reasons.contains_key("scale") && v.reasons.contains_key("update"));
+        assert!(
+            view_line(v).contains("1080x1920 scale 0.75"),
+            "{}",
+            view_line(v)
+        );
+
+        // a second compositor of the same account is another view; an unplugged output is none
+        let other = stage_views(&mut RenderViews::default(), &cfg, "seat-b", &mons, &p, None);
+        assert_ne!(other[0].policy, keys[0].policy);
+        let left = stage_views(&mut views, &cfg, "seat-a", &mons[1..], &p, None);
+        assert_eq!(left, keys[1..]);
+        assert!(views.get(&keys[0]).is_none());
+
+        // an invalid scale is native with its key named, never another number
+        doc["desktop"]["hyprland"]["hypr3d"]["config"]["render"]["scale"] = Value::Integer(9);
+        let bad = Config::from_ssot(&doc).unwrap().unwrap().scene_base;
+        assert_eq!(bad.effective, 1.0);
+        assert!(bad.reason.unwrap().contains("render.scale"));
+    }
+
+    #[test]
+    fn load_is_sampled_on_its_own_thread_until_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = LoadThread::start(dir.path(), Duration::from_millis(20));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let got = loop {
+            if let Some(v) = t.fresh() {
+                break v;
+            }
+            assert!(Instant::now() < deadline, "no sample");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(got["reading"]["io"].is_null() && got["reading"]["gpu"].is_null());
+        let latest = t.latest.clone();
+        drop(t);
+        while Arc::strong_count(&latest) > 1 {
+            assert!(Instant::now() < deadline, "the thread outlived its owner");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

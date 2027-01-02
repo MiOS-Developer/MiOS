@@ -3701,6 +3701,59 @@ pub mod render_hyprland {
         ))
     }
 
+    /// [desktop.hyprland.resample]: how the compositor filters a window drawn at another size than its picture, and the
+    /// windows asked to draw at another resolution. A compositor without hyprland-mios-resample.patch refuses the
+    /// setting, and then gets none of the rules. Absent = nothing.
+    fn resample_lua(h: &Value) -> Result<String, String> {
+        let Some(r) = h.get("resample") else {
+            return Ok(String::new());
+        };
+        let mode = ["off", "spatial", "learned"]
+            .iter()
+            .position(|m| r.get("mode").and_then(Value::as_str) == Some(*m))
+            .ok_or("desktop.hyprland.resample.mode must be off, spatial or learned")?;
+        let mut out = format!(
+            "mios_state.resample = pcall(hl.config, {{[\"render\"] = {{[\"mios_resample\"] = {mode}}}}})\nif mios_state.resample then\n"
+        );
+        let canvases: &[Value] = match r.get("canvases") {
+            None => &[],
+            Some(c) => c
+                .as_array()
+                .ok_or("desktop.hyprland.resample.canvases must be an array")?,
+        };
+        let mut names = std::collections::BTreeSet::new();
+        for canvas in canvases {
+            let name = canvas
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|n| {
+                    !n.is_empty()
+                        && n.bytes()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                })
+                .filter(|n| names.insert(n.to_string()))
+                .ok_or("desktop.hyprland.resample.canvases need a unique name of [a-z0-9-]")?;
+            let scale = canvas
+                .get("scale")
+                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+                .filter(|v| (0.25..=4.0).contains(v))
+                .ok_or(format!(
+                    "desktop.hyprland.resample canvas {name}: scale must be 0.25 to 4"
+                ))?;
+            let matches = canvas
+                .get("match")
+                .filter(|m| m.as_table().is_some_and(|t| !t.is_empty()))
+                .ok_or(format!(
+                    "desktop.hyprland.resample canvas {name}: match must name the windows"
+                ))?;
+            out += &format!(
+                " hl.window_rule({{[\"name\"] = \"mios-canvas-{name}\", [\"match\"] = {}, [\"render_scale\"] = {scale}}})\n",
+                lua(matches)?
+            );
+        }
+        Ok(out + "end\n")
+    }
+
     /// The design language ([theme.shell] comment block): the derived geometry every surface shares, from
     /// [theme.shell] top_height_px / inset_px / edge_margin_px / corner_power and decoration rounding (R).
     /// The Python twin is usr/libexec/mios/mios-sync-theme (the theme bridge's "design" table, read by Glass.qml);
@@ -4259,6 +4312,9 @@ pub mod render_hyprland {
 
     /// [desktop.hyprland.hyprglass.config] keys only the MiOS hyprglass patch registers (hyprglass-mios-glass.patch).
     pub const HYPRGLASS_MIOS_KEYS: &[&str] = &["edge_pass", "edge_pass_width"];
+    /// The same table's keys from hyprglass-backdrop-reconstruction.patch. They get a pcall of their own: a plugin that
+    /// does not have them yet keeps its edge pass.
+    pub const HYPRGLASS_BACKDROP_KEYS: &[&str] = &["backdrop_upscale", "backdrop_generate"];
     /// hyprbars config keys only the MiOS hyprbars patch registers beyond its long-standing overlay keys: the
     /// hyprglass-drawn tab (glass_plugin, button_glass) and the mobile tabs (mobile_*).
     pub const HYPRBARS_MIOS_KEYS: &[&str] = &["glass_plugin", "button_glass"];
@@ -4591,12 +4647,33 @@ pub mod render_hyprland {
                 );
             }
             let mut mios_keys = toml::map::Map::new();
+            let mut backdrop_keys = toml::map::Map::new();
             if let Some(t) = config.as_table_mut() {
-                for k in HYPRGLASS_MIOS_KEYS {
-                    if let Some(v) = t.remove(*k) {
-                        mios_keys.insert((*k).into(), v);
+                for (keys, out) in [
+                    (HYPRGLASS_MIOS_KEYS, &mut mios_keys),
+                    (HYPRGLASS_BACKDROP_KEYS, &mut backdrop_keys),
+                ] {
+                    for k in keys {
+                        if let Some(v) = t.remove(*k) {
+                            out.insert((*k).into(), v);
+                        }
                     }
                 }
+            }
+            if backdrop_keys
+                .get("backdrop_upscale")
+                .is_some_and(|v| !v.as_integer().is_some_and(|v| (0..=2).contains(&v)))
+            {
+                return Err("[desktop.hyprland.hyprglass.config] backdrop_upscale must be 0 (off), 1 (bicubic) or 2 (learned)".into());
+            }
+            if backdrop_keys
+                .get("backdrop_generate")
+                .is_some_and(|v| v.as_bool().is_none())
+            {
+                return Err(
+                    "[desktop.hyprland.hyprglass.config] backdrop_generate must be true or false"
+                        .into(),
+                );
             }
             if matches!(scope, GlassScope::Greeter { .. })
                 && HYPRGLASS_MIOS_KEYS
@@ -4684,6 +4761,12 @@ pub mod render_hyprland {
                 out += &format!(
                     " local mios_ok, mios_err = pcall(hg.config, {})\n mios_state.hyprglass_mios = mios_ok\n if not mios_ok then error(\"MiOS hyprglass keys (edge pass): \" .. tostring(mios_err)) end\n",
                     lua(&Value::Table(mios_keys))?
+                );
+            }
+            if !backdrop_keys.is_empty() {
+                out += &format!(
+                    " mios_state.hyprglass_backdrop = pcall(hg.config, {})\n",
+                    lua(&Value::Table(backdrop_keys))?
                 );
             }
             if matches!(scope, GlassScope::Greeter { .. }) {
@@ -4998,9 +5081,13 @@ assert(pcall(preview) == false)
                             && hz.parse::<f64>().is_ok_and(|r| r.is_finite() && r > 0.0)
                     })
                     .unwrap_or(false);
-                if !named && !sized {
+                // A full timing, as mios-displays saves for a rate the display does not list.
+                let timing = m.starts_with("modeline ")
+                    && mios_resolver::edid_timing::Timing::parse_modeline(m)
+                        .is_some_and(|t| t.hdisplay > 0 && t.vdisplay > 0 && t.refresh_hz() > 0.0);
+                if !named && !sized && !timing {
                     return Err(format!(
-                        "desktop.hyprland.monitors.{output}.mode must be preferred|highres|highrr|maxwidth or WxH[@Hz]"
+                        "desktop.hyprland.monitors.{output}.mode must be preferred|highres|highrr|maxwidth, WxH[@Hz] or a modeline"
                     ));
                 }
             }
@@ -5026,6 +5113,14 @@ assert(pcall(preview) == false)
                 if !v.as_integer().is_some_and(|t| (0..=3).contains(&t)) {
                     return Err(format!(
                         "desktop.hyprland.monitors.{output}.vrr must be 0..3"
+                    ));
+                }
+            }
+            if let Some(v) = spec.get("bitdepth") {
+                // Any other number would be read by the compositor as 8 bits without a word.
+                if !v.as_integer().is_some_and(|b| matches!(b, 8 | 10 | 12 | 16)) {
+                    return Err(format!(
+                        "desktop.hyprland.monitors.{output}.bitdepth must be 8, 10, 12 or 16"
                     ));
                 }
             }
@@ -5081,6 +5176,14 @@ assert(pcall(preview) == false)
                     }
                 }
             }
+            // A compositor that does not check scales keeps 1.01 as it is, while clients are told 121/120: put every saved
+            // scale on the grid both sides use.
+            if let Some(s) = spec.get("scale").and_then(Value::as_float) {
+                let on_grid = mios_resolver::scale::of(mios_resolver::scale::nearest(s));
+                if (on_grid - s).abs() > 1e-9 {
+                    spec.insert("scale".into(), Value::Float(on_grid));
+                }
+            }
             let mut rule = toml::map::Map::new();
             rule.insert("output".into(), Value::String(output.clone()));
             rule.extend(spec);
@@ -5109,6 +5212,8 @@ function MIOS_APPLY_MONITOR_RULE(change)
   merged.sdr_min_luminance = nil; merged.sdr_max_luminance = nil
  end
  merged.output = change.output
+ -- clients are told a scale in 120ths: the output uses the same one
+ if type(merged.scale) == "number" then merged.scale = math.floor(merged.scale * 120 + 0.5) / 120 end
  local result = hl.monitor(merged)
  mios_monitor_profiles[change.output] = mios_copy_monitor_spec(merged)
  return result
@@ -5399,6 +5504,7 @@ end
             }
             out += &format!("hl.window_rule({})\n", lua(rule)?);
         }
+        out += &resample_lua(h)?;
         for (key, value) in at(h, "environment")?
             .as_table()
             .ok_or("environment must be a table")?
@@ -7080,11 +7186,54 @@ report("again")
         /// own pcall'd config calls AFTER the plugin's stock keys, so a plugin without the MiOS patch keeps its
         /// config; the hyprbars tab is pointed at the loaded hyprglass (glass_plugin = its SSOT path).
         #[test]
+        fn resized_windows_get_the_resampler_only_where_the_compositor_has_it() {
+            let d = vendor();
+            let out = project(&d).unwrap();
+            let start = out
+                .find("mios_state.resample = pcall(hl.config, {[\"render\"] = {[\"mios_resample\"] = 2}})\nif mios_state.resample then\n")
+                .unwrap();
+            let block = &out[start..start + out[start..].find("\nend\n").unwrap()];
+            let canvases = d["desktop"]["hyprland"]["resample"]["canvases"]
+                .as_array()
+                .unwrap();
+            assert_eq!(block.matches("[\"render_scale\"]").count(), canvases.len());
+            assert_eq!(
+                out.matches("render_scale").count(),
+                canvases.len(),
+                "an unguarded rule stops an older compositor's configuration"
+            );
+            assert!(block.contains("[\"fullscreen\"] = false"), "{block}");
+
+            let mut off = vendor();
+            off["desktop"]["hyprland"]["resample"]["mode"] = Value::String("off".into());
+            assert!(project(&off).unwrap().contains("[\"mios_resample\"] = 0"));
+            for (key, value) in [
+                ("mode", Value::String("sharp".into())),
+                ("canvases", Value::String("all".into())),
+            ] {
+                let mut bad = vendor();
+                bad["desktop"]["hyprland"]["resample"][key] = value;
+                assert!(project(&bad).is_err(), "{key}");
+            }
+            for (key, value) in [
+                ("scale", Value::Float(8.0)),
+                ("name", Value::String("Bad Name".into())),
+                ("match", Value::Table(Default::default())),
+            ] {
+                let mut bad = vendor();
+                bad["desktop"]["hyprland"]["resample"]["canvases"][0][key] = value;
+                assert!(project(&bad).is_err(), "{key}");
+            }
+        }
+
+        #[test]
         fn mios_plugin_keys_are_isolated_and_validated() {
             let mut d = vendor();
             let h = &mut d["desktop"]["hyprland"];
             h["hyprglass"]["config"]["edge_pass"] = Value::Float(1.5);
             h["hyprglass"]["config"]["edge_pass_width"] = Value::Integer(8);
+            h["hyprglass"]["config"]["backdrop_upscale"] = Value::Integer(2);
+            h["hyprglass"]["config"]["backdrop_generate"] = Value::Boolean(true);
             h["hyprbars"]["config"]["button_glass"] = Value::Float(0.8);
             let out = project(&d).unwrap();
             let glass = &out[out.find("mios_section(\"hyprglass\"").unwrap()..];
@@ -7099,6 +7248,11 @@ report("again")
             );
             assert!(
                 glass.contains("mios_state.hyprglass_mios = mios_ok"),
+                "{glass}"
+            );
+            let backdrop = "mios_state.hyprglass_backdrop = pcall(hg.config, {[\"backdrop_upscale\"] = 2, [\"backdrop_generate\"] = true})";
+            assert!(
+                glass[mios..].contains(backdrop) && !glass[..mios].contains("backdrop_"),
                 "{glass}"
             );
             let bars = &out[out.find("mios_section(\"hyprbars\"").unwrap()..];
@@ -7137,6 +7291,9 @@ report("again")
                 ("edge_pass", Value::Float(-1.0)),
                 ("edge_pass", Value::Float(9.0)),
                 ("edge_pass_width", Value::Integer(-2)),
+                ("backdrop_upscale", Value::Integer(3)),
+                ("backdrop_upscale", Value::Boolean(true)),
+                ("backdrop_generate", Value::Integer(1)),
             ] {
                 let mut bad = d.clone();
                 bad["desktop"]["hyprland"]["hyprglass"]["config"][k] = v.clone();
@@ -8076,7 +8233,7 @@ report("again")
         let mut out = toml::map::Map::new();
         for (k, v) in cfg {
             let ok = match k.as_str() {
-                "enabled" | "require_vrr" | "capture_guard" => v.is_bool(),
+                "enabled" | "require_vrr" | "capture_guard" | "gpu_timers" => v.is_bool(),
                 "slack_us" => v.as_integer().is_some_and(|n| (0..=20_000).contains(&n)),
                 "wallpaper_namespaces" => v.as_str().is_some_and(|s| {
                     s.split(',').map(str::trim).all(|n| n.is_empty() || n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
@@ -8084,11 +8241,11 @@ report("again")
                 "max_fps" | "exclude_prefixes" | "wallpaper_fps" => {
                     return Err(format!("desktop.hyprland.{name}.config.{k} is the running tier's ([desktop.framerate], set by miosd framerate); remove it"))
                 }
-                _ => return Err(format!("desktop.hyprland.{name}.config.{k} is not a plugin option (enabled, require_vrr, capture_guard, slack_us, wallpaper_namespaces)")),
+                _ => return Err(format!("desktop.hyprland.{name}.config.{k} is not a plugin option (enabled, require_vrr, capture_guard, gpu_timers, slack_us, wallpaper_namespaces)")),
             };
             if !ok {
                 return Err(format!(
-                    "desktop.hyprland.{name}.config.{k} is invalid (enabled/require_vrr/capture_guard: boolean; slack_us: 0..=20000; wallpaper_namespaces: comma-separated [A-Za-z0-9._-] layer namespaces)"
+                    "desktop.hyprland.{name}.config.{k} is invalid (enabled/require_vrr/capture_guard/gpu_timers: boolean; slack_us: 0..=20000; wallpaper_namespaces: comma-separated [A-Za-z0-9._-] layer namespaces)"
                 ));
             }
             out.insert(k.clone(), v.clone());
@@ -8139,20 +8296,6 @@ report("again")
     /// `hyprland-session` exports the running hardware profile to the compositor, so every
     /// binding the compositor runs (the room toggle among them) inherits it.
     const SESSION_PROFILE_ENV: &str = "MIOS_DESKTOP_HARDWARE_PROFILE";
-
-    /// `[desktop.hyprland.hardware_profiles.<p>].hypr3d_render_scale`: a number in the plugin's 1..4 range.
-    fn hypr3d_render_scale(value: &Value, key: &str) -> Result<f64, String> {
-        let scale = match value {
-            Value::Float(f) => *f,
-            Value::Integer(i) => *i as f64,
-            _ => f64::NAN,
-        };
-        if (1.0..=4.0).contains(&scale) {
-            Ok(scale)
-        } else {
-            Err(format!("{key} must be a number in 1..4"))
-        }
-    }
 
     /// Hyprglass' fallback values (hyprglass src/BuiltInPresets.hpp): the theme defaults for the toned keys and
     /// the global defaults for the rest, and the built-in `glass` preset presets usually inherit from.
@@ -8356,6 +8499,31 @@ report("again")
         Ok(Value::Table(out))
     }
 
+    /// Write the resolved scale and sample count into `config.render`. Both are always explicit: the plugin's own
+    /// default multisamples, so an unset key would come back on at every entry.
+    fn set_render_quality(
+        data: &Value,
+        profile: Option<&str>,
+        config: &mut Value,
+    ) -> Result<(), String> {
+        use mios_resolver::render_view::{scene_scale, session_multisampling};
+        let scale = scene_scale(data, profile)?;
+        let samples = session_multisampling(data, None);
+        if let Some(why) = &samples.reason {
+            eprintln!("Hypr3DGlass: multisampling off: {why}");
+        }
+        let render = config
+            .as_table_mut()
+            .expect("checked table")
+            .entry("render")
+            .or_insert_with(|| Value::Table(Default::default()))
+            .as_table_mut()
+            .ok_or("desktop.hyprland.hypr3d.config.render must be a table")?;
+        render.insert("scale".into(), Value::Float(scale.effective));
+        render.insert("msaa".into(), Value::Integer(samples.effective));
+        Ok(())
+    }
+
     /// The Hypr3D config for the running session. The active hardware profile is the one the
     /// session exported, else the kernel's `mios.desktop.gpu=`, else the SSOT default. Its
     /// `hypr3d_render_scale` replaces `config.render.scale`; an unknown profile, or a profile
@@ -8406,28 +8574,11 @@ report("again")
             Ok(profile) => profile,
             Err(e) => {
                 eprintln!("Hypr3DGlass: {e}; using the global render.scale");
+                set_render_quality(data, None, &mut config)?;
                 return Ok(config);
             }
         };
-        let Some(value) = h
-            .get("hardware_profiles")
-            .and_then(|p| p.get(&profile))
-            .and_then(|p| p.get("hypr3d_render_scale"))
-        else {
-            return Ok(config);
-        };
-        let scale = hypr3d_render_scale(
-            value,
-            &format!("desktop.hyprland.hardware_profiles.{profile}.hypr3d_render_scale"),
-        )?;
-        config
-            .as_table_mut()
-            .expect("checked table")
-            .entry("render")
-            .or_insert_with(|| Value::Table(Default::default()))
-            .as_table_mut()
-            .ok_or("desktop.hyprland.hypr3d.config.render must be a table")?
-            .insert("scale".into(), Value::Float(scale));
+        set_render_quality(data, Some(&profile), &mut config)?;
         Ok(config)
     }
 
@@ -8533,29 +8684,7 @@ report("again")
         requested: Option<&str>,
         cmdline: &str,
     ) -> Result<String, String> {
-        let h = hardware_profile_table(data)?;
-        let name = requested
-            .or_else(|| {
-                cmdline
-                    .split_whitespace()
-                    .find_map(|arg| arg.strip_prefix("mios.desktop.gpu="))
-            })
-            .or_else(|| h.get("hardware_profile").and_then(Value::as_str))
-            .unwrap_or("igpu");
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        {
-            return Err("Invalid desktop hardware profile".into());
-        }
-        if (name != "igpu" && h.get("hardware_profiles").is_none())
-            || h.get("hardware_profiles")
-                .is_some_and(|p| p.get(name).is_none())
-        {
-            return Err(format!("Unknown desktop hardware profile: {name}"));
-        }
-        Ok(name.into())
+        mios_resolver::render_view::hardware_profile(data, requested, cmdline)
     }
 
     /// Only the Linux session() orders DRM cards, so the ordering is compiled where that session is.
@@ -8624,11 +8753,8 @@ report("again")
                 return Err("Invalid desktop session name".into());
             }
             // Read at the room toggle, not at login: check it here so render-hyprland --check catches it.
-            if let Some(scale) = cfg.get("hypr3d_render_scale") {
-                hypr3d_render_scale(
-                    scale,
-                    &format!("desktop.hyprland.hardware_profiles.{id}.hypr3d_render_scale"),
-                )?;
+            if cfg.get("hypr3d_render_scale").is_some() {
+                mios_resolver::render_view::scene_scale(data, Some(id))?;
             }
             entries.push((format!("usr/share/wayland-sessions/{file}"), format!(
                 "# AI-hint: Generated MiOS desktop session; hardware profile is the only session difference.\n# AI-related: /usr/share/mios/mios.toml, /usr/share/mios/hyprland/session.lua\n[Desktop Entry]\nName={name}\nComment=MiOS Hyprland and Quickshell; {id} hardware profile\nExec=/usr/bin/mios-gen hyprland-session --hardware-profile {id}\nTryExec=/usr/bin/mios-gen\nType=Application\nDesktopNames=Hyprland\n"
@@ -9603,6 +9729,26 @@ end
         }
 
         #[test]
+        fn hypr3d_multisampling_is_always_explicit() {
+            let mut d = real_ssot();
+            let msaa = |d: &Value, p: Option<&str>| {
+                hypr3d_session_config(d, p, "").unwrap()["render"]["msaa"].as_integer()
+            };
+            for (value, want) in [(None, 0), (Some(0), 0), (Some(4), 4), (Some(3), 0), (Some(99), 0)] {
+                let render = d["desktop"]["hyprland"]["hypr3d"]["config"]["render"]
+                    .as_table_mut()
+                    .unwrap();
+                render.remove("msaa");
+                if let Some(v) = value {
+                    render.insert("msaa".into(), Value::Integer(v));
+                }
+                for profile in [Some("igpu"), Some("dgpu"), Some("missing")] {
+                    assert_eq!(msaa(&d, profile), Some(want), "{value:?} {profile:?}");
+                }
+            }
+        }
+
+        #[test]
         fn hypr3d_render_scale_rejects_invalid_values() {
             let mut d = real_ssot();
             for profile in ["igpu", "dgpu", "unknown"] {
@@ -10506,10 +10652,21 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             ] {
                 assert!(hdmi.contains(field), "{hdmi}");
             }
+            let timing = "modeline 372 2560 2608 2640 2720 1440 1447 1452 1520 +hsync -vsync";
+            let layer: Value =
+                toml::from_str(&format!("[monitors.HDMI-A-1]\nmode = \"{timing}\"\n")).unwrap();
+            let mut timed = data.clone();
+            timed["desktop"]["hyprland"]["monitors"] = layer["monitors"].clone();
+            let output = project(&timed).unwrap();
+            assert!(output.contains(timing), "{output}");
             for bad in [
                 "[monitors.HDMI-A-1]\nvrr = 4\n",
                 "[monitors.HDMI-A-1]\nvrr = true\n",
+                "[monitors.HDMI-A-1]\nbitdepth = 11\n",
+                "[monitors.HDMI-A-1]\nbitdepth = \"12\"\n",
                 "[monitors.HDMI-A-1]\nmode = \"huge\"\n",
+                "[monitors.HDMI-A-1]\nmode = \"modeline 372 2560 2608\"\n",
+                "[monitors.HDMI-A-1]\nmode = \"modeline 372 2560 2608 2640 2720 1440 1447 1452 1520 +hsync; x\"\n",
                 "[monitors.HDMI-A-1]\nscale = 9\n",
                 "[monitors.HDMI-A-1]\ntransform = 8\n",
                 "[monitors.\"desc:LG 24\"]\nmode = \"preferred\"\n",
@@ -11140,6 +11297,7 @@ for _, e in ipairs(MIOS_SESSION.errors or {{}}) do print("error " .. e) end
                 );
                 let s = RateState {
                     adaptive: None,
+                    views: Vec::new(),
                     version: mios_resolver::framerate::STATE_VERSION,
                     pid,
                     seq: 7,
@@ -11382,6 +11540,7 @@ for _, e in ipairs(MIOS_SESSION.errors or {{}}) do print("error " .. e) end
             assert_eq!(keys(&c), [60, 20, 30]);
             let live = RateState {
                 adaptive: None,
+                views: Vec::new(),
                 version: mios_resolver::framerate::STATE_VERSION,
                 pid: 1,
                 seq: 1,
@@ -12321,6 +12480,9 @@ pub mod hyprglass_build {
                 }
             }
         };
+        // Reviewed MiOS patches from the tree, applied in SSOT order; any drift fails the build.
+        apply_patches(root, &repo, p, plugin, &revision)?;
+        // After the patches: they are made against the plain upstream file, and this edit sits inside one of their hunks.
         if plugin == "hyprglass" {
             let layer_source = repo.join("src/GlassLayerSurface.cpp");
             let patched = layer_geometry_source(
@@ -12329,8 +12491,6 @@ pub mod hyprglass_build {
             .map_err(|e| format!("hyprglass at {revision}: {e}"))?;
             fs::write(&layer_source, patched).map_err(|e| e.to_string())?;
         }
-        // Reviewed MiOS patches from the tree, applied in SSOT order; any drift fails the build.
-        apply_patches(root, &repo, p, plugin, &revision)?;
         let build = match p.get("source_subdir").and_then(Value::as_str) {
             Some(sub) if !sub.is_empty() => {
                 if Path::new(sub)

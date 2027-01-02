@@ -1,5 +1,5 @@
 <!-- AI-hint: Desktop frame-rate policy: tiers, VRR cap, extended-vblank display modes (DP-3 90 Hz) and the confirm-or-revert guard; plus how Hypr3D windows open at Retina size. -->
-<!-- AI-related: usr/share/mios/mios.toml [desktop.framerate], src/mios-rs/miosd/src/framerate.rs, src/mios-rs/miosd/src/framerate/plan.rs, tools/native/mios-resolver/src/framerate.rs, tools/native/mios-resolver/src/edid_timing.rs, tools/native/mios-gen/src/hypr3d_spawn.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/framerate.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/framerate.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/spawn.rs -->
+<!-- AI-related: usr/share/mios/mios.toml [desktop.framerate], src/mios-rs/miosd/src/framerate.rs, src/mios-rs/miosd/src/framerate/plan.rs, tools/native/mios-resolver/src/framerate.rs, tools/native/mios-resolver/src/render_view.rs, tools/native/mios-resolver/src/edid_timing.rs, tools/native/mios-gen/src/hypr3d_spawn.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/framerate.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/framerate.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/spawn.rs -->
 # Desktop frame rate and Retina window opening
 
 ## Frame-rate tiers
@@ -19,6 +19,262 @@ compositor, Hypr3D, the glass and the wallpaper. The first match wins:
 - **W** bounds the native wallpaper and the Hypr3D live dome.
 - The numbers are in `[desktop.framerate.tiers]`. The configurator lists them under Displays.
 - `miosd framerate status` shows the running tier.
+
+## Render settings per view
+
+`miosd framerate status` ends with one line per view. `--json` lists the same records under `views`. Each record belongs
+to one account, compositor instance, view, output and generation. Two seats on one GPU therefore hold separate records.
+A new size, rotation, format or transport starts a new generation, and an update meant for the old one is refused.
+
+- **Viewport:** the output's mode after rotation, in physical pixels. The desktop scale does not change it, so a 1440p
+  output is 2560x1440 at any desktop scale.
+- **Scene scale:** `hypr3d_render_scale` of the running hardware profile, else
+  `desktop.hyprland.hypr3d.config.render.scale`, else 1. No GPU tier supersamples on its own. The daemon and the room
+  toggle resolve it the same way, so leaving a reduced scene returns to the operator's own value.
+- **Multisampling:** `render.msaa`, one of 0, 2, 4, 8 or 16. Unset is off. Any other value is off, with the reason in the
+  toggle's output and in the status. The toggle always sends a value, because the plugin's own default is 4 samples.
+- **Applied:** what the renderer confirmed. Without the 3D room this is native output. With the room loaded it stays at
+  the last confirmed value, or `unconfirmed`, because the plugin's status file is shared by the whole host.
+- **Capabilities:** an unmeasured field is left out. Reconstruction needs the format, GPU timer, memory limit and shader
+  probes, so a view without them renders at native resolution.
+- **Requests:** `miosd framerate negotiate '{"version":2,"scale":1.0,"scope":{"scope":"canvas"}}' --output DP-1` prints
+  what that view would get, with a reason for each field that differs. It changes nothing. A request without `version` is
+  protocol 1 (`scale`, `msaa`). A window scope whose window is closed, or now belongs to another process, answers `off`.
+
+While `[desktop.framerate.adaptive]` runs, a separate thread also reads GPU engine time and the CPU, memory and disk stall
+counters every `sample_ms` (500 by default, 0 = never). Each value is a share of that interval. The latest reading is in
+the state file under `adaptive.load` with its age at the last apply. `null` means unknown, never idle. GPU time covers the
+clients of this account only. These readings only explain a late frame (see "stalled host" below). They never lower quality.
+
+### Adaptive quality
+
+`[desktop.framerate.adaptive]` is on by default. A governor watches every output. When an output's frames take longer on the
+GPU than its refresh allows, the effects give way in steps. They come back once there is room.
+
+- `mode = "auto"` applies the steps and logs each one with `adaptive:`.
+- `mode = "shadow"` measures, reports and changes nothing. Each step it would take is logged with `shadow:`,
+  `adaptive.steers` is false and `adaptive.band` stays 0.
+- `mode = "native"` does neither.
+
+The glass and the wallpaper have one rate for the whole desktop, so the output that needs the most relief decides. A remote
+output decides only when no local one is on. In the state file, `adaptive.band` is the step in force and
+`adaptive.governor` lists every output with its step and the reason. The unlocked tier never gives way.
+
+- **Budget:** the time for one frame at the requested rate. A view paced at 90 on a 144 Hz display gets 11.11 ms, and the
+  display keeps 144 Hz.
+- **Evidence:** the GPU times and timeline of `hyprctl mios-pacing status`. A sample older than `observation_ms`, a
+  repeated frame or a missing one decides nothing and restarts the wait for recovery.
+- **Down:** after `fast_degrade_windows` observations in a row whose p95 GPU time exceeds the budget, or whose share of
+  GPU-late frames reaches `miss_fraction`. Each observation covers the last two seconds. Late means behind the display's
+  next refresh, so for a view paced below the refresh only the GPU time counts.
+- **Up:** after `recover_hold_ms` with p95 below `gpu_budget_fraction` (0.8 by default) of the budget. A recovery that does
+  not last doubles the next wait, up to eight times.
+- **Order:** wallpaper rate (8 Hz), then glass at 20 Hz and half density, then glass at 10 Hz and a quarter of the density
+  with the wallpaper at 5 Hz, then the 3D room down to `scene_min_scale` over the resolutions that DLSS, FSR and XeSS use:
+  0.769, 0.667, 0.588, 0.5, 0.435 and 0.333 per axis (at 0.667 two steps: 59 %, then 44 % of the pixels). The room is a step
+  only with `scene_min_scale` and `allow_subnative_scene`. The desktop rate, the shell, windows and the display mode are never
+  reduced.
+- **Stalled host:** late frames with cheap GPU work are reported as `host` with the most stalled resource, or `other`.
+  They never cost quality.
+- **`gpu_shares`:** live outputs keep their rate. Remote outputs and capture copies share what is left of
+  `gpu_budget_fraction`, the cheapest first. With no local output on, the remote outputs are the live ones.
+
+The record does not yet name the effect scope (off, one window or the whole canvas). ShaderGlass still owns that choice.
+
+### Glass below full density and rate
+
+`hyprglass-backdrop-reconstruction.patch` makes the reduced steps look better. It works only on the picture seen *through*
+glass. Windows, text, the cursor and the glass edge are always drawn from the real frame at full density. Both parts are
+settings of `[desktop.hyprland.hyprglass.config]`.
+
+- **`backdrop_upscale`:** glass sampled at a quarter of the density is brought back to half density before it is drawn.
+  `1` uses bicubic weights. `2`, the default, lets a small trained network (304 weights) correct them from the pattern of the
+  16 nearest samples. Where the preset's blur is outside 0.85 to 2 native pixels, `2` falls back to bicubic. At full and
+  half density neither runs.
+- **`backdrop_generate`:** glass samples what is behind it at the glass rate, which is lower than the desktop rate. On the
+  redraws between two samples of a moving backdrop, the pane shows generated steps: a mix of the last picture shown and the
+  new sample. It is a cross-fade. It does not estimate motion. The new sample is complete one sample interval after the last
+  full redraw before it, so a fast backdrop trails by less than that. A pane that moves or changes size, a backdrop redrawn
+  no more often than it is sampled, and a pane redrawn only in part show the real sample at once. No redraw is added, except
+  one to finish the last step when nothing else redraws the pane.
+
+Below half density the sample is also taken in two halvings, so every pixel behind the glass counts and text does not shimmer.
+
+**The network.** `cargo run --release -p xtask -- glass-scaler --root ../..` in `tools/native` trains it from pictures it
+generates itself: lines, shapes, noise and letter-like cells, in linear light up to ten times white and in encoded SDR. No
+other picture or weight is used. The same seed gives the same bits, `--check` proves that the committed weights came from this
+code, `--score` prints the table below and `--glsl` prints the shader constants. The output is a weighted mean of nearby
+samples with weights that sum to one, clamped to their range. Brightness above white, wide-gamut values and transparency
+therefore pass through.
+
+PSNR against native glass at the shipped blur (1.41 px), in dB. Higher is better. The letters were never trained on.
+
+| Picture | bilinear | bicubic | network | sampled at half density |
+|---|---|---|---|---|
+| lines | 24.3 | 25.8 | 27.9 | 41.3 |
+| shapes | 29.1 | 31.8 | 35.9 | 46.7 |
+| fine noise | 46.1 | 48.2 | 47.6 | 68.9 |
+| letter-like cells | 28.7 | 28.9 | 29.4 | 38.3 |
+| letters, held out | 26.9 | 27.0 | 27.1 | 37.9 |
+
+The network clearly helps on edges, hardly at all on text, and loses a little on fine noise. Half density stays far better,
+which is why the quarter is the last step.
+
+**Real and generated frames are counted apart.** In `hyprctl hyprglass stats`, `windowCacheMisses` and `layerCacheMisses` are
+real samples. `backdropGenerated` counts generated pictures, and `backdropReconstructed` and `backdropLearned` count upscaled
+ones. None of them is a displayed frame: those are in `hyprctl mios-pacing status`. With `debug = { timers = true }` the stages
+`reconstruct_backdrop` and `generate_backdrop` give the GPU time for windows. A panel's share is inside `layer_sample` and
+`layer_composite`.
+
+## Windows at another resolution
+
+A window's picture does not always have the size it is drawn at. An app that only knows whole scales draws at 200 % on a
+125 % screen, a video has its own size, and a nested session, remote desktop or virtual machine brings a whole desktop. The
+compositor used to read such a picture once per pixel with a bilinear filter: soft when it grows, and shimmering when it
+shrinks below half, because most of the source is skipped. `hyprland-mios-resample.patch` filters it in the same draw.
+`[desktop.hyprland.resample].mode` chooses how:
+
+- **`learned`**, the default: a network of 352 weights moves the kernel along edges.
+- **`spatial`**: the same kernels without the network. Catmull-Rom when the picture grows, area coverage when it shrinks.
+- **`off`**: the one bilinear read.
+
+A window whose picture fits its place on screen is drawn as before. So are windows that use `nearest_neighbor`, windows while
+they are changing size, and external video textures. Colour management comes after the filter, and weights that sum to one keep HDR
+values, wide gamut and transparency intact. If the packaged shader is missing or does not compile, windows use the bilinear read.
+
+**Canvases.** `canvases` asks matching windows to draw at a multiple of the output's resolution, from 0.25 to 4, with the window
+rule `render_scale`. At 1.5 a nested session, a remote desktop or a video draws 2.25 times the pixels and is filtered down:
+supersampling for that window only, on a desktop that keeps its own resolution. Below 1 the window draws less and is rebuilt.
+The app must follow Wayland's fractional scale protocol. X11 apps do not. Full-screen windows are excluded, so they keep the
+output's resolution and can still be scanned out directly.
+
+A nested session follows it through `aquamarine-mios-density.patch`. The library it draws with had no such support: on a 150 %
+desktop every session was drawn at 100 % and enlarged, text included. It now draws the pixels its host asks for and is placed at
+its logical size. The session reads the density from its output's physical size (1/96 inch per logical pixel), so a session with
+`scale_mode = "native"` keeps its size and only gets finer. On a host without the two protocols nothing changes.
+
+**Scale range.** The desktop and the HUD go from 33.3 % to 400 % in 1 % steps (`[desktop.scaling].session_min`, `session_max`,
+`session_step`). A nested session takes the same steps around the size that fits its window, between `[desktop.nested].scale_min`
+and `scale_max`. The Displays app offers the resolutions of DLSS, FSR and XeSS as presets below 100 %. Names differ between the
+three, so MiOS uses the numbers:
+
+| Per axis | Share of pixels | DLSS | FSR | XeSS |
+|---|---|---|---|---|
+| 0.769 | 59 % | | | Ultra Quality Plus |
+| 0.667 | 44 % | Quality | Quality | Ultra Quality |
+| 0.588 | 35 % | Balanced (0.58) | Balanced | Quality |
+| 0.5 | 25 % | Performance | Performance | Balanced |
+| 0.435 | 19 % | | | Performance |
+| 0.333 | 11 % | Ultra Performance | Ultra Performance | Ultra Performance |
+
+The desktop scale changes the size of things, never the sharpness: the screen keeps its own mode. This holds on old modes too, such
+as 640x480 on a CRT, where a scale below 100 % makes room for a whole desktop.
+
+**Text and cursors** are drawn at the output's resolution or above it:
+
+- A Wayland app and the HUD draw at the exact scale. An app that only knows whole scales draws at the next one up, and the picture
+  is filtered down. Canvases are above 1.
+- The cursor is drawn for the output's scale and never goes through the network.
+- Text in the 3D room goes below it only in the last quality steps, under load.
+- X11 apps are the exception. They draw at 100 % on every screen, so above 100 % their text is enlarged by the network. With
+  `[desktop.hyprland.config.xwayland].force_zero_scaling = true` they draw at the screen's resolution instead.
+  `hyprland-xwayland-text-size.patch` then sets `Xft.dpi` to 96 times the largest scale, and window placement converts the sizes
+  that games declare. Toolkits read that value when an app starts. Apps that ignore it get smaller. The setting is off until it
+  has been tried on a scaled screen.
+
+**The network.** `cargo run --release -p xtask -- resampler --root ../..` in `tools/native` trains it like the glass network: from
+generated pictures only, with the same bits for the same seed. `--check` proves that the committed weights and shader came from
+this code, `--score` prints the table below, and `--glsl` writes the shader again. It was trained for 0.33 to 2 source pixels per
+drawn pixel. From 1.75 on only the area mean runs, which is already right there.
+
+PSNR against a picture drawn at the output size, in dB: bilinear / kernels / network. Higher is better.
+
+| Source pixels per pixel | lines | shapes | fine noise | letter-like cells | letters, held out |
+|---|---|---|---|---|---|
+| 0.5 (drawn twice as large) | 14.5 / 15.3 / 16.5 | 20.8 / 22.4 / 25.8 | 37.3 / 39.0 / 38.7 | 20.9 / 21.6 / 22.8 | 18.7 / 18.9 / 19.0 |
+| 0.8 | 21.9 / 23.3 / 25.6 | 28.3 / 30.5 / 35.7 | 40.4 / 43.0 / 41.9 | 22.9 / 24.4 / 26.7 | 17.9 / 18.2 / 18.0 |
+| 1.25 | 33.8 / 36.2 / 38.0 | 36.8 / 39.3 / 40.8 | 46.8 / 49.3 / 47.6 | 29.9 / 31.0 / 32.4 | 24.1 / 25.7 / 27.0 |
+| 1.5 | 38.7 / 39.5 / 40.4 | 44.5 / 46.4 / 46.8 | 55.2 / 55.8 / 55.1 | 26.3 / 27.1 / 27.6 | 24.7 / 25.1 / 25.3 |
+| 3 (drawn three times smaller) | 35.0 / 54.4 | 32.6 / 51.9 | 50.9 / 69.8 | 22.8 / 42.1 | 14.9 / 36.6 |
+
+Edges gain most. Text gains little, and fine noise loses up to 2.3 dB against the plain kernels. The network sees one picture at a
+time, so it cannot remove shimmer that an app has already drawn.
+
+**The 3D room.** `hypr3d-mios-resample.patch` uses the same file. Below full resolution the room is drawn with at least
+`subnative_msaa` samples per pixel, and the network rebuilds it at the output's size. `[desktop.hyprland.hypr3d.config.render]
+.resample` takes the same three values. The samples are not optional: from one sample per pixel the network sharpens stair steps
+and ends up below the bilinear read, so without multisampling the room uses that read. Above full resolution the box filter
+stays, because it averages the detail inside textures, which multisampling does not cover.
+
+The final draw was tested on a GeForce RTX 3060 Ti with a made-up room of thin bars, a line floor and text panes at 1280x720. PSNR in
+dB against the mean of 64 shifted pictures:
+
+| Room resolution per axis | Share of pixels | Samples | bilinear or box | kernels | network |
+|---|---|---|---|---|---|
+| 1 | 100 % | 1 (the default) | 30.5 | | |
+| 1 | 100 % | 4 | 38.3 | | |
+| 0.817 | 67 % | 4 | 32.9 | 33.9 | 34.3 |
+| 0.667 | 44 % | 4 | 30.7 | 31.6 | 32.1 |
+| 0.5 | 25 % | 4 | 28.0 | 28.8 | 29.5 |
+| 0.667 | 44 % | 1 | 29.5 | 29.2 | 28.0 |
+| 1.5 | 225 % | 1 | 36.4 | 33.8 | 33.7 |
+
+So a room at two thirds of the resolution with 4 samples came closer to the reference than the full-resolution room without
+multisampling. What the samples cost in GPU time on an integrated GPU has not been measured yet.
+
+`hyprctl mios-resample` answers with the mode, whether the shader is loaded, how many window draws used it, the last pair of
+sizes, and every window with a canvas: the size of its picture and its place on screen.
+
+## HDR, depth and refresh on each output
+
+Every output gets the best mode that is verified as a whole: resolution, refresh, bit depth, chroma, primaries and transfer
+function on the same link at the same time. Two separate maxima never add up to a mode. There is no fixed MiOS ceiling, and no
+monitor value is written into the source.
+
+- **Target:** the deepest full-chroma picture, RGB or YCbCr 4:4:4, in BT.2020 with PQ or another negotiated color mode. Local,
+  remote and virtual outputs follow the same rule. Reduced chroma is a compromise: it is reported and never chosen silently.
+- **3D room:** windows keep the compositor's 16-bit float on every copy, also on a rotated output and for a window larger than
+  the output. An 8-bit copy turned linear 3.0 into 1.0 and 0.0012 into 0 on b550.
+- **Glass and room limits:** the compositor's linear HDR buffer counts 1.0 as 80 nits and holds colours outside sRGB as negative
+  values. Glass and the 3D room limit light to the output's peak in that unit. Glass adds no light above its backdrop.
+- **Output depth:** a monitor rule's `bitdepth` can be 8, 10, 12 or 16. Above 10 the compositor scans out from 16 bits per
+  channel and lets the link go that deep. If the output refuses, it falls back to 10 bits, then 8. The Displays app and
+  `mios-displays apply OUTPUT --bitdepth N` can ask for it, and the app offers only depths the link carries. Both go back
+  on their own when the compositor does not reach it. Hyprland reports the buffer, so a 16-bit buffer reads back as 12-bit.
+- **Profile:** one profile for each output holds refresh, depth, primaries, transfer function, reference white and peak
+  luminance. It is worked out again on hotplug, on a mode change and when a window moves to another output. User
+  preferences win.
+- **Fallback:** when the wanted mode does not fit, the best stable mode that fits is used and each compromise is reported. An
+  unsupported mode is never forced.
+- **Handoffs:** native HDR passes through the Ship and 2Ship renderers, the 2D desktop, the 3D room, glass, ShaderGlass,
+  extensions, HUD, wallpaper, neural scaling and frame generation. Processing is linear and high precision, with one
+  conversion for each path. A gamma table, stretched SDR or a nested game compositor does not count as native HDR.
+- **Evidence:** a 10-bit framebuffer, an FP16 buffer or an HDR badge on the monitor does not prove the depth on the cable.
+  Report it as measured only when the driver or the display states the depth of the running signal.
+- **Kept apart:** real and generated frame rate, GPU time, pacing and latency. Also mastering peak, panel peak, sustained
+  brightness and reference white.
+
+`mios-displays link [OUTPUT]` is the first check. For each output it reads the EDID, the connector and the link, and lists in
+`options` the resolution, refresh and depth combinations that hold together at full chroma. `best` marks the real trade-offs:
+no other option is at least as good in all three. The Displays app offers those as Best combinations. A lower resolution can free
+bandwidth for more refresh or depth, so nothing is ranked by one maximum alone.
+
+- **Between the listed rates:** `[desktop.displays].between_refresh_hz` names rates to offer at each listed size, when the
+  display's refresh range allows them. MiOS runs the fastest listed timing at a slower clock. An extended-vblank mode keeps
+  the fast clock and so leaves no room for depth. On the reference machine 2560x1440 at 90 Hz takes 372 MHz this way and
+  carries 12 bits over HDMI 2.0; the extended-vblank one takes 593 MHz and carries 8. Such a mode is calculated, and the
+  display may still refuse it, so it goes back on its own unless it is kept.
+- **HDMI:** the source counts as HDMI 2.1 only when the kernel lists a mode that HDMI 2.0 cannot carry. A 4K mode at 120 Hz is no
+  proof, because the kernel also lists it for 4:2:0 color on HDMI 2.0. Cables do not report their rating, so `cable.detected` is false.
+- **DisplayPort and USB-C:** the link in use is read from the display's registers. It has trained through the source, the cable
+  and the display, so it limits all three. Reading it needs root; without it the output reports an error and no options.
+
+The result is calculated, so `measured_wire_depth` is null. Compression is not assumed. The driver picks the depth it sends, and
+the compositor's own buffer can be shallower than the link allows.
+
+On the reference machine this explains the missing 240 Hz mode: the display's 2560x1440 timing at 239.97 Hz needs
+1056.75 MHz, and the HDMI 2.0 output stops at 600 MHz. At 143.99 Hz (593.75 MHz) only 8 bits fit in full chroma. The display's own
+HDMI 2.1 input would carry 12 bits at 239.97 Hz.
 
 ## Living wallpaper
 
@@ -61,6 +317,39 @@ same output settings. Deduplicate descriptors by device and DRM client ID. Repor
 GPU separately. `hyprctl mios-pacing status` shows frame callbacks and the compositor's render meter.
 Neither measures physical scanout. `MIOS_WALLPAPER_SOFTWARE_TEST=1 MIOS_CASE=wallpaper cargo test --manifest-path src/mios-rs/Cargo.toml -p mios-tests hyprland_and_3d`
 checks stills, motion and the identity of surviving wallpaper windows using Qt, Xvfb and software rendering.
+
+## GPU time per pass
+
+`hyprctl mios-pacing status` also reports where the compositor's GPU time goes. For each output, `gpu.render` covers
+its own frame and `gpu.export` the capture copies made after it for screen sharing and remote viewers.
+
+| Pass | Work |
+|---|---|
+| `compose` | the compositor's own elements, without the 3D room |
+| `convert` | color conversion, screen shader and the write to the output buffer |
+| `mirror_copy` | the extra copy of the output that a mirror or a screen share needs |
+| `export` | drawing one capture into a client's buffer |
+| `room_capture`, `dome_capture` | the 3D room's window and wallpaper snapshots |
+| `room_scene`, `room_resolve`, `room_composite` | the 3D scene, its MSAA resolve, and its reduction onto the output |
+| `glass_copy`, `glass_blur`, `glass_refract` | backdrop copies, blur, and drawing the refracting panes |
+
+- Each moment belongs to one pass, so the passes add up without double counting. A pass that was reused reports
+  `runs` 0 and no time. `frame` identifies the sampled frame; `cpu_mean_ms` is the time spent submitting the work.
+- The cost of a remote viewer is `export` plus the `mirror_copy` of the output it watches. Cursor-only captures
+  are not timed.
+- Results are read on later frames. When six frames of an output are still waiting, the next one goes untimed.
+  GPU resets, clock changes and impossible intervals are discarded and counted in `gpu.timer`.
+- Each pass and the whole frame (`total`) report p50, p95 and p99 over the last two seconds, with `age_ms` of the newest
+  sample. `gpu.timer` counts the lost samples and the CPU time spent reading them. `poll_over_budget` is true when that
+  reading averages more than 0.05 ms per frame.
+- `timeline` joins each timed frame to its own presentation by commit ID and counts the last two seconds.
+  `gpu_late` is a late frame whose GPU work alone is longer than the refresh interval. `other_late` had GPU time to
+  spare. `not_demanded` was started a full interval after the last presentation (idle, or a frame cap), and
+  `adaptive_sync`, `no_clock` and `unsampled` frames are not judged. Two commits that cannot be told apart are
+  counted in `ambiguous` and not joined.
+- A driver without `GL_EXT_disjoint_timer_query` reports `supported` false with the reason. The room's passes need
+  both plugins. Nothing steers on these times yet. `gpu_timers = false` in `[desktop.hyprland.mios-pacing.config]`
+  writes no queries.
 
 ## Power profiles
 

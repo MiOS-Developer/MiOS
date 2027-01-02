@@ -1,5 +1,8 @@
 // AI-hint: xtask -- build-resolver, regen, and artifact-prompt, which renders the repo-root ARTIFACT-PROMPT.md from mios.toml [artifacts.daily] through usr/share/mios/templates/artifact-prompt; --check is its regenerate-and-diff gate.
 // AI-related: tools/native/Cargo.toml, automation/98-drift-checks.sh, tools/sync-generated.sh, usr/share/mios/mios.toml, usr/share/mios/templates/artifact-prompt, ARTIFACT-PROMPT.md
+mod glass_scaler;
+mod resampler;
+
 use std::env;
 use std::process::Command;
 
@@ -35,9 +38,11 @@ fn main() {
             println!("[xtask] Regeneration complete.");
         }
         "artifact-prompt" => std::process::exit(artifact_prompt::run(&args[1..])),
+        "glass-scaler" => std::process::exit(glass_scaler::run(&args[1..])),
+        "resampler" => std::process::exit(resampler::run(&args[1..])),
         _ => {
             println!(
-                "Usage: cargo xtask <build-resolver|regen|artifact-prompt [--root DIR] [--check]>"
+                "Usage: cargo xtask <build-resolver|regen|artifact-prompt [--root DIR] [--check]|glass-scaler [--root DIR] [--check|--glsl|--score]|resampler [--root DIR] [--check|--glsl|--score]>"
             );
         }
     }

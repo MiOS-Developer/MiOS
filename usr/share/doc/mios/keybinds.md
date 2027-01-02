@@ -724,7 +724,7 @@ left stick sets the volume from a nested seat too.
 | Super+F12 | Hypr3D room |
 | Print, Super+Shift+S / Shift+Print / Alt+Print / Ctrl+Print | screenshot region / output / window / all (bypass Super+Ctrl+Print over captured apps and VMs; Print keeps exactly one handle) |
 | Ctrl+Alt+Shift+T / A / G / M | terminal / AI / agents / system monitor |
-| Super+Ctrl+= / - / 0, Super+Ctrl+wheel | session scale (live over captured apps and VMs) |
+| Super+Ctrl+= / - / 0, Super+Ctrl+wheel | session scale in 1 % steps, 33.3 % to 400 %; a held key keeps stepping (live over captured apps and VMs) |
 | Super+Ctrl+P / F / M | VM passthrough latch / VM fullscreen / Looking Glass command key (held) |
 | Ctrl+Super (press both, release, no other key) | the tmux-os launcher (section 4.2): the focused terminal's tmux-os client, else a new terminal |
 | tmux `Ctrl-b` + one key | MiOS-Tmux prefix table (section 4.1); `Ctrl-b Space` opens the tmux-os launcher |

@@ -129,9 +129,13 @@ pub mod model {
 }
 pub mod edid_timing;
 pub mod framerate;
+pub mod governor;
 pub mod palette;
 pub mod ports;
+pub mod pressure;
 pub mod quadlets;
+pub mod render_view;
+pub mod scale;
 pub mod sigstore;
 pub mod terminal_tuis;
 pub mod tolerant;

@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod link;
 mod model;
 
 use model::{Change, Monitor, Rule};
@@ -20,7 +21,7 @@ const USAGE: &str = "mios-displays -- MiOS monitor settings backend (Hyprland, S
 USAGE:
     mios-displays list                       Outputs, modes, saved SSOT layout, settings (JSON)
     mios-displays apply OUTPUT [--mode WxH@Hz|preferred|highres|highrr] [--position XxY|auto]
-                     [--scale S] [--transform 0-7] [--color-mode hdr|sdr] [--sdr-brightness 0.5-2] [--enable|--disable] [--confirm SECS]
+                     [--scale S] [--transform 0-7] [--color-mode hdr|sdr] [--bitdepth 8|10|12|16] [--sdr-brightness 0.5-2] [--enable|--disable] [--confirm SECS]
                                              Validate and apply live; reverts after SECS
                                              (default [desktop.displays].confirm_seconds; 0 = no timer)
                                              unless `confirm` runs first
@@ -32,6 +33,9 @@ USAGE:
     mios-displays suggest                    Recommended mode/refresh/scale per output, computed from
                                              what each output reports (native size, highest refresh,
                                              EDID physical size vs [desktop.displays.setup].reference_dpi)
+    mios-displays link [OUTPUT]              The resolution, refresh and color depth combinations each output
+                                             can carry together, from the EDID, the connector and the link
+                                             (read only, calculated, not measured)
     mios-displays gui [--setup]              Open the Displays app ([desktop.displays].ui); --setup opens
                                              the guided first-logon mode with the recommendation preselected
     mios-displays firstrun                   Once per user (marker [desktop.displays.setup].marker under
@@ -71,6 +75,7 @@ fn run(mut args: Vec<String>) -> Result<Value, String> {
         "save" => cmd_save(args),
         "gui" => cmd_gui(args),
         "suggest" => cmd_suggest(),
+        "link" => cmd_link(args),
         "firstrun" => cmd_firstrun(),
         "setup-done" => cmd_setup_done(),
         other => Err(format!("unknown command {other:?}; see --help")),
@@ -191,6 +196,22 @@ fn ignore_prefixes() -> &'static [String] {
     })
 }
 
+/// [desktop.displays].between_refresh_hz; none when it is missing.
+fn between_rates() -> &'static [f64] {
+    static RATES: OnceLock<Vec<f64>> = OnceLock::new();
+    RATES.get_or_init(|| {
+        layered()
+            .ok()
+            .and_then(|d| at(&d, "desktop.displays.between_refresh_hz").cloned())
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| v.as_float().or_else(|| v.as_integer().map(|n| n as f64)))
+            .filter(|hz| hz.is_finite() && *hz > 0.0)
+            .collect()
+    })
+}
+
 fn monitors() -> Result<Vec<Monitor>, String> {
     let raw = hyprctl(&["-j", "monitors", "all"])?;
     let v: Value = serde_json::from_str(&raw).map_err(|e| format!("hyprctl monitors: {e}"))?;
@@ -201,14 +222,121 @@ fn monitors() -> Result<Vec<Monitor>, String> {
         .map(Monitor::from_json)
         .collect::<Result<Vec<_>, _>>()?;
     let skip = ignore_prefixes();
+    let rates = between_rates();
     Ok(all
         .into_iter()
+        .map(|mut m| {
+            // A display without a readable EDID keeps only the modes it lists.
+            if let Ok(edid) = edid_of(&m.name) {
+                m.between = model::between_modes(&m.modes(), &edid, rates);
+            }
+            m
+        })
         .filter(|m| {
             !skip
                 .iter()
                 .any(|p| !p.is_empty() && m.name.starts_with(p.as_str()))
         })
         .collect())
+}
+
+/// The EDID the kernel read from the display on connector `name`.
+fn edid_of(name: &str) -> Result<Vec<u8>, String> {
+    let dir = Path::new("/sys/class/drm");
+    let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for e in entries.flatten() {
+        let file = e.file_name();
+        let connector = file.to_string_lossy().into_owned();
+        if connector.split_once('-').is_some_and(|(_, n)| n == name) {
+            let path = e.path().join("edid");
+            let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if !bytes.is_empty() {
+                return Ok(bytes);
+            }
+        }
+    }
+    Err(format!("{name}: no EDID"))
+}
+
+/// The DisplayPort link in use on connector `name` and the display's best one. The registers need root.
+fn dp_link_of(name: &str) -> Result<(link::Link, Option<link::Link>), String> {
+    use std::os::unix::fs::FileExt;
+    let entries = fs::read_dir("/sys/class/drm").map_err(|e| e.to_string())?;
+    let connector = entries
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|f| f.to_str())
+                .and_then(|f| f.split_once('-'))
+                .is_some_and(|(_, n)| n == name)
+        })
+        .ok_or_else(|| format!("{name}: no connector"))?;
+    let aux = fs::read_dir(&connector)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("drm_dp_aux"))
+        .ok_or_else(|| format!("{name}: no DisplayPort channel"))?;
+    let node = Path::new("/dev").join(aux.file_name());
+    let file = fs::File::open(&node).map_err(|e| format!("{}: {e}", node.display()))?;
+    let read = |at: u64| {
+        let mut b = [0u8; 16];
+        file.read_exact_at(&mut b, at).map(|()| b)
+    };
+    let caps = read(0).map_err(|e| format!("{name}: {e}"))?;
+    let status = read(0x100).map_err(|e| format!("{name}: {e}"))?;
+    let extended = read(0x2200).unwrap_or_default();
+    let (now, max) = link::dp_links(&caps, &status, &extended);
+    Ok((now.ok_or_else(|| format!("{name}: no trained link"))?, max))
+}
+
+/// The link report of one output. A link that cannot be read is an error, never a guess.
+fn link_of(m: &Monitor) -> Result<Value, String> {
+    let sink = link::Sink::from_edid(&edid_of(&m.name)?)?;
+    let trained = if m.name.starts_with("HDMI-") {
+        None
+    } else if m.name.starts_with("DP-") || m.name.starts_with("eDP-") {
+        Some(dp_link_of(&m.name)?)
+    } else {
+        return Err("this connector type is not modelled".into());
+    };
+    let between: Vec<link::Timing> = m
+        .between
+        .iter()
+        .map(|(mode, t)| link::Timing {
+            clock_khz: t.clock_khz.into(),
+            width: t.hdisplay,
+            height: t.vdisplay,
+            mhz: (mode.refresh * 1000.0).round() as u64,
+        })
+        .collect();
+    let modes = m.modes();
+    let listed = |t: &link::Timing| {
+        modes.iter().any(|o| {
+            (o.width, o.height) == (t.width, t.height) && (o.refresh - t.hz()).abs() < 0.05
+        })
+    };
+    Ok(link::report(&sink, trained, &between, listed))
+}
+
+fn cmd_link(mut args: Vec<String>) -> Result<Value, String> {
+    let only = (!args.is_empty()).then(|| args.remove(0));
+    no_extra(&args)?;
+    let all = monitors()?;
+    if let Some(o) = only.as_ref().filter(|o| !all.iter().any(|m| m.name == **o)) {
+        return Err(format!("unknown output {o:?}"));
+    }
+    let outputs: Vec<Value> = all
+        .iter()
+        .filter(|m| only.as_ref().is_none_or(|o| *o == m.name))
+        .map(|m| {
+            match link_of(m) {
+                Ok(link) => json!({"name": m.name, "framebuffer_bpc": m.bitdepth, "refresh_hz": m.refresh, "link": link}),
+                Err(e) => json!({"name": m.name, "error": e}),
+            }
+        })
+        .collect();
+    Ok(json!({"ok": true, "outputs": outputs}))
 }
 
 fn eval(lua: &str) -> Result<(), String> {
@@ -233,7 +361,7 @@ fn shows(m: &Monitor, r: &Rule) -> bool {
         }
     }
     if model::active_color_mode(&r.color_management, r.bitdepth) != "unknown"
-        && (m.color_management != r.color_management || m.bitdepth != r.bitdepth)
+        && (m.color_management != r.color_management || !model::same_depth(m.bitdepth, r.bitdepth))
     {
         return false;
     }
@@ -244,7 +372,7 @@ fn shows(m: &Monitor, r: &Rule) -> bool {
             .as_ref()
             .zip(r.hdr.as_ref())
             .is_some_and(|(actual, wanted)| {
-                actual.bitdepth == wanted.bitdepth
+                model::same_depth(actual.bitdepth, wanted.bitdepth)
                     && actual.cm == wanted.cm
                     && (actual.sdr_brightness - wanted.sdr_brightness).abs() < 0.001
                     && (actual.sdr_saturation - wanted.sdr_saturation).abs() < 0.001
@@ -560,7 +688,7 @@ fn hdr_mapping_from_toml(profile: &toml::Value) -> Option<model::HdrMapping> {
         number("sdr_max_luminance")?,
     );
     (matches!(cm, "hdr" | "hdredid")
-        && bitdepth == 10
+        && u8::try_from(bitdepth).is_ok_and(model::hdr_depth)
         && [brightness, saturation, minimum, maximum]
             .iter()
             .all(|value| value.is_finite()))
@@ -583,9 +711,23 @@ fn cmd_list() -> Result<Value, String> {
         json!({"remaining": p.get("deadline").and_then(Value::as_u64).map(|d| d.saturating_sub(now())),
                "token": p.get("token")})
     });
+    // The scale keys' ladder ([desktop.scaling] session_*), when the compositor takes every step of it.
+    let rung = |k: &str| {
+        at(&data, &format!("desktop.scaling.session_{k}"))
+            .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+    };
+    let range = mios_resolver::scale::any_scale(&data)
+        .then(|| Some(json!({"min": rung("min")?, "max": rung("max")?, "step": rung("step")?})))
+        .flatten();
+    let options: serde_json::Map<String, Value> = ms
+        .iter()
+        .filter_map(|m| Some((m.name.clone(), link_of(m).ok()?["options"].take())))
+        .collect();
     Ok(json!({
         "ok": true,
         "monitors": monitors_json(&ms),
+        "link_options": options,
+        "scale_range": range,
         "saved": serde_json::to_value(at(&data, "desktop.hyprland.monitors").cloned()
             .unwrap_or(toml::Value::Table(Default::default()))).map_err(|e| e.to_string())?,
         "settings": serde_json::to_value(&s).map_err(|e| e.to_string())?,
@@ -599,6 +741,7 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
     let mut change = Change {
         mode: take(&mut args, "--mode")?,
         position: take(&mut args, "--position")?,
+        any_scale: mios_resolver::scale::any_scale(&data),
         ..Default::default()
     };
     if let Some(v) = take(&mut args, "--scale")? {
@@ -608,6 +751,9 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
         change.transform = Some(v.parse().map_err(|_| format!("invalid transform {v:?}"))?);
     }
     change.color_mode = take(&mut args, "--color-mode")?;
+    if let Some(v) = take(&mut args, "--bitdepth")? {
+        change.bitdepth = Some(v.parse().map_err(|_| format!("invalid bit depth {v:?}"))?);
+    }
     if let Some(v) = take(&mut args, "--sdr-brightness")? {
         change.sdr_brightness = Some(
             v.parse()
@@ -960,14 +1106,17 @@ fn merged_fragment(
                 && current
                     .get("bitdepth")
                     .and_then(toml::Value::as_integer)
-                    .is_some_and(|v| matches!(v, 8 | 10));
+                    .is_some_and(|v| u8::try_from(v).is_ok_and(|v| model::DEPTHS.contains(&v)));
             if active_sdr
                 && !current.contains_key("hdr_preset")
                 && old
                     .get("cm")
                     .and_then(toml::Value::as_str)
                     .is_some_and(|cm| matches!(cm, "hdr" | "hdredid"))
-                && old.get("bitdepth").and_then(toml::Value::as_integer) == Some(10)
+                && old
+                    .get("bitdepth")
+                    .and_then(toml::Value::as_integer)
+                    .is_some_and(|v| u8::try_from(v).is_ok_and(model::hdr_depth))
             {
                 let mut preset = toml::map::Map::new();
                 for key in [
@@ -1737,6 +1886,96 @@ mod save_tests {
     }
 
     /// The real projection over a temp host tier, using the workspace mios-gen.
+    #[test]
+    fn a_rate_between_the_listed_ones_uses_its_own_timing_and_fits_more_depth() {
+        // 2560x1440 at 143.991 Hz, 593.75 MHz, in a base block with a 48-240 Hz range.
+        let mut edid = vec![0u8; 128];
+        edid[..8].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 0]);
+        let fast = mios_resolver::edid_timing::Timing {
+            clock_khz: 593_750,
+            hdisplay: 2560,
+            hsync_start: 2608,
+            hsync_end: 2640,
+            htotal: 2720,
+            vdisplay: 1440,
+            vsync_start: 1443,
+            vsync_end: 1448,
+            vtotal: 1516,
+            hsync_positive: true,
+            vsync_positive: false,
+        };
+        edid[54..72].copy_from_slice(&fast.to_dtd().unwrap());
+        edid[72..82].copy_from_slice(&[0, 0, 0, 0xFD, 0, 48, 240, 30, 255, 106]);
+        let sum: u32 = edid.iter().map(|b| u32::from(*b)).sum();
+        edid[127] = ((256 - sum % 256) % 256) as u8;
+        let mut live = model::Monitor::from_json(&json!({
+            "name": "TEST-90", "width": 2560, "height": 1440, "refreshRate": 143.991, "x": 0, "y": 0,
+            "scale": 1.0, "colorManagementPreset": "hdr", "currentFormat": "XRGB2101010",
+            "sdrBrightness": 1.0, "sdrSaturation": 1.0, "sdrMinLuminance": 0.2, "sdrMaxLuminance": 200,
+            "availableModes": ["2560x1440@143.99Hz", "2560x1440@59.95Hz"],
+            "hardwareDetails": {"hdr": true, "bt2020": true}
+        }))
+        .unwrap();
+        let ask = |mode: &str| Change {
+            output: "TEST-90".into(),
+            mode: Some(mode.into()),
+            ..Default::default()
+        };
+        assert!(ask("2560x1440@90").validate(&[live.clone()]).is_err());
+        live.between = model::between_modes(&live.modes(), &edid, &[30.0, 60.0, 90.0, 200.0]);
+        // 30 Hz is under the display's range, 60 is listed already, 200 is above its fastest listed timing.
+        assert_eq!(live.between.len(), 1);
+        let name = live.between[0].0.render();
+        assert!(live.to_json()["modes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(name)));
+        let rule = ask(&name).validate(&[live.clone()]).unwrap();
+        assert!(rule.mode.starts_with("modeline 372 2560 "), "{}", rule.mode);
+        assert!(!shows(&live, &rule));
+        live.refresh = live.between[0].0.refresh;
+        assert!(shows(&live, &rule));
+        // Saved or restored later, the live mode keeps its timing instead of a bare WxH@Hz.
+        assert_eq!(Rule::of(&live).mode, rule.mode);
+        assert_eq!(
+            ask("2560x1440@59.95").validate(&[live]).unwrap().mode,
+            "2560x1440@59.95"
+        );
+    }
+
+    #[test]
+    fn a_deep_color_request_is_applied_read_back_and_bounded() {
+        let output = |format: &str| {
+            model::Monitor::from_json(&json!({
+                "name": "TEST-12", "width": 2560, "height": 1440, "refreshRate": 60.0, "x": 0, "y": 0,
+                "scale": 1.0, "colorManagementPreset": "hdr", "currentFormat": format,
+                "sdrBrightness": 1.0, "sdrSaturation": 1.0, "sdrMinLuminance": 0.2, "sdrMaxLuminance": 200,
+                "availableModes": ["2560x1440@60.00"], "hardwareDetails": {"hdr": true, "bt2020": true}
+            }))
+            .unwrap()
+        };
+        let ask = |bitdepth| Change {
+            output: "TEST-12".into(),
+            bitdepth: Some(bitdepth),
+            ..Default::default()
+        };
+        let ten = output("XRGB2101010");
+        let rule = ask(12).validate(&[ten.clone()]).unwrap();
+        assert!(model::lua_rule(&rule).contains("bitdepth = 12, cm = \"hdr\""));
+        // A compositor that stays at 10 or drops to 8 bits has not done what was asked, so the change reverts.
+        assert!(!shows(&ten, &rule));
+        assert!(!shows(&output("XRGB8888"), &rule));
+        let deep = output("XBGR16161616");
+        assert!(shows(&deep, &rule));
+        assert_eq!(model::active_color_mode("hdr", deep.bitdepth), "HDR");
+        assert_eq!(Rule::of(&deep).bitdepth, 12);
+        assert!(shows(&deep, &ask(16).validate(&[ten.clone()]).unwrap()));
+        assert!(!shows(&deep, &ask(10).validate(&[deep.clone()]).unwrap()));
+        for refused in [0, 8, 11, 14] {
+            assert!(ask(refused).validate(&[ten.clone()]).is_err(), "{refused}");
+        }
+    }
+
     #[test]
     fn real_projection_renders_the_staged_candidate() {
         let mut saved = Monitors::new();

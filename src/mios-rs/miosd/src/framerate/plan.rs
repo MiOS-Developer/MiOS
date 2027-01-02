@@ -28,6 +28,8 @@ pub struct Monitor {
     pub y: i64,
     pub scale: f64,
     pub transform: i64,
+    /// the framebuffer format, "" when the compositor does not report one
+    pub format: String,
     /// make|model|serial: the panel identity bad modes are keyed by
     pub identity: String,
     /// the panel's EDID timings (sysfs; None for a virtual output or an unreadable EDID)
@@ -106,6 +108,7 @@ pub fn parse_monitors(v: &Json) -> Vec<Monitor> {
                 y: f(m, "y") as i64,
                 scale: m.get("scale").and_then(Json::as_f64).unwrap_or(1.0),
                 transform: f(m, "transform") as i64,
+                format: s(m, "currentFormat"),
                 identity: format!("{}|{}|{}", s(m, "make"), s(m, "model"), s(m, "serial")),
                 edid: None,
                 name,
@@ -596,6 +599,7 @@ pub fn state(
     let r = &plan.rates;
     State {
         adaptive: None,
+        views: Vec::new(),
         version: STATE_VERSION,
         pid,
         seq,

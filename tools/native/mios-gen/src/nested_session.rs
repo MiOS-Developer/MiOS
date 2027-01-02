@@ -50,13 +50,27 @@ pub const TARGETS: [&str; 7] = [
 
 /// The fit scale for a viewport: the largest-fitting scale for the logical width x height, clamped, then the nearest
 /// multiple of 1/120 (Wayland fractional scale) whose logical size is whole in both axes, so the compositor never
-/// substitutes a scale of its own. Shared by the projection and its test.
+/// substitutes a scale of its own. A zoomed session under a compositor that takes any scale keeps the exact 1/120 step.
+/// "native" shows the desktop at the host's own size: the session's pixels per logical host pixel (`density`) are then its
+/// scale, so a dense canvas makes the picture finer and not smaller.
+/// Shared by the projection and its test.
 const NESTED_SCALE_LUA: &str = r#"
-local function nested_scale(w,h)
- if nested_fit.mode ~= 'fit' then return 1 end
- local s = math.min(w/nested_fit.w, h/nested_fit.h) * (nested_fit.zoom or 1)
+-- aquamarine-mios-density.patch gives the output a physical size of 1/96 inch per logical host pixel, which Lua reads in
+-- whole millimetres; without the patch there is none.
+local function nested_density(m)
+ local mm = (m.physical_width or 0) + (m.physical_height or 0)
+ if mm <= 0 then return 1 end
+ local k = math.floor((m.width+m.height) / ((mm+1)*96/25.4) * 120 + 0.5)
+ return math.max(0.1, math.min(8, k/120))
+end
+local function nested_scale(w,h,density)
+ local zoom = nested_fit.zoom or 1
+ local s = (density or 1) * zoom
+ if nested_fit.mode == 'fit' then s = math.min(w/nested_fit.w, h/nested_fit.h) * zoom
+ elseif zoom == 1 then return s end
  s = math.max(nested_fit.min, math.min(nested_fit.max, s))
  local k = math.floor(s*120+0.5)
+ if nested_fit.any and zoom ~= 1 then return k/120 end
  local lo, hi = math.ceil(nested_fit.min*120), math.floor(nested_fit.max*120)
  for d = 0, 240 do
   for _, c in ipairs({k-d, k+d}) do
@@ -259,7 +273,8 @@ pub fn project_for(data: &Value, scale_mode: Option<&str>) -> Result<String, Str
         .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
         .filter(|v| *v > 0.0 && *v <= 1.0)
         .unwrap_or(0.125);
-    out+=&format!("local nested_fit={{mode='{mode}',w={width},h={height},min={smin},max={smax},zoom=1,zstep={zstep}}}\n");
+    let any = mios_resolver::scale::any_scale(data);
+    out+=&format!("local nested_fit={{mode='{mode}',w={width},h={height},min={smin},max={smax},zoom=1,zstep={zstep},any={any}}}\n");
     out += r#"
 local nested_modes = {}
 "#;
@@ -267,10 +282,11 @@ local nested_modes = {}
     out += r#"
 local function nested_reflow()
  for _,m in ipairs(hl.get_monitors()) do
-  local mode = string.format('%dx%d',m.width,m.height)
-  if m.width > 0 and m.height > 0 and nested_modes[m.name] ~= mode then
-   nested_modes[m.name] = mode
-   hl.monitor({output=m.name,mode=mode,position=m.x..'x'..m.y,scale=nested_scale(m.width,m.height),transform=m.transform})
+  local mode, density = string.format('%dx%d',m.width,m.height), nested_density(m)
+  local seen = mode..'@'..density
+  if m.width > 0 and m.height > 0 and nested_modes[m.name] ~= seen then
+   nested_modes[m.name] = seen
+   hl.monitor({output=m.name,mode=mode,position=m.x..'x'..m.y,scale=nested_scale(m.width,m.height,density),transform=m.transform})
   end
  end
 end
@@ -282,13 +298,14 @@ function mios_nested_zoom(dir)
  local m = hl.get_monitors()[1]
  if dir ~= 'up' and dir ~= 'down' then nested_fit.zoom = 1
  elseif m and m.width > 0 and m.height > 0 then
-  local cur = nested_scale(m.width, m.height)
+  local density = nested_density(m)
+  local cur = nested_scale(m.width, m.height, density)
   local z = nested_fit.zoom or 1
   for _ = 1, 64 do
    z = z + (dir == 'up' and nested_fit.zstep or -nested_fit.zstep)
    if z < 0.05 or z > 8 then break end
    nested_fit.zoom = z
-   local s = nested_scale(m.width, m.height)
+   local s = nested_scale(m.width, m.height, density)
    if (dir == 'up' and s > cur + 1e-9) or (dir == 'down' and s < cur - 1e-9) then break end
   end
  end
@@ -2555,6 +2572,78 @@ mod tests {
         assert!(rows[3][0] >= 0.25, "clamped low: {:?}", rows[3]);
         assert!(rows[4][0] <= 2.0, "clamped high: {:?}", rows[4]);
         assert_eq!(rows[6][0], 1.0, "native maps pixels 1:1");
+    }
+    #[test]
+    fn a_zoomed_nested_session_steps_by_one_percent_when_any_scale_is_taken() {
+        let lua = ["/usr/bin/luajit", "/usr/bin/lua"]
+            .into_iter()
+            .map(std::path::Path::new)
+            .find(|p| p.is_file())
+            .expect("a Lua interpreter");
+        let src = format!("local nested_fit={{mode='fit',w=1280,h=800,min=0.25,max=2,any=true}}\n{NESTED_SCALE_LUA}\nfor p = 100, 110 do nested_fit.zoom = p/100 io.write(math.floor(nested_scale(1280,800)*120+0.5),'\\n') end");
+        let out = std::process::Command::new(lua)
+            .arg("-e")
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let got: Vec<i64> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.parse().unwrap())
+            .collect();
+        let want: Vec<i64> = (100..=110)
+            .map(|p| mios_resolver::scale::nearest(p as f64 / 100.0))
+            .collect();
+        assert_eq!(got, want, "100 %, 101 % .. 110 %");
+    }
+    #[test]
+    fn a_native_session_is_scaled_by_the_pixels_of_its_canvas_and_zooms() {
+        let lua = ["/usr/bin/luajit", "/usr/bin/lua"]
+            .into_iter()
+            .map(std::path::Path::new)
+            .find(|p| p.is_file())
+            .expect("a Lua interpreter");
+        // the patched backend: whole pixels, and whole millimetres of 1/96 inch per logical pixel
+        let src = format!(
+            r#"local nested_fit={{mode='native',w=1280,h=800,min=0.25,max=8,any=true}}
+{NESTED_SCALE_LUA}
+for _,v in ipairs({{{{464,334}},{{1280,800}},{{2560,1440}},{{1101,2083}},{{640,480}}}}) do
+ for _,k in ipairs({{40,80,120,121,150,180,240,360,480}}) do
+  local m = {{width=math.floor(v[1]*k/120+0.5),height=math.floor(v[2]*k/120+0.5),
+   physical_width=math.floor(v[1]*25.4/96),physical_height=math.floor(v[2]*25.4/96)}}
+  local d = nested_density(m)
+  io.write(v[1],' ',k,' ',math.floor(d*120+0.5),' ',math.floor(nested_scale(m.width,m.height,d)*120+0.5),'\n')
+ end
+end
+nested_fit.zoom = 1.1
+io.write('0 ',nested_density({{width=1280,height=800}}),' 0 ',math.floor(nested_scale(1920,1200,1.5)*120+0.5),'\n')"#
+        );
+        let out = std::process::Command::new(lua)
+            .arg("-e")
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let rows: Vec<Vec<i64>> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.split_whitespace().map(|v| v.parse().unwrap()).collect())
+            .collect();
+        let (last, rows) = rows.split_last().unwrap();
+        assert_eq!(rows.len(), 45);
+        for r in rows {
+            let off = (r[1] - r[2]).abs();
+            assert!(off * 200 <= r[1].max(200), "within half a percent: {r:?}");
+            assert_eq!(r[2], r[3], "unzoomed, one host pixel stays one: {r:?}");
+        }
+        assert_eq!(*last, vec![0, 1, 0, 198], "no physical size: 1; 1.5 zoomed by 1.1");
     }
     #[test]
     fn nested_resize_interval_is_validated() {

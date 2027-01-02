@@ -2,6 +2,9 @@
 // AI-related: tools/native/mios-displays/src/main.rs, tools/native/mios-gen/src/render.rs (render_hyprland::monitor_rules), usr/share/mios/mios.toml [desktop.hyprland.monitors]
 // AI-functions: Monitor::from_json, parse_mode, Monitor::modes, Monitor::current_mode, Change::validate, lua_rule, fragment_toml
 
+use mios_resolver::edid_timing::{
+    detailed_timings, fastest_at, range_limits, slower_clock_modeline, Timing,
+};
 use serde_json::Value;
 
 pub const HDR_SDR_BRIGHTNESS_MIN: f64 = 0.5;
@@ -32,8 +35,11 @@ impl HdrMapping {
     }
 }
 
+/// The depth an output's buffer carries. Hyprland reports the buffer, not the link: 16 bits per channel is how both a
+/// 12-bit and a 16-bit rule scan out, so it reads as 12, the least either asks for.
 fn format_bitdepth(format: &str) -> u8 {
     match format {
+        "XRGB16161616" | "ARGB16161616" | "XBGR16161616" | "ABGR16161616" => 12,
         "XRGB2101010" | "ARGB2101010" | "XBGR2101010" | "ABGR2101010" => 10,
         "XRGB8888" | "ARGB8888" | "XBGR8888" | "ABGR8888" => 8,
         _ => 0,
@@ -60,10 +66,20 @@ fn hdr_hardware_capable(v: &Value) -> bool {
     hdr && (bt2020 || chroma_bt2020)
 }
 
+/// The depths a monitor rule can ask for, and the ones PQ needs.
+pub const DEPTHS: [u8; 4] = [8, 10, 12, 16];
+pub fn hdr_depth(bitdepth: u8) -> bool {
+    bitdepth >= 10 && DEPTHS.contains(&bitdepth)
+}
+/// Whether an output showing `live` is what a rule asking for `wanted` looks like.
+pub fn same_depth(live: u8, wanted: u8) -> bool {
+    live.min(12) == wanted.min(12)
+}
+
 pub fn active_color_mode(cm: &str, bitdepth: u8) -> &'static str {
-    if matches!(cm, "hdr" | "hdredid") && bitdepth == 10 {
+    if matches!(cm, "hdr" | "hdredid") && hdr_depth(bitdepth) {
         "HDR"
-    } else if cm == "srgb" && matches!(bitdepth, 8 | 10) {
+    } else if cm == "srgb" && DEPTHS.contains(&bitdepth) {
         "SDR"
     } else {
         "unknown"
@@ -84,6 +100,8 @@ pub struct Monitor {
     pub transform: i64,
     pub disabled: bool,
     pub focused: bool,
+    /// Modes between the listed ones, with the timing that makes each (see `between_modes`).
+    pub between: Vec<(Mode, Timing)>,
     pub available: Vec<String>,
     /// EDID physical size; 0 for virtual/headless outputs and projectors without one.
     pub physical_w_mm: u32,
@@ -114,6 +132,11 @@ pub const NAMED_MODES: [&str; 4] = ["preferred", "highres", "highrr", "maxwidth"
 
 /// Parse `1920x1080@144`, `1920x1080@144.00Hz` (hyprctl form) or `1920x1080`.
 pub fn parse_mode(s: &str) -> Option<(u32, u32, Option<f64>)> {
+    if s.starts_with("modeline ") {
+        let t = Timing::parse_modeline(s)?;
+        return (t.hdisplay > 0 && t.vdisplay > 0 && t.refresh_hz() > 0.0)
+            .then(|| (t.hdisplay, t.vdisplay, Some(t.refresh_hz())));
+    }
     let s = s.trim().trim_end_matches("Hz");
     let (size, hz) = match s.split_once('@') {
         Some((size, hz)) => (
@@ -131,7 +154,57 @@ pub fn parse_mode(s: &str) -> Option<(u32, u32, Option<f64>)> {
     (w > 0 && h > 0).then_some((w, h, hz))
 }
 
+/// Refresh rates the display does not list but its timing range allows: for each listed size, each of `rates` as the
+/// fastest listed timing run at a slower clock. A rate within 1 Hz of a listed one is left to that mode.
+pub fn between_modes(listed: &[Mode], edid: &[u8], rates: &[f64]) -> Vec<(Mode, Timing)> {
+    let same = |m: &Mode, t: &Timing| {
+        (m.width, m.height) == (t.hdisplay, t.vdisplay) && (m.refresh - t.refresh_hz()).abs() < 0.05
+    };
+    let timings: Vec<Timing> = detailed_timings(edid)
+        .into_iter()
+        .filter(|t| listed.iter().any(|m| same(m, t)))
+        .collect();
+    let limits = range_limits(edid);
+    let mut sizes: Vec<(u32, u32)> = timings.iter().map(|t| (t.hdisplay, t.vdisplay)).collect();
+    sizes.sort_unstable();
+    sizes.dedup();
+    let mut out = Vec::new();
+    for (width, height) in sizes {
+        let Some(base) = fastest_at(&timings, width, height) else {
+            continue;
+        };
+        for hz in rates {
+            if listed
+                .iter()
+                .any(|m| (m.width, m.height) == (width, height) && (m.refresh - hz).abs() < 1.0)
+            {
+                continue;
+            }
+            if let Ok(t) = slower_clock_modeline(&base, *hz, 0.05, limits.as_ref()) {
+                out.push((
+                    Mode {
+                        width,
+                        height,
+                        refresh: t.refresh_hz(),
+                    },
+                    t,
+                ));
+            }
+        }
+    }
+    out
+}
+
 impl Monitor {
+    /// The rule text for a mode: the display's own by name, one between them by its full timing. A `WxH@Hz` the display
+    /// does not list would make the compositor invent a timing.
+    pub fn mode_text(&self, mode: &Mode) -> String {
+        self.between
+            .iter()
+            .find(|(m, _)| m.render() == mode.render())
+            .map_or_else(|| mode.render(), |(_, t)| t.modeline())
+    }
+
     pub fn from_json(v: &Value) -> Result<Monitor, String> {
         let s = |k: &str| {
             v.get(k)
@@ -147,7 +220,7 @@ impl Monitor {
         let color_management = s("colorManagementPreset");
         let bitdepth = format_bitdepth(&s("currentFormat"));
         let hdr_capable = hdr_hardware_capable(v);
-        let active_hdr = matches!(color_management.as_str(), "hdr" | "hdredid") && bitdepth == 10;
+        let active_hdr = active_color_mode(&color_management, bitdepth) == "HDR";
         // Volatile values are current-mode readback only. They never synthesize
         // an inactive HDR preset while the compositor is in SDR.
         let hdr = active_hdr
@@ -187,8 +260,24 @@ impl Monitor {
                         .collect()
                 })
                 .unwrap_or_default(),
+            between: Vec::new(),
             name,
         })
+    }
+
+    /// The listed modes and the ones between them, each size's fastest first.
+    pub fn all_modes(&self) -> Vec<Mode> {
+        let mut all = self.modes();
+        for (mode, _) in &self.between {
+            let at = all
+                .iter()
+                .rposition(|m| {
+                    (m.width, m.height) == (mode.width, mode.height) && m.refresh > mode.refresh
+                })
+                .map_or(all.len(), |i| i + 1);
+            all.insert(at, *mode);
+        }
+        all
     }
 
     /// Distinct modes, in Hyprland's order (preferred first).
@@ -237,7 +326,7 @@ impl Monitor {
             "transform": self.transform,
             "disabled": self.disabled,
             "focused": self.focused,
-            "modes": self.modes().iter().map(Mode::render).collect::<Vec<_>>(),
+            "modes": self.all_modes().iter().map(Mode::render).collect::<Vec<_>>(),
             "physical_mm": [self.physical_w_mm, self.physical_h_mm],
             "hdr": self.hdr,
             "hdr_settings": self.hdr_settings.as_ref().or(self.hdr.as_ref()),
@@ -300,10 +389,13 @@ pub struct Change {
     pub mode: Option<String>,
     pub position: Option<String>,
     pub scale: Option<f64>,
+    /// The compositor takes every 1/120 scale ([desktop.hyprland.config.debug].disable_scale_checks).
+    pub any_scale: bool,
     pub transform: Option<i64>,
     pub disabled: Option<bool>,
     pub sdr_brightness: Option<f64>,
     pub color_mode: Option<String>,
+    pub bitdepth: Option<u8>,
 }
 
 /// A fully resolved monitor rule, ready to project.
@@ -325,7 +417,7 @@ impl Rule {
     pub fn of(m: &Monitor) -> Rule {
         Rule {
             output: m.name.clone(),
-            mode: m.current_mode().render(),
+            mode: m.mode_text(&m.current_mode()),
             position: m.position(),
             scale: m.scale,
             transform: m.transform,
@@ -399,7 +491,7 @@ impl Change {
                     )
                 })?;
                 let found = m
-                    .modes()
+                    .all_modes()
                     .into_iter()
                     .find(|a| {
                         a.width == w
@@ -407,7 +499,7 @@ impl Change {
                             && hz.is_none_or(|r| (a.refresh - r).abs() < 0.01)
                     })
                     .ok_or_else(|| format!("{} does not offer mode {mode:?}", m.name))?;
-                rule.mode = found.render();
+                rule.mode = m.mode_text(&found);
                 size = (w, h);
             }
         }
@@ -431,7 +523,10 @@ impl Change {
             }
             rule.scale = s;
         }
-        if size.0 > 0 && !scale_ok(size.0, size.1, rule.scale) {
+        if self.any_scale {
+            // Hyprland reports two decimals and clients are told 120ths: 1.01 is 121/120.
+            rule.scale = mios_resolver::scale::of(mios_resolver::scale::nearest(rule.scale));
+        } else if size.0 > 0 && !scale_ok(size.0, size.1, rule.scale) {
             return Err(format!(
                 "scale {} gives a fractional logical size for {}x{} (Hyprland would pick another scale)",
                 rule.scale, size.0, size.1
@@ -467,8 +562,33 @@ impl Change {
                 rule.bitdepth = settings.bitdepth;
             } else {
                 rule.color_management = "srgb".into();
-                rule.bitdepth = if m.bitdepth == 10 { 10 } else { 8 };
+                rule.bitdepth = m.bitdepth.max(8);
             }
+        }
+        if let Some(depth) = self.bitdepth {
+            if !DEPTHS.contains(&depth) {
+                return Err(format!(
+                    "invalid bit depth {depth}: expected 8, 10, 12 or 16"
+                ));
+            }
+            match active_color_mode(&rule.color_management, rule.bitdepth) {
+                "unknown" => {
+                    return Err(
+                        "cannot change bit depth while the active compositor mode is unknown"
+                            .into(),
+                    )
+                }
+                "HDR" if !hdr_depth(depth) => {
+                    return Err("HDR needs at least 10 bits per channel".into())
+                }
+                "HDR" => {
+                    if let Some(hdr) = rule.hdr.as_mut() {
+                        hdr.bitdepth = depth;
+                    }
+                }
+                _ => {}
+            }
+            rule.bitdepth = depth;
         }
         if let Some(b) = self.sdr_brightness {
             if !b.is_finite() || !(HDR_SDR_BRIGHTNESS_MIN..=HDR_SDR_BRIGHTNESS_MAX).contains(&b) {
@@ -758,6 +878,43 @@ mod tests {
         ] {
             assert!(c.validate(&mons).is_err(), "{c:?}");
         }
+    }
+
+    #[test]
+    fn every_percent_is_accepted_when_the_compositor_takes_any_scale() {
+        for percent in 67..=300 {
+            let asked = percent as f64 / 100.0;
+            let rule = change(|c| {
+                c.any_scale = true;
+                c.scale = Some(asked);
+            })
+            .validate(&hdmi())
+            .unwrap();
+            assert!(
+                (rule.scale - asked).abs() < 0.005,
+                "{percent}: {}",
+                rule.scale
+            );
+            assert!((rule.scale * 120.0 - (rule.scale * 120.0).round()).abs() < 1e-9);
+        }
+        // The range still holds, and a change of something else keeps a scale of that kind.
+        assert!(change(|c| {
+            c.any_scale = true;
+            c.scale = Some(9.0);
+        })
+        .validate(&hdmi())
+        .is_err());
+        let mut live = hdmi();
+        live[0].scale = 1.01;
+        let kept = |any_scale| {
+            change(|c| {
+                c.any_scale = any_scale;
+                c.mode = Some("1920x1080@144".into());
+            })
+            .validate(&live)
+        };
+        assert_eq!(kept(true).unwrap().scale, 121.0 / 120.0);
+        assert!(kept(false).is_err());
     }
 
     #[test]

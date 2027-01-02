@@ -7,7 +7,7 @@ import QtQuick.Controls as Controls
 import Quickshell as QS
 import Quickshell.Io
 import "." as MiOS
-import "../quickshell/Brightness.js" as Brightness
+import "Brightness.js" as Brightness
 
 QS.ShellRoot {
     id: root
@@ -18,6 +18,10 @@ QS.ShellRoot {
     property var monitors: []
     property var saved: ({})
     property var settings: ({})
+    // Per output: the resolution, refresh and depth combinations its link carries at full chroma (mios-displays link).
+    property var linkOptions: ({})
+    // {min, max, step} when the compositor takes every step, else null: then only the presets are offered.
+    property var scaleRange: null
     // Unapplied edits keyed by output: {mode, scale, transform, position, disabled}.
     property var edits: ({})
     property string selected: ""
@@ -70,6 +74,38 @@ QS.ShellRoot {
         if (action !== "list") console.info("mios-displays " + args.join(" "))
         backend.exec(["mios-displays"].concat(args))
     }
+    // The best trade-offs the link carries, each tied to the mode that selects it. Other modes are still below.
+    function tradeOffs(m) {
+        return (linkOptions[m.name] || []).filter(o => o.best).map(o => ({
+            value: (m.modes || []).find(md => sizeOf(md) === o.width + "x" + o.height && Math.abs(Number(rateOf(md)) - o.refresh_hz) < 0.05),
+            label: o.width + " × " + o.height + "  ·  " + Math.round(o.refresh_hz) + " Hz  ·  up to " + o.bpc + "-bit"
+        })).filter(o => o.value)
+    }
+    // The deepest full-chroma output the link carries in `mode`; 0 when it is not known.
+    function linkDepth(m, mode) {
+        const o = (linkOptions[m.name] || []).find(o => sizeOf(mode) === o.width + "x" + o.height && Math.abs(Number(rateOf(mode)) - o.refresh_hz) < 0.05)
+        return o ? o.bpc : 0
+    }
+    // Depths to offer: what the link carries, never below what HDR needs, and always the one in use.
+    function depths(m, mode) {
+        const hdr = value(m.name, "color_mode") === "HDR"
+        const most = linkDepth(m, mode) || m.bitdepth
+        return [8, 10, 12, 16].filter(d => d === m.bitdepth || (d <= most && (!hdr || d >= 10)))
+            .map(d => ({ value: d, label: d + "-bit" }))
+    }
+    // The presets, plus the scale in use when it is none of them.
+    function scalePresets(now) {
+        const all = (root.settings.scales || [1]).map(s => ({ value: s, label: Math.round(s * 100) + " %" }))
+        if (!all.find(o => String(o.value) === String(now))) all.push({ value: now, label: Math.round(now * 100) + " %" })
+        return all.sort((a, b) => a.value - b.value)
+    }
+    // One percent is a little more than 1/120, the finest step clients can be told.
+    function setScale(m, scale) {
+        if (!m || !root.scaleRange) return
+        const s = Math.max(root.scaleRange.min, Math.min(root.scaleRange.max, scale))
+        const same = Math.round(m.scale * 120) === Math.round(s * 120)
+        root.edit(m.name, "scale", same ? m.scale : Math.round(s * 120) / 120)
+    }
     function refresh() { run(["list"], "list") }
 
     function applyEdits() {
@@ -88,6 +124,7 @@ QS.ShellRoot {
             if (e.transform !== undefined) args.push("--transform", String(e.transform))
             if (e.position !== undefined) args.push("--position", e.position)
             if (e.color_mode !== undefined) args.push("--color-mode", String(e.color_mode).toLowerCase())
+            if (e.bitdepth !== undefined) args.push("--bitdepth", String(e.bitdepth))
             if (e.sdr_brightness !== undefined) args.push("--sdr-brightness", String(e.sdr_brightness))
             cmds.push(args)
         }
@@ -135,6 +172,8 @@ QS.ShellRoot {
                     root.monitors = r.monitors || []
                     root.saved = r.saved || {}
                     root.settings = r.settings || {}
+                    root.linkOptions = r.link_options || {}
+                    root.scaleRange = r.scale_range || null
                     if (!root.selectedMonitor && root.monitors.length)
                         root.selected = (root.monitors.find(m => m.focused) || root.monitors[0]).name
                     const p = Object.keys(root.saved).find(k => root.saved[k].primary === true)
@@ -337,7 +376,8 @@ QS.ShellRoot {
                         const sz = root.sizeOf(mode).split("x").map(Number)
                         const t = root.value(m.name, "transform") || 0
                         const s = root.value(m.name, "scale") || 1
-                        const w = (t % 2 ? sz[1] : sz[0]) / s, h = (t % 2 ? sz[0] : sz[1]) / s
+                        // as the compositor: a part of a pixel at the edge counts as one
+                        const w = Math.ceil((t % 2 ? sz[1] : sz[0]) / s - 0.01), h = Math.ceil((t % 2 ? sz[0] : sz[1]) / s - 0.01)
                         const pos = String(root.value(m.name, "position") || "0x0").split("x").map(Number)
                         return { x: isNaN(pos[0]) ? m.x : pos[0], y: isNaN(pos[1]) ? m.y : pos[1], w: w || 1, h: h || 1 }
                     }
@@ -441,6 +481,28 @@ QS.ShellRoot {
                         onChosen: v => root.edit(parent.m.name, "disabled", v)
                     }
 
+                    Label { text: "Best combinations"; color: theme.subtle; visible: bestCombinations.visible }
+                    Chooser {
+                        id: bestCombinations
+                        visible: options.length > 0
+                        options: root.tradeOffs(parent.m)
+                        current: parent.mode
+                        onChosen: v => {
+                            root.edit(parent.m.name, "mode", v)
+                            const deepest = root.depths(parent.m, v).filter(d => d.value <= root.linkDepth(parent.m, v)).pop()
+                            if (deepest) root.edit(parent.m.name, "bitdepth", deepest.value)
+                        }
+                    }
+
+                    Label { text: "Color depth"; color: theme.subtle; visible: colorDepth.visible }
+                    Chooser {
+                        id: colorDepth
+                        visible: options.length > 1
+                        options: root.depths(parent.m, parent.mode)
+                        current: root.value(parent.m.name, "bitdepth")
+                        onChosen: v => root.edit(parent.m.name, "bitdepth", v)
+                    }
+
                     Label { text: "Resolution"; color: theme.subtle }
                     Chooser {
                         options: [...new Set(parent.m.modes.map(root.sizeOf))].map(s => ({ value: s, label: s.replace("x", " × ") }))
@@ -461,10 +523,47 @@ QS.ShellRoot {
                     }
 
                     Label { text: "Scale"; color: theme.subtle }
-                    Chooser {
-                        options: (root.settings.scales || [1]).map(s => ({ value: s, label: Math.round(s * 100) + " %" }))
-                        current: root.value(parent.m.name, "scale")
-                        onChosen: v => root.edit(parent.m.name, "scale", v)
+                    ColumnLayout {
+                        id: scaleBox
+                        Layout.fillWidth: true
+                        spacing: theme.edgeMargin
+                        readonly property real now: displayGrid.m ? Number(root.value(displayGrid.m.name, "scale")) || 1 : 1
+                        readonly property real step: root.scaleRange ? root.scaleRange.step : 0.01
+                        readonly property bool editable: !root.busy && !root.pending && !!displayGrid.m && !root.value(displayGrid.m.name, "disabled")
+                        Chooser {
+                            options: root.scalePresets(scaleBox.now)
+                            current: scaleBox.now
+                            onChosen: v => root.edit(displayGrid.m.name, "scale", v)
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: !!root.scaleRange
+                            Pill {
+                                text: "−"
+                                enabled: scaleBox.editable
+                                onClicked: root.setScale(displayGrid.m, (Math.round(scaleBox.now / scaleBox.step) - 1) * scaleBox.step)
+                                Accessible.name: "Scale down one step"
+                            }
+                            Controls.Slider {
+                                id: scaleSlider
+                                Layout.fillWidth: true
+                                from: root.scaleRange ? Math.round(root.scaleRange.min * 100) : 100
+                                to: root.scaleRange ? Math.round(root.scaleRange.max * 100) : 100
+                                stepSize: scaleBox.step * 100
+                                wheelEnabled: true
+                                enabled: scaleBox.editable
+                                value: Math.round(scaleBox.now * 100)
+                                onMoved: root.setScale(displayGrid.m, value / 100)
+                                Accessible.name: "Display scale in percent"
+                            }
+                            Pill {
+                                text: "+"
+                                enabled: scaleBox.editable
+                                onClicked: root.setScale(displayGrid.m, (Math.round(scaleBox.now / scaleBox.step) + 1) * scaleBox.step)
+                                Accessible.name: "Scale up one step"
+                            }
+                            Label { text: Math.round(scaleBox.now * 100) + " %" }
+                        }
                     }
 
                     Label { text: "Rotation"; color: theme.subtle }

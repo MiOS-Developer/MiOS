@@ -827,10 +827,18 @@ pub fn finish(data: &Value, literal: &str) -> Result<String, String> {
                 continue;
             }
             let escape = is_bypass(&chord, &prefix) || always.contains(&chord);
-            let flags = if escape {
-                ",{dont_inhibit=true,submap_universal=true}"
-            } else {
-                ""
+            // repeat = true: holding the key keeps running the action at the keyboard's repeat rate.
+            let repeat = match binding.get("repeat") {
+                None => false,
+                Some(v) => v.as_bool().ok_or_else(|| {
+                    format!("[keybindings.global] {id}: repeat must be true or false")
+                })?,
+            };
+            let flags = match (escape, key && repeat) {
+                (true, true) => ",{dont_inhibit=true,submap_universal=true,repeating=true}",
+                (true, false) => ",{dont_inhibit=true,submap_universal=true}",
+                (false, true) => ",{repeating=true}",
+                (false, false) => "",
             };
             // C-22: the literal bind on this chord realizes the row -> no second handle. A literal that runs a different
             // action would make the row dead (no handle of its own) and hide the collision, so it is an error (D1).
@@ -2087,6 +2095,8 @@ local p=MIOS_INPUT_POLICY
 local scale,close,alt,lit=handle('SUPER+CTRL+equal'),handle('SUPER + C'),handle('SUPER + ALT + G'),handle('SUPER + CTRL + SHIFT + k')
 assert(scale and scale.escape==true,'session-scale handle must be an escape')
 assert(scale.handle.flags.dont_inhibit and scale.handle.flags.submap_universal,'escape must be uninhibited')
+assert(scale.handle.flags.repeating and not handle('SUPER+CTRL+0').handle.flags.repeating,'a held scale key repeats, reset does not')
+assert(not handle('SUPER+CTRL+mouse_up').handle.flags.repeating,'a wheel notch is one step')
 assert(lit and lit.escape==true and lit.handle.flags.dont_inhibit,'a literal bypass_mod bind is an escape too')
 assert(close and not close.escape and alt and not alt.escape,'off-bypass handles are not escapes')
 window.fullscreen=2;window.tags={'mios-input-captured'};p.refresh();assert(p.context()=='app-capture')

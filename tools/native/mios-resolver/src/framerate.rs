@@ -225,6 +225,12 @@ pub struct Adaptive {
     pub recover_fraction: f64,
     #[serde(default)]
     pub scene_min_scale: Option<f64>,
+    /// How often GPU engine time and host stalls are read, off the render path. 0 = never.
+    #[serde(default = "Adaptive::default_sample_ms")]
+    pub sample_ms: u64,
+    /// The share of a frame's budget its GPU work may use and still count as healthy. The rest is kept free.
+    #[serde(default = "Adaptive::default_gpu_budget_fraction")]
+    pub gpu_budget_fraction: f64,
     pub glass_scale: [f64; 2],
     pub glass_ceiling_hz: [u32; 2],
     pub wallpaper_ceiling_hz: [u32; 2],
@@ -237,10 +243,13 @@ impl Adaptive {
             .clone()
             .try_into()
             .map_err(|e| format!("desktop.framerate.adaptive: {e}"))?;
-        if !matches!(a.mode.as_str(), "auto" | "native")
-            || a.scene_min_scale.is_some_and(|s| !(0.5..=1.0).contains(&s))
+        if !matches!(a.mode.as_str(), "auto" | "shadow" | "native")
+            || a.scene_min_scale
+                .is_some_and(|s| !(crate::scale::RENDER_SCALES[5]..=1.0).contains(&s))
             || !a.preserve_native_shell
             || a.direct_scanout != "preserve"
+            || !(a.sample_ms == 0 || (100..=60000).contains(&a.sample_ms))
+            || !(0.1..=1.0).contains(&a.gpu_budget_fraction)
             || !(250..=10000).contains(&a.observation_ms)
             || !(1..=100).contains(&a.fast_degrade_windows)
             || !(a.observation_ms..=60000).contains(&a.allocation_hold_ms)
@@ -257,15 +266,32 @@ impl Adaptive {
         }
         Ok(a)
     }
+    fn default_gpu_budget_fraction() -> f64 {
+        0.8
+    }
+    fn default_sample_ms() -> u64 {
+        500
+    }
     pub fn automatic(&self) -> bool {
         self.enabled && self.mode == "auto"
     }
-    pub fn constrain(&self, r: &mut Rates, level: usize) {
-        if !self.automatic() || level == 0 || level > 2 || r.tier == "unlocked" {
+    /// Measure and report. Only `auto` also changes quality.
+    pub fn observes(&self) -> bool {
+        self.enabled && matches!(self.mode.as_str(), "auto" | "shadow")
+    }
+    /// Lower the background and glass rates to the governor's ceilings. Only `auto` does, never the unlocked tier, and
+    /// never the desktop rate. A rate of 0 has no cap to lower, so it takes the ceiling.
+    pub fn constrain(&self, r: &mut Rates, to: &crate::governor::Actions) {
+        if !self.automatic() || r.tier == "unlocked" {
             return;
         }
-        r.glass_fps = r.glass_fps.min(self.glass_ceiling_hz[level - 1]);
-        r.wallpaper_fps = r.wallpaper_fps.min(self.wallpaper_ceiling_hz[level - 1]);
+        let lower = |rate: &mut u32, ceiling: Option<u32>| {
+            if let Some(c) = ceiling {
+                *rate = if *rate == 0 { c } else { (*rate).min(c) };
+            }
+        };
+        lower(&mut r.glass_fps, to.glass_ceiling_hz);
+        lower(&mut r.wallpaper_fps, to.wallpaper_ceiling_hz);
     }
 }
 
@@ -729,6 +755,9 @@ pub struct State {
     pub wallpaper_paced: bool,
     pub inputs: Inputs,
     pub outputs: BTreeMap<String, OutputState>,
+    /// What each view asked for and what the renderer confirmed (render_view.rs). Absent from older writers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<crate::render_view::ViewState>,
 }
 
 pub const STATE_VERSION: u32 = 1;
@@ -1381,6 +1410,7 @@ wallpaper_divisor = 2
             wallpaper_paced: true,
             inputs: inputs("performance", false, false),
             outputs,
+            views: Vec::new(),
         };
         let text = s.to_json();
         assert!(
