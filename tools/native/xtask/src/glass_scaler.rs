@@ -592,21 +592,18 @@ pub fn train(scenes: usize, seed: u32) -> Vec<f64> {
     w
 }
 
-const HEADER: &str = "\
-# AI-hint: The numbers of the network that upscales the glass backdrop. Written by xtask glass-scaler; do not edit.
-# AI-related: tools/native/xtask/src/glass_scaler.rs, usr/share/mios/hyprland/glass-scaler/manifest.json
-";
+const HEAD: &str = "# AI-hint: Weights of the glass scaler (the backdrop of the glass panels), one per line; written by `xtask glass-scaler` (tools/native/xtask/src/glass_scaler.rs).\n";
 
-/// A comment, then one weight per line, six decimals: what is hashed, committed and compiled into the shader.
+/// One weight per line, six decimals: what is hashed, committed and compiled into the shader.
 pub fn write(w: &[f64]) -> String {
-    let numbers = w.iter().map(|v| format!("{v:.6}\n"));
-    HEADER.to_owned() + &numbers.collect::<String>()
+    let lines: String = w.iter().map(|v| format!("{v:.6}\n")).collect();
+    HEAD.to_owned() + &lines
 }
 
 pub fn read(text: &str) -> Result<Vec<f64>, String> {
     let w = text
         .lines()
-        .skip_while(|l| l.starts_with('#'))
+        .filter(|l| !l.starts_with('#'))
         .map(|l| l.parse::<f64>().map_err(|e| format!("{l:?}: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
     if w.len() != P || w.iter().any(|v| !v.is_finite() || v.abs() > 100.0) {

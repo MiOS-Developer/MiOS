@@ -6,8 +6,8 @@
   "weights": {
     "file": "weights.txt",
     "count": 352,
-    "sha256": "959893a2bd6a68f7869120db7cdeb4ede46de7f60d71d60d38fd730a3490f286",
-    "format": "a comment, then one decimal number per line, six decimals; order in tools/native/xtask/src/resampler.rs"
+    "sha256": "4ae898bac1c2cfce7046f3a8e377aa1c6409292c6a65c65f001ed48ba577b31c",
+    "format": "one decimal number per line, six decimals; order in tools/native/xtask/src/resampler.rs"
   },
   "shader": {
     "file": "resample.glsl",

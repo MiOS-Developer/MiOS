@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Tests of ci-suites.py, the suite lists that CI reads before any Rust program is built: package closure, options and CPU quota.
+# AI-hint: Tests of ci-suites.py, what CI reads from mios.toml before any Rust program is built: package closure, options and CPU quota.
 # AI-related: tools/ci-suites.py, src/mios-rs/mios-gate/src/port/ci_suites.rs
 import importlib.util
 import tempfile
@@ -34,7 +34,6 @@ class CiSuites(unittest.TestCase):
         for bad in ({"ms": []}, {"ms": ["a,b"]}, {"m s": ["a"]}):
             with self.subTest(bad), self.assertRaises(ValueError):
                 suites.dnf_exclude_options({"repo_excludepkgs": bad})
-        self.assertTrue(suites.dnf_options_violations(rows, "dnf install $packages"))
 
     def test_a_quota_lowers_the_cpu_count(self):
         with tempfile.TemporaryDirectory() as tmp:

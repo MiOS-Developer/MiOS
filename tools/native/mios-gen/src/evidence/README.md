@@ -1,3 +1,5 @@
+<!-- AI-hint: Says where the embedded RomM and PostgreSQL publisher records come from and how to check them again when a release is updated. -->
+<!-- AI-related: tools/native/mios-gen/src/romm_provenance.rs -->
 # Offline RomM publisher checks
 
 These are public, immutable records for the reviewed releases. Recheck the

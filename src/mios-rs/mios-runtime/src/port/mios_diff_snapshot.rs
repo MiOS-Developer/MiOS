@@ -48,16 +48,9 @@ fn is_secret(rel: &str) -> bool {
         "secret",
         "credential",
         "session-key",
-    ];
-    let ends = [
-        ".netrc",
-        ".key",
-        ".pem",
-        ".p12",
-        ".pfx",
-        ".jks",
         "credstore",
     ];
+    let ends = [".netrc", ".key", ".pem", ".p12", ".pfx", ".jks"];
     let starts = [
         "id_rsa",
         "id_ed25519",
@@ -413,6 +406,7 @@ mod tests {
             ("a/private/x", true),
             ("private/x", false),
             ("my-token.txt", true),
+            ("credstore.bak", true),
         ] {
             assert_eq!(is_secret(rel), secret, "{rel}");
         }

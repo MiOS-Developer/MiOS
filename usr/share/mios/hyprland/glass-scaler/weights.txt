@@ -1,5 +1,4 @@
-# AI-hint: The numbers of the network that upscales the glass backdrop. Written by xtask glass-scaler; do not edit.
-# AI-related: tools/native/xtask/src/glass_scaler.rs, usr/share/mios/hyprland/glass-scaler/manifest.json
+# AI-hint: Weights of the glass scaler (the backdrop of the glass panels), one per line; written by `xtask glass-scaler` (tools/native/xtask/src/glass_scaler.rs).
 -0.019342
 0.030778
 -0.139861

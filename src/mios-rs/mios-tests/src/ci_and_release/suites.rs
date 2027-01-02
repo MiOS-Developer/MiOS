@@ -18,7 +18,7 @@ const DEV_BUILT: &str = ".devcontainer/devcontainer.json";
 const DEV_PULLED: &str = ".devcontainer/cloud/devcontainer.json";
 const RUNTIME: &str = "tools/lib/ci-runtime.sh";
 
-// ---- The registry: the workflows run the Python program, the drift gate the one in mios-gate ----
+// ---- The registry in mios-gate; a runner asks the Python program for packages before that is built ----
 
 const REGISTRY: &str = r#"
 [image]
@@ -142,13 +142,23 @@ fn registry(path: &str, from: &str, to: &str) -> tempfile::TempDir {
     dir
 }
 
-/// Both programs on one tree: they must agree on the exit code and the output.
+/// What the Python program answers too: then both must agree on the exit code and the output.
+const BEFORE_A_BUILD: [&str; 5] = [
+    "--python-packages",
+    "--dnf-repos",
+    "--dnf-options",
+    "--dnf-packages",
+    "--fedora-image",
+];
 fn registry_tool(root: &Path, args: &[&str]) -> Result<Done, Box<dyn Error>> {
     let with = |run: Run| {
         let run = run.args(args).env("MIOS_DRIFT_ROOT", root);
         run.env("PYTHONDONTWRITEBYTECODE", "1").done()
     };
     let gate = with(native("mios-gate").args(["ci-suites.py"]))?;
+    if !BEFORE_A_BUILD.contains(&args[0]) {
+        return Ok(gate);
+    }
     let python = with(run("python3").args(["tools/ci-suites.py"]))?;
     if (gate.code, &gate.out) != (python.code, &python.out) {
         return Err(format!("{args:?}: mios-gate {gate:?}\nbut Python {python:?}").into());
@@ -218,16 +228,12 @@ const REGISTRY_CASES: &[Case] = &[
             "git",
             "echo 'dubious ownership' >&2\nexit 128\n",
         );
-        for tool in [
-            native("mios-gate").args(["ci-suites.py"]),
-            run("python3").args(["tools/ci-suites.py"]),
-        ] {
-            tool.args(["--check"])
-                .env("MIOS_DRIFT_ROOT", tree.path())
-                .path_first(shim.path())
-                .refused("cannot enumerate tracked suites")?;
-        }
-        Ok(())
+        native("mios-gate")
+            .args(["ci-suites.py", "--check"])
+            .env("MIOS_DRIFT_ROOT", tree.path())
+            .path_first(shim.path())
+            .refused("cannot enumerate tracked suites")
+            .map(drop)
     }),
     ("a suite limit must be a positive number", || {
         let limit = |to: &str| registry(SSOT, "suite_timeout_s = 900", to);
@@ -590,7 +596,7 @@ fn runner(script: &str, first: &str) -> tempfile::TempDir {
         ("tests/run-suites.sh", script),
         ("tests/first.sh", first),
         ("tests/ok.sh", "echo fine\n"),
-        ("tools/ci-suites.py", "import sys\nif '--tier' in sys.argv: print('bash\\ttests/first.sh\\nbash\\ttests/ok.sh')\nif '--suite-timeout' in sys.argv: print(2)\n"),
+        ("tools/lib/native.sh", "case \"$3\" in\n--tier) printf 'bash\\ttests/first.sh\\nbash\\ttests/ok.sh\\n' ;;\n--suite-timeout) echo 2 ;;\nesac\n"),
     ] {
         write(&dir.path().join(path), body);
     }

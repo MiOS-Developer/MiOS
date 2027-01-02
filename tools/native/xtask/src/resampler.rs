@@ -376,21 +376,18 @@ pub fn train(scenes: usize, seed: u32) -> Vec<f64> {
     w
 }
 
-const HEADER: &str = "\
-# AI-hint: The numbers of the MiOS resampler network. Written by xtask resampler; do not edit.
-# AI-related: tools/native/xtask/src/resampler.rs, usr/share/mios/hyprland/resampler/manifest.json
-";
+const HEAD: &str = "# AI-hint: Weights of the resampler (drawing windows at another size), one per line; written by `xtask resampler` (tools/native/xtask/src/resampler.rs).\n";
 
-/// A comment, then one weight per line, six decimals: what is hashed, committed and written into the shader.
+/// One weight per line, six decimals: what is hashed, committed and written into the shader.
 pub fn write(w: &[f64]) -> String {
-    let numbers = w.iter().map(|v| format!("{v:.6}\n"));
-    HEADER.to_owned() + &numbers.collect::<String>()
+    let lines: String = w.iter().map(|v| format!("{v:.6}\n")).collect();
+    HEAD.to_owned() + &lines
 }
 
 pub fn read(text: &str) -> Result<Vec<f64>, String> {
     let w = text
         .lines()
-        .skip_while(|l| l.starts_with('#'))
+        .filter(|l| !l.starts_with('#'))
         .map(|l| l.parse::<f64>().map_err(|e| format!("{l:?}: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
     if w.len() != P || w.iter().any(|v| !v.is_finite() || v.abs() > 100.0) {

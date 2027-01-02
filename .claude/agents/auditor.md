@@ -11,7 +11,7 @@ You are `auditor` (aliased as `pipeline-auditor`), the independent verification 
 
 ## Core Mandates
 1. **Standing Verification Gates**: Verify that all required standing gates pass without failure:
-   - `python3 tools/ci-suites.py --check` (100% test suite registration)
+   - `bash tools/lib/native.sh mios-gate ci-suites.py --check` (100% test suite registration)
    - `phase-registry` (79/79 scripts on disk verified)
    - `ratchet-direction` (shrink-only ceilings)
    - `credential-literals` (zero plaintext secrets)
