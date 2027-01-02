@@ -1,5 +1,4 @@
 # AI-hint: MiOS PowerShell profile body -- the tracked SSOT (powershell/profile.ps1).
-# MiOS PowerShell profile body -- the tracked SSOT (powershell/profile.ps1).
 # Deployed verbatim (byte-identical) by Get-MiOS.ps1 to <install root>\powershell\profile.ps1.
 # Install-time values live in the generated sibling profile-install.ps1, never in this file.
 
