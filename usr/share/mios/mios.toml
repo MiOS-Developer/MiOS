@@ -5658,7 +5658,7 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/light_tiers.rs", check = "check_projection_self_checks", output = "usr/share/mios/llamacpp/mios-llm-light-cpu.yaml", self_check = { tool = "mios-gen", args = ["light-tiers", "--root", "{root}", "--check"] }, consumer = "yaml-parse", consumer_paths = ["usr/share/mios/llamacpp/mios-llm-light-cpu.yaml"] },
   { generator = "tools/native/mios-gen/src/port/workspace_agents.rs", check = "check_projection_self_checks", output = ".agents/subagents.json and each CLI's agent files (from .agents/agents/<role>.md and usr/share/mios/ai/mios-workspace-agent.md)", self_check = { tool = "mios-gen", args = ["render-mios-workspace-agent.py", "--root", "{root}", "--check"] }, consumer = "json-parse", consumer_paths = [".agents/subagents.json"] },
   { generator = "tools/native/mios-gen/src/port/glyphs.rs", check = "check_projection_self_checks", output = "usr/lib/mios/ts/portal/application-glyphs-generated.ts, usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glyphs_generated.py, src/mios-rs/mios-agent-pipe/src/routing/portal_glyphs_generated.rs, usr/share/icons/hicolor/scalable/actions/mios-app-*-symbolic.svg", self_check = { tool = "mios-gen", args = ["render-application-glyphs.py", "--root", "{root}", "--check"] }, consumer = "xml-parse", consumer_paths = ["usr/share/icons/hicolor/scalable/actions/mios-app-*.svg"] },
-  { generator = "tools/native/mios-gen/src/port/android_themes.rs", check = "check_projection_self_checks", output = "tools/mios-portal-app/app/src/main/res/ (theme, glass, brand, glyph and launcher resources)", self_check = { tool = "mios-gen", args = ["render-android-portal-themes.py", "--out", "{root}/tools/mios-portal-app/app/src/main/res", "--check"] }, consumer = "xml-parse", consumer_paths = ["tools/mios-portal-app/app/src/main/res/values*/*_generated.xml", "tools/mios-portal-app/app/src/main/res/drawable/portal_glyph_*.xml"] },
+  { generator = "tools/native/mios-gen/src/port/android_themes.rs", check = "check_projection_self_checks", output = "tools/mios-portal-app/app/src/main/res/values/mios_theme_generated.xml, tools/mios-portal-app/app/src/main/res/values-night/mios_theme_generated.xml, tools/mios-portal-app/app/src/main/res/ (theme, glass, brand, glyph and launcher resources)", self_check = { tool = "mios-gen", args = ["render-android-portal-themes.py", "--out", "{root}/tools/mios-portal-app/app/src/main/res", "--check"] }, consumer = "xml-parse", consumer_paths = ["tools/mios-portal-app/app/src/main/res/values*/*_generated.xml", "tools/mios-portal-app/app/src/main/res/drawable/portal_glyph_*.xml"] },
   { generator = "tools/native/mios-gen/src/port/ios_themes.rs", check = "check_projection_self_checks", output = "tools/mios-portal-ios/ (MiOSThemeTokensGenerated.swift, the colorsets and AppIcon-1024.png)", self_check = { tool = "mios-gen", args = ["render-ios-portal-themes.py", "--out", "{root}/tools/mios-portal-ios", "--check"] }, consumer = "json-parse", consumer_paths = ["tools/mios-portal-ios/Resources/Assets.xcassets/*/Contents.json"] },
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },
   { generator = "usr/libexec/mios/mios-sync-toml", check = "check_toml_projection", output = "usr/share/mios/mios.toml.bak (and metadata)" },
@@ -5698,12 +5698,12 @@ surfaces = [
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_uki_cmdline_projection", output = "usr/lib/kernel/cmdline" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_unit_projection", output = "usr/lib/systemd/system/, usr/lib/systemd/user/ and their drop-ins (every shipped unit, from [units.*] and [user_units.*]; CLI: mios-unit-gen --check, --selftest, --write)", consumer = "unit-file", consumer_paths = ["usr/lib/systemd/system/*.service", "usr/lib/systemd/system/*.socket", "usr/lib/systemd/system/*.timer", "usr/lib/systemd/system/*.target", "usr/lib/systemd/system/*.path", "usr/lib/systemd/system/*.mount", "usr/lib/systemd/system/*.slice", "usr/lib/systemd/system/*.d/*.conf", "usr/lib/systemd/user/*.service", "usr/lib/systemd/user/*.path", "usr/lib/systemd/user/*.timer", "usr/lib/systemd/user/*.target", "usr/lib/systemd/user/*.d/*.conf"] },
   { generator = "tools/native/mios-gen/src/render.rs", check = "check_manpages", output = "usr/share/man/" },
-  { generator = "tools/native/mios-task/src/overrides.rs", check = "check_task_store", output = "TASKS.md (rendered from tasks.jsonl)" },
+  { generator = "tools/native/mios-task/src/overrides.rs", check = "check_task_store", output = "TASKS.md" },
   { generator = "tools/native/mios-size-ceiling/src/main.rs", check = "check_size_ceiling", output = "usr/share/mios/mios.toml [legibility].max_tracked_mb" },
   { generator = "tools/native/mios-toolchain-pin/src/main.rs", check = "check_toolchain_pin", output = "rust-toolchain.toml" },
   { generator = "tools/native/mios-ai-config/src/main.rs", check = "check_ai_config_projection", output = "etc/mios/ai/config.json, usr/share/mios/ai/v1/config.json", consumer = "json-parse", consumer_paths = ["etc/mios/ai/config.json", "usr/share/mios/ai/v1/config.json"] },
   { generator = "tools/native/xtask/src/main.rs", check = "check_artifact_prompt", output = "ARTIFACT-PROMPT.md" },
-  { generator = "usr/lib/mios/ts/portal/bundle.ts", check = "check_portal_home_bundle", output = "usr/share/mios/portal/home.js, usr/share/mios/configurator/mios.html" },
+  { generator = "usr/lib/mios/ts/portal/bundle.ts", check = "check_portal_home_bundle", output = "usr/share/mios/portal/home.js, usr/share/mios/configurator/mios.html (the bundle it carries)" },
   { generator = "tools/native/mios-gen/src/render.rs", check = "check_ports_category_schema", output = "usr/share/mios/mios.toml [ports] flat table, plus the port-fallback default literals across automation/ usr/ etc/ tools/" },
   { generator = "tools/native/mios-gen/src/render.rs", check = "check_edge_generators", output = "usr/share/mios/hyprland/hyprland.lua, etc/skel/.config/hypr/hyprland.lua" },
   { generator = "usr/libexec/mios/ux/wm_config_gen.py", check = "check_edge_generators", output = "usr/share/mios/hyprland/hyprland.conf, usr/share/mios/sway/config" },
@@ -5883,6 +5883,8 @@ argv = ["udevadm", "verify", "--no-style", "{file}"]   # parses one rules file; 
 kind = "exec"
 argv = ["/usr/lib/systemd/system-generators/podman-system-generator", "-dryrun"]
 env = { QUADLET_UNIT_DIRS = "{dir}" }
+version_arg = "-version"
+min_major = 5   # Podman 4 knows no Pod= or GroupAdd= in a container
 
 [laws.projection_registry.consumers.desktop-file]
 kind = "exec"
@@ -6224,34 +6226,21 @@ toggles = ["tailscale.serve.enabled", "tailscale.serve.routes.*.enabled", "tails
 
 [security.hex_literal_allowlist]
 # Hex-literal-leak gate (task_2036): a [colors] palette value written as #RRGGBB in a tracked file is a hardcode.
-# Exempt without listing: usr/share/mios/theme/templates/*.tmpl and usr/share/mios/theme/fixtures/*.
+# Exempt without listing: usr/share/mios/theme/templates/*.tmpl, usr/share/mios/theme/fixtures/*, every target of
+# [dotfiles.registry] and every whole file [laws.projection_registry] names as the output of a checked generator.
 # exempt_files are regexes on the repo-relative path; each entry below is a literal that pre-dates the gate
 # (projections, generated mirrors, tests, docs). Drain it by templatizing the file, never extend it for new code.
 # Gate: mios-gate hex-literal-leak.
 exempt_files = [
   '^Get-MiOS\.ps1$',
-  '^automation/lib/globals\.ps1$',
-  '^automation/lib/globals\.sh$',
-  '^automation/manifest\.json$',
   '^build-mios\.ps1$',
-  '^etc/btop/themes/mios\.theme$',
-  '^etc/mios/theme/(mios-theme\.css|theme\.json)$',
-  '^etc/skel/\.config/alacritty/alacritty\.toml$',
   '^etc/skel/\.config/gtk-3\.0/mios-colors\.css$',
   '^etc/skel/\.config/gtk-4\.0/mios-colors\.css$',
-  '^src/mios-portal/install/mios-autoconfig\.cfg$',
   '^src/mios-rs/miosd/tests/(cmd/[^/]+\.trycmd|dotfiles_golden\.rs|snapshots/[^/]+\.snap)$',
-  '^src/mios-portal/src/browser/themes/custom/shared/shared\.inc\.css$',
-  '^src/mios-portal/surfer\.json$',
   '^src/mios-rs/miosd/src/dotfiles/template\.rs$',
   '^tasks\.jsonl$',
-  '^tests/test-mios-generate-icons\.py$',
-  '^tests/test-mobile-controls-tab\.py$',
-  '^tests/test-portal-product\.py$',
   '^tests/test-portal-terminal-init\.py$',
   '^tests/test-task-1749-typed-exception-hierarchy-operator\.py$',
-  '^tests/test-task-2057-give-mios-resolve-miette\.py$',
-  '^tests/test-task-211-uishell-services-swarm\.py$',
   '^tools/native/mios-agent-relay/src/main\.rs$',
   '^tools/native/mios-gen/src/grub\.rs$',
   '^tools/native/mios-gen/src/terminal\.rs$',
@@ -6263,40 +6252,19 @@ exempt_files = [
   '^usr/lib/mios/agent-pipe/mios_pipe/routing/portal\.py$',
   '^usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets\.py$',
   '^usr/lib/mios/agent-pipe/mios_pipe/kernel/config\.py$',
-  '^usr/lib/mios/agent-pipe/test_mios_portal\.py$',
   '^usr/lib/mios/mios_toml\.py$',
-  '^usr/lib/mios/portal/mios-autoconfig\.cfg$',
-  '^usr/libexec/mios/mios-theme-render$',
   '^usr/libexec/mios/ux/gnome_extension\.py$',
   '^usr/libexec/mios/ux/status_bar\.py$',
-  '^usr/libexec/mios/ux/theme_sync\.py$',
-  '^usr/share/cockpit/branding/mios/branding\.css$',
   '^usr/share/doc/mios/concepts/mios-app-browser-portal-dashboard-design-2026-07-03\.md$',
   '^usr/share/doc/mios/manual/root\.md$',
   '^usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas\.html$',
-  '^usr/share/doc/mios/reference/mios-design\.html$',
-  '^usr/share/mios/branding/mios-app-shell\.css$',
   '^usr/share/mios/configurator/mios\.html$',
   '^usr/share/mios/displays/Theme\.qml$',
-  '^usr/share/mios/fastfetch/config\.jsonc$',
   '^usr/share/mios/greeter/Theme\.qml$',
   '^usr/share/mios/mios\.toml$',
-  '^usr/share/mios/oh-my-posh/mios\.omp\.json$',
-  '^usr/share/mios/quickshell/Theme\.qml$',
-  '^usr/share/mios/reference/env-baseline\.txt$',
   '^usr/share/mios/reference/value-dup-baseline\.tsv$',
-  '^usr/share/mios/rofi/config\.rasi$',
-  '^usr/share/mios/sway/config$',
-  '^usr/share/mios/theme/gecko-userChrome\.css$',
-  '^usr/share/mios/theme/mios-colors\.sh$',
-  '^usr/share/mios/theme/mios-web\.css$',
-  '^usr/share/mios/theme/oh-my-posh\.omp\.json$',
-  '^usr/share/mios/theme/vscode-colorCustomizations\.json$',
-  '^usr/share/mios/themes/code-server-terminal\.css$',
-  '^usr/share/mios/tmux/mios-theme\.tmux\.conf$',
   '^usr/share/mios/ventoy/autorun/glass/palette\.json$',
   '^usr/share/mios/windows/Set-MiOSWallpaper\.ps1$',
-  '^usr/share/mios/wsl/terminal-profile\.json$',
 ]
 [security.unit_port_float]
 # check_unit_port_float (task_1982): soft reports bare mapped ports in usr/lib/systemd/system units; hard fails on them. Ratchet to hard once the socket and AI-plane families are floated.
@@ -20929,7 +20897,6 @@ legacy_unregistered = [
   "usr/share/mios/quickshell/Shot.qml",
   "usr/share/mios/tmux/mios-theme.tmux.conf",
   "usr/share/mios/ventoy/autorun/glass/palette.json",
-  "usr/share/mios/ventoy/ventoy.json",
   "usr/share/mios/wsl/terminal-profile.json",
 ]
 
@@ -26541,9 +26508,12 @@ wipe_passphrase   = "mios"        # generic default passphrase gating the "Wipe 
 
 [dotfiles]
 
-# Law 15 cross-repo equivalence gate (mios-gate check-cross-repo-equivalence.py, `just verify-both-repos`,
-# check_cross_repo_equivalence): the registry table and these trees must be byte-identical in the sibling mios-bootstrap.
+# Law 15 cross-repo gate (mios-gate check-cross-repo-equivalence.py, `just verify-both-repos`,
+# check_cross_repo_equivalence): only mios.git has the registry table and these trees; a copy in the sibling
+# mios-bootstrap is refused. Without `owner` both repos must hold them, byte for byte.
 [dotfiles.cross_repo]
+owner              = "mios.git"
+reason             = "mios-bootstrap renders no dotfiles and never had these files; the system overlay is mios.git's."
 registry_table     = "dotfiles.registry"
 trees              = ["usr/share/mios/theme/templates", "usr/share/mios/theme/fixtures"]
 toml_candidates    = ["usr/share/mios/mios.toml", "mios.toml"]
@@ -27020,6 +26990,11 @@ target   = "usr/share/doc/mios/reference/mios-design.html"
 literals = "js"
 
 # Cockpit selects branding/<os-release ID>; logo.png/favicon.ico/apple-touch-icon.png link to usr/share/mios/branding/icon.png.
+# The Ventoy start menu of the field drive: its colours are [colors].warning and [colors].accent.
+[dotfiles.registry.ventoy-menu]
+template = "usr/share/mios/theme/templates/ventoy.json.tmpl"
+target   = "usr/share/mios/ventoy/ventoy.json"
+
 [dotfiles.registry.cockpit-branding]
 template = "usr/share/mios/theme/templates/cockpit-branding.css.tmpl"
 target   = "usr/share/cockpit/branding/mios/branding.css"
@@ -27298,15 +27273,13 @@ check = ["cargo", "clippy", "--quiet", "--", "-D", "warnings"]
 # ----------------------------------------------------------------------------
 # [templates] -- global template schema configurations.
 # ----------------------------------------------------------------------------
-# [templates_parity] -- Law 15 cross-repo parity of the template surface. mios-gate templates-parity.py
-# requires the [templates.*] key set and every file under usr/share/mios/templates/ to be identical
-# in mios-bootstrap (sibling checkout, or MIOS_BOOTSTRAP_ROOT); a missing sibling is a SOFT skip.
-# Escape hatch for intentional divergence: list the key or file here AND give a non-empty reason.
+# [templates_parity] -- Law 15: one owner. mios-gate templates-parity.py refuses a [templates.*] key or a
+# file of usr/share/mios/templates/ in mios-bootstrap (sibling checkout, or MIOS_BOOTSTRAP_ROOT); a missing
+# sibling is a SOFT skip. Without `owner` the two repos must be identical but for the keys and files listed
+# in mios_only_keys, bootstrap_only_keys and diverged_files.
 [templates_parity]
-mios_only_keys      = ["k3s-manifest"]
-bootstrap_only_keys = []
-diverged_files      = ["k3s-manifest"]
-reason              = "Only the MiOS system image projects k3s.workloads into cluster manifests. The bootstrap installer does not render these objects."
+owner  = "mios.git"
+reason = "mios-bootstrap scaffolds nothing and never had a template: a second copy is the double-tracking that Law 15 forbids."
 
 # [template_exclude] -- shared vendored/generated exclude for every [templates.*] match. A tracked file
 # with any of these directory names in its path is never claimed by a template and is not counted as
@@ -27711,7 +27684,7 @@ required_markers = ["-- paste into", "## Mandate", "Sub-instructions", "Delivera
 required_ordered = ["-- paste into", "## Mandate", "## Step 1", "No-op rule", "Sub-instructions", "Deliverables", "Self-verification ladder", "## Report and verdict"]
 generated = true
 generator = "tools/native/xtask/src/main.rs"
-generator_check = "cargo run -q -p xtask -- artifact-prompt --root {root} --check"
+generator_check = "xtask artifact-prompt --root {root} --check"
 scaffold = true
 fixed_name = "ARTIFACT-PROMPT.md"
 
@@ -29664,6 +29637,8 @@ ai_hint = "Desktop entry for the SearXNG metasearch proxy; used by agents to ide
 mirror_files = [
   "Get-MiOS.ps1",
   "LICENSE",
+  # The settings reader that each PowerShell entry imports from its own checkout.
+  "automation/lib/MiOS.Toml.psm1",
   "build-mios.ps1",
   "installation/UNIFY.md",
   "installation/mios-common.ps1",
@@ -31886,15 +31861,27 @@ calls = [{ tool = "mios-gen", args = ["render-manpages", "--root", "{root}", "--
 id = "dotfiles.projection"
 calls = [
   { tool = "mios-gen", args = ["sync-dotfiles", "--root", "{root}"] },
+  # Every [dotfiles.registry] surface, so a changed colour reaches them all.
+  { tool = "miosd", args = ["run", "mios-dotfiles-render", "render"] },
   { tool = "mios-gen", args = ["render-tmux-theme", "--write-fixture", "{root}"] },
   { tool = "mios-gen", args = ["render-btop-theme", "--root", "{root}"] },
   { tool = "mios-gen", args = ["render-fastfetch", "--root", "{root}", "--mock", "--out", "{root}/tests/golden/fastfetch/mock.jsonc"] },
 ]
-# MiOS-Portal product tree (src/mios-portal) from [desktop.portal.gecko] through [dotfiles.registry.portal-*].
+# The desktop files that check_edge_generators compares, and the GTK colours of a new home.
+[[generation.sync.steps]]
+id = "edge.projection"
+calls = [
+  { tool = "miosd", args = ["run", "wm_config_gen.py", "--write-fixture", "{root}"] },
+  { tool = "miosd", args = ["run", "gpu_terminal.py", "--write-fixture", "{root}"] },
+  { tool = "miosd", args = ["run", "mios-theme-render", "--gtk", "--config-root", "{root}/etc/skel/.config"] },
+  { tool = "mios-install", args = ["run", "wt_profile_inject.py", "--write-fixture", "{root}"] },
+  { tool = "mios-install", args = ["run", "render_spec.py", "--write-oem-logo"] },
+  { script = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py", args = ["--write-fixture", "{root}"] },
+]
+# The product tree src/mios-portal is part of dotfiles.projection ([dotfiles.registry.portal-*]).
 [[generation.sync.steps]]
 id = "portal.projection"
 calls = [
-  { tool = "miosd", args = ["run", "mios-dotfiles-render", "render", "portal-*"] },
   { tool = "mios-gen", args = ["render-ios-portal-themes.py", "--out", "tools/mios-portal-ios"] },
 ]
 [[generation.sync.steps]]

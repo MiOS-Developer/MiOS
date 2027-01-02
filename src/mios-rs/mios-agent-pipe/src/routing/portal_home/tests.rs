@@ -1,4 +1,5 @@
-// AI-hint: Tests of the Portal home page: its settings, requests and answers.
+// AI-hint: Tests of the Portal home page and its data.
+// AI-related: src/mios-rs/mios-agent-pipe/src/routing/portal_home.rs
 use super::*;
 use axum::{body::Body, http::Request};
 use tower::ServiceExt;

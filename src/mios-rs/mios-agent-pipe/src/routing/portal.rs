@@ -934,47 +934,6 @@ pub fn portal_theme_css(app: &Arc<App>) -> String {
     roles + &portal_edge::style_block(app)
 }
 
-/// `mios_toml.colors`: [colors] over the shipped palette, which holds when a colour is not set.
-fn colors(merged: &Value) -> Value {
-    const SHIPPED: [(&str, &str); 28] = [
-        ("bg", "#282262"),
-        ("fg", "#E7DFD3"),
-        ("accent", "#1A407F"),
-        ("cursor", "#F35C15"),
-        ("success", "#3E7765"),
-        ("warning", "#F35C15"),
-        ("error", "#DC271B"),
-        ("info", "#1A407F"),
-        ("muted", "#948E8E"),
-        ("subtle", "#B7C9D7"),
-        ("earth", "#734F39"),
-        ("silver", "#E0E0E0"),
-        ("ansi_0_black", "#282262"),
-        ("ansi_1_red", "#DC271B"),
-        ("ansi_2_green", "#3E7765"),
-        ("ansi_3_yellow", "#F35C15"),
-        ("ansi_4_blue", "#1A407F"),
-        ("ansi_5_magenta", "#734F39"),
-        ("ansi_6_cyan", "#B7C9D7"),
-        ("ansi_7_white", "#E7DFD3"),
-        ("ansi_8_bright_black", "#948E8E"),
-        ("ansi_9_bright_red", "#FF6B5C"),
-        ("ansi_10_bright_green", "#5FAA8E"),
-        ("ansi_11_bright_yellow", "#FF8540"),
-        ("ansi_12_bright_blue", "#3D6BA8"),
-        ("ansi_13_bright_magenta", "#9D7660"),
-        ("ansi_14_bright_cyan", "#E0E0E0"),
-        ("ansi_15_bright_white", "#FFFFFF"),
-    ];
-    let own = config::section(merged, "colors");
-    let color = |key: &str, shipped: &str| own.get(key).map_or(shipped.to_owned(), py::str);
-    SHIPPED
-        .iter()
-        .map(|(key, shipped)| (key.to_string(), Value::String(color(key, shipped))))
-        .collect::<Map<_, _>>()
-        .into()
-}
-
 fn is_hex_color(text: &str) -> bool {
     text.strip_prefix('#').is_some_and(|digits| {
         (3..=8).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_hexdigit())
@@ -1006,7 +965,7 @@ async fn login_page(State(app): State<Arc<App>>, request: Parts) -> Response {
         }
         let merged = portal_home::merged(app);
         let theme = portal_glass::theme_attr(app, &merged);
-        let background = py::str(&colors(&merged)["bg"]);
+        let background = py::str(&portal_glass::palette(&merged)["bg"]);
         let mut head = String::new();
         if is_hex_color(&background) {
             head = format!(r#"<meta name="theme-color" content="{background}">"#);
@@ -1134,15 +1093,15 @@ async fn home(State(app): State<Arc<App>>, request: Parts) -> Response {
 async fn chat_page(State(app): State<Arc<App>>) -> Response {
     let page = off_thread(&app, |app| {
         let portal = app.part::<Portal>();
-        let color = |key: &str, shipped: &str| {
+        let color = |key: &str| {
             Some(py::str_or_empty(&portal.setting("colors", key)))
                 .filter(|color| !color.is_empty())
-                .unwrap_or_else(|| shipped.to_owned())
+                .unwrap_or_else(|| portal_glass::default_color(key).to_owned())
         };
         portal_proxy::render_v1_chat_html(
-            &color("fg", "#E7DFD3"),
-            &color("bg", "#282262"),
-            &color("cursor", "#F35C15"),
+            &color("fg"),
+            &color("bg"),
+            &color("cursor"),
             &py::str_or_empty(&portal.setting("owui", "model_id")),
             &portal_glass::glass_head(app, None),
         )
@@ -1187,7 +1146,7 @@ async fn terminal_page(
         portal_proxy::render_terminal_html(
             port,
             &py::str(&svc["name"]),
-            &colors(&config::merged(app)),
+            &portal_glass::palette(&config::merged(app)).into(),
             &portal_glass::glass_head(app, None),
             tokens["terminal_font_px"].as_f64().unwrap_or(0.0),
             portal_term::page_config(term_settings(app).as_ref()).as_ref(),
@@ -1423,7 +1382,12 @@ pub fn router() -> Router<Arc<App>> {
         )
         .route(
             "/iostest",
-            get(|| async { html(portal_assets::IOSTEST_HTML.to_owned(), NO_STORE) }),
+            get(|State(app): State<Arc<App>>| async move {
+                match off_thread(&app, |app| portal_assets::iostest_html(app)).await {
+                    Ok(page) => html(page, NO_STORE),
+                    Err(failed) => *failed,
+                }
+            }),
         )
         .route("/portal/terminal/{port}", get(terminal_page))
         .route("/portal/term/{port}", any(terminal_socket_route))

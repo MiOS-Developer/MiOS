@@ -5,11 +5,11 @@
    usr/share/mios/theme/templates/mios-web.css.tmpl, usr/libexec/mios/mios-theme-render (apply_web) */
 
 :root {
-  --mios-chrome-fill: color-mix(in srgb, #282262 22%, transparent);
+  --mios-chrome-fill: color-mix(in srgb, #363450 22%, transparent);
   --zen-main-browser-background: var(--mios-chrome-fill) !important;
   --zen-themed-toolbar-bg: var(--mios-chrome-fill) !important;
   --toolbar-bgcolor: var(--mios-chrome-fill) !important;
-  --zen-primary-color: #F35C15 !important;
+  --zen-primary-color: #D4A98F !important;
   --toolbar-color: #E7DFD3 !important;
 }
 
@@ -53,7 +53,7 @@
     background: var(--mios-chrome-fill) !important;
     border-inline-start: 1px solid color-mix(in srgb, #B7C9D7 14%, transparent) !important;
     border-radius: 28px 0 0 28px !important;
-    border-inline-start-color: color-mix(in srgb, #F35C15 70%, transparent) !important;
+    border-inline-start-color: color-mix(in srgb, #D4A98F 70%, transparent) !important;
     transform: translateX(calc(100% - 6px));
     opacity: 0.35;
     transition: transform 220ms ease, opacity 220ms ease;

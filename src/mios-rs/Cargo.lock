@@ -3225,6 +3225,7 @@ dependencies = [
  "libc",
  "llguidance",
  "minijinja",
+ "mios-resolver",
  "mios-runtime",
  "qrcode",
  "rand 0.8.8",

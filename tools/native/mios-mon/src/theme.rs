@@ -462,15 +462,15 @@ mod tests {
         let config: toml::Value = toml::from_str(
             r##"
             [colors]
-            canvas = "#425780"
-            bg = "#363450"
-            fg = "#E7DFD3"
-            accent = "#425780"
-            success = "#708F85"
+            canvas = "#415781"
+            bg = "#353350"
+            fg = "#E6DED2"
+            accent = "#415781"
+            success = "#6F8E84"
             error = "no colour"
-            muted = "#A6A1A5"
-            subtle = "#B7C9D7"
-            silver = "#D8D5D0"
+            muted = "#A5A0A4"
+            subtle = "#B6C8D6"
+            silver = "#D7D4CF"
             [theme.palette.dark]
             warning = "colors.missing"
             [theme.palette.light]
@@ -488,24 +488,24 @@ mod tests {
         let [dark, light] = [false, true].map(|light| Theme::resolve(&config, light));
         let defaults = palette::palette_defaults();
         for (theme, role, color) in [
-            (&dark, "bg", "#363450"),
-            (&dark, "success", "#708F85"),
-            (&dark, "primary_surface", "#708F85"),
+            (&dark, "bg", "#353350"),
+            (&dark, "success", "#6F8E84"),
+            (&dark, "primary_surface", "#6F8E84"),
             (&dark, "warning", defaults["warning"]),
             (&dark, "error", defaults["error"]),
-            (&dark, "panel", "#425780"),
-            (&light, "bg", "#D8D5D0"),
+            (&dark, "panel", "#415781"),
+            (&light, "bg", "#D7D4CF"),
             (&light, "accent", "#39687B"),
             (&light, "success", "#3E6357"),
             (&light, "subtle", "#6B656D"),
             (&light, "warning", defaults["ansi_3_yellow"]),
             (&light, "error", "#8F4650"),
-            (&light, "panel", "#D8D5D0"),
+            (&light, "panel", "#D7D4CF"),
         ] {
             assert_eq!(hex(theme, role), color, "{role}");
         }
         for (role, depth, color) in [
-            (Role::Subtle, Depth::Full, Color::Rgb(0xb7, 0xc9, 0xd7)),
+            (Role::Subtle, Depth::Full, Color::Rgb(0xb6, 0xc8, 0xd6)),
             (Role::Fg, Depth::Indexed, Color::Indexed(188)),
             (Role::Subtle, Depth::Indexed, Color::Indexed(152)),
             (Role::Accent, Depth::Indexed, Color::Indexed(60)),

@@ -161,6 +161,10 @@ impl Context {
         for (name, relative) in [
             ("MIOS_ROOT", ""),
             ("MIOS_TOML_ROOT", ""),
+            // A tool that `miosd run` starts has no path of its own to find the tree by.
+            ("MIOS_THEME_ROOT", ""),
+            // The committed theme.json has no shortcut rows; the host adds its own at boot.
+            ("MIOS_GEN", ".mios-absent-gen"),
             ("MIOS_TOML", "usr/share/mios/mios.toml"),
             ("MIOS_VENDOR_TOML", "usr/share/mios/mios.toml"),
             ("MIOS_VENDOR_TOML_D", "usr/lib/mios/mios.d"),

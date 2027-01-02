@@ -468,6 +468,7 @@ fn colors(palette: &Palette, glass: &Glass) -> Vec<(&'static str, u32)> {
     let fresnel = fresnel_role * glass.num("fresnel_strength") * edge;
     let chroma = glass.num("chromatic_aberration");
 
+    let text = |role: &str| at(data, &format!("colors.{role}")).and_then(hex);
     let page = if dark { bg } else { mix(bg, WHITE, 55.0) };
     let surface = if dark { panel } else { mix(page, WHITE, 35.0) };
     let primary_bg = mix(
@@ -515,10 +516,11 @@ fn colors(palette: &Palette, glass: &Glass) -> Vec<(&'static str, u32)> {
         (
             "primaryFg",
             if is_dark(primary_bg) {
-                0xFFED_E8DF
+                text("ansi_15_bright_white").or_else(|| text("fg"))
             } else {
-                0xFF36_3450
-            },
+                text("bg")
+            }
+            .unwrap_or(fg),
         ),
         (
             "ok",
@@ -947,29 +949,8 @@ fn main(argv: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    const SSOT: &str = r##"
-[colors]
-bg = "#282262"
-fg = "#e7dfd3"
-canvas = "#282262"
-accent = "#1A407F"
-cursor = "#F35C15"
-success = "#3E7765"
-warning = "#F35C15"
-error = "#DC271B"
-info = "#1A407F"
-muted = "#948E8E"
-subtle = "#B7C9D7"
-silver = "#E0E0E0"
-[theme.palette.dark]
-bg = "colors.bg"
-[theme.palette.light]
-bg = "colors.silver"
-fg = "colors.bg"
-[desktop.portal.gecko]
-name = "MiOS \"Portal\""
-short_name = "MiOS"
-"##;
+    const SSOT: &str =
+        include_str!("../../../../../usr/share/mios/theme/fixtures/ios-portal-settings.toml");
 
     fn tree(ssot: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -1103,7 +1084,7 @@ outline_opacity_pct = 10
             accent FFF35C15 FFF35C15
             panel FF1A407F FF1A407F
             primaryBg FF3A6965 FF598877
-            primaryFg FFEDE8DF FF363450
+            primaryFg FFE7DFD3 FF282262
             ok FF3A6864 FF3E7765
             warn FF9E4435 FFF07E46
             error FFB4262B FFE28377

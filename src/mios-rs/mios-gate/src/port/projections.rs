@@ -372,6 +372,20 @@ fn run(spec: &toml::Value, path: &Path, rel: &str) -> Result<Option<String>, Str
         let program = repr_list(&argv[..argv.len().min(1)]);
         return Ok(Some(format!("validator {program} is not installed")));
     };
+    // A validator older than the image's own refuses what it does not know yet: that says nothing of the file.
+    if let Some(least) = at(spec, "min_major").and_then(toml::Value::as_integer) {
+        let asked = Command::new(program)
+            .arg(field(spec, "version_arg"))
+            .output();
+        let asked = asked.map_err(|e| within(os_error(&e, program)))?;
+        let said = String::from_utf8_lossy(&asked.stdout);
+        let major = regex("[0-9]+")?
+            .find(&said)
+            .and_then(|n| n.as_str().parse().ok());
+        if major.is_some_and(|major: i64| major < least) {
+            return Ok(Some(format!("validator {program} is older than {least}")));
+        }
+    }
     let argv: Vec<_> = argv.iter().map(|a| fill(a)).collect();
     let env = at(spec, "env").and_then(toml::Value::as_table);
     let env = env.into_iter().flatten();
@@ -743,6 +757,13 @@ toml = { kind = "parse-toml" }
         &'static [&'static str],
     );
 
+    const AS_NEW: Edit = Swap(
+        SSOT,
+        "argv = [\"sh\"",
+        "version_arg = \"--version\", min_major = 2, argv = [\"bash\"",
+    );
+    const OLDER: &str =
+        "note: consumer 'grep' skipped for row 'gen.rs::check_g': validator bash is older than 999";
     const REGISTRY: &[Row] = &[
         ("a clean tree", &[], &[]),
         (
@@ -838,6 +859,16 @@ toml = { kind = "parse-toml" }
             "output its consumer's program rejects",
             &[Put("page.html", "<script type=\"application/json\">1</script>")],
             &["consumer 'grep' rejected row 'gen.rs::check_g' output page.html: sh exit 3: no ssot"],
+        ),
+        (
+            "a validator as new as the image's rejects the output",
+            &[AS_NEW, Put("page.html", "<script type=\"application/json\">1</script>")],
+            &["consumer 'grep' rejected row 'gen.rs::check_g' output page.html: bash exit 3: no ssot"],
+        ),
+        (
+            "an older validator judges nothing, and the check says so",
+            &[AS_NEW, Swap(SSOT, "min_major = 2", "min_major = 999"), Put("page.html", "<script type=\"application/json\">1</script>")],
+            &[OLDER],
         ),
         (
             "broken JSON",

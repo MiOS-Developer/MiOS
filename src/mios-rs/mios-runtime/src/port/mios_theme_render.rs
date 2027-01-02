@@ -1176,19 +1176,20 @@ bg = "#123456"
     fn theme_values_render_for_each_program() {
         let colors = palette::resolve(&data(THEME));
         let css = gtk_css(&colors, true, 0.375, 0).unwrap();
+        let fg = palette::palette_defaults()["fg"];
         for line in [
             "@define-color window_bg_color rgba(18, 52, 86, 0.375);\n",
             "  --secondary-sidebar-backdrop-color: rgba(18, 52, 86, 0.375);\n",
-            "  --window-fg-color: #E7DFD3;\n",
+            &format!("  --window-fg-color: {fg};\n"),
         ] {
             assert!(css.contains(line), "{line}");
         }
         assert!(!gtk_css(&colors, false, 1.0, 0).unwrap().contains(":root"));
 
         let payload = osc_payload(&colors);
-        assert!(payload.starts_with(
-            "\x1b]10;#E7DFD3\x1b\\\x1b]11;#123456\x1b\\\x1b]12;#F35C15\x1b\\\x1b]4;0;#282262\x1b\\\x1b]4;1;#DC271B\x1b\\"
-        ));
+        assert!(payload.starts_with(&format!(
+            "\x1b]10;{fg}\x1b\\\x1b]11;#123456\x1b\\\x1b]12;#F35C15\x1b\\\x1b]4;0;#282262\x1b\\\x1b]4;1;#DC271B\x1b\\"
+        )));
         assert!(payload.ends_with("\x1b]4;15;#FFFFFF\x1b\\"));
 
         assert_eq!(

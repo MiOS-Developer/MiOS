@@ -133,7 +133,7 @@ menu_json() { # DIR -- Ventoy's settings for the files that are in DIR
     local theme_file="" ventoy_color=""
     if [[ -s "$d/ventoy/theme/uefi/theme.txt" ]]; then
         theme_file="/ventoy/theme/uefi/theme.txt"
-        ventoy_color="$(mios_ssot_value colors warning '#D4A98F')"
+        ventoy_color="$(mios_ssot_value colors warning)"
     fi
     # shellcheck disable=SC2016  # jq variables
     jq -n \
@@ -149,7 +149,7 @@ menu_json() { # DIR -- Ventoy's settings for the files that are in DIR
                     {VTOY_LINUX_REMOUNT: "1"},
                     {VTOY_SECONDARY_BOOT_MENU: "1"}],
           menu_alias: [$ARGS.positional as $a | range(0; $a | length; 2) | {image: $a[.], alias: $a[. + 1]}]}
-         + (if $theme == "" then {} else {theme: {file: $theme, ventoy_color: $vcolor}} end)
+         + (if $theme == "" then {} else {theme: ({file: $theme} + (if $vcolor == "" then {} else {ventoy_color: $vcolor} end))} end)
          + (if ($auto | length) == 0 then {} else {auto_install: $auto} end)
          + (if ($ruefi | length) == 0 then {} else {conf_replace_uefi: $ruefi} end)
          + (if ($rleg | length) == 0 then {} else {conf_replace_legacy: $rleg} end)' \

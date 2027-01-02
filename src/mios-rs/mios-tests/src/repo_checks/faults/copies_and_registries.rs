@@ -32,6 +32,11 @@ pub const FAULTS: &[Fault] = &[
                 &[Append("probe.toml", "b = 1\n")],
                 &["DIVERGED [dotfiles.registry] differs"],
             ),
+            (
+                "a copy of what mios.git alone owns",
+                &[Append(SSOT, "owner = \"mios.git\"\nreason = \"r\"\n")],
+                &["DIVERGED shared: only mios.git owns it, but bootstrap has one"],
+            ),
         ],
     },
     Fault {
@@ -54,6 +59,11 @@ pub const FAULTS: &[Fault] = &[
                 "a type the other repo lacks",
                 &[Append(SSOT, "[templates.other]\n")],
                 &["[templates.other] only in mios.git"],
+            ),
+            (
+                "a copy of a template that mios.git alone owns",
+                &[Append(SSOT, "[templates_parity]\nowner = \"mios.git\"\nreason = \"r\"\n")],
+                &["[templates.probe] is in mios-bootstrap, but only mios.git owns it"],
             ),
         ],
     },

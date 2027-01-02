@@ -1517,10 +1517,10 @@ mod tests {
         let mut ui = view(alone, GlyphMode::Unicode);
         ui.inks = Inks::new(json!({"bg": "#010203"}));
         ui.take(json!({"rows": []}));
-        for bg in ["#D8D5D0", "#010203"] {
+        for back in [false, true] {
             press(&mut ui, K::Char('d'), NONE);
             let shown = ui.data["colors"]["bg"].as_str().unwrap();
-            assert_eq!(shown == "#010203", bg == "#010203", "{shown}");
+            assert_eq!(shown == "#010203", back, "{shown}");
         }
     }
 

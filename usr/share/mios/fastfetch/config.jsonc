@@ -42,7 +42,7 @@
     // [colors]).  Operators tune via [theme.fastfetch] in mios.html;
     // build-mios.ps1's Install-MiOSFastfetch substitutes these
     // strings at install time.  ANSI mapping vs MiOS palette:
-    //   yellow = ansi_3_yellow = cursor   (sunset orange #F35C15)
+    //   yellow = ansi_3_yellow = cursor   (sunset orange #D4A98F)
     //   white  = ansi_7_white  = fg       (cream #E7DFD3)
     //   cyan   = ansi_6_cyan   = subtle   (pale blue-grey #B7C9D7)
     "color": {

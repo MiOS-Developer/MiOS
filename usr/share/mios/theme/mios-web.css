@@ -9,7 +9,7 @@
 
 :root {
   color-scheme: dark !important;
-  accent-color: #1A407F !important;
+  accent-color: #425780 !important;
   scrollbar-color: color-mix(in srgb, #E7DFD3 40%, transparent) transparent !important;
   /* WebKitGTK paints an opaque view under every page, so a translucent page would blend
      with white; pages there stay opaque. */
@@ -23,8 +23,8 @@
 }
 
 :root {
-  --mios-web-page: color-mix(in srgb, #282262 var(--mios-web-page-alpha), transparent);
-  --mios-web-raised: color-mix(in srgb, color-mix(in srgb, #282262, #E7DFD3 8%) var(--mios-web-page-alpha), transparent);
+  --mios-web-page: color-mix(in srgb, #363450 var(--mios-web-page-alpha), transparent);
+  --mios-web-raised: color-mix(in srgb, color-mix(in srgb, #363450, #E7DFD3 8%) var(--mios-web-page-alpha), transparent);
 }
 
 html:not(#mios-web-a):not(#mios-web-b), html:not(#mios-web-a):not(#mios-web-b) > body {
@@ -33,11 +33,11 @@ html:not(#mios-web-a):not(#mios-web-b), html:not(#mios-web-a):not(#mios-web-b) >
 }
 
 /* Unstyled links only; sites that colour their own links keep them. */
-a:link { color: #F35C15; }
+a:link { color: #D4A98F; }
 a:visited { color: #B7C9D7; }
 
 ::selection {
-  background-color: color-mix(in srgb, #1A407F 45%, transparent) !important;
+  background-color: color-mix(in srgb, #425780 45%, transparent) !important;
   color: #E7DFD3 !important;
 }
 
@@ -61,7 +61,7 @@ html, html[dark], [dark] {
   --pf-t--global--background--color--secondary--default: var(--mios-web-raised) !important;
   --pf-t--global--background--color--floating--default: var(--mios-web-raised) !important;
   --pf-t--global--text--color--regular: #E7DFD3 !important;
-  --pf-t--global--color--brand--default: #F35C15 !important;
+  --pf-t--global--color--brand--default: #D4A98F !important;
   --pf-v5-global--BackgroundColor--100: var(--mios-web-page) !important;
   --pf-v5-global--BackgroundColor--200: var(--mios-web-raised) !important;
   --pf-v5-global--Color--100: #E7DFD3 !important;

@@ -1,0 +1,50 @@
+# AI-hint: Sample settings of the Android Portal theme tests: fixed colours, so the checksum of the rendered resources holds.
+# AI-related: tools/native/mios-gen/src/port/android_themes.rs
+[colors]
+bg = "#363450"
+fg = "#ede8df"
+canvas = "#202030"
+accent = "#1A407F"
+cursor = "#F35C15"
+success = "#3E7765"
+warning = "#E0A030"
+error = "#DC271B"
+info = "#3D6BA8"
+muted = "#948E8E"
+subtle = "#B7C9D7"
+silver = "#E0E0E0"
+
+[theme.palette.dark]
+bg = "#363450"
+
+[theme.palette.light]
+bg = "colors.fg"
+fg = "colors.bg"
+
+[theme.shell]
+corner_power = 2.4
+inset_px = 7
+dock_pinned = ["mios-ai", "a&b", 3]
+
+[theme.portal_style]
+fs_sm_px = 12.25
+hover_mix_pct = -1
+
+[desktop.topbar]
+clock_24h = true
+visibility.clock = true
+
+[desktop.portal.gecko]
+name = " MiOS <Portal> "
+short_name = "MiOS"
+
+[desktop.hyprland.hyprglass.config]
+default_preset = "frost"
+edge_pass = 1.5
+light.bevel_strength = 0.3
+
+[desktop.hyprland.hyprglass.presets.frost]
+inherits = "glass"
+blur_iterations = 9
+dark.palette_tint = "accent"
+dark.tint_alpha = 0.33333

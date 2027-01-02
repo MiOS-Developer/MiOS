@@ -284,7 +284,7 @@ const CASES: &[Case] = &[
             run.args(["--check-parse", "--root"]).args([root])
         };
         parse(repo()).ok()?;
-        parse(scratch("[colors]\nbg = \"#363450\"\n[ports]\nssh = 22\n").path()).ok()?;
+        parse(scratch("[colors]\nbg = \"#101112\"\n[ports]\nssh = 22\n").path()).ok()?;
         for (body, code, shown) in [
             (
                 "# éé café\n[colors]\nbg = \"#36345\"\n",

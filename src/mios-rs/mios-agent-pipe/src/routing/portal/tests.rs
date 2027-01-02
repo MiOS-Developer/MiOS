@@ -426,12 +426,12 @@ fn tokens_settings_and_this_machine_are_read_as_in_python() {
     let form = "a=1+%2b%zz&b&a=%FF&%61=";
     assert_eq!(form_values(form, "a"), ["1 +%zz", "\u{fffd}", ""]);
     assert_eq!(form_values("b", "b"), [""]);
-    let palette = colors(&json!({"colors": {"bg": "#000", "other": "x"}}));
+    let palette = portal_glass::palette(&json!({"colors": {"bg": "#000", "other": "x"}}));
     assert_eq!(
         (&palette["bg"], &palette["fg"]),
-        (&json!("#000"), &json!("#E7DFD3"))
+        (&json!("#000"), &json!(portal_glass::default_color("fg")))
     );
-    assert!(palette.get("other").is_none() && palette.as_object().unwrap().len() == 28);
+    assert!(palette.get("other").is_none() && palette.len() == 28);
     assert!(is_hex_color("#282262") && !is_hex_color("#12") && !is_hex_color("#28226g"));
 }
 

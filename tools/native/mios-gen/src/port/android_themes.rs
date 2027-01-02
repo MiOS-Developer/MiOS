@@ -481,11 +481,13 @@ fn theme_colors(p: &Palette, g: &Glass) -> Vec<(&'static str, String)> {
     let chroma = g.optic("chromatic_aberration");
 
     let primary_bg = mix(or("primary_surface", ok2), fg, style("primary_mix_pct", 84));
+    let text = |role: &str| support::at(g.data, &format!("colors.{role}")).and_then(parse_hex);
     let primary_fg = if is_dark(primary_bg) {
-        "#EDE8DF"
+        text("ansi_15_bright_white").or_else(|| text("fg"))
     } else {
-        "#363450"
+        text("bg")
     };
+    let primary_fg = hex(primary_fg.unwrap_or(fg));
 
     let glow_keys = support::at(g.data, "nanokvm.ai_mode.agent_glow.palette")
         .and_then(Value::as_array)
@@ -528,7 +530,7 @@ fn theme_colors(p: &Palette, g: &Glass) -> Vec<(&'static str, String)> {
         ("mios_accent", hex(accent)),
         ("mios_panel", hex(panel)),
         ("mios_primary_bg", hex(primary_bg)),
-        ("mios_primary_fg", primary_fg.to_string()),
+        ("mios_primary_fg", primary_fg),
         ("mios_ok", hex(ok)),
         ("mios_warn", hex(warn)),
         ("mios_error", hex(bad)),
@@ -1137,56 +1139,8 @@ light = { bg = "colors.silver", fg = "colors.bg", canvas = "colors.silver" }
             .collect()
     }
 
-    const SSOT: &str = r##"
-[colors]
-bg = "#363450"
-fg = "#ede8df"
-canvas = "#202030"
-accent = "#1A407F"
-cursor = "#F35C15"
-success = "#3E7765"
-warning = "#E0A030"
-error = "#DC271B"
-info = "#3D6BA8"
-muted = "#948E8E"
-subtle = "#B7C9D7"
-silver = "#E0E0E0"
-
-[theme.palette.dark]
-bg = "#363450"
-
-[theme.palette.light]
-bg = "colors.fg"
-fg = "colors.bg"
-
-[theme.shell]
-corner_power = 2.4
-inset_px = 7
-dock_pinned = ["mios-ai", "a&b", 3]
-
-[theme.portal_style]
-fs_sm_px = 12.25
-hover_mix_pct = -1
-
-[desktop.topbar]
-clock_24h = true
-visibility.clock = true
-
-[desktop.portal.gecko]
-name = " MiOS <Portal> "
-short_name = "MiOS"
-
-[desktop.hyprland.hyprglass.config]
-default_preset = "frost"
-edge_pass = 1.5
-light.bevel_strength = 0.3
-
-[desktop.hyprland.hyprglass.presets.frost]
-inherits = "glass"
-blur_iterations = 9
-dark.palette_tint = "accent"
-dark.tint_alpha = 0.33333
-"##;
+    const SSOT: &str =
+        include_str!("../../../../../usr/share/mios/theme/fixtures/android-portal-settings.toml");
 
     fn tree() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -1310,8 +1264,9 @@ dark.tint_alpha = 0.33333
     #[test]
     fn refuses_a_broken_ssot() {
         let toml = |from, to| broken("mios.toml", from, to);
+        let bg = SSOT.lines().find(|l| l.starts_with("bg = ")).unwrap();
         assert_eq!(
-            toml("bg = \"#363450\"", "bg = \"#abc\""),
+            toml(bg, "bg = \"#abc\""),
             "missing or invalid [colors].bg for launcher icon background"
         );
         assert_eq!(

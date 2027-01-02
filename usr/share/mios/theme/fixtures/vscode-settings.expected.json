@@ -3,12 +3,12 @@
   "telemetry.telemetryLevel": "off",
   "update.channel": "https://updates.example.test//stable",
   "workbench.colorCustomizations": {
-    "editor.background": "#282262",
+    "editor.background": "#363450",
     "editor.lineHighlightBackground": "#222222",
     "editor.foreground": "#E7DFD3",
-    "activityBar.background": "#1A407F",
-    "statusBar.background": "#1A407F",
-    "terminalCursor.foreground": "#F35C15"
+    "activityBar.background": "#425780",
+    "statusBar.background": "#425780",
+    "terminalCursor.foreground": "#D4A98F"
   },
   "files.autoSave": "onFocusChange"
 }

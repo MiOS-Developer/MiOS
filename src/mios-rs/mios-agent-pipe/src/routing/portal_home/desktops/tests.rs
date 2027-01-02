@@ -1,4 +1,5 @@
-// AI-hint: Tests of the Portal desktops: which desktops a home page lists and how they open.
+// AI-hint: Tests of how the Portal home page finds and lists the desktops.
+// AI-related: src/mios-rs/mios-agent-pipe/src/routing/portal_home/desktops.rs
 use super::super::tests::{set, table};
 use super::*;
 use std::os::unix::fs::PermissionsExt;

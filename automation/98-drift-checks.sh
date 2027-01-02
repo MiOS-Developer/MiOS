@@ -908,7 +908,8 @@ check_dotfiles_projection() {
         _violation "usr/libexec/mios/mios-dotfiles-render absent -- a tracked deliverable is missing, so this check cannot run"
         return
     fi
-    if MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_HOST_TOML=/nonexistent.toml MIOS_USER_TOML=/nonexistent.toml "$ROOT/tools/lib/miosd.sh" mios-dotfiles-render check >/dev/null 2>"$ROOT/.dotfiles.err"; then
+    # No generator: the committed theme.json has no shortcut rows, the host adds its own at boot.
+    if MIOS_GEN=/nonexistent/mios-gen MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_HOST_TOML=/nonexistent.toml MIOS_USER_TOML=/nonexistent.toml "$ROOT/tools/lib/miosd.sh" mios-dotfiles-render check >/dev/null 2>"$ROOT/.dotfiles.err"; then
         rm -f "$ROOT/.dotfiles.err" 2>/dev/null || true
         echo "[98-drift-checks]   every committed theme + settings surface projects from mios.toml [colors]/[terminal.desktop.views.system.btop]/[gitconfig]/[identity]/[dotfiles] SSOT"
     else
@@ -5224,9 +5225,9 @@ check_bootstrap_sync() {
     echo "[98-drift-checks]   $out"
 }
 
-# --- Law 15: dotfiles registry, templates and fixtures identical in the sibling mios-bootstrap ---
+# --- Law 15: dotfiles registry, templates and fixtures have one owner across the two repos ---
 check_cross_repo_equivalence() {
-    echo "[98-drift-checks] Law 15: dotfiles registry, templates and fixtures identical in the sibling mios-bootstrap"
+    echo "[98-drift-checks] Law 15: dotfiles registry, templates and fixtures have one owner across the two repos"
     local out; out="$(_native_check mios-gate check-cross-repo-equivalence.py --root "$ROOT")" || {
         _violations_from "check_cross_repo_equivalence: " "$out"; return; }
     echo "[98-drift-checks]   $out"

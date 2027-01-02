@@ -99,6 +99,25 @@ fn palette(ssot: &Value, digits: RangeInclusive<usize>) -> BTreeSet<String> {
         .collect()
 }
 
+/// The files the gate compares with their rendering: the targets of `[dotfiles.registry]`, and the
+/// outputs `[laws.projection_registry]` names with a check. An output described in words is only
+/// part of a file, so it matches none.
+fn rendered(ssot: &Value) -> BTreeSet<&str> {
+    let registry = at(ssot, "dotfiles.registry").and_then(Value::as_table);
+    let targets = registry.into_iter().flatten().map(|(_, entry)| entry);
+    let surfaces = at(ssot, "laws.projection_registry.surfaces").and_then(Value::as_array);
+    let checked = |s: &&Value| at(s, "check").and_then(Value::as_str) > Some("");
+    let outputs = surfaces.into_iter().flatten().filter(checked);
+    targets
+        .filter_map(|entry| at(entry, "target")?.as_str())
+        .chain(
+            outputs
+                .filter_map(|s| at(s, "output")?.as_str())
+                .flat_map(|o| o.split(", ")),
+        )
+        .collect()
+}
+
 fn hex_literal_leak(root: &Path) -> Result<Check, String> {
     let ssot = ssot(root).map_err(|e| format!("cannot read the SSOT: {e}"))?;
     let palette = palette(&ssot, 6..=6);
@@ -119,9 +138,11 @@ fn hex_literal_leak(root: &Path) -> Result<Check, String> {
         ));
     }
     let files = tracked(root, &[])?;
+    let rendered = rendered(&ssot);
     let mut viol = Vec::new();
     for rel in &files {
-        if rel.starts_with("usr/share/mios/theme/templates/")
+        if rendered.contains(rel.as_str())
+            || rel.starts_with("usr/share/mios/theme/templates/")
             || rel.starts_with("usr/share/mios/theme/fixtures/")
             || allow.iter().any(|a| a.is_match(rel))
         {
@@ -157,7 +178,7 @@ fn hex_literal_leak(root: &Path) -> Result<Check, String> {
     Ok(Check::of(
         viol,
         format!(
-            "no palette hex outside templates, fixtures and the allowlist ({} tracked files)",
+            "no palette hex outside templates, fixtures, checked renderings and the allowlist ({} tracked files)",
             files.len()
         ),
     ))
@@ -718,12 +739,21 @@ portal-branding-prefs = {}
         const PORTAL: &str = "portal-product";
         const LEAK: &str = "hex-literal-leak";
         const PORTAL_OK: &[&str] = &["clean: [desktop.portal.gecko] spec, 1 rendered + 5 verbatim product file(s), linkage exception and phase header verified"];
-        const LEAK_OK: &[&str] = &["clean: no palette hex outside templates, fixtures and the allowlist (15 tracked files)"];
+        const LEAK_OK: &[&str] = &["clean: no palette hex outside templates, fixtures, checked renderings and the allowlist (15 tracked files)"];
         const NO_SPEC: &[&str] = &["[desktop.portal.gecko] or [desktop.portal.builder] is missing"];
         const BACKDROP: &[&str] = &["[desktop.portal.gecko.windows].backdrop must be 0..3 (widget.windows.mica.toplevel-backdrop)"];
         const NOT_REGEXES: &[&str] = &[
             "cannot run: [security.hex_literal_allowlist].exempt_files is not a list of regexes",
         ];
+        const RENDERS: &str = r#"
+[laws.projection_registry]
+surfaces = [
+  { generator = "g", check = "check_g", output = "rendered/b, rendered/c" },
+  { generator = "g", check = "check_g", output = "rendered/part (its data block)" },
+  { generator = "g", output = "rendered/unchecked" },
+]
+[dotfiles.registry]
+a = { target = "rendered/a", template = "a.tmpl" }"#;
         const EXEMPT: &str = r"['mios\.toml$', '^old/a\.css$']";
 
         const ROWS: &[Row] = &[
@@ -1019,6 +1049,32 @@ portal-branding-prefs = {}
                 LEAK,
                 &[Write("tool", "x\r\nc=#AABBCC#102030\u{301}\r\n#102030é")],
                 &["Violation: tool:2: hardcoded palette colour #102030 -- render it from [colors] via a theme template, or list the file in [security.hex_literal_allowlist]"],
+            ),
+            (
+                "files the gate compares with their rendering",
+                LEAK,
+                &[
+                    Swap(SSOT, "[dotfiles.registry]", RENDERS),
+                    Write("rendered/a", "#102030"),
+                    Write("rendered/b", "#102030"),
+                    Write("rendered/c", "#102030"),
+                ],
+                &["clean: no palette hex outside templates, fixtures, checked renderings and the allowlist (18 tracked files)"],
+            ),
+            (
+                "a rendering no check compares, one in part and a copy beside one",
+                LEAK,
+                &[
+                    Swap(SSOT, "[dotfiles.registry]", RENDERS),
+                    Write("rendered/a.old", "#102030"),
+                    Write("rendered/part", "#102030"),
+                    Write("rendered/unchecked", "#102030"),
+                ],
+                &[
+                    "Violation: rendered/a.old:1: hardcoded palette colour #102030 -- render it from [colors] via a theme template, or list the file in [security.hex_literal_allowlist]",
+                    "Violation: rendered/part:1: hardcoded palette colour #102030 -- render it from [colors] via a theme template, or list the file in [security.hex_literal_allowlist]",
+                    "Violation: rendered/unchecked:1: hardcoded palette colour #102030 -- render it from [colors] via a theme template, or list the file in [security.hex_literal_allowlist]",
+                ],
             ),
             (
                 "one in other letter case",

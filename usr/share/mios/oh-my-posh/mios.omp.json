@@ -47,7 +47,7 @@
           "type": "shell",
           "style": "powerline",
           "powerline_symbol": "",
-          "background": "#1A407F",
+          "background": "#425780",
           "foreground": "#E7DFD3",
           "template": "  {{ .Name }} "
         },
@@ -55,16 +55,16 @@
           "type": "root",
           "style": "powerline",
           "powerline_symbol": "",
-          "background": "#DC271B",
-          "foreground": "#F35C15",
+          "background": "#BA8589",
+          "foreground": "#D4A98F",
           "template": "  "
         },
         {
           "type": "path",
           "style": "powerline",
           "powerline_symbol": "",
-          "background": "#F35C15",
-          "foreground": "#282262",
+          "background": "#D4A98F",
+          "foreground": "#363450",
           "properties": {
             "folder_icon": "  ",
             "home_icon": "~",
@@ -77,27 +77,27 @@
           "type": "git",
           "style": "powerline",
           "powerline_symbol": "",
-          "background": "#3E7765",
+          "background": "#708F85",
           "background_templates": [
-            "{{ if or (.Working.Changed) (.Staging.Changed) }}#F35C15{{ end }}",
-            "{{ if and (gt .Ahead 0) (gt .Behind 0) }}#DC271B{{ end }}",
-            "{{ if gt .Ahead 0 }}#1A407F{{ end }}",
-            "{{ if gt .Behind 0 }}#734F39{{ end }}"
+            "{{ if or (.Working.Changed) (.Staging.Changed) }}#D4A98F{{ end }}",
+            "{{ if and (gt .Ahead 0) (gt .Behind 0) }}#BA8589{{ end }}",
+            "{{ if gt .Ahead 0 }}#425780{{ end }}",
+            "{{ if gt .Behind 0 }}#806D67{{ end }}"
           ],
-          "foreground": "#282262",
+          "foreground": "#363450",
           "properties": {
             "branch_icon": " ",
             "fetch_status": true,
             "fetch_upstream_icon": true
           },
-          "template": "  {{ .UpstreamIcon }}{{ .HEAD }}{{ if .BranchStatus }} {{ .BranchStatus }}{{ end }}{{ if .Working.Changed }} ✎{{ .Working.String }}{{ end }}{{ if and (.Working.Changed) (.Staging.Changed) }} |{{ end }}{{ if .Staging.Changed }}<#DC271B> +{{ .Staging.String }}</>{{ end }} "
+          "template": "  {{ .UpstreamIcon }}{{ .HEAD }}{{ if .BranchStatus }} {{ .BranchStatus }}{{ end }}{{ if .Working.Changed }} ✎{{ .Working.String }}{{ end }}{{ if and (.Working.Changed) (.Staging.Changed) }} |{{ end }}{{ if .Staging.Changed }}<#BA8589> +{{ .Staging.String }}</>{{ end }} "
         },
         {
           "type": "executiontime",
           "style": "powerline",
           "powerline_symbol": "",
-          "background": "#948E8E",
-          "foreground": "#282262",
+          "background": "#A6A1A5",
+          "foreground": "#363450",
           "properties": {
             "style": "roundrock",
             "threshold": 0
@@ -110,7 +110,7 @@
           "style": "powerline",
           "powerline_symbol": "",
           "background": "#B7C9D7",
-          "foreground": "#282262",
+          "foreground": "#363450",
           "properties": {
             "linux": "",
             "macos": "",
@@ -122,7 +122,7 @@
           "type": "time",
           "style": "powerline",
           "powerline_symbol": "",
-          "background": "#1A407F",
+          "background": "#425780",
           "foreground": "#E7DFD3",
           "properties": {
             "time_format": "15:04"
@@ -142,7 +142,7 @@
           "style": "plain",
           "foreground": "#B7C9D7",
           "foreground_templates": [
-            "{{ if gt .Code 0 }}#DC271B{{ end }}"
+            "{{ if gt .Code 0 }}#BA8589{{ end }}"
           ],
           "properties": {
             "always_enabled": true
