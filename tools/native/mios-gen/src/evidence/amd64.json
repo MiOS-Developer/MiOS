@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+  "config": {
+    "mediaType": "application/vnd.oci.image.config.v1+json",
+    "digest": "sha256:6403190f8eceb0ad0e2b6f8f67db0cd257b366517a19e6a606d90ca6652acb51",
+    "size": 5668
+  },
+  "layers": [
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:7fbd0448153f1ce28238ea76c9d28fe3c6924e426c5fecf91135d06a169dd1b9",
+      "size": 117214760
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:3d7c4eb9db0421a5d122e2ef3b55f95576b9d28e7d975e76b52c106c86c6d54a",
+      "size": 84554368
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:0ed08dd4b53798d7974427d3aafdc06b883fea087cd7d2847de37c5595f5cb64",
+      "size": 569708
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1",
+      "size": 32
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:734ba49dedfd263b8cb8d31cb3c83cade48b0020394a5d1d3037603da402d596",
+      "size": 308130006
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:02924a60c2943585a730e10bf87c4a2e946a3a88dc3c5d6984ed91eefef472d7",
+      "size": 9866393
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:0902e70f274b412659e34f9d4ab25c9765b20829d49eb8796ddb84b2ece90084",
+      "size": 6635299
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:ead68dfde2f20fec88e396b5dacd84b5358d80113607c0938bb701fa6a1077c5",
+      "size": 234580
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:7bdf84de72fffeafe4be36d238d6476fc911f67e105e5e7145c699a6cf10e685",
+      "size": 14230680
+    }
+  ]
+}
