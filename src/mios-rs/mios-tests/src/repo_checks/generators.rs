@@ -200,7 +200,7 @@ pub const CASES: &[Case] = &[
         },
     ),
     (
-        "the sync plan renders what check_edge_generators compares",
+        "the sync plan renders what check_edge_generators compares, and both phone apps",
         || {
             let missing = |steps: &str| -> Vec<String> {
                 let rows = setting(&["laws", "projection_registry", "surfaces"]);
@@ -210,6 +210,12 @@ pub const CASES: &[Case] = &[
                 let names = edge.map(|row| row["generator"].as_str().unwrap());
                 let scripts = names.filter(|name| name.ends_with(".py"));
                 let names = scripts.map(|name| name.rsplit('/').next().unwrap().to_owned());
+                let others = [
+                    "mios-portal-edge",
+                    "render-ios-portal-themes.py",
+                    "render-android-portal-themes.py",
+                ];
+                let names = names.chain(others.map(String::from));
                 names.filter(|name| !steps.contains(name)).collect()
             };
             let steps = setting(&["generation", "sync", "steps"]).to_string();

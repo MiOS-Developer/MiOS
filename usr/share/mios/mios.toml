@@ -27077,12 +27077,12 @@ template = "usr/share/mios/theme/templates/mios-design.html.tmpl"
 target   = "usr/share/doc/mios/reference/mios-design.html"
 literals = "js"
 
-# Cockpit selects branding/<os-release ID>; logo.png/favicon.ico/apple-touch-icon.png link to usr/share/mios/branding/icon.png.
 # The Ventoy start menu of the field drive: its colours are [colors].warning and [colors].accent.
 [dotfiles.registry.ventoy-menu]
 template = "usr/share/mios/theme/templates/ventoy.json.tmpl"
 target   = "usr/share/mios/ventoy/ventoy.json"
 
+# Cockpit selects branding/<os-release ID>; logo.png/favicon.ico/apple-touch-icon.png link to usr/share/mios/branding/icon.png.
 [dotfiles.registry.cockpit-branding]
 template = "usr/share/mios/theme/templates/cockpit-branding.css.tmpl"
 target   = "usr/share/cockpit/branding/mios/branding.css"
@@ -31964,13 +31964,14 @@ calls = [
   { tool = "miosd", args = ["run", "mios-theme-render", "--gtk", "--config-root", "{root}/etc/skel/.config"] },
   { tool = "mios-install", args = ["run", "wt_profile_inject.py", "--write-fixture", "{root}"] },
   { tool = "mios-install", args = ["run", "render_spec.py", "--write-oem-logo"] },
-  { script = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py", args = ["--write-fixture", "{root}"] },
+  { tool = "mios-agent-relay", args = ["run", "mios-portal-edge", "--write-fixture", "{root}"] },
 ]
 # The product tree src/mios-portal is part of dotfiles.projection ([dotfiles.registry.portal-*]).
 [[generation.sync.steps]]
 id = "portal.projection"
 calls = [
   { tool = "mios-gen", args = ["render-ios-portal-themes.py", "--out", "tools/mios-portal-ios"] },
+  { tool = "mios-gen", args = ["render-android-portal-themes.py", "--out", "tools/mios-portal-app/app/src/main/res"] },
 ]
 [[generation.sync.steps]]
 id = "wsl.reference"
