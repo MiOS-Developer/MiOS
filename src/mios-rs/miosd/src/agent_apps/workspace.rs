@@ -180,6 +180,23 @@ fn registered_legacy_worktree(path: &Path, common: &Path, uid: u32) -> Result<()
     Ok(())
 }
 
+/// A mount may cover only a place the app has nothing in. bwrap leaves the empty folder behind, and a sign-in link starts the
+/// app again while it runs, so that empty folder has to be accepted every time.
+fn free_mountpoint(path: &Path, uid: u32) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta)
+            if meta.is_dir()
+                && meta.uid() == uid
+                && meta.mode() & 0o022 == 0
+                && fs::read_dir(path).map_err(err)?.next().is_none() =>
+        {
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(format!("{} would hide the app's own data", path.display())),
+    }
+}
+
 pub(super) fn legacy_chatgpt_paths(
     cfg: &Value,
     who: &Account,
@@ -264,18 +281,7 @@ pub(super) fn legacy_chatgpt_paths(
             if root.parent() != Some(account_home.as_path()) {
                 return Err("legacy home worktree root must be a direct folder".into());
             }
-            // Do not shadow an existing profile directory or follow a profile symlink.
-            // The temporary mountpoint may exist empty after a prior launch.
-            let mountpoint = state.join(name);
-            match fs::symlink_metadata(&mountpoint) {
-                Ok(meta)
-                    if meta.is_dir()
-                        && meta.uid() == who.uid
-                        && meta.mode() & 0o022 == 0
-                        && fs::read_dir(&mountpoint).map_err(err)?.next().is_none() => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                _ => return Err("legacy worktree root would shadow existing profile data".into()),
-            }
+            free_mountpoint(&state.join(name), who.uid)?;
             private_home.join(name)
         } else if root.starts_with("/var/lib/mios")
             && root.parent() == Some(Path::new("/var/lib/mios"))
@@ -569,6 +575,27 @@ mod tests {
         let ordinary = run(false);
         assert!(ordinary.status.success());
         assert_eq!(ordinary.stdout, b"reached");
+    }
+
+    #[test]
+    fn a_mountpoint_left_by_an_earlier_start_is_reused_and_data_is_not_hidden() {
+        let state = tempfile::tempdir().expect("state");
+        let (uid, at) = (account("user").uid, state.path().join("wt"));
+        assert!(free_mountpoint(&at, uid).is_ok());
+        fs::create_dir(&at).expect("left behind");
+        for _ in 0..2 {
+            assert!(free_mountpoint(&at, uid).is_ok());
+        }
+        assert!(free_mountpoint(&at, uid + 1).is_err());
+        fs::set_permissions(&at, Permissions::from_mode(0o777)).expect("mode");
+        assert!(free_mountpoint(&at, uid).is_err());
+        fs::set_permissions(&at, Permissions::from_mode(0o755)).expect("mode");
+        fs::write(at.join("note"), "x").expect("data");
+        assert!(free_mountpoint(&at, uid).is_err());
+        let link = state.path().join("link");
+        std::os::unix::fs::symlink(state.path(), &link).expect("link");
+        assert!(free_mountpoint(&link, uid).is_err());
+        assert!(free_mountpoint(&at.join("note"), uid).is_err());
     }
 
     #[test]
