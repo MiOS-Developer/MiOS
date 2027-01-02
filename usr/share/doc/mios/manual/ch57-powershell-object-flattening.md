@@ -1,4 +1,4 @@
-<!-- AI-hint: Chapter 57: PowerShell Object Flattening. Records why an object-returning cmdlet reached the model as a BLANK LINE rather than as noise, how a console-less runspace collapses every formatter column to zero width, and the four properties the OAI-03 wrapper has to hold at once: flat text, the caller's own error line numbers, an explicit exit that does not strand the format buffer, and a multi-line script that actually parses on the no-staging fallback. Covers the knobs in mios.toml [powershell] and the two tiers of tests/test-powershell-flatten.sh. -->
+<!-- AI-hint: Chapter 57: PowerShell Object Flattening. Records why an object-returning cmdlet reached the model as a BLANK LINE rather than as noise, how a console-less runspace collapses every formatter column to zero width, and the four properties the OAI-03 wrapper has to hold at once: flat text, the caller's own error line numbers, an explicit exit that does not strand the format buffer, and a multi-line script that actually parses on the no-staging fallback. Covers the knobs in mios.toml [powershell] and the two tiers of src/mios-rs/mios-tests/src/windows_and_installer/powershell.rs. -->
 
 # <a name="57_powershell_object_flattening"></a>Chapter 57: PowerShell Object Flattening
 
@@ -95,7 +95,7 @@ second key, so the two cannot drift apart.
 
 #### <a name="57_flattening_tests"></a>57.Flattening Tests: Flattening Tests
 
-`tests/test-powershell-flatten.sh` runs in two tiers. The **stub tier** always
+`src/mios-rs/mios-tests/src/windows_and_installer/powershell.rs` runs in two tiers. The **stub tier** always
 runs: a fake `pwsh` records its argv, and the test asserts the wrapper carries
 the Out-String stage, the PlainText setting, the `& '<staged script>'` call
 form and the exit propagation — and that `flatten = false` genuinely removes

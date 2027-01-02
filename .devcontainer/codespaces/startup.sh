@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Codespaces source overlay: use the checked-out MiOS tree, not a MiOS image.
+# AI-hint: Codespaces source overlay: use the checked-out MiOS tree, not a MiOS image.
 set -euo pipefail
 [[ -f /.dockerenv && ( -n "${CODESPACES:-}" || "${MIOS_CLOUD_SHELL_DEV:-}" == 1 ) ]] || {
     echo 'This startup hook only runs inside a GitHub Codespace or the MiOS Cloud Shell devcontainer.' >&2
@@ -22,7 +22,7 @@ sudo -n bash "$root/.devcontainer/install-root-overlay.sh"
 # make the mounted checkout authoritative for the source overlay on rebuilds.
 if [[ -x /usr/libexec/mios/tmux-mcp ]]; then
     for src in "$root"/usr/share/mios/mios.toml "$root"/usr/lib/mios/mios_toml.py \
-        "$root"/usr/libexec/mios/{mios-mcp-server,mios-terminal,mios-mon.py} "$root"/etc/tmux.conf "$root"/usr/share/mios/tmux/*; do
+        "$root"/usr/libexec/mios/mios-terminal "$root"/etc/tmux.conf "$root"/usr/share/mios/tmux/*; do
         [[ -f "$src" ]] || continue
         sudo -n ln -sfnT -- "$src" "${src#"$root"}"
     done

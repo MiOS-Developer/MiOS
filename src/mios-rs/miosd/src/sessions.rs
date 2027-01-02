@@ -1,4 +1,4 @@
-// AI-hint: miosd sessions: explicit global tmux session selector (local and tailnet nodes), drawn as a mesh tree (each Blade or host with the nodes it runs nested under it: [terminal.sessions.hosted_on], shared addresses, WSL guests; every [tailscale.services].host_tags peer listed, silent devices SSH-only in a closed group) on four tabs (Systems, Remote desktop, Apps, All; Left/Right fold), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: each MiOS host's IDE (code-server) row included; Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).
+// AI-hint: miosd sessions: the global tmux session selector for local and tailnet nodes, drawn as a mesh tree on the tabs Systems, Remote desktop, Apps and All, with the launcher and each host's remote sessions.
 // AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-terminal, usr/libexec/mios/mios-ttyd-launch, tools/native/mios-resolver/src/terminal_tuis.rs, src/mios-rs/miosd/src/remote_sessions.rs, src/mios-rs/miosd/src/stream_pair.rs
 //! Global tmux session selector (`miosd sessions`): the explicit picker (`mios-terminal --picker`).
 //! Lists [terminal.desktop].namespace sessions on this node and on tailnet MiOS
@@ -916,7 +916,7 @@ fn shell_quote(s: &str) -> String {
 
 /// Machine records retain UTF-8 and field separators even for a C-locale caller.
 /// Human attach/new-session clients keep their own terminal encoding policy.
-fn tmux_query_command() -> Command {
+pub(crate) fn tmux_query_command() -> Command {
     let mut command = Command::new("tmux");
     command.arg("-u");
     command

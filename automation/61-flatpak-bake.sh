@@ -99,7 +99,8 @@ fi
 _ensure_remote() {
     local remote="$1" ref="$2" _known_remotes
     _known_remotes="$(flatpak remote-list --system --show-disabled --columns=name)" || return 1
-    if ! printf '%s\n' "$_known_remotes" | grep -Fxq -- "$remote"; then
+    # Not through a pipe: grep -q ends at its match, and pipefail would then call the remote unknown.
+    if ! grep -Fxq -- "$remote" <<< "$_known_remotes"; then
         case "$remote" in
             flathub)
                 flatpak remote-add --system --if-not-exists flathub \
@@ -268,6 +269,7 @@ fi
 
 install -d -m 0755 "${MIOS_USR_DIR}/state"
 {
+    echo '# AI-hint: Result of the Flatpak bake: date, installed, failed and the list; written by automation/61-flatpak-bake.sh.'
     printf 'MIOS_FLATPAK_BAKE_DATE=%s\n' "$(date -u +%FT%TZ)"
     printf 'MIOS_FLATPAK_BAKE_INSTALLED=%d\n' "$INSTALLED"
     printf 'MIOS_FLATPAK_BAKE_FAILED=%d\n'    "$FAILED"

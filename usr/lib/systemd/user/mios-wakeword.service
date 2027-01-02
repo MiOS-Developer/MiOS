@@ -20,7 +20,7 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 -u /usr/libexec/mios/audio/wakeword.py --daemon
+ExecStart=/usr/libexec/mios/audio/wakeword.py --daemon
 Restart=on-failure
 RestartSec=3s
 Environment=PYTHONUNBUFFERED=1

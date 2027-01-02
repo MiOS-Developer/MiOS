@@ -11,16 +11,6 @@ cross-platform theme sync: no reload needed when the user toggles Windows (or a 
 
 <!-- mios-src:68ee939e6bbc from usr/share/mios/windows/Set-MiOSWallpaper.ps1:69-72 -->
 
-### resolve the WSL distro generatively from the registry...
-
----- resolve the WSL distro generatively from the registry -------------------
-(wsl.exe -l emits UTF-16 that mangles under the default console encoding ->
-"p" instead of "podman-MiOS-DEV"; the Lxss registry is clean + null-free.)
-Prefer a distro whose name carries the MiOS product (that's where the MiOS
-MCP server lives), else the WSL default distro, else the first registered.
-
-<!-- mios-src:961276c4a03d from usr/share/mios/windows/mios-claude-mcp-setup.ps1:31-35 -->
-
 ### The iGPU's ROLE is the ALWAYS-ON LIGHT-COMPUTE BRAIN (...
 
 The iGPU's ROLE is the ALWAYS-ON LIGHT-COMPUTE BRAIN (
@@ -74,15 +64,15 @@ launch (see below). Pass an explicit VulkanN to override.
 
 <!-- mios-src:e546c44939e2 from usr/share/mios/windows/mios-igpu-server.ps1:68-76 -->
 
-### resolve the AMD iGPU device by NAME (enumeration order is...
+### resolve the iGPU device by NAME (enumeration order is...
 
----- resolve the AMD iGPU device by NAME (enumeration order is unstable) -----
+---- resolve the iGPU device by NAME (enumeration order is unstable) ---------
 CRITICAL: Vulkan device INDICES are not stable across
 processes, so a fixed --device Vulkan0 sometimes pinned the RTX 4090 and ran
 the "iGPU" model on the dGPU (138 tok/s, stealing hermes's VRAM). Resolve the
 index by NAME here, in the SAME process context that will launch the server
-(so the enumeration it sees matches), picking the AMD/Radeon device and NEVER
-an NVIDIA one. `--list-devices` prints e.g. "  Vulkan1: AMD Radeon(TM) Graphics
+(so the enumeration it sees matches), picking the AMD/Radeon device, else an
+Intel or Qualcomm one, and NEVER an NVIDIA one. `--list-devices` prints e.g. "  Vulkan1: AMD Radeon(TM) Graphics
 (..)". Only runs for -Device auto; an explicit VulkanN is honoured as-is.
 
 <!-- mios-src:1f1a120d5fbf from usr/share/mios/windows/mios-igpu-server.ps1:262-269 -->
@@ -303,30 +293,6 @@ directive chat showed agent running
 right window is the correct verb every time.
 
 <!-- mios-src:87d75c0a1540 from usr/share/mios/windows/mios-pc-control.ps1:384-399 -->
-
-### Liveness is checked IN THE VM, not on Windows 127.0.0.1....
-
-Liveness is checked IN THE VM, not on Windows 127.0.0.1. The services run in the
-WSL2 VM; a Windows-side TCP probe false-positives when a Windows process shadows
-a port (e.g. http.sys holds :8443, so a Windows probe "sees" it but it forwards to
-nothing real). We count only ports the VM binds on 0.0.0.0 / * / [::] (loopback-
-only VM ports aren't WSL-forwarded to Windows, so Tailscale can't reach them).
-
-SearXNG is named, never served: its one listener is loopback-only, at
-mios.toml [ports].searxng, and serving a loopback-only VM socket to the
-tailnet is unverified, so tailnet serving it is unsupported. Direct LAN
-forwarding to it (the Windows LAN rule and the portproxy) is unsupported too.
-
-<!-- mios-src:fbe05fbcd2d8 from usr/share/mios/windows/mios-tailscale-serve.ps1:101-105 -->
-### resolve the WSL distro generatively from the registry...
-
----- resolve the WSL distro generatively from the registry -------------------
-(wsl.exe -l emits UTF-16 that mangles under the default console encoding ->
-"p" instead of "podman-MiOS-DEV"; the Lxss registry is clean + null-free.)
-Prefer a distro whose name carries the MiOS product (that's where the MiOS
-MCP server lives). A non-MiOS default distro cannot serve the native component.
-
-<!-- mios-src:ac481736771e from usr/share/mios/windows/mios-claude-mcp-setup.ps1:29-33 -->
 
 ### resolve the MiOS WSL distro generatively...
 

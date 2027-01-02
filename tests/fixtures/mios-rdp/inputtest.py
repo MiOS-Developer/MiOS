@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# AI-hint: RDP input test on the live session, guarded: runs only while the cursor is idle and types only while the logger window has focus.
 """K1/K2/M1 on the live session, guarded: keyboard (scancodes, modifiers), Unicode text, mouse buttons
 and wheel from FreeRDP (XTEST in a private Xvfb) through the native server's virtual pointer (bound to
 HEADLESS-MIOS-SCALETEST) and virtual keyboards into a GTK logger window on the scaletest workspace.

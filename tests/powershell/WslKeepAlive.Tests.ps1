@@ -1,4 +1,4 @@
-# AI-hint: Pester unit tests for the MiOS-DEV keep-alive on a Windows host ([wsl2].keep_alive): usr/share/mios/windows/mios-wsl-keepalive.ps1 installs without elevation in the calling account's own profile, registers a Run value Windows accepts (260 characters), turns the idle shutdown of a distribution off in .wslconfig and keeps every other line, starts the guest again after it stops, waits for a running installer and ends after an uninstall, which lasts; build-mios.ps1 Set-MiosGuestKeepAlive calls it, and both uninstallers remove it before the distribution. Runs against TestDrive and mocks only: no registry, WSL, .wslconfig or process of the host is read or written.
+# AI-hint: Pester tests for the MiOS-DEV keep-alive on Windows ([wsl2].keep_alive): mios-wsl-keepalive.ps1 installs without elevation, restarts a stopped guest and uninstalls for good. TestDrive and mocks only.
 # AI-related: usr/share/mios/windows/mios-wsl-keepalive.ps1, build-mios.ps1, usr/share/mios/mios.toml [wsl2]
 # AI-doc: usr/share/doc/mios/manual/tests.md
 

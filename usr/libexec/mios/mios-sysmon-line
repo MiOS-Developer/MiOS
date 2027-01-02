@@ -1,11 +1,5 @@
 #!/bin/bash
-# AI-hint: Shared status-line emitter for MiOS-Tmux (mios-theme.tmux.conf) and the status island (Sysmon.qml).
-# Reads the line the live Sysmon.qml singleton publishes every sample ($XDG_RUNTIME_DIR/mios-sysmon.line) so MiOS-Tmux and the desktop/mobile
-# topbar status island display the exact same source, item order, icons, and CPU/GPU wattage; falls back to
-# reading /proc and /sys counters directly when mios-shell is not running.
-# --compact COLS: the narrow (phone) MiOS-Tmux segment: the compact field Sysmon.qml publishes ([desktop.topbar.sysmon]
-# mobile_items as icon+value, no watts), keeping the leading items that fit in COLS columns (0 = all), as the mobile
-# island drops items from the end. Builtins only on this path too (tmux runs it every status-interval).
+# AI-hint: Status line of MiOS-Tmux: prints what the desktop's Sysmon.qml publishes in $XDG_RUNTIME_DIR/mios-sysmon.line, or reads /proc and /sys without it. --compact COLS is the narrow segment for phones.
 # AI-related: usr/share/mios/quickshell/Sysmon.qml, usr/share/mios/tmux/mios-theme.tmux.conf, tools/native/mios-service-core/src/tmux_theme.rs
 
 set -uo pipefail
@@ -104,16 +98,14 @@ read -r _ u n s idle iow irq sirq st _ < /proc/stat 2>/dev/null || exit 0
 tot=$(( u + n + s + idle + iow + irq + sirq + st ))
 idl=$(( idle + iow ))
 prev_file="${rdir:+$rdir/mios-sysmon.prev}"
-rapl_e=0   # RAPL energy_uj stays root-only (PLATYPUS): CPU watts come from the root sampler's coarse value
-now_ms=$(date +%s%3N)
+# RAPL energy_uj stays root-only (PLATYPUS): CPU watts come from the root sampler's coarse value
 cpu_pct=0
 cpu_w=""
 if (( cache_ok )) && [[ -r "$prev_file" ]]; then
-    read -r p_tot p_idl p_rapl p_ms < "$prev_file" 2>/dev/null || true
+    read -r p_tot p_idl _ < "$prev_file" 2>/dev/null || true
     dtot=$(( tot - ${p_tot:-0} ))
     didl=$(( idl - ${p_idl:-0} ))
     (( dtot > 0 )) && cpu_pct=$(( 100 * (dtot - didl) / dtot ))
-    dms=$(( now_ms - ${p_ms:-0} ))
 fi
 uw=""
 [[ -r /run/mios/power/cpu_package_uw ]] && read -r uw < /run/mios/power/cpu_package_uw 2>/dev/null || true
@@ -121,7 +113,7 @@ if [[ "$uw" =~ ^[0-9]+$ ]]; then
     w=$(( (uw + 500000) / 1000000 ))
     (( w > 0 && w < 2000 )) && cpu_w=" ${w}W"
 fi
-atomic_write "$prev_file" "$tot $idl $rapl_e $now_ms"
+atomic_write "$prev_file" "$tot $idl"
 
 ram_pct=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if(t>0) printf "%d", 100*(t-a)/t}' /proc/meminfo 2>/dev/null || echo 0)
 gpu_str=""

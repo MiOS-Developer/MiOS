@@ -72,7 +72,7 @@ ExecStartPre=+/usr/bin/install -d -o mios-ai -g mios-ai -m 0700 /var/lib/mios/he
 # Idempotently apply the same Discord-reactions patch + dashboard-auth stub the
 # primary unit applies (harmless; keeps the venv consistent if the primary unit
 # hasn't run yet). Leading - so a failure can't block worker startup.
-ExecStartPre=-/usr/bin/python3 /usr/libexec/mios/mios-hermes-discord-reactions-patch /usr/lib/mios/agents/.venv/lib/python3.14/site-packages/gateway/platforms/discord.py
+ExecStartPre=-/usr/libexec/mios/mios-hermes-discord-reactions-patch /usr/lib/mios/agents/.venv/lib/python3.14/site-packages/gateway/platforms/discord.py
 ExecStartPre=-+/usr/libexec/mios/mios-hermes-dashboard-auth-stub
 # NO --replace (isolation; the worker recovers ONLY its own stale pidfile, which
 # `gateway run` does via its HERMES_HOME-scoped PID/lock check anyway).

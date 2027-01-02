@@ -10,8 +10,10 @@ clap.workspace = true
 figment.workspace = true
 miette.workspace = true
 mios-ssot-walk = { path = "../mios-ssot-walk" }
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 shlex = "2.0.1"
 tempfile.workspace = true
 thiserror.workspace = true

@@ -1,4 +1,4 @@
-// AI-hint: `mios-ssh-ca mesh-identity` provisions this node's mesh SSH trust (root, at boot, idempotent): every SSH Guacamole session's private key in secrets.env when unset ([guacamole.sessions.*].private_key_key; ssh-keygen [ssh.mesh].key_type, base64, root 0600), the login's mesh SSH identity ([terminal.sessions].mesh_identity_file, made by `mesh-login` running as that login), both public keys authorized for the login's sshd in its own marked authorized_keys block, and -- on a WSL guest seen through its Windows host -- the guest's own host keys trusted under its name in [terminal.sessions].known_hosts_file, the web terminal hop's HostKeyAlias. No key material is ever printed.
+// AI-hint: `mios-ssh-ca mesh-identity`: this node's mesh SSH trust, at boot and idempotent: the Guacamole session keys, the login's mesh identity, both authorized for its sshd, and a WSL guest's own host keys.
 // AI-related: tools/native/mios-ssh-ca/src/main.rs, usr/share/mios/mios.toml, tools/native/mios-service-core/src/tailnet.rs, src/mios-rs/miosd/src/sessions.rs, tools/native/mios-gen/src/guacamole.rs, usr/lib/systemd/system/mios-ssh-mesh-identity.service
 // AI-functions: Plan::from_doc, managed, secret_value, with_secret, guest_host_key_lines, Account::lookup, root_step, login_step
 
@@ -610,7 +610,7 @@ pub fn login_step(
             .create(dir)
             .map_err(|e| format!("{}: {e}", dir.display()))?,
     }
-    if crate::generate_typed_key(identity, key_type, comment, TOOL_TIMEOUT, true)? {
+    if super::generate_typed_key(identity, key_type, comment, TOOL_TIMEOUT, true)? {
         report.push(format!(
             "created the mesh SSH identity {}",
             identity.display()

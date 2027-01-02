@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Ed25519 mutual authentication, X25519 ECDH key exchange, HKDF-SHA256 key derivation, and ChaCha20-Poly1305 AEAD wire encryption.
-# AI-related: src/mios-rs/mios-node/src/crypto.rs, usr/libexec/mios/node/wire.py, tests/test-node-mesh.py
+# AI-related: src/mios-rs/mios-node/src/crypto.rs, usr/libexec/mios/node/wire.py, src/mios-rs/mios-node/tests/mesh.rs
 # AI-doc: usr/share/doc/mios/manual/node.md
 """
 MiOS Node Cryptographic Handshake & Wire AEAD Encryption Engine (task_332 / task_2565).

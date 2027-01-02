@@ -242,13 +242,23 @@ impl HeaderSettings {
         }
         let scoped_controls = |key: &str, fallback: &[&str]| -> Result<Vec<String>, String> {
             let values = match h.get(key) {
-                Some(v) => v.as_array().ok_or("header control subset must be an array")?
-                    .iter().map(inert).collect::<Result<Vec<_>, _>>()?,
+                Some(v) => v
+                    .as_array()
+                    .ok_or("header control subset must be an array")?
+                    .iter()
+                    .map(inert)
+                    .collect::<Result<Vec<_>, _>>()?,
                 None => fallback.iter().map(|v| v.to_string()).collect(),
             };
-            let count = values.iter().collect::<std::collections::BTreeSet<_>>().len();
-            if !(2..=3).contains(&values.len()) || count != values.len()
-                || values.iter().any(|v| !matches!(v.as_str(), "close" | "zoom" | "float"))
+            let count = values
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            if !(2..=3).contains(&values.len())
+                || count != values.len()
+                || values
+                    .iter()
+                    .any(|v| !matches!(v.as_str(), "close" | "zoom" | "float"))
             {
                 return Err(format!("invalid native control subset: {key}"));
             }
@@ -257,9 +267,18 @@ impl HeaderSettings {
         let pane_controls = scoped_controls("pane_controls", &["close", "zoom"])?;
         let floating_controls = scoped_controls("floating_controls", &["close", "zoom", "float"])?;
         let title_token = |setting: &str, fallback: &str| -> Result<String, String> {
-            let reference = h.get(setting).and_then(toml::Value::as_str).unwrap_or(fallback);
-            let key = reference.strip_prefix("colors.").ok_or("title colour must reference colors")?;
-            if doc["colors"].get(key).and_then(toml::Value::as_str).is_none() {
+            let reference = h
+                .get(setting)
+                .and_then(toml::Value::as_str)
+                .unwrap_or(fallback);
+            let key = reference
+                .strip_prefix("colors.")
+                .ok_or("title colour must reference colors")?;
+            if doc["colors"]
+                .get(key)
+                .and_then(toml::Value::as_str)
+                .is_none()
+            {
                 return Err(format!("unknown title colour token {key}"));
             }
             Ok(key.to_owned())
@@ -369,8 +388,7 @@ impl HeaderSettings {
     }
 
     fn lines(&self, engine: &TmuxThemeEngine) -> Vec<String> {
-        let ascii_mode = engine.glyph_mode == "ascii"
-            || (engine.glyph_mode == "auto" && !engine.font.to_lowercase().contains("nerd"));
+        let ascii_mode = engine.glyph_mode == "ascii";
         let mut lines = Vec::new();
         let mut set =
             |key: &str, value: &str| lines.push(format!("set -g @mios-{key} \"{value}\""));
@@ -411,9 +429,21 @@ impl HeaderSettings {
             );
             let nerd = tier == "nerd" && !ascii_mode;
             let (rail, ink, label, label_ink, canvas) = if tier == "vt" {
-                (color("colors.fg"), color("colors.bg"), color("colors.bg"), color("colors.fg"), color("colors.bg"))
+                (
+                    color("colors.fg"),
+                    color("colors.bg"),
+                    color("colors.bg"),
+                    color("colors.fg"),
+                    color("colors.bg"),
+                )
             } else {
-                (color(&self.title_fill), color(&self.title_text), color(&self.title_label_fill), color(&self.title_label_text), engine.pane_bg())
+                (
+                    color(&self.title_fill),
+                    color(&self.title_text),
+                    color(&self.title_label_fill),
+                    color(&self.title_label_text),
+                    engine.pane_bg(),
+                )
             };
             let left = &engine.prompt.powerline_left;
             let right = &engine.prompt.powerline_right;
@@ -453,7 +483,12 @@ impl HeaderSettings {
                 );
                 // Normalize presentation only; the supervisor's raw lifecycle state is preserved.
                 let aliases: &[&str] = match key.as_str() {
-                    "waiting" => &["waiting-auth", "waiting sign-in", "waiting-sign-in", "waiting-signin"],
+                    "waiting" => &[
+                        "waiting-auth",
+                        "waiting sign-in",
+                        "waiting-sign-in",
+                        "waiting-signin",
+                    ],
                     "blocked" => &["waiting-resume"],
                     _ => &[],
                 };
@@ -475,7 +510,6 @@ impl HeaderSettings {
                         "#{{?#{{==:#{{@mios-agent-state}},{value}}},#{{E:@mios-{tile_option}}},{tile_state}}}"
                     );
                 }
-
             }
             set(&format!("header-state-{tier}"), &state);
             set(&format!("tiled-state-{tier}"), &tile_state);
@@ -498,11 +532,18 @@ impl HeaderSettings {
             let owned_worker = "#{&&:#{!=:#{@mios-workspace-worker},},#{&&:#{!=:#{@mios-workspace-slot},},#{!=:#{pane_pid},#{@mios-workspace-reserved}}}}";
             let mut short_app = "#{?@mios-agent-kind,#{=/7:@mios-agent-kind},Agents}".to_owned();
             for (kind, label) in [
-                ("codex", "Codex"), ("codex-cloud", "CxCloud"), ("agy", "AGY"),
-                ("opencode", "Open"), ("claude", "Claude"), ("gemini", "Gemini"),
-                ("vibe", "Vibe"), ("copilot", "Copilot"), ("zcode", "Zcode"),
+                ("codex", "Codex"),
+                ("codex-cloud", "CxCloud"),
+                ("agy", "AGY"),
+                ("opencode", "Open"),
+                ("claude", "Claude"),
+                ("gemini", "Gemini"),
+                ("vibe", "Vibe"),
+                ("copilot", "Copilot"),
+                ("zcode", "Zcode"),
             ] {
-                short_app = format!("#{{?#{{==:#{{@mios-agent-kind}},{kind}}},{label},{short_app}}}");
+                short_app =
+                    format!("#{{?#{{==:#{{@mios-agent-kind}},{kind}}},{label},{short_app}}}");
             }
             // A task keeps its own ID when it moves to a different PTY or page.
             // An unassigned/reserved worker has no synthetic job number.
@@ -542,7 +583,10 @@ impl HeaderSettings {
                 format!("#[fg={ink},bg={rail}]]#[default]")
             };
             let lead = format!("#[align=left]{start}#{{E:@mios-tiled-controls-{tier}}}#[fg={ink},bg={rail}] #{{E:@mios-header-app-{tier}}} {to_label}#[fg={label_ink},bg={label}] ");
-            set(&format!("tiled-pane-plain-{tier}"), &format!("{lead}{role_title} {to_status}#[fg={ink},bg={rail}]{role_status} {end}"));
+            set(
+                &format!("tiled-pane-plain-{tier}"),
+                &format!("{lead}{role_title} {to_status}#[fg={ink},bg={rail}]{role_status} {end}"),
+            );
             set(&format!("pane-header-agent-{tier}"),
                 &format!("{lead}{ticker} {to_status} #[fg={ink},bg={rail}]#{{E:@mios-tiled-state-{tier}}} {end}"));
             // Keep the same control and glyph hit areas in a compact tile.
@@ -554,8 +598,12 @@ impl HeaderSettings {
                 "#{=/18:pane_title}"
             };
             let compact_agent = format!("#{{?{owned_worker},{short_worker},{compact_agent}}}");
-            set(&format!("compact-pane-plain-{tier}"),
-                &format!("{lead}{compact_plain} {to_status}#[fg={ink},bg={rail}]{role_status} {end}"));
+            set(
+                &format!("compact-pane-plain-{tier}"),
+                &format!(
+                    "{lead}{compact_plain} {to_status}#[fg={ink},bg={rail}]{role_status} {end}"
+                ),
+            );
             set(&format!("compact-pane-agent-{tier}"),
                 &format!("{lead}{compact_agent} {to_status} #[fg={ink},bg={rail}]#{{E:@mios-tiled-state-{tier}}} {end}"));
         }
@@ -588,36 +636,128 @@ impl HeaderSettings {
         // The pane background setting is a policy, not a tmux colour. Both
         // caps must resolve it identically so neither inherits the border style.
         let cap_bg = engine.pane_bg();
-        let (lcap, rcap) = if ascii_mode { ("[", "]") } else { ("", "") };
-        set("title-left-nerd", &format!("#[fg={},bg={}]{lcap}#[fg={},bg={}]", color[&self.title_fill], cap_bg, color[&self.title_text], color[&self.title_fill]));
-        set("title-right-nerd", &format!("#[fg={},bg={}]{rcap}#[default]", color[&self.title_fill], cap_bg));
-        set("title-left-console", &format!("#[fg={},bg={}][", console["fg"], console["accent"]));
-        set("title-right-console", &format!("]#[fg={},bg={}]#[default]", console["fg"], console["bg"]));
+        let (lcap, rcap) = if ascii_mode {
+            ("[", "]")
+        } else {
+            ("", "")
+        };
+        set(
+            "title-left-nerd",
+            &format!(
+                "#[fg={},bg={}]{lcap}#[fg={},bg={}]",
+                color[&self.title_fill], cap_bg, color[&self.title_text], color[&self.title_fill]
+            ),
+        );
+        set(
+            "title-right-nerd",
+            &format!(
+                "#[fg={},bg={}]{rcap}#[default]",
+                color[&self.title_fill], cap_bg
+            ),
+        );
+        set(
+            "title-left-console",
+            &format!("#[fg={},bg={}][", console["fg"], console["accent"]),
+        );
+        set(
+            "title-right-console",
+            &format!("]#[fg={},bg={}]#[default]", console["fg"], console["bg"]),
+        );
         set("title-state", "#{?#{m/r:^(running|queued|waiting|blocked|parked|error|done|unknown)$,#{@mios-agent-state}},#{@mios-agent-state},#{?#{m/r:^(waiting-auth|waiting sign-in|waiting-sign-in|waiting-signin)$,#{@mios-agent-state}},waiting,#{?#{==:#{@mios-agent-state},waiting-resume},blocked,unknown}}}");
         set("title-frame-left", "#{?#{E:@mios-console-client},#{E:@mios-title-left-console},#{E:@mios-title-left-nerd}}");
         set("title-frame-right", "#{?#{E:@mios-console-client},#{E:@mios-title-right-console},#{E:@mios-title-right-nerd}}");
         set("pane-header-role", "#[align=left]#{E:@mios-title-frame-left} #{?#{==:#{pane_id},#{@mios-workspace-head}},MiOS head,#{?#{==:#{pane_id},#{@mios-workspace-resource}},System,#{?#{==:#{pane_id},#{@mios-workspace-observer}},Agent monitor,#{pane_title}}}} #{E:@mios-title-frame-right}");
-        set("title-name-left-nerd", &format!("#[fg={},bg={}]{lcap}#[fg={},bg={}]", color[&self.title_label_fill], color[&self.title_fill], color[&self.title_label_text], color[&self.title_label_fill]));
-        set("title-name-left-vt", &format!("#[fg={},bg={}][", console["fg"], console["bg"]));
+        set(
+            "title-name-left-nerd",
+            &format!(
+                "#[fg={},bg={}]{lcap}#[fg={},bg={}]",
+                color[&self.title_label_fill],
+                color[&self.title_fill],
+                color[&self.title_label_text],
+                color[&self.title_label_fill]
+            ),
+        );
+        set(
+            "title-name-left-vt",
+            &format!("#[fg={},bg={}][", console["fg"], console["bg"]),
+        );
         set("title-name-left", "#{?#{E:@mios-console-client},#{E:@mios-title-name-left-vt},#{E:@mios-title-name-left-nerd}}");
-        set("title-name-right-nerd", &format!("#[fg={},bg={}]{rcap}#[default]", color[&self.title_label_fill], color[&self.title_fill]));
-        set("title-name-right-vt", &format!("]#[fg={},bg={}]#[default]", console["fg"], console["accent"]));
+        set(
+            "title-name-right-nerd",
+            &format!(
+                "#[fg={},bg={}]{rcap}#[default]",
+                color[&self.title_label_fill], color[&self.title_fill]
+            ),
+        );
+        set(
+            "title-name-right-vt",
+            &format!(
+                "]#[fg={},bg={}]#[default]",
+                console["fg"], console["accent"]
+            ),
+        );
         set("title-name-right", "#{?#{E:@mios-console-client},#{E:@mios-title-name-right-vt},#{E:@mios-title-name-right-nerd}}");
-        set("floating-title-fill-nerd", &format!("#[fill={},bg={},fg={}]", color[&self.title_fill], color[&self.title_fill], color[&self.title_text]));
-        set("floating-title-fill-vt", &format!("#[fill={},bg={},fg={}]", console["accent"], console["accent"], console["fg"]));
+        set(
+            "floating-title-fill-nerd",
+            &format!(
+                "#[fill={},bg={},fg={}]",
+                color[&self.title_fill], color[&self.title_fill], color[&self.title_text]
+            ),
+        );
+        set(
+            "floating-title-fill-vt",
+            &format!(
+                "#[fill={},bg={},fg={}]",
+                console["accent"], console["accent"], console["fg"]
+            ),
+        );
         set("floating-title-fill", "#{?#{E:@mios-console-client},#{E:@mios-floating-title-fill-vt},#{E:@mios-floating-title-fill-nerd}}");
-        set("floating-app-badge-nerd", &format!("#[fg={},bg={}]#{{E:@mios-header-app}}", color[&self.title_label_text], color[&self.title_label_fill]));
-        set("floating-app-badge-vt", &format!("#[fg={},bg={}]#{{E:@mios-header-app}}", console["fg"], console["bg"]));
+        set(
+            "floating-app-badge-nerd",
+            &format!(
+                "#[fg={},bg={}]#{{E:@mios-header-app}}",
+                color[&self.title_label_text], color[&self.title_label_fill]
+            ),
+        );
+        set(
+            "floating-app-badge-vt",
+            &format!(
+                "#[fg={},bg={}]#{{E:@mios-header-app}}",
+                console["fg"], console["bg"]
+            ),
+        );
         set("floating-app-badge", "#{?#{E:@mios-console-client},#{E:@mios-floating-app-badge-vt},#{E:@mios-floating-app-badge-nerd}}");
-        set("window-state", "#{?#{!=:#{@mios-agent-kind},},#{E:@mios-header-state},#{E:@mios-popup-state}}");
+        set(
+            "window-state",
+            "#{?#{!=:#{@mios-agent-kind},},#{E:@mios-header-state},#{E:@mios-popup-state}}",
+        );
         set("popup-state", "#{?#{pane_dead},exited,ready}");
-        set("popup-app", &format!("#{{?#{{E:@mios-console-client}},{},{}}}", self.app_ascii, if ascii_mode { &self.app_ascii } else { &self.app_glyph }));
+        set(
+            "popup-app",
+            &format!(
+                "#{{?#{{E:@mios-console-client}},{},{}}}",
+                self.app_ascii,
+                if ascii_mode {
+                    &self.app_ascii
+                } else {
+                    &self.app_glyph
+                }
+            ),
+        );
         set("tiled-pane-header", "#{?#{!=:#{@mios-agent-kind},},#{E:@mios-pane-header-agent},#{E:@mios-tiled-pane-plain}}");
-        let floating_ticker = if engine.sysmon { "#(/usr/libexec/mios/mios-tmux-title-ticker #{pane_width} 24 #{q:pane_title} #{E:@mios-console-client})" } else { "#{pane_title}" };
+        let floating_ticker = if engine.sysmon {
+            "#(/usr/libexec/mios/mios-tmux-title-ticker #{pane_width} 24 #{q:pane_title} #{E:@mios-console-client})"
+        } else {
+            "#{pane_title}"
+        };
         set("floating-pane-header", &"#{E:@mios-floating-title-fill}#[align=left]#{E:@mios-title-frame-left}#{E:@mios-floating-pane-controls}#{E:@mios-floating-title-fill} #{E:@mios-floating-app-badge}#{E:@mios-floating-title-fill} #{E:@mios-window-state} #[align=absolute-centre]#{E:@mios-title-name-left} @MIOS_FLOAT_TICKER@ #{E:@mios-title-name-right}#[align=right]#{E:@mios-title-frame-right}".replace("@MIOS_FLOAT_TICKER@", floating_ticker));
         set("pane-header", "#{?#{pane_floating_flag},#{E:@mios-floating-pane-header},#{E:@mios-tiled-pane-header}}");
         set("compact-pane-header", "#{?#{pane_floating_flag},#{E:@mios-floating-pane-header},#{?#{!=:#{@mios-agent-kind},},#{E:@mios-compact-pane-agent},#{E:@mios-compact-pane-plain}}}");
-        let popup_ticker = if engine.sysmon { "#(/usr/libexec/mios/mios-tmux-title-ticker #{pane_width} 24 #{q:pane_title} #{E:@mios-console-client})" } else { "#{?#{!=:#{@mios-popup-title},},#{@mios-popup-title},#{pane_title}}" };
+        let popup_ticker = if engine.sysmon {
+            "#(/usr/libexec/mios/mios-tmux-title-ticker #{pane_width} 24 #{q:pane_title} #{E:@mios-console-client})"
+        } else {
+            "#{?#{!=:#{@mios-popup-title},},#{@mios-popup-title},#{pane_title}}"
+        };
         set("popup-header", &"#{E:@mios-floating-title-fill}#[align=left]#{E:@mios-title-frame-left}#{E:@mios-popup-controls}#{E:@mios-floating-title-fill} #{E:@mios-floating-app-badge}#{E:@mios-floating-title-fill} #{E:@mios-window-state} #[align=absolute-centre]#{E:@mios-title-name-left} @MIOS_POPUP_TICKER@ #{E:@mios-title-name-right}#[align=right]#{E:@mios-title-frame-right}".replace("@MIOS_POPUP_TICKER@", popup_ticker));
         lines
     }
@@ -737,6 +877,16 @@ pub fn is_remote_terminal() -> bool {
     .any(|k| env::var(k).map(|v| !v.trim().is_empty()).unwrap_or(false))
 }
 
+/// The status line and the pane headers draw with the same glyphs: "auto" is ASCII on a remote client or a plain font.
+fn client_glyphs(mode: &str, remote: bool, font: &str) -> &'static str {
+    let plain = remote || !font.to_lowercase().contains("nerd");
+    if mode == "ascii" || (mode == "auto" && plain) {
+        "ascii"
+    } else {
+        "nerd"
+    }
+}
+
 impl TmuxThemeEngine {
     pub fn from_toml(
         doc: &toml::Value,
@@ -831,10 +981,9 @@ impl TmuxThemeEngine {
             .unwrap_or("GeistMono Nerd Font Mono")
             .to_string();
 
+        let mode = client_glyphs(&mode, remote, &font_family).to_string();
         let mut final_style = initial_style;
-        if mode == "ascii"
-            || (mode == "auto" && (remote || !font_family.to_lowercase().contains("nerd")))
-        {
+        if mode == "ascii" {
             final_style = "minimal".to_string();
         }
 
@@ -880,17 +1029,28 @@ impl TmuxThemeEngine {
 
         // Resolve references against the original palette, independently of
         // table order (a light override can itself reference an ANSI slot).
-        let variant = theme_tbl.get("mode").and_then(toml::Value::as_str).unwrap_or("dark");
+        let variant = theme_tbl
+            .get("mode")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("dark");
         if let Some(variants) = theme_tbl.get("palette").and_then(toml::Value::as_table) {
-            let overrides = variants.get(variant).and_then(toml::Value::as_table)
+            let overrides = variants
+                .get(variant)
+                .and_then(toml::Value::as_table)
                 .ok_or_else(|| format!("missing [theme.palette.{variant}]"))?;
             let base = palette.clone();
             for (key, value) in overrides {
-                let source = value.as_str().ok_or("expected a palette reference or #RRGGBB")?;
+                let source = value
+                    .as_str()
+                    .ok_or("expected a palette reference or #RRGGBB")?;
                 let color = match source.strip_prefix("colors.") {
                     Some(name) => base.get(name).ok_or_else(|| format!("unknown {source}"))?,
-                    None if source.len() == 7 && source.starts_with('#')
-                        && source.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit) => source,
+                    None if source.len() == 7
+                        && source.starts_with('#')
+                        && source.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit) =>
+                    {
+                        source
+                    }
                     None => return Err(format!("invalid [theme.palette.{variant}].{key}")),
                 };
                 palette.insert(key.clone(), color.to_owned());
@@ -901,13 +1061,15 @@ impl TmuxThemeEngine {
         for (role, legacy) in [("active", "cursor"), ("wave", "success"), ("canvas", "bg")] {
             let key = format!("chrome_{role}");
             let source = match tmux_tbl.get("chrome") {
-                Some(chrome) => chrome.get(role)
+                Some(chrome) => chrome
+                    .get(role)
                     .and_then(toml::Value::as_str)
                     .and_then(|s| s.strip_prefix("colors."))
                     .ok_or_else(|| format!("[theme.tmux.chrome].{role} must reference [colors]"))?,
                 None => legacy,
             };
-            let color = palette.get(source)
+            let color = palette
+                .get(source)
                 .cloned()
                 .ok_or_else(|| format!("[theme.tmux.chrome].{role}: unknown [colors].{source}"))?;
             palette.insert(key, color);
@@ -1522,14 +1684,29 @@ impl TmuxThemeEngine {
             // Both UIs consume the same rendered color and glyph roles.
             let token = |name: &str| &p[name.trim_start_matches("colors.")];
             let fields = [
-                &p["chrome_canvas"], &p["fg"], token(&header.title_fill), token(&header.title_text),
-                token(&header.title_label_fill), token(&header.title_label_text),
-                token(&header.control_colors["close"]), token(&header.control_colors["zoom"]),
-                &p["cursor"], &self.prompt.powerline_left, &self.prompt.powerline_right,
-                &header.control_glyphs["close"], &header.control_glyphs["zoom"],
-                &header.app_glyph, &self.icons.icon_time,
+                &p["chrome_canvas"],
+                &p["fg"],
+                token(&header.title_fill),
+                token(&header.title_text),
+                token(&header.title_label_fill),
+                token(&header.title_label_text),
+                token(&header.control_colors["close"]),
+                token(&header.control_colors["zoom"]),
+                &p["cursor"],
+                &self.prompt.powerline_left,
+                &self.prompt.powerline_right,
+                &header.control_glyphs["close"],
+                &header.control_glyphs["zoom"],
+                &header.app_glyph,
+                &self.icons.icon_time,
             ];
-            if fields.iter().all(|s| !s.is_empty() && !s.contains(char::is_whitespace)) {
+            // The Windows host has no greeter, and its ASCII configuration stays ASCII.
+            let windows_ascii = !self.sysmon && self.glyph_mode == "ascii";
+            if !windows_ascii
+                && fields
+                    .iter()
+                    .all(|s| !s.is_empty() && !s.contains(char::is_whitespace))
+            {
                 let record = fields.map(String::as_str).join(" ");
                 lines.push(format!("# mios-greeter-v1 {record}"));
             }
@@ -1583,7 +1760,10 @@ mod border_policy_tests {
         let mut doc: toml::Value = include_str!("../../../../usr/share/mios/mios.toml")
             .parse()
             .unwrap();
-        let default = TmuxThemeEngine::from_toml(&doc, None, None).unwrap().generate_config().unwrap();
+        let default = TmuxThemeEngine::from_toml(&doc, None, None)
+            .unwrap()
+            .generate_config()
+            .unwrap();
         assert!(default.contains("set -g pane-border-lines single"));
         doc["theme"]["tmux"]["pane_border_lines"] = toml::Value::String("rounded".into());
         let config = TmuxThemeEngine::from_toml(&doc, None, None)
@@ -1732,7 +1912,9 @@ mod remote_status_tests {
         for tier in ["nerd", "ascii", "vt"] {
             let header = value(&config, &format!("@mios-pane-header-agent-{tier}"));
             assert!(header.starts_with("#[align=left]"));
-            let control = header.find("@mios-tiled-controls-").expect("owned tile controls");
+            let control = header
+                .find("@mios-tiled-controls-")
+                .expect("owned tile controls");
             let app = header.find("@mios-header-app-").expect("application glyph");
             assert!(control < app);
             assert!(header.contains("mios-tmux-title-ticker"));
@@ -1750,21 +1932,22 @@ mod remote_status_tests {
             for kind in ["plain", "agent"] {
                 let compact = value(&config, &format!("@mios-compact-pane-{kind}-{tier}"));
                 assert!(compact.starts_with("#[align=left]"));
-                assert!(compact.find("@mios-tiled-controls-").unwrap()
-                    < compact.find("@mios-header-app-").unwrap());
+                assert!(
+                    compact.find("@mios-tiled-controls-").unwrap()
+                        < compact.find("@mios-header-app-").unwrap()
+                );
                 assert!(!compact.contains("@mios-agent-hud"));
             }
         }
         assert_eq!(
-            doc["mcp"]["tmux"]["workspace"]["compact_border_format"].as_str(),
+            doc["terminal"]["desktop"]["layout"]["workspace"]["compact_border_format"].as_str(),
             Some("#{E:@mios-compact-pane-header}")
         );
         assert!(value(&config, "@mios-header-controls-vt").is_ascii());
         assert!(value(&config, "@mios-header-controls-vt").contains("#[fg=white][x]"));
-        assert!(value(&config, "@mios-popup-header")
-            .contains("@mios-popup-controls"));
+        assert!(value(&config, "@mios-popup-header").contains("@mios-popup-controls"));
         assert_eq!(
-            doc["mcp"]["tmux"]["workspace"]["desktop_border_lines"].as_str(),
+            doc["terminal"]["desktop"]["layout"]["workspace"]["desktop_border_lines"].as_str(),
             Some("single")
         );
     }
@@ -1786,14 +1969,25 @@ mod remote_status_tests {
             let mut doc = ssot();
             doc["theme"]["mode"] = mode.into();
             let config = render(&doc, "rounded", true);
-            let fields = config.lines().find_map(|line| line.strip_prefix("# mios-greeter-v1 ")).unwrap();
+            let fields = config
+                .lines()
+                .find_map(|line| line.strip_prefix("# mios-greeter-v1 "))
+                .unwrap();
             let words: Vec<_> = fields.split_whitespace().collect();
             assert_eq!(words.len(), 15);
             let key = if mode == "light" { "silver" } else { "bg" };
             assert_eq!(words[0], doc["colors"][key].as_str().unwrap());
             assert_ne!(words[0], words[1]);
-            assert_eq!(words[9], doc["theme"]["prompt"]["powerline_left"].as_str().unwrap());
-            assert_eq!(words[11], doc["theme"]["tmux"]["header"]["control_glyphs"]["close"].as_str().unwrap());
+            assert_eq!(
+                words[9],
+                doc["theme"]["prompt"]["powerline_left"].as_str().unwrap()
+            );
+            assert_eq!(
+                words[11],
+                doc["theme"]["tmux"]["header"]["control_glyphs"]["close"]
+                    .as_str()
+                    .unwrap()
+            );
         }
     }
 
@@ -1815,19 +2009,44 @@ mod remote_status_tests {
             assert_eq!(nerd.matches("range=control|").count(), 2);
             assert!(!nerd.contains(left) && !nerd.contains(right));
             let frame = value(&cfg, "@mios-title-left-nerd");
-            let rail = frame.split("fg=").nth(1).unwrap().split(',').next().unwrap();
-            for key in ["@mios-tiled-controls-nerd", "@mios-popup-controls-nerd", "@mios-floating-pane-controls-nerd"] {
+            let rail = frame
+                .split("fg=")
+                .nth(1)
+                .unwrap()
+                .split(',')
+                .next()
+                .unwrap();
+            for key in [
+                "@mios-tiled-controls-nerd",
+                "@mios-popup-controls-nerd",
+                "@mios-floating-pane-controls-nerd",
+            ] {
                 let controls = value(&cfg, key);
-                assert_eq!(controls.matches("range=control|").count(), controls.matches(&format!("bg={rail}]")).count());
+                assert_eq!(
+                    controls.matches("range=control|").count(),
+                    controls.matches(&format!("bg={rail}]")).count()
+                );
             }
-            for key in ["@mios-tiled-pane-plain-nerd", "@mios-pane-header-agent-nerd", "@mios-compact-pane-plain-nerd", "@mios-compact-pane-agent-nerd"] {
+            for key in [
+                "@mios-tiled-pane-plain-nerd",
+                "@mios-pane-header-agent-nerd",
+                "@mios-compact-pane-plain-nerd",
+                "@mios-compact-pane-agent-nerd",
+            ] {
                 let header = value(&cfg, key);
                 assert!(header.starts_with(&format!("#[align=left]#[fg={rail},")));
-                assert!(header.rsplit_once("#[fg=").unwrap().1.starts_with(&format!("{rail},bg=")));
+                assert!(header
+                    .rsplit_once("#[fg=")
+                    .unwrap()
+                    .1
+                    .starts_with(&format!("{rail},bg=")));
                 assert!(header.ends_with(&format!("{right}#[default]")));
                 assert!(!header.contains("#[align=centre]"));
             }
-            for key in ["@mios-tiled-pane-plain-nerd", "@mios-pane-header-agent-nerd"] {
+            for key in [
+                "@mios-tiled-pane-plain-nerd",
+                "@mios-pane-header-agent-nerd",
+            ] {
                 let header = value(&cfg, key);
                 assert_eq!(header.matches(left).count(), 1);
                 assert!(header.matches(right).count() >= 2);
@@ -1854,10 +2073,17 @@ mod remote_status_tests {
         struct Server(std::path::PathBuf);
         impl Drop for Server {
             fn drop(&mut self) {
-                let _ = Command::new("tmux").arg("-S").arg(&self.0).arg("kill-server").output();
+                let _ = Command::new("tmux")
+                    .arg("-S")
+                    .arg(&self.0)
+                    .arg("kill-server")
+                    .output();
             }
         }
-        let dir = tempfile::Builder::new().prefix("mios-waiting-alias-").tempdir().unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("mios-waiting-alias-")
+            .tempdir()
+            .unwrap();
         let server = Server(dir.path().join("tmux"));
         let tmux = |args: &[&str]| -> String {
             let out = Command::new("tmux")
@@ -1866,10 +2092,26 @@ mod remote_status_tests {
                 .args(args)
                 .output()
                 .expect("tmux must be installed to run this test");
-            assert!(out.status.success(), "tmux {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-            String::from_utf8(out.stdout).unwrap().trim_end().to_string()
+            assert!(
+                out.status.success(),
+                "tmux {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .trim_end()
+                .to_string()
         };
-        tmux(&["-f", "/dev/null", "new-session", "-d", "-s", "alias", "-n", "shell"]);
+        tmux(&[
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-s",
+            "alias",
+            "-n",
+            "shell",
+        ]);
         let config = render(&ssot(), "rounded", true);
         let selected = config
             .lines()
@@ -1908,8 +2150,14 @@ mod remote_status_tests {
             assert_eq!(tmux(&["show-options", "-pv", "@mios-agent-state"]), raw);
         }
         // The aliases must map to distinct presentations; unknown must not collapse into them.
-        assert_ne!(eval("waiting-auth", "header-state-ascii"), eval("stopped", "header-state-ascii"));
-        assert_ne!(eval("waiting-resume", "title-state"), eval("stopped", "title-state"));
+        assert_ne!(
+            eval("waiting-auth", "header-state-ascii"),
+            eval("stopped", "header-state-ascii")
+        );
+        assert_ne!(
+            eval("waiting-resume", "title-state"),
+            eval("stopped", "title-state")
+        );
     }
 
     #[test]
@@ -2046,7 +2294,12 @@ mod remote_status_tests {
             "lane-12 running unread:0"
         );
         let selected_row = || tmux(&["display-message", "-p", "#{E:status-format[0]}"]);
-        tmux(&["set-option", "-g", "@mios-status-format-desktop", "Desktop navigation"]);
+        tmux(&[
+            "set-option",
+            "-g",
+            "@mios-status-format-desktop",
+            "Desktop navigation",
+        ]);
         tmux(&["set-option", "-w", "@mios-workspace-head", "%0"]);
         assert_eq!(selected_row(), "Desktop navigation");
         tmux(&["set-option", "-wu", "@mios-workspace-head"]);
@@ -2073,8 +2326,16 @@ mod remote_status_tests {
             for tier in ["nerd", "ascii", "vt"] {
                 for family in ["header-state", "tiled-state"] {
                     assert_eq!(
-                        tmux(&["display-message", "-p", &format!("#{{E:@mios-{family}-{tier}}}")]),
-                        tmux(&["display-message", "-p", &format!("#{{E:@mios-{family}-{tier}-{canonical}}}")]),
+                        tmux(&[
+                            "display-message",
+                            "-p",
+                            &format!("#{{E:@mios-{family}-{tier}}}")
+                        ]),
+                        tmux(&[
+                            "display-message",
+                            "-p",
+                            &format!("#{{E:@mios-{family}-{tier}-{canonical}}}")
+                        ]),
                         "{raw} {family} {tier}"
                     );
                 }
@@ -2332,15 +2593,36 @@ mod remote_status_tests {
     }
 
     #[test]
+    fn automatic_glyphs_are_ascii_on_a_remote_client_or_a_plain_font() {
+        for (mode, remote, font, wanted) in [
+            ("auto", false, "Any Nerd Font", "nerd"),
+            ("auto", true, "Any Nerd Font", "ascii"),
+            ("auto", false, "Plain Mono", "ascii"),
+            ("nerd", true, "Plain Mono", "nerd"),
+            ("ascii", false, "Any Nerd Font", "ascii"),
+        ] {
+            let glyphs = client_glyphs(mode, remote, font);
+            assert_eq!(glyphs, wanted, "{mode} {remote} {font}");
+        }
+    }
+
+    #[test]
     fn mirrored_title_caps_resolve_the_same_canvas_colour() {
         for policy in ["theme", "terminal"] {
             let doc = with(ssot(), &[("pane_background", policy.into())]);
             let engine = TmuxThemeEngine::from_toml(&doc, Some("rounded"), None).unwrap();
-            let canvas = if policy == "theme" { engine.palette["chrome_canvas"].as_str() } else { "default" };
+            let canvas = if policy == "theme" {
+                engine.palette["chrome_canvas"].as_str()
+            } else {
+                "default"
+            };
             let config = engine.generate_config().unwrap();
             for (edge, glyph) in [("left", ''), ("right", '')] {
                 let cap = value(&config, &format!("@mios-title-{edge}-nerd"));
-                assert!(cap.contains(&format!(",bg={canvas}]{glyph}")), "{policy}/{edge}: {cap}");
+                assert!(
+                    cap.contains(&format!(",bg={canvas}]{glyph}")),
+                    "{policy}/{edge}: {cap}"
+                );
             }
         }
     }

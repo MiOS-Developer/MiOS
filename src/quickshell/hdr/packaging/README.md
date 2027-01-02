@@ -1,3 +1,4 @@
+<!-- AI-hint: Gate for assembling the unsigned private Qt canary package on Fedora 45; not a production release. -->
 # Exact private Fedora45 Qt canary package gate
 
 This gate allows assembly of an unsigned private **SDR/ABI canary only** from
@@ -27,7 +28,8 @@ The native target compile/link and separate ABI verification completed,
 including dynamic-symbol and feature-header parity. Archive/source
 provenance and matching Qt license files must be retained. Binary package
 assembly requires the original isolated builder, exact reviewed files at
-/receipts/qt-hdr-stage and receipts at /receipts, and the checked recipe.
+/receipts/qt-hdr-stage and receipts at /receipts, and the checked recipe
+in its MiOS checkout with a built miosd (or MIOS_MIOSD_BIN naming one).
 Run only after a separately authorized packaging resource window:
 
     bash package-qt-private.sh

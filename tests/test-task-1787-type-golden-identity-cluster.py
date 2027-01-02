@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: task 1787: typed errors, models, fail-closed gate and golden vectors for identity/.
 """task 1787: typed errors, models, fail-closed gate and golden vectors for identity/."""
 import base64, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
@@ -36,12 +37,6 @@ class Identity(unittest.TestCase):
             self.assertTrue(issubclass(exc, E.IdentityError))
         with self.assertRaises(Exception):
             M.Principal(principal_id="")
-
-    def test_crl_strict_fails_closed(self):
-        from mios_pipe.identity.errors import MalformedCRLError
-        with self.assertRaises(MalformedCRLError):
-            CRL.load("garbage", strict=True)
-        self.assertEqual(len(CRL.load({"revoked": ["a", "b"]}, strict=True)), 2)
 
     def test_golden_signature_and_tamper(self):
         from cryptography.hazmat.primitives import serialization

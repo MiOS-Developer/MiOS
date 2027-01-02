@@ -88,155 +88,190 @@ impl Check for GlobalsImageParityCheck {
         "check_globals_image_parity"
     }
     fn describe(&self) -> &'static str {
-        "Assert PowerShell globals.ps1 image references match SSOT"
+        "Assert default image references in globals.sh and globals.ps1 equal mios.toml [image]"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        super::audit::native(ctx, "mios-gen", &["render-globals", "--check"])
+        super::audit::verdict(globals_images(ctx))
     }
 }
 
-#[cfg(test)]
+const GLOBALS_SH: &str = "automation/lib/globals.sh";
+const GLOBALS_PS1: &str = "automation/lib/globals.ps1";
+/// (resolver, name in the finding, pattern of its default, [image] key).
+const GLOBALS_IMAGES: [(&str, &str, &str, &str); 6] = [
+    (
+        GLOBALS_SH,
+        "MIOS_IMAGE_NAME",
+        r"MIOS_IMAGE_NAME:=([^}]+)\}",
+        "name",
+    ),
+    (
+        GLOBALS_SH,
+        "MIOS_BASE_IMAGE",
+        r"MIOS_BASE_IMAGE:=([^}]+)\}",
+        "base",
+    ),
+    (
+        GLOBALS_SH,
+        "MIOS_BIB_IMAGE",
+        r"MIOS_BIB_IMAGE:=([^}]+)\}",
+        "bib",
+    ),
+    (
+        GLOBALS_PS1,
+        "defaultImageName",
+        r"\$defaultImageName\s*=\s*([^#\r\n]+)",
+        "name",
+    ),
+    (
+        GLOBALS_PS1,
+        "MIOS_BASE_IMAGE",
+        r"MIOS_BASE_IMAGE[^\r\n]+else\s*\{\s*([^}]+)\}",
+        "base",
+    ),
+    (
+        GLOBALS_PS1,
+        "MIOS_BIB_IMAGE",
+        r"MIOS_BIB_IMAGE[^\r\n]+else\s*\{\s*([^}]+)\}",
+        "bib",
+    ),
+];
+
+/// Reads the committed resolvers instead of re-rendering them: a renderer that stopped
+/// emitting an image default would agree with its own output, and this must still fail.
+fn globals_images(ctx: &DriftCtx) -> super::audit::Audit {
+    let doc = super::audit::ssot(ctx)?;
+    let mut errors = Vec::new();
+    for path in [GLOBALS_SH, GLOBALS_PS1] {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        let text = match super::audit::read(&ctx.root, path) {
+            Ok(text) => text,
+            Err(e) => {
+                errors.push(e);
+                continue;
+            }
+        };
+        for (_, name, pattern, key) in GLOBALS_IMAGES.iter().filter(|row| row.0 == path) {
+            let want = super::audit::at(&doc, &format!("image.{key}"))?
+                .as_str()
+                .ok_or_else(|| format!("SSOT image.{key} must be a string"))?;
+            let pattern = regex::Regex::new(pattern).map_err(|e| e.to_string())?;
+            let found = pattern.captures(&text).and_then(|c| c.get(1));
+            match found.map(|m| m.as_str().trim_matches(['"', '\'', ' '])) {
+                Some(got) if got == want => {}
+                Some(got) => {
+                    let label = if *name == "defaultImageName" {
+                        ""
+                    } else {
+                        "default "
+                    };
+                    errors.push(format!(
+                        "{file} {label}{name}={got} != mios.toml [image].{key}={want}"
+                    ));
+                }
+                None => {
+                    let label = if *name == "defaultImageName" {
+                        "$"
+                    } else {
+                        "default "
+                    };
+                    errors.push(format!("{file} is missing {label}{name} definition"));
+                }
+            }
+        }
+    }
+    super::audit::finish(
+        GLOBALS_IMAGES.len(),
+        errors,
+        "default image references in globals.sh and globals.ps1 equal mios.toml [image]",
+    )
+}
+
+#[cfg(all(test, unix))]
 mod tests {
+    use super::super::regen::testkit::{run_rows, Edit, Misses};
     use super::*;
-    use std::fs;
 
     #[test]
-    fn userenv_twins_must_both_exist_and_match_byte_for_byte(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        let missing = userenv_parity(&ctx).err().unwrap_or_default();
-        assert!(
-            missing.contains("twin missing")
-                && missing.contains(USERENV_AUTHORITATIVE)
-                && missing.contains(USERENV_SHIPPED),
-            "{missing}"
+    fn userenv_twins_must_both_exist_and_match_byte_for_byte() {
+        const BODY: &str =
+            "#!/bin/bash\n: \"${MIOS_PORTS_HERMES:=8720}\"\nexport MIOS_PORTS_HERMES\n";
+        const EMPTY: &str =
+            "[FAIL] tools/lib/userenv.sh is empty (0 bytes), so parity is unverifiable";
+        let drifted = |line: usize, bytes: usize| {
+            format!("[FAIL] usr/lib/mios/userenv.sh:{line}: drifted from the authoritative tools/lib/userenv.sh ({bytes} vs {} bytes; 59-tools.sh installs the authoritative copy) -- resync: cp tools/lib/userenv.sh usr/lib/mios/userenv.sh", BODY.len())
+        };
+        run_rows(
+            &ResolverParityCheck,
+            &[(USERENV_AUTHORITATIVE, Some(BODY)), (USERENV_SHIPPED, Some(BODY))],
+            &[
+                ("identical twins", &[],
+                 &format!("[PASS] usr/lib/mios/userenv.sh matches authoritative tools/lib/userenv.sh ({} bytes)", BODY.len())),
+                ("both missing", &[(USERENV_AUTHORITATIVE, None), (USERENV_SHIPPED, None)],
+                 "[FAIL] userenv.sh twin missing, so parity is unverifiable: tools/lib/userenv.sh: OS ERROR; usr/lib/mios/userenv.sh: OS ERROR"),
+                ("shipped twin missing", &[(USERENV_SHIPPED, None)],
+                 "[FAIL] userenv.sh twin missing, so parity is unverifiable: usr/lib/mios/userenv.sh: OS ERROR"),
+                ("authoritative twin missing", &[(USERENV_AUTHORITATIVE, None)],
+                 "[FAIL] userenv.sh twin missing, so parity is unverifiable: tools/lib/userenv.sh: OS ERROR"),
+                ("one value drifted", &[(USERENV_SHIPPED, Some(&BODY.replace("8720", "8642")))],
+                 &drifted(2, BODY.len())),
+                ("shipped twin with other line endings", &[(USERENV_SHIPPED, Some(&BODY.replace('\n', "\r\n")))],
+                 &drifted(1, BODY.len() + 3)),
+                ("line added to the shipped twin", &[(USERENV_SHIPPED, Some(&format!("{BODY}echo extra\n")))],
+                 &drifted(4, BODY.len() + 11)),
+                ("two empty twins", &[(USERENV_AUTHORITATIVE, Some("")), (USERENV_SHIPPED, Some(""))], EMPTY),
+                ("authoritative twin emptied", &[(USERENV_AUTHORITATIVE, Some(""))], EMPTY),
+            ],
         );
-        fs::create_dir_all(root.join("tools/lib"))?;
-        fs::create_dir_all(root.join("usr/lib/mios"))?;
-        let body = "#!/bin/bash\n: \"${MIOS_PORTS_HERMES:=8720}\"\nexport MIOS_PORTS_HERMES\n";
-        fs::write(root.join(USERENV_AUTHORITATIVE), body)?;
-        let one = userenv_parity(&ctx).err().unwrap_or_default();
-        assert!(
-            one.contains(USERENV_SHIPPED) && !one.contains(&format!("{USERENV_AUTHORITATIVE}:")),
-            "{one}"
-        );
-        fs::write(root.join(USERENV_SHIPPED), body)?;
-        assert!(userenv_parity(&ctx)?.contains("matches authoritative"));
-        fs::write(root.join(USERENV_SHIPPED), body.replace("8720", "8642"))?;
-        assert!(userenv_parity(&ctx).is_err_and(|e| e
-            .contains("usr/lib/mios/userenv.sh:2: drifted")
-            && e.contains("resync: cp")));
-        fs::write(root.join(USERENV_SHIPPED), body.replace('\n', "\r\n"))?;
-        assert!(userenv_parity(&ctx).is_err_and(|e| e.contains("userenv.sh:1: drifted")));
-        fs::write(root.join(USERENV_SHIPPED), format!("{body}echo extra\n"))?;
-        assert!(userenv_parity(&ctx).is_err_and(|e| e.contains("userenv.sh:4: drifted")));
-        Ok(())
     }
 
+    /// The ports check delegates to `mios-gen render-globals --check`: these
+    /// rows prove the argv, the exact tool path and the exit-to-verdict mapping
+    /// in both directions. The generator's own tests own its comparison.
     #[test]
-    fn two_empty_twins_are_not_parity() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        fs::create_dir_all(root.join("tools/lib"))?;
-        fs::create_dir_all(root.join("usr/lib/mios"))?;
-        fs::write(root.join(USERENV_AUTHORITATIVE), "")?;
-        fs::write(root.join(USERENV_SHIPPED), "")?;
-        assert!(userenv_parity(&ctx).is_err_and(|e| e.contains("is empty (0 bytes)")));
-        fs::write(root.join(USERENV_AUTHORITATIVE), "#!/bin/bash\n")?;
-        fs::write(root.join(USERENV_SHIPPED), "#!/bin/bash\n")?;
-        assert!(userenv_parity(&ctx)?.contains("(12 bytes)"));
-        Ok(())
-    }
-
-    /// The registered check, not only the helper: a passing twin pair is a
-    /// Pass and a planted drift is a Fail through `Check::run`.
-    #[test]
-    fn userenv_parity_check_passes_matching_twins_and_fails_planted_drift(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        fs::create_dir_all(root.join("tools/lib"))?;
-        fs::create_dir_all(root.join("usr/lib/mios"))?;
-        let body = "#!/bin/bash\nexport MIOS_X=1\n";
-        fs::write(root.join(USERENV_AUTHORITATIVE), body)?;
-        fs::write(root.join(USERENV_SHIPPED), body)?;
-        let ctx = DriftCtx::new(root.into(), false);
-        let verdict = ResolverParityCheck.run(&ctx);
-        assert!(
-            matches!(verdict, Verdict::Pass(ref t) if t.contains("matches authoritative")),
-            "{verdict:?}"
-        );
-        fs::write(root.join(USERENV_SHIPPED), body.replace("=1", "=2"))?;
-        let verdict = ResolverParityCheck.run(&ctx);
-        assert!(
-            matches!(verdict, Verdict::Fail(ref t) if t.contains("userenv.sh:2: drifted")),
-            "{verdict:?}"
-        );
-        Ok(())
-    }
-
-    /// Both globals checks delegate to `mios-gen render-globals --check`. A
-    /// stand-in at the checkout path the resolver tries for the fixture root
-    /// accepts only that argv, records that it ran, and exits 1 when a planted
-    /// `globals-drifted` file exists -- the generator's --check contract. This
-    /// proves the delegation and the exit-to-verdict mapping, not mios-gen's
-    /// own comparison, which its own tests own.
-    #[cfg(unix)]
-    fn globals_check_maps_native_exit_both_ways(check: &dyn Check) {
-        use std::os::unix::fs::PermissionsExt;
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let rel = "tools/native/target/release/mios-gen";
-        fs::create_dir_all(root.join("tools/native/target/release")).unwrap();
-        fs::write(
-            root.join(rel),
-            "#!/bin/sh\n\
-             if [ \"$#\" -ne 4 ] || [ \"$1\" != render-globals ] || [ \"$2\" != --check ] || [ \"$3\" != --root ]; then echo \"unexpected arguments: $*\" >&2; exit 64; fi\n\
-             printf '%s\\n' \"$0\" > \"$4/.fake-ran\"\n\
+    fn globals_ports_and_images_must_equal_the_ssot() {
+        const GEN: &str = "stubs/mios-gen";
+        let mut misses = Misses::default();
+        const PORTS: &[Edit] = &[(GEN, Some("#!/bin/sh\n\
+             if [ \"$#\" -ne 4 ] || [ \"$1 $2 $3\" != 'render-globals --check --root' ]; then echo \"unexpected arguments: $*\" >&2; exit 64; fi\n\
              if [ -e \"$4/globals-drifted\" ]; then echo 'globals.ps1: MIOS_PORTS_X 1 != SSOT 2'; exit 1; fi\n\
-             echo 'globals.ps1 up to date'\n",
-        )
-        .unwrap();
-        let fixture_binary = root.join(rel);
-        fs::set_permissions(&fixture_binary, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut ctx = DriftCtx::new(root.into(), false);
-        ctx.tool_dir = Some(root.join("tools/native/target/release"));
-        let verdict = check.run(&ctx);
-        let selected = fs::read_to_string(root.join(".fake-ran")).unwrap_or_else(|error| {
-            panic!(
-                "fixture tool {} did not run: {verdict:?}: {error}",
-                fixture_binary.display()
-            )
-        });
-        assert_eq!(
-            selected.trim(),
-            fixture_binary.to_string_lossy(),
-            "check must execute the exact fixture tool path"
-        );
-        assert!(
-            matches!(verdict, Verdict::Pass(ref t) if t.contains("globals.ps1 up to date")),
-            "{verdict:?}"
-        );
-        fs::write(root.join("globals-drifted"), "x\n").unwrap();
-        let verdict = check.run(&ctx);
-        assert!(
-            matches!(verdict, Verdict::Fail(ref t) if t.contains("MIOS_PORTS_X 1 != SSOT 2")),
-            "{verdict:?}"
-        );
-    }
+             echo \"globals.ps1 up to date, says $0\"\n"))];
+        misses.run(&GlobalsPortsCheck, PORTS, &[
+            ("generator agrees", &[],
+             r#"[PASS] native mios-gen ["render-globals", "--check"] exit 0: globals.ps1 up to date, says ROOT/stubs/mios-gen"#),
+            ("generator reports drift", &[("globals-drifted", Some("x\n"))],
+             "[FAIL] mios-gen [\"render-globals\", \"--check\"] exit status: 1: globals.ps1: MIOS_PORTS_X 1 != SSOT 2\n"),
+            ("generator missing", &[(GEN, None)],
+             "[FAIL] required native mios-gen unavailable; install the SSOT release catalog"),
+        ]);
 
-    #[cfg(unix)]
-    #[test]
-    fn globals_ports_maps_render_globals_check_exit_both_ways() {
-        globals_check_maps_native_exit_both_ways(&GlobalsPortsCheck);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn globals_image_parity_maps_render_globals_check_exit_both_ways() {
-        globals_check_maps_native_exit_both_ways(&GlobalsImageParityCheck);
+        const TOML: &str = "usr/share/mios/mios.toml";
+        const SSOT: &str = "[image]\nname = \"r/os\"\nbase = \"r/base:1\"\nbib = \"r/bib:1\"\n";
+        const SH: &str = ": \"${MIOS_IMAGE_NAME:=r/os}\"\n: \"${MIOS_BASE_IMAGE:=r/base:1}\"\n: \"${MIOS_BIB_IMAGE:=r/bib:1}\"\n";
+        const PS1: &str = "\u{feff}$script:MIOS_BASE_IMAGE = if ($env:MIOS_BASE_IMAGE) { $env:MIOS_BASE_IMAGE } else { 'r/base:1' }\r\n$script:MIOS_BIB_IMAGE = if ($env:MIOS_BIB_IMAGE) { $env:MIOS_BIB_IMAGE } else { 'r/bib:1' }\r\n$defaultImageName = 'r/os' # default\r\n";
+        misses.run(&GlobalsImageParityCheck, &[(TOML, Some(SSOT)), (GLOBALS_SH, Some(SH)), (GLOBALS_PS1, Some(PS1))], &[
+            ("every default equals the SSOT", &[],
+             "[PASS] default image references in globals.sh and globals.ps1 equal mios.toml [image]: 6 subject(s) examined"),
+            ("every default wrong",
+             &[(GLOBALS_SH, Some(&SH.replace("r/", "x/"))), (GLOBALS_PS1, Some(&PS1.replace("'r/", "'x/")))],
+             "[FAIL] globals.sh default MIOS_IMAGE_NAME=x/os != mios.toml [image].name=r/os\n\
+              globals.sh default MIOS_BASE_IMAGE=x/base:1 != mios.toml [image].base=r/base:1\n\
+              globals.sh default MIOS_BIB_IMAGE=x/bib:1 != mios.toml [image].bib=r/bib:1\n\
+              globals.ps1 defaultImageName=x/os != mios.toml [image].name=r/os\n\
+              globals.ps1 default MIOS_BASE_IMAGE=x/base:1 != mios.toml [image].base=r/base:1\n\
+              globals.ps1 default MIOS_BIB_IMAGE=x/bib:1 != mios.toml [image].bib=r/bib:1"),
+            ("every default gone", &[(GLOBALS_SH, Some("#\n")), (GLOBALS_PS1, Some("#\r\n"))],
+             "[FAIL] globals.sh is missing default MIOS_IMAGE_NAME definition\n\
+              globals.sh is missing default MIOS_BASE_IMAGE definition\n\
+              globals.sh is missing default MIOS_BIB_IMAGE definition\n\
+              globals.ps1 is missing $defaultImageName definition\n\
+              globals.ps1 is missing default MIOS_BASE_IMAGE definition\n\
+              globals.ps1 is missing default MIOS_BIB_IMAGE definition"),
+            ("SSOT key unset", &[(TOML, Some(&SSOT.replace("bib = \"r/bib:1\"\n", "")))],
+             "[FAIL] SSOT image.bib is missing"),
+            ("SSOT missing", &[(TOML, None)], "[FAIL] usr/share/mios/mios.toml: OS ERROR"),
+            ("one resolver missing", &[(GLOBALS_PS1, None)], "[FAIL] automation/lib/globals.ps1: OS ERROR"),
+        ]);
+        misses.finish();
     }
 }

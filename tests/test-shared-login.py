@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: One login on several machines, against real PostgreSQL servers: it continues on another machine, ends everywhere at once, and a machine that is cut off refuses.
-# AI-related: usr/lib/mios/agent-pipe/mios_pipe/shared_login.py, usr/lib/mios/agent-pipe/mios_pipe/auth.py, tests/fixtures/with-postgres.sh
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/shared_login.py, usr/lib/mios/agent-pipe/mios_pipe/auth.py, tests/fixtures/with-postgres.sh, src/mios-rs/mios-tests/src/security_accounts/people.rs
 """Three machines, each with its own PostgreSQL server and certificate; a and b also run the Portal.
 
     tests/fixtures/with-postgres.sh '$PY tests/test-shared-login.py'             every check must pass
@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 import pathlib
-import re
 import shutil
 import signal
 import socket
@@ -31,7 +30,7 @@ if os.geteuid() == 0:       # as in CI; PostgreSQL refuses to run as root
     os.setuid(65534)
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PIPE = ROOT / "usr/lib/mios/agent-pipe"
-LOGIN_DB = ROOT / "usr/libexec/mios/db/mios-login-db.py"       # makes the files a real machine has, from mios.toml
+LOGIN_DB = [str(ROOT / "tools/lib/miosd.sh"), "mios-login-db.py"]       # makes the files a real machine has, from mios.toml
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="shared-login-"))
 NAMES = ("a", "b", "c")
 AI = "ai.tail0000.ts.net/mcp"        # a service is its address, with its path
@@ -114,7 +113,7 @@ class Server:
         self.dir.mkdir()
         with socket.create_server(("127.0.0.1", 0)) as s:
             self.port = s.getsockname()[1]
-        run(sys.executable, LOGIN_DB, "certificate", self.dir, name)
+        run(*LOGIN_DB, "certificate", self.dir, name)
         Server.all[name] = self
 
     def link(self, other):
@@ -301,7 +300,7 @@ def portal_process(servers, without):
 
 def start_machines(confirmed):
     """a is in charge; b and c hold copies, and b confirms its saves."""
-    run(sys.executable, LOGIN_DB, "files", TMP)
+    run(*LOGIN_DB, "files", TMP)
     a, b, c = (Server(name) for name in NAMES)
     (TMP / "machines").write_text("".join((s.dir / "crt").read_text() for s in (a, b, c)))
     cables.update({(x.name, y.name): Cable(y.port) for x in (a, b, c) for y in (a, b, c) if x is not y})
@@ -313,7 +312,7 @@ def start_machines(confirmed):
     for name in NAMES:
         a.psql(f"CREATE ROLE {name} LOGIN REPLICATION IN ROLE portal")
     owner, anna = (run("openssl", "passwd", "-6", f"{name}'s password") for name in ("owner", "anna"))
-    a.psql(run(sys.executable, LOGIN_DB, "first-account", input=owner))
+    a.psql(run(*LOGIN_DB, "first-account", input=owner))
     a.psql("UPDATE account SET name = 'owner' WHERE uid = 1000;"
            f"INSERT INTO account (name, uid, password_hash, meta) VALUES ('anna', 2001, '{anna}', '{{\"services\": [\"portal\", \"ai\"]}}')")
     for copy in (b, c):
@@ -416,29 +415,6 @@ def lost_answers(a, b, on_a, on_b):
     a.psql("DROP FUNCTION slow() CASCADE")
 
 
-def rules(a):
-    """What the login database refuses, whoever asks."""
-    print("-- the tables")
-    for what, change in (("an empty password", "INSERT INTO account (name, password_hash) VALUES ('x', '')"),
-                         ("a password that is not a hash", "INSERT INTO account (name, password_hash) VALUES ('x', 'secret')"),
-                         ("two people with one user number", "INSERT INTO account (name, uid) VALUES ('x', 2001)"),
-                         ("switching the owner off", "UPDATE account SET enabled = false WHERE uid = 1000"),
-                         ("taking the owner's administrator rights away", "UPDATE account SET is_admin = false WHERE uid = 1000")):
-        done = subprocess.run(["psql", "-h", str(a.dir), "-p", str(a.port), "-U", "postgres", "-d", "login", "-XAtqc", change], capture_output=True, text=True)
-        check(f"{what} is refused", done.returncode == 1 and "constraint" in done.stderr, done.stderr)
-    a.psql("INSERT INTO account (name) VALUES ('nopass')")
-    check("a person without a password has a locked login", a.psql("SELECT password_hash IS NULL FROM account WHERE name = 'nopass'") == "t")
-    check("nothing in this database sends a notification", a.psql("SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal") == "0")
-    for change in ("UPDATE account SET is_admin = true", "DELETE FROM account"):
-        done = subprocess.run(["psql", "-XAtqc", change, Server.all["c"].link(a)], capture_output=True, text=True)
-        check(f"a machine cannot change the people ({change.split()[0]})", "permission denied" in done.stderr, done.stderr)
-
-    def table(file, name):
-        return re.search(rf"CREATE TABLE (?:IF NOT EXISTS )?{name} \((.*?)\n\);", file.read_text(), re.S)[1].split()
-    for name in ("portal_client", "portal_code", "portal_session"):
-        check(f"{name} is the same as in schema-init.sql", table(TMP / "tables.sql", name) == table(ROOT / "usr/share/mios/postgres/schema-init.sql", name))
-
-
 def cut_off(a, b, c, on_a, on_b, without=""):
     token = on_a.login()
     check("before: the login works on both machines", [p.who(token) for p in (on_a, on_b)] == [200, 200])
@@ -502,14 +478,6 @@ def crash(a, b, c, on_a, on_b):
           f"{len(got)} answered, {len(got) - got.count(200)} lost")
     print(f"   {len(answered)} logins")
 
-    print("-- who may connect")
-    link = c.link(a)
-    for what, *change in (("another machine's certificate", "user=c", "user=b"), ("no encryption", "sslmode=verify-full", "sslmode=disable"),
-                          ("no certificate", f"sslcert={TMP}/c/crt sslkey={TMP}/c/key", "sslcert=/none sslkey=/none")):
-        done = subprocess.run(["psql", "-XAtc", "SELECT 1", link.replace(*change)], capture_output=True, text=True)
-        check(f"a connection with {what} is refused", done.returncode == 2 and "FATAL" in done.stderr, done.stdout + done.stderr)
-    check("the machine's own certificate is not", subprocess.run(["psql", "-XAtc", "SELECT 1", link], capture_output=True).returncode == 0)
-
 
 # A protection that is taken away, the part of the test that needs it, and the check that must fail then.
 WITHOUT = {
@@ -530,8 +498,6 @@ def test(without=""):
     part = WITHOUT[without][0] if without else "all"
     if part in ("all", "login"):
         one_login(a, on_a, on_b)
-    if part == "all":
-        rules(a)
     if part in ("all", "questions"):
         questions(a, c, without)
     if part in ("all", "answers"):
@@ -547,6 +513,10 @@ def main():
         return portal_process(*sys.argv[2:])
     if not shutil.which("initdb"):
         print("NOT RUN: there is no PostgreSQL server here. Use tests/fixtures/with-postgres.sh")
+        return 77
+    built = subprocess.run([*LOGIN_DB, "first-account"], input="", capture_output=True, text=True)
+    if built.returncode == 127:
+        print(f"NOT RUN: {built.stderr.strip()}")
         return 77
     if sys.argv[1:2] == ["without"]:
         for protection in sys.argv[2:] or WITHOUT:

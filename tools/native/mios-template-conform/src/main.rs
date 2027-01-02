@@ -416,7 +416,7 @@ fn parse_cli(args: &[String], default_root: String) -> Result<Cli, String> {
     Ok(cli)
 }
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("{USAGE}");
@@ -505,9 +505,9 @@ fn script_rules(
         let Some(list) = val.get("template_script_rules").and_then(|r| r.get(*key)) else {
             continue;
         };
-        let list = list
-            .as_array()
-            .ok_or_else(|| format!("[template_script_rules].{key} must be a list of template names"))?;
+        let list = list.as_array().ok_or_else(|| {
+            format!("[template_script_rules].{key} must be a list of template names")
+        })?;
         for item in list {
             let name = item.as_str().filter(|n| tmpls.contains_key(*n)).ok_or_else(|| {
                 format!("[template_script_rules].{key} names {item}, which is not a [templates.*] type")
@@ -523,7 +523,10 @@ fn script_rules(
 fn script_violation(path: &Path, content: &str, ct: &CompiledTemplate) -> Option<String> {
     if ct.shebang_lf {
         if !content.starts_with("#!") {
-            return Some(format!("Missing first-line shebang (required by {})", ct.name));
+            return Some(format!(
+                "Missing first-line shebang (required by {})",
+                ct.name
+            ));
         }
         if content.contains('\r') {
             return Some(format!(
@@ -535,7 +538,9 @@ fn script_violation(path: &Path, content: &str, ct: &CompiledTemplate) -> Option
     #[cfg(unix)]
     if ct.exec_bit {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(path).map(|m| m.permissions().mode()).unwrap_or(0);
+        let mode = fs::metadata(path)
+            .map(|m| m.permissions().mode())
+            .unwrap_or(0);
         if mode & 0o111 == 0 {
             return Some(format!("Missing executable bit (required by {})", ct.name));
         }
@@ -609,10 +614,7 @@ fn run_conformance(
                 }
             }
         }
-        let precedence = tcfg
-            .get("precedence")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
+        let precedence = tcfg.get("precedence").and_then(|v| v.as_i64()).unwrap_or(0);
         let install_exemptions = parse_install_exemptions(tname, &tcfg, &re)?;
         compiled_templates.push(CompiledTemplate {
             shebang_lf: script_rules.0.contains(tname),
@@ -982,6 +984,24 @@ fn parse_link_item(line: &str) -> Result<(&str, &str), &'static str> {
     Ok((name, url))
 }
 
+/// A tool that miosd runs is a link to `usr/bin/miosd`, which the build installs, so the link dangles
+/// in a checkout. Only a relative link to exactly that path counts.
+fn links_to_miosd(root: &Path, path: &str) -> bool {
+    let Ok(target) = fs::read_link(root.join(path)) else {
+        return false;
+    };
+    let mut at: Vec<_> = Path::new(path).parent().into_iter().flatten().collect();
+    for part in target.components() {
+        match part {
+            std::path::Component::Normal(name) => at.push(name),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir if at.pop().is_some() => {}
+            _ => return false,
+        }
+    }
+    at.iter().collect::<PathBuf>() == Path::new("usr/bin/miosd")
+}
+
 /// A relative link must name a path under the root. A URL with a scheme is not
 /// fetched; a root-absolute path, or one climbing out with `..`, leaves the
 /// repository wherever the file is served from.
@@ -1003,7 +1023,7 @@ fn check_link_target(url: &str, root: &Path) -> Result<(), String> {
     if path.split('/').any(|c| c == "..") {
         return Err(format!("link `{url}` climbs out of the tree with `..`"));
     }
-    if !root.join(path).exists() {
+    if !root.join(path).exists() && !links_to_miosd(root, path) {
         return Err(format!("link target `{path}` does not exist"));
     }
     Ok(())
@@ -1627,6 +1647,31 @@ mod tests {
         assert_eq!(violations("fragment", &ok), "");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn only_a_link_to_the_installed_miosd_may_dangle() {
+        let dir = test_dir("llms_links");
+        fs::create_dir_all(dir.join("usr/libexec/mios")).unwrap();
+        for (target, ok) in [
+            ("../../bin/miosd", true),
+            ("./../../bin/miosd", true),
+            ("../../bin/miosd-gone", false),
+            ("../bin/miosd", false),
+            ("../../../../bin/miosd", false),
+            ("/usr/bin/miosd", false),
+        ] {
+            let link = dir.join("usr/libexec/mios/tool");
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            assert_eq!(
+                links_to_miosd(&dir, "usr/libexec/mios/tool"),
+                ok,
+                "{target}"
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn test_dir(tag: &str) -> PathBuf {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1671,7 +1716,7 @@ mod tests {
         let ssot = fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
         let value: toml::Value = toml::from_str(&ssot).unwrap();
         let templates = value["templates"].as_table().expect("templates table");
-        check_template_registry(&root, templates).expect("current templates match the registry");
+        check_template_registry(root, templates).expect("current templates match the registry");
     }
 
     #[test]

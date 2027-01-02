@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Compares the protected host files with the baseline recorded before the in-place Debian setup.
 import hashlib
 import json
 import os

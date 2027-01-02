@@ -1,8 +1,4 @@
-// AI-hint: Wayland pass-through between a nested compositor and its parent that changes ONLY linux-dmabuf feedback:
-// main_device / tranche_target_device become the chosen render node, and (linear_only) the format table keeps only
-// DRM_FORMAT_MOD_LINEAR entries, the one layout two different GPUs both read. Aquamarine's Wayland backend has no
-// render-node selector: it opens the main device the parent announces (and libdrm resolves that dev_t by scanning
-// /dev/dri, so a bind-mounted alias cannot redirect it). Everything else -- bytes and fds -- is forwarded unchanged.
+// AI-hint: Wayland pass-through between a nested compositor and its parent that changes only linux-dmabuf feedback, so the nested one uses the chosen render node and, with linear_only, LINEAR formats.
 // AI-related: tools/native/mios-gen/src/nested_session.rs, tools/native/mios-gen/src/gpu_topology.rs,
 //   usr/share/doc/mios/desktop-gpu-routing.md, linux-dmabuf-v1.xml (zwp_linux_dmabuf_feedback_v1)
 
@@ -251,7 +247,11 @@ fn rewrite_event(
 }
 
 #[cfg(unix)]
-pub(crate) fn recv(sock: &UnixStream, buf: &mut [u8], fds: &mut VecDeque<OwnedFd>) -> io::Result<usize> {
+pub(crate) fn recv(
+    sock: &UnixStream,
+    buf: &mut [u8],
+    fds: &mut VecDeque<OwnedFd>,
+) -> io::Result<usize> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(64))];
     let mut cmsg = RecvAncillaryBuffer::new(&mut space);
     loop {

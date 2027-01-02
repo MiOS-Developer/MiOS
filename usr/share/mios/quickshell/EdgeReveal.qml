@@ -8,7 +8,8 @@
 // A notification reveals the status island alone (islandShown) while its blob grows out of it (Notifications.qml).
 // Reserved rows: the status island (top) and the dock (bottom) register here (topSurface / bottomSurface); a guard
 // checks that the compositor's reserved area for this output holds their rows while no fullscreen window hides them
-// and re-asserts lost zones (IPC target "reserve-<output>": state / reassert; tests/test-shell-reserve.py).
+// and re-asserts lost zones (IPC target "reserve-<output>": state / reassert;
+// src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/reserve.rs).
 // AI-related: usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/quickshell/AppMenu.qml,
 // usr/share/mios/quickshell/Notifications.qml,
 // usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/quickshell/Config.qml, mios.toml [desktop.topbar]

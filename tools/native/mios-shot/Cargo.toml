@@ -8,6 +8,10 @@ edition.workspace = true
 description = "Native Wayland screenshot tool for MiOS (capture, freeze, select, save, copy, notify)"
 license = "MIT"
 
+# The same program as a library, so its host binary ([build.native.folded]) can run it.
+[lib]
+path = "src/main.rs"
+
 [[bin]]
 name = "mios-shot"
 path = "src/main.rs"

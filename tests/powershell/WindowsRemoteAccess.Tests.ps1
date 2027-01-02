@@ -1,4 +1,4 @@
-# AI-hint: Pester tests for Get-MiOS.ps1's Windows remote access step ([windows.remote], [remote.sunshine]): RDP admits only existing LOCAL MiOS accounts (missing or Microsoft-linked ones are reported, never created or changed, no password is ever set), built-in accounts are refused, NLA is kept on, Sunshine installs at the system-SSOT pin and is opened from the tailnet alone on the tailnet adapter (its pairing web UI never), and the operator layer cannot move a pin or a port. Every Windows cmdlet is a recording stub.
+# AI-hint: Pester tests for Get-MiOS.ps1's Windows remote access ([windows.remote], [remote.sunshine]): RDP for local MiOS accounts only, NLA on, Sunshine pinned and reachable from the tailnet alone. Cmdlets are stubs.
 # AI-doc: usr/share/doc/mios/manual/tests.md
 
 BeforeAll {

@@ -1,4 +1,4 @@
-# AI-hint: Sibling unit test for the portal_home python module: GET /portal/home/stats (counts only; CORS with credentials for an https page of this tailnet's MagicDNS suffix or the public host and never another origin; 401 without a session; the preflight; the auth gate takes a mesh page's session for that read alone), [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route. Also portal_glass: the Python glass equals styles.ts glassCss (run in node), style_tokens overlay validation, GET /portal/glass.css without a sign-in, and the sign-in, terminal and desktop pages on the shared glass.
+# AI-hint: Unit tests of portal_home: the stats route and its CORS, [portal.home] validation, the SSOT whitelist without secrets, this machine's volumes, interfaces and containers, and the shell page.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml [portal.home], /tests/fixtures/portal-home/desktops.json
 # AI-functions: TestPortalHome, TestStaleVendorStyle, TestPortalMeshStats
 
@@ -237,6 +237,8 @@ class TestPortalHome(unittest.TestCase):
         decoration = merged["desktop"]["hyprland"]["config"]["decoration"]
         self.assertEqual(got["radius"], decoration["rounding"])
         self.assertEqual(got["page"], merged["theme"]["web"]["page_opacity_pct"])
+        self.assertEqual(got["fill"], shell["glass_states"]["focused_pct"])
+        self.assertEqual(got["outline"], shell["outline_opacity_pct"])
         decoration["rounding"] = 37
         shell["glass_states"]["focused_pct"] = 19
         merged["theme"]["portal_style"]["radius_px"] = 13
@@ -325,7 +327,7 @@ class TestPortalHome(unittest.TestCase):
         look = got[merged["theme"]["mode"]]
         self.assertEqual(got["theme"], merged["theme"]["mode"])
         self.assertAlmostEqual(look["frost"], 4 * preset["blur_strength"] * preset["blur_iterations"] ** 0.5, places=4)
-        self.assertAlmostEqual(look["frost"], 1.4142, places=4)
+        self.assertEqual((got["dark"]["frost"], got["light"]["frost"]), (1.4142, 1.4142))
         for key in ("specular_strength", "specular_angle", "bevel_strength", "bevel_shadow", "bevel_size", "bevel_angle",
                     "fresnel_strength"):
             self.assertEqual(look[key], preset[key], key)
@@ -459,7 +461,8 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn("--mh-g-filter:blur(calc(1.4142 * var(--mh-device-px,1px)))", ts[0])
         self.assertIn(".mios-glass{background:var(--mh-glass)", ts[0])
         self.assertIn("--mh-gap:21.5px;", ts[1])
-        self.assertIn("radial-gradient(ellipse calc(100% * 2 / 3) 24px at 77% 8%", ts[1])
+        self.assertIn("radial-gradient(ellipse var(--mh-rim-spread) 24px at 77% 8%", ts[1])
+        self.assertIn("--mh-rim-spread:66%;", ts[1])
 
     def test_wallpaper_projects_only_ssot_palette_and_motion(self):
         merged = _vendor()
@@ -990,7 +993,7 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         self.assertEqual([t["web"] for t in away["targets"]], ["https://kvm-away:5000/", "https://kvm-away/"])
         self.assertEqual(calls, [])
         # Its Portal is never probed: it has none.
-        ssot = {"serve": {"enabled": False, "routes": {}}, "ports": {"agent_pipe": 8640}, "node_os": ["linux"], "host_tags": [],
+        ssot = {"serve": {"enabled": False, "routes": {}}, "ports": {"agent_pipe": 8700}, "node_os": ["linux"], "host_tags": [],
                 "nanokvm": facts["ssot"]["nanokvm"]}
         self.assertEqual(list(portal_home.portal_probe_targets(ssot, facts["probes"]["tailnet"])), ["mios-2.tail1234.ts.net"])
 

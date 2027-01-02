@@ -4,7 +4,7 @@
 // advanced in that interval. A paced effect advances its model by exactly the frame interval (pacing_error ~0,
 // distinct_per_s == the output refresh while it moves); the old fixed-substep wobble advanced 4.2/8.3 ms per 6.9 ms
 // frame at 144 Hz. Read with `hyprctl mios-lamp stats` (`stats reset` clears). Never touches window state.
-// AI-related: usr/share/mios/hyprland/plugins/mios-wobbly/main.cpp, usr/share/mios/hyprland/plugins/mios-wobbly/lamp.cpp, tests/test-mios-lamp.py
+// AI-related: usr/share/mios/hyprland/plugins/mios-wobbly/main.cpp, usr/share/mios/hyprland/plugins/mios-wobbly/lamp.cpp, src/mios-rs/mios-tests/src/hyprland_and_3d/lamp.rs
 #pragma once
 
 #include <algorithm>

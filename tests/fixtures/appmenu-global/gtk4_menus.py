@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: GTK 4 fixture for tests/test-appmenu-global.py. Default: a GtkApplication menubar (GMenuModel exported on
-# org.gtk.Menus, actions on org.gtk.Actions) with a STATEFUL boolean action (check item), a string-state radio action,
-# accelerators (set_accels_for_action), a submenu and a disabled action. --hamburger: a libadwaita-style window with NO
-# menubar and only a header GtkMenuButton (the GNOME app shape: Nautilus, Ptyxis, Showtime), which the top bar can reach
-# only through AT-SPI as a menu-button pill. Activations append "<what>" to the marker file.
-# AI-related: src/mios-rs/miosd/src/appmenu.rs (gtk + accessibility sources), tests/test-appmenu-global.py
+# AI-hint: GTK 4 fixture of mios-tests' live shell menus: a GMenuModel menubar with stateful, radio and disabled actions, or with --hamburger only a header menu button. Chosen items go to the marker file.
+# AI-related: src/mios-rs/miosd/src/appmenu.rs (gtk + accessibility sources), src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs
 # AI-functions: main
 """Usage: gtk4_menus.py APP_ID MARKER_FILE [--hamburger]"""
 import sys

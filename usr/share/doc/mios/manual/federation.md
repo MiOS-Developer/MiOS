@@ -400,7 +400,7 @@ structured tool output) and the upcoming stateless-transport revision are scoped
 follow-ups; this client implements the core initialize / tools-list / tools-call
 consume path over Streamable-HTTP (current) + stdio.
 
-<!-- mios-src:d7b2cccfa70c from usr/lib/mios/agent-pipe/mios_pipe/federation/mcp.py:4-28 -->
+<!-- mios-src:d7b2cccfa70c from usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_gateway.py:4-28 -->
 
 ### Layered registry read
 
@@ -408,25 +408,25 @@ Layered registry read: vendor < /etc < user. Later overlays REPLACE
     earlier entries with the same id (not merge) so an operator can disable a
     vendor entry by re-declaring it with enabled:false.
 
-<!-- mios-src:b81ca5cb9ce8 from usr/lib/mios/agent-pipe/mios_pipe/federation/mcp.py:107-109 -->
+<!-- mios-src:b81ca5cb9ce8 from usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_gateway.py:107-109 -->
 
 ### Long-lived MCP server subprocess speaking newline-delimited...
 
 Long-lived MCP server subprocess speaking newline-delimited JSON-RPC 2.0
- over stdin/stdout (MCP stdio transport). Mirrors _mcp_http_rpc's
+ over stdin/stdout (MCP stdio transport). Mirrors the HTTP client's
     error-envelope shape so callers need NO special-casing. Self-heals: a dead
     process is respawned AND re-initialized on the next call (restart-on-crash).
     Non-blocking (asyncio subprocess + StreamReader.readline). stderr -> DEVNULL
     (spec: the server MAY log to stderr; the client MAY ignore it).
 
-<!-- mios-src:e7659031ee24 from usr/lib/mios/agent-pipe/mios_pipe/federation/mcp.py:174-179 -->
+<!-- mios-src:e7659031ee24 from usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_transport.py:174-179 -->
 
 ### P4: surface a stdio MCP server's stderr (first chunk) in...
 
 P4: surface a stdio MCP server's stderr (first chunk) in the journal instead of
         silently discarding it -- otherwise a spawn/crash is an opaque 'stdio init failed'.
 
-<!-- mios-src:f2dca439aad7 from usr/lib/mios/agent-pipe/mios_pipe/federation/mcp.py:224-225 -->
+<!-- mios-src:f2dca439aad7 from usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_transport.py:224-225 -->
 ### Layered peer registry read
 
 Layered peer registry read: vendor < /etc < user. Later overlays

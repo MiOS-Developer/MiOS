@@ -1,13 +1,12 @@
-// AI-hint: Trains, checks and exports the MiOS resampler (tasks 3876-3975): one 352-weight network that draws a picture at
-//          any other size, from three times larger to a little smaller, for windows, nested sessions and the 3D room. Every
-//          training picture is generated here, so no third-party image or weight is involved. Only IEEE + - * / and sqrt
-//          are used: the same seed gives the same bits on every machine, and --check proves the committed files came from
-//          this code.
+// AI-hint: Trains, checks and exports the MiOS resampler (tasks 3876-3975): one 352-weight network that draws a picture at any other size, for windows, nested sessions and the 3D room.
 // AI-related: usr/share/mios/hyprland/resampler/weights.txt, usr/share/mios/hyprland/resampler/resample.glsl,
 // AI-related: usr/share/mios/hyprland/resampler/manifest.json, tools/native/xtask/src/resample.glsl,
 // AI-related: usr/share/mios/hyprland/patches/hyprland-mios-resample.patch, usr/share/doc/mios/framerate.md
 #![forbid(unsafe_code)]
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! Every training picture is generated here, so no third-party image or weight is involved. Only IEEE + - * / and sqrt are
+//! used: the same seed gives the same bits on every machine, and --check proves the committed files came from this code.
+//!
 //! An output pixel is a weighted mean of the 4 x 4 source pixels around it. The plain weights are Catmull-Rom when the
 //! picture grows and area coverage when it shrinks; the network moves them along edges. They always sum to one, so any
 //! brightness, wide-gamut colour and premultiplied alpha pass through unchanged. From 1.75 source pixels per output
@@ -377,14 +376,18 @@ pub fn train(scenes: usize, seed: u32) -> Vec<f64> {
     w
 }
 
+const HEAD: &str = "# AI-hint: Weights of the resampler (drawing windows at another size), one per line; written by `xtask resampler` (tools/native/xtask/src/resampler.rs).\n";
+
 /// One weight per line, six decimals: what is hashed, committed and written into the shader.
 pub fn write(w: &[f64]) -> String {
-    w.iter().map(|v| format!("{v:.6}\n")).collect()
+    let lines: String = w.iter().map(|v| format!("{v:.6}\n")).collect();
+    HEAD.to_owned() + &lines
 }
 
 pub fn read(text: &str) -> Result<Vec<f64>, String> {
     let w = text
         .lines()
+        .filter(|l| !l.starts_with('#'))
         .map(|l| l.parse::<f64>().map_err(|e| format!("{l:?}: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
     if w.len() != P || w.iter().any(|v| !v.is_finite() || v.abs() > 100.0) {

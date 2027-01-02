@@ -43,11 +43,11 @@ are all in scope. Design ahead of hardware is legitimate here; presenting a
 | | Measured | Source and scope |
 |---|---:|---|
 | Deployment coverage | **Unmeasured** | MiOS-DEV VM and WSL record prior use. The deploy-plane gate checks installer configuration and version alignment. |
-| Tracked files | 6,123 | Git index entries. |
-| Tracked size | 397 MiB | Indexed Git blob sizes, rounded to MiB. |
-| Shell / Python / PowerShell / Rust | 85k / 539k / 49k / 497k lines | Indexed `.sh`, `.py`, `.ps1`, and `.rs` blobs. Totals are rounded to thousands. |
-| Drift checks | 316 | Direct `check_*` calls in the drift gate's `main`. Falsifiability coverage is **unmeasured** here. |
-| Units reproducing from SSOT | 359 faithful of 405 | System and session units and drop-ins compared by `mios-unit-gen`. 46 drifted, 0 undeclared, 1 declared but missing. |
+| Tracked files | 5,747 | Git index entries. |
+| Tracked size | 401 MiB | Indexed Git blob sizes, rounded to MiB. |
+| Shell / Python / PowerShell / Rust | 57k / 211k / 45k / 1171k lines | Indexed `.sh`, `.py`, `.ps1`, and `.rs` blobs. Totals are rounded to thousands. |
+| Drift checks | 312 | Direct `check_*` calls in the drift gate's `main`. Falsifiability coverage is **unmeasured** here. |
+| Units reproducing from SSOT | 406 faithful of 406 | System and session units and drop-ins compared by `mios-unit-gen`. 0 drifted, 0 undeclared, 0 declared but missing. |
 <!-- ROADMAP_METRICS_END -->
 
 The [sync-generated plan](usr/share/mios/mios.toml) runs
@@ -1629,7 +1629,6 @@ deny/cosign/SLSA supply-chain, policy-as-code governance. Full task text in the 
 
 ## WS-HCI · Sovereign Hyper-Converged Infrastructure & Self-Replication Fabric
 <!-- AI-hint: Sovereign Hyper-Converged Infrastructure (HCI) and autonomous self-replication fabric. -->
-<!-- AI-related: usr/libexec/mios/deploy/self_replicate.py, usr/libexec/mios/virt/microvm_migrate.py, usr/lib/mios/ai/tensor_pipeline.py -->
 
 Converges compute, storage, networking, and virtualization into an immutable, self-building, and self-replicating Fedora bootc AI operating system.
 

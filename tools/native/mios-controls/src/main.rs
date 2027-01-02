@@ -1,5 +1,5 @@
 // AI-hint: Main entrypoint for mios-controls: with no verb (on a terminal) the binding-editor TUI; verbs list/check/set/add/remove/pad/room/rebind/restore-defaults/export/import drive the same draft -> validate -> apply pipeline headlessly (dry-run unless --apply), and uses/search/conflicts/layout/devices/profile read the binding map and draw the device views as text.
-// AI-related: usr/share/mios/mios.toml, tools/native/Cargo.toml, src/mios-rs/mios-gate/src/keybinds.rs, tests/test-mios-controls.py, tests/test-mios-controls-live.py
+// AI-related: usr/share/mios/mios.toml, tools/native/Cargo.toml, src/mios-rs/mios-gate/src/keybinds.rs, tools/native/mios-controls/tests/cli.rs
 
 #![forbid(unsafe_code)]
 
@@ -12,7 +12,6 @@ mod model;
 mod pads;
 mod tui;
 mod validate;
-mod workspace;
 
 /// The gate's keybind-collision analysis, compiled from its one source file so the editor and `mios-gate
 /// keybind-collisions` can never disagree about what collides.
@@ -785,9 +784,6 @@ fn quiet_broken_pipe() {
 
 fn main() -> ExitCode {
     quiet_broken_pipe();
-    if std::env::args().nth(1).as_deref() == Some("--workspace-monitor") {
-        return workspace::run().map(ExitCode::from).unwrap_or(ExitCode::FAILURE);
-    }
     let args = match parse_args(std::env::args().skip(1).collect()) {
         Ok(a) => a,
         Err(e) if e.is_empty() => {

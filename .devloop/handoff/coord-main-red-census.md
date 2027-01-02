@@ -1,3 +1,4 @@
+<!-- AI-hint: Census of the red suites, checks and tests on main, with the fix or question for each. -->
 # Census of red suites, checks and tests on MiOS main (12-10 re-run)
 
 - **Base:** `main` at `32ff81905` (Merge #163). The 12-10 task named `8bdb5a6ce`, but `main` moved during the run, so this census is of the newer head.

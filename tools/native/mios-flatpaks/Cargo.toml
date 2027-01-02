@@ -6,4 +6,9 @@ version.workspace = true
 edition.workspace = true
 description = "Explicit-argv flatpak manager behind the mios flatpaks verb"
 
+# The same program as a library, so its host binary ([build.native.folded]) can run it.
+[lib]
+path = "src/main.rs"
+
 [dependencies]
+mios-resolver = { path = "../mios-resolver" }

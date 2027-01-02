@@ -2,10 +2,13 @@
 // AI-related: src/mios-rs/mios-gate/src/main.rs, usr/share/mios/mios.toml, automation/98-drift-checks.sh, automation/55-native-build.sh
 
 use crate::Report;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 const CHECK: &str = "static-linkage";
+const SSOT: &str = "usr/share/mios/mios.toml";
+/// Where an install root holds the programs MiOS builds.
+const PROGRAM_DIRS: [&str; 2] = ["usr/bin", "usr/libexec/mios"];
 
 pub struct Options {
     pub root: PathBuf,
@@ -38,7 +41,7 @@ fn detect_elf_arch(data: &[u8]) -> Option<&'static str> {
 
 /// Resolve PIE requirement from SSOT or architecture defaults.
 fn resolve_pie_policy(root: &Path, arch: &str) -> bool {
-    let ssot_path = root.join("usr/share/mios/mios.toml");
+    let ssot_path = root.join(SSOT);
     if ssot_path.is_file() {
         if let Ok(target_policy) = mios_build::native_linux_target(root, arch) {
             return target_policy.pie;
@@ -96,10 +99,30 @@ fn relative_scope(raw: &str) -> Option<PathBuf> {
 /// Load approved dynamic linkage exceptions and audit scopes from SSOT.
 fn load_policy(root: &Path) -> Policy {
     let mut policy = Policy::default();
-    let Some(linux) = std::fs::read_to_string(root.join("usr/share/mios/mios.toml"))
-        .ok()
-        .and_then(|c| c.parse::<toml::Value>().ok())
-        .and_then(|v| v.get("build")?.get("native")?.get("linux").cloned())
+    let text = match std::fs::read_to_string(root.join(SSOT)) {
+        Ok(text) => text,
+        // A bare tree of binaries carries no SSOT: no exceptions, no extra scopes.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return policy,
+        Err(e) => {
+            policy.errors.push(format!(
+                "{SSOT} could not be read ({e}), so its linkage policy is unknown"
+            ));
+            return policy;
+        }
+    };
+    let ssot = match text.parse::<toml::Value>() {
+        Ok(ssot) => ssot,
+        Err(_) => {
+            policy.errors.push(format!(
+                "{SSOT} does not parse, so its linkage policy is unknown"
+            ));
+            return policy;
+        }
+    };
+    let Some(linux) = ssot
+        .get("build")
+        .and_then(|b| b.get("native"))
+        .and_then(|n| n.get("linux"))
     else {
         return policy;
     };
@@ -322,15 +345,16 @@ fn check_single_binary(
     policy: &Policy,
     findings: &mut Vec<String>,
 ) -> bool {
+    let data = match std::fs::read(path) {
+        Ok(d) => d,
+        Err(e) => {
+            findings.push(format!("{}: failed to read binary: {e}", path.display()));
+            return false;
+        }
+    };
+
     if let Some(exc) = exemption(path, root, policy) {
         if !exc.allowed_needed.is_empty() {
-            let data = match std::fs::read(path) {
-                Ok(d) => d,
-                Err(e) => {
-                    findings.push(format!("{}: failed to read binary: {e}", path.display()));
-                    return false;
-                }
-            };
             let Some(facts) = elf_facts(&data) else {
                 findings.push(format!(
                     "{}: exempt binary is not a valid ELF64 file",
@@ -369,14 +393,6 @@ fn check_single_binary(
         return true;
     }
 
-    let data = match std::fs::read(path) {
-        Ok(d) => d,
-        Err(e) => {
-            findings.push(format!("{}: failed to read binary: {e}", path.display()));
-            return false;
-        }
-    };
-
     let arch = match arch_override {
         Some(a) => a,
         None => detect_elf_arch(&data).unwrap_or("x86_64"),
@@ -395,48 +411,98 @@ fn check_single_binary(
     true
 }
 
-fn is_elf_file(path: &Path) -> bool {
-    if let Ok(mut f) = std::fs::File::open(path) {
-        use std::io::Read;
-        let mut magic = [0_u8; 4];
-        if f.read_exact(&mut magic).is_ok() && &magic == b"\x7fELF" {
-            return true;
-        }
-    }
-    false
+fn is_elf_file(path: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut magic = Vec::with_capacity(4);
+    std::fs::File::open(path)?.take(4).read_to_end(&mut magic)?;
+    Ok(magic == b"\x7fELF")
 }
 
-fn collect_elf_files_flat(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if path.is_file() && is_elf_file(&path) {
-            out.push(path);
-        }
-    }
+/// The ELF files a directory scan found, and what it could not look at: a
+/// directory or file that cannot be read is a finding, never an empty result.
+#[derive(Default)]
+struct Scan {
+    binaries: Vec<PathBuf>,
+    unread: Vec<String>,
 }
 
-fn collect_elf_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
-    collect_elf_files_recursive_bounded(dir, out, 0);
-}
-
-fn collect_elf_files_recursive_bounded(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
-    if depth > 32 {
-        return;
+impl Scan {
+    /// Adds the ELF files of `dir`, and of the directories below it when
+    /// `recurse`. With `names`, only files so named are opened at all.
+    fn collect(&mut self, dir: &Path, names: Option<&HashSet<String>>, recurse: bool) {
+        self.walk(dir, names, recurse, &mut Vec::new());
     }
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if path.is_file() {
-            if is_elf_file(&path) {
-                out.push(path);
+
+    /// `above` holds the real paths of the directories being walked, so a link
+    /// back into one of them ends there.
+    fn walk(
+        &mut self,
+        dir: &Path,
+        names: Option<&HashSet<String>>,
+        recurse: bool,
+        above: &mut Vec<PathBuf>,
+    ) {
+        let (real, entries) = match std::fs::canonicalize(dir).and_then(|real| {
+            Ok((
+                real,
+                std::fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?,
+            ))
+        }) {
+            Ok(found) => found,
+            Err(e) => {
+                self.unread
+                    .push(format!("{}: directory not scanned: {e}", dir.display()));
+                return;
             }
-        } else if path.is_dir() {
-            collect_elf_files_recursive_bounded(&path, out, depth + 1);
+        };
+        if above.contains(&real) {
+            return;
+        }
+        above.push(real);
+        for entry in entries {
+            let path = entry.path();
+            if path.is_dir() {
+                if recurse {
+                    self.walk(&path, names, recurse, above);
+                }
+                continue;
+            }
+            let wanted =
+                names.is_none_or(|n| entry.file_name().to_str().is_some_and(|f| n.contains(f)));
+            if !(wanted && path.is_file()) {
+                continue;
+            }
+            match is_elf_file(&path) {
+                Ok(true) => self.binaries.push(path),
+                Ok(false) => {}
+                Err(e) => self
+                    .unread
+                    .push(format!("{}: failed to read binary: {e}", path.display())),
+            }
+        }
+        above.pop();
+    }
+
+    /// The directories the environment adds: each variable names one to scan,
+    /// or an install root whose program directories are. One that names nothing
+    /// would shrink the audit unseen.
+    fn collect_overrides(&mut self, static_dir: Option<&Path>, install_root: Option<&Path>) {
+        for (key, dir, subs) in [
+            ("MIOS_STATIC_LINKAGE_DIR", static_dir, &[""][..]),
+            ("MIOS_NATIVE_INSTALL_ROOT", install_root, &PROGRAM_DIRS[..]),
+        ] {
+            let Some(dir) = dir else { continue };
+            if !dir.is_dir() {
+                self.unread
+                    .push(format!("{key} names {}, not a directory", dir.display()));
+                continue;
+            }
+            for sub in subs {
+                let p = dir.join(sub);
+                if p.is_dir() {
+                    self.collect(&p, None, true);
+                }
+            }
         }
     }
 }
@@ -493,23 +559,27 @@ pub fn check(opts: &Options) -> Report {
         };
     }
 
-    let binaries = match scanned(opts) {
-        Ok(b) => b,
-        // A malformed exception is a finding even when there is nothing to scan yet.
-        Err(_) if !findings.is_empty() => {
-            return Report {
-                check: CHECK.to_string(),
-                ok: false,
-                could_not_run: None,
-                summary: format!(
-                    "static linkage policy is malformed: {} finding(s)",
-                    findings.len()
-                ),
-                findings,
-            }
+    let scan = scanned(opts, &policy);
+    findings.extend(scan.unread);
+    let binaries = scan.binaries;
+    if binaries.is_empty() {
+        if findings.is_empty() {
+            return cannot_run(format!(
+                "no standalone Linux release ELF binaries found to audit in {}",
+                opts.root.display()
+            ));
         }
-        Err(report) => return report,
-    };
+        return Report {
+            check: CHECK.to_string(),
+            ok: false,
+            could_not_run: None,
+            summary: format!(
+                "static linkage audit found no binary to read: {} finding(s)",
+                findings.len()
+            ),
+            findings,
+        };
+    }
 
     for b in &binaries {
         check_single_binary(b, opts.arch.as_deref(), &opts.root, &policy, &mut findings);
@@ -537,157 +607,119 @@ pub fn check(opts: &Options) -> Report {
     }
 }
 
+fn read_toml(path: &Path) -> Result<toml::Value, String> {
+    std::fs::read_to_string(path)
+        .map_err(|e| e.to_string())?
+        .parse()
+        .map_err(|_| "it does not parse".to_string())
+}
+
 /// Executable names built by the SSOT's native workspaces ([build.native].workspaces): each member's
 /// package name plus any [[bin]] names. None when they cannot be derived (no SSOT or workspace in
-/// the root), in which case the directory scan keeps every ELF file.
-fn native_binary_names(root: &Path) -> Option<std::collections::HashSet<String>> {
-    let ssot: toml::Value = std::fs::read_to_string(root.join("usr/share/mios/mios.toml"))
-        .ok()?
-        .parse()
-        .ok()?;
+/// the root), in which case the directory scan keeps every ELF file. A manifest missing from a
+/// workspace that is there is reported: its programs would otherwise leave the scan unseen.
+fn native_binary_names(root: &Path, unread: &mut Vec<String>) -> Option<HashSet<String>> {
+    let ssot = read_toml(&root.join(SSOT)).ok()?;
     let workspaces = ssot
         .get("build")?
         .get("native")?
         .get("workspaces")?
         .as_array()?;
-    let mut names = std::collections::HashSet::new();
+    let mut names = HashSet::new();
+    let mut absent = Vec::new();
     for ws in workspaces.iter().filter_map(|w| w.as_str()) {
-        let ws_dir = root.join(ws);
-        let Some(manifest) = std::fs::read_to_string(ws_dir.join("Cargo.toml"))
-            .ok()
-            .and_then(|t| t.parse::<toml::Value>().ok())
-        else {
+        let mut manifest = |rel: String| {
+            read_toml(&root.join(&rel))
+                .map_err(|e| absent.push(format!("{rel}: native programs unknown: {e}")))
+                .ok()
+        };
+        let Some(workspace) = manifest(format!("{ws}/Cargo.toml")) else {
             continue;
         };
-        let members = manifest
+        let members = workspace
             .get("workspace")
             .and_then(|w| w.get("members"))
             .and_then(|m| m.as_array())
             .cloned()
             .unwrap_or_default();
         for member in members.iter().filter_map(|m| m.as_str()) {
-            let Some(crate_toml) = std::fs::read_to_string(ws_dir.join(member).join("Cargo.toml"))
-                .ok()
-                .and_then(|t| t.parse::<toml::Value>().ok())
-            else {
+            let Some(crate_toml) = manifest(format!("{ws}/{member}/Cargo.toml")) else {
                 continue;
             };
-            if let Some(name) = crate_toml
-                .get("package")
-                .and_then(|p| p.get("name"))
-                .and_then(|n| n.as_str())
-            {
-                names.insert(name.to_string());
-            }
-            for bin in crate_toml
-                .get("bin")
-                .and_then(|b| b.as_array())
-                .into_iter()
-                .flatten()
-            {
-                if let Some(name) = bin.get("name").and_then(|n| n.as_str()) {
-                    names.insert(name.to_string());
-                }
-            }
+            let bins = crate_toml.get("bin").and_then(|b| b.as_array());
+            names.extend(
+                crate_toml
+                    .get("package")
+                    .into_iter()
+                    .chain(bins.into_iter().flatten())
+                    .filter_map(|t| t.get("name")?.as_str().map(str::to_string)),
+            );
         }
     }
-    (!names.is_empty()).then_some(names)
+    if names.is_empty() {
+        return None;
+    }
+    unread.extend(absent);
+    Some(names)
 }
 
 /// The standalone Linux release ELF binaries a directory scan audits.
-fn scanned(opts: &Options) -> Result<Vec<PathBuf>, Report> {
-    let mut binaries = Vec::new();
+fn scanned(opts: &Options, policy: &Policy) -> Scan {
+    let mut scan = Scan::default();
+    let root = &opts.root;
 
     // 1. Installed FHS directories in root -- only the binaries MiOS's own native workspaces build.
     // usr/bin also holds the distribution's executables (and on a host where the repo is checked out
-    // at `/`, every installed package), which this policy does not govern.
-    let native = native_binary_names(&opts.root);
-    for sub in &["usr/bin", "usr/libexec/mios"] {
-        let p = opts.root.join(sub);
+    // at `/`, every installed package), which this policy does not govern. On merged-/usr systems
+    // `bin` is a symlink to usr/bin, so the same filter applies there and to the root itself.
+    let native = native_binary_names(root, &mut scan.unread);
+    for sub in PROGRAM_DIRS.iter().chain(&["bin"]) {
+        let p = root.join(sub);
         if p.is_dir() {
-            let mut found = Vec::new();
-            collect_elf_files_recursive(&p, &mut found);
-            if let Some(names) = &native {
-                found.retain(|f| {
-                    f.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| names.contains(n))
-                });
-            }
-            binaries.extend(found);
+            scan.collect(&p, native.as_ref(), true);
         }
     }
+    if root.is_dir() {
+        scan.collect(root, native.as_ref(), false);
+    }
 
-    // 2. Musl release target directories
-    for sub in &[
+    // 2. Musl release target directories, and the upstream install trees named by the SSOT: in full
+    // and without the native-name filter, so every ELF in a scope is either an exception inside it
+    // or audited as MiOS code.
+    for sub in [
         "tools/native/target/x86_64-unknown-linux-musl/release",
         "src/mios-rs/target/x86_64-unknown-linux-musl/release",
         "target/x86_64-unknown-linux-musl/release",
         "tools/native/target/aarch64-unknown-linux-musl/release",
         "src/mios-rs/target/aarch64-unknown-linux-musl/release",
         "target/aarch64-unknown-linux-musl/release",
-    ] {
-        let p = opts.root.join(sub);
+    ]
+    .iter()
+    .map(Path::new)
+    .chain(policy.audit_scopes.iter().map(PathBuf::as_path))
+    {
+        let p = root.join(sub);
         if p.is_dir() {
-            collect_elf_files_recursive(&p, &mut binaries);
+            scan.collect(&p, None, true);
         }
     }
 
     // 3. Environment overrides
-    if let Ok(dir) = std::env::var("MIOS_STATIC_LINKAGE_DIR") {
-        let p = PathBuf::from(dir);
-        if p.is_dir() {
-            collect_elf_files_recursive(&p, &mut binaries);
-        }
-    }
-    if let Ok(prefix) = std::env::var("MIOS_NATIVE_INSTALL_ROOT") {
-        for sub in &["usr/bin", "usr/libexec/mios"] {
-            let p = PathBuf::from(&prefix).join(sub);
-            if p.is_dir() {
-                collect_elf_files_recursive(&p, &mut binaries);
-            }
-        }
-    }
+    let named = |key: &str| {
+        std::env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    scan.collect_overrides(
+        named("MIOS_STATIC_LINKAGE_DIR").as_deref(),
+        named("MIOS_NATIVE_INSTALL_ROOT").as_deref(),
+    );
 
-    // 4. If root itself contains regular ELF files (e.g. test directory or flat output)
-    if opts.root.is_dir() {
-        let mut found = Vec::new();
-        collect_elf_files_flat(&opts.root, &mut found);
-        let bin_sub = opts.root.join("bin");
-        if bin_sub.is_dir() {
-            // On merged-/usr systems `bin` is a symlink to usr/bin: the same native-name filter applies.
-            collect_elf_files_recursive(&bin_sub, &mut found);
-        }
-        if let Some(names) = &native {
-            found.retain(|f| {
-                f.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| names.contains(n))
-            });
-        }
-        binaries.extend(found);
-    }
-
-    // 5. Upstream install trees named by the SSOT, in full and without the native-name filter:
-    // every ELF there is either an exception inside its own scope or audited as MiOS code.
-    for scope in &load_policy(&opts.root).audit_scopes {
-        let p = opts.root.join(scope);
-        if p.is_dir() {
-            collect_elf_files_recursive(&p, &mut binaries);
-        }
-    }
-
-    // Deduplicate binaries by canonical path
-    binaries.sort();
-    binaries.dedup();
-
-    if binaries.is_empty() {
-        return Err(cannot_run(format!(
-            "no standalone Linux release ELF binaries found to audit in {}",
-            opts.root.display()
-        )));
-    }
-    Ok(binaries)
+    scan.binaries.sort();
+    scan.binaries.dedup();
+    scan.unread.sort();
+    scan.unread.dedup();
+    scan
 }
 
 /// `static-linkage --census`: the gate's verdict plus an inventory of every
@@ -699,12 +731,12 @@ pub fn census(opts: &Options) -> (String, u8) {
     use sha2::Digest;
 
     let report = check(opts);
+    let policy = load_policy(&opts.root);
     let targets = match &opts.binary {
         Some(b) if b.is_file() => vec![b.clone()],
         Some(_) => Vec::new(),
-        None => scanned(opts).unwrap_or_default(),
+        None => scanned(opts, &policy).binaries,
     };
-    let policy = load_policy(&opts.root);
     let mut dependencies: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut binaries = Vec::new();
     for path in &targets {
@@ -776,554 +808,603 @@ pub fn census(opts: &Options) -> (String, u8) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
     fn make_elf(extra: u32) -> Vec<u8> {
         let mut data = vec![0_u8; 256];
         data[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-        data[16..18].copy_from_slice(&2_u16.to_le_bytes()); // ET_EXEC
-        data[18..20].copy_from_slice(&62_u16.to_le_bytes()); // x86_64
-        data[20..24].copy_from_slice(&1_u32.to_le_bytes());
-        data[24..32].copy_from_slice(&0x1080_u64.to_le_bytes()); // entry
-        data[32..40].copy_from_slice(&64_u64.to_le_bytes()); // phoff
-        data[52..54].copy_from_slice(&64_u16.to_le_bytes()); // ehsize
-        data[54..56].copy_from_slice(&56_u16.to_le_bytes()); // phentsize
-        data[56..58].copy_from_slice(&2_u16.to_le_bytes()); // phnum
-                                                            // Program header 0: PT_LOAD
-        data[64..68].copy_from_slice(&1_u32.to_le_bytes()); // PT_LOAD
-        data[68..72].copy_from_slice(&5_u32.to_le_bytes()); // PF_R | PF_X
-        data[80..88].copy_from_slice(&0x1000_u64.to_le_bytes()); // vaddr
-        data[96..104].copy_from_slice(&256_u64.to_le_bytes()); // filesz
-        data[104..112].copy_from_slice(&256_u64.to_le_bytes()); // memsz
-                                                                // Program header 1: extra
-        data[120..124].copy_from_slice(&extra.to_le_bytes());
+        let mut put = |at: usize, value: u64, width: usize| {
+            data[at..at + width].copy_from_slice(&value.to_le_bytes()[..width]);
+        };
+        put(16, 2, 2); // ET_EXEC
+        put(18, 62, 2); // x86_64
+        put(20, 1, 4);
+        put(24, 0x1080, 8); // entry
+        put(32, 64, 8); // phoff
+        put(52, 64, 2); // ehsize
+        put(54, 56, 2); // phentsize
+        put(56, 2, 2); // phnum
+        put(64, 1, 4); // PT_LOAD
+        put(68, 5, 4); // PF_R | PF_X
+        put(80, 0x1000, 8); // vaddr
+        put(96, 256, 8); // filesz
+        put(104, 256, 8); // memsz
+        put(120, extra as u64, 4);
         if extra == 2 {
-            // PT_DYNAMIC
-            data[128..136].copy_from_slice(&224_u64.to_le_bytes()); // offset
-            data[152..160].copy_from_slice(&32_u64.to_le_bytes()); // filesz
+            put(128, 224, 8); // PT_DYNAMIC offset
+            put(152, 32, 8); // filesz
         }
         data
     }
 
-    fn make_static_pie() -> Vec<u8> {
-        let mut pie = make_elf(2);
-        pie[16..18].copy_from_slice(&3_u16.to_le_bytes()); // ET_DYN
-        pie[224..232].copy_from_slice(&0x6fff_fffb_u64.to_le_bytes()); // DT_FLAGS_1
-        pie[232..240].copy_from_slice(&0x0800_0001_u64.to_le_bytes()); // DF_1_PIE
-        pie
-    }
-
-    fn make_dynamic_interp() -> Vec<u8> {
-        make_elf(3) // PT_INTERP
-    }
-
-    fn make_dynamic_needed() -> Vec<u8> {
-        let mut dyn_bin = make_elf(2);
-        dyn_bin[224..232].copy_from_slice(&1_u64.to_le_bytes()); // DT_NEEDED
-        dyn_bin
-    }
-
-    /// A dynamic artifact whose DT_STRTAB resolves: it needs libfoo.so.
-    fn make_needs_libfoo() -> Vec<u8> {
-        let mut bin = make_elf(2);
-        bin[224..232].copy_from_slice(&5_u64.to_le_bytes()); // DT_STRTAB
-        bin[232..240].copy_from_slice(&(0x1000_u64 + 200).to_le_bytes()); // -> file offset 200
-        bin[240..248].copy_from_slice(&1_u64.to_le_bytes()); // DT_NEEDED
-        bin[248..256].copy_from_slice(&1_u64.to_le_bytes()); // strtab + 1
-        bin[201..210].copy_from_slice(b"libfoo.so");
-        bin
-    }
-
-    /// A dynamic artifact that asks for a named loader.
-    fn make_interp_named() -> Vec<u8> {
-        let mut bin = make_elf(3);
-        bin[128..136].copy_from_slice(&200_u64.to_le_bytes()); // p_offset
-        bin[152..160].copy_from_slice(&18_u64.to_le_bytes()); // p_filesz
-        bin[200..217].copy_from_slice(b"/lib/ld-musl.so.1");
-        bin
-    }
-
-    fn single(bytes: Vec<u8>) -> Report {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin_path = tmp.path().join("dyn_bin");
-        std::fs::write(&bin_path, bytes).unwrap();
-        check(&Options {
-            root: tmp.path().to_path_buf(),
-            binary: Some(bin_path),
-            arch: Some("x86_64".into()),
-        })
-    }
-
-    #[test]
-    fn a_dynamic_finding_names_the_libraries_it_needs() {
-        let report = single(make_needs_libfoo());
-        assert_eq!(report.code(), 1);
-        assert!(
-            report
-                .findings
-                .iter()
-                .any(|f| f.contains("DT_NEEDED") && f.contains("[needs: libfoo.so]")),
-            "{:?}",
-            report.findings
-        );
-    }
-
-    #[test]
-    fn an_interpreter_finding_names_the_loader() {
-        let report = single(make_interp_named());
-        assert_eq!(report.code(), 1);
-        assert!(
-            report
-                .findings
-                .iter()
-                .any(|f| f.contains("PT_INTERP") && f.contains("[interpreter: /lib/ld-musl.so.1]")),
-            "{:?}",
-            report.findings
-        );
-    }
-
-    #[test]
-    fn census_inventories_every_binary_and_keeps_the_gate_verdict() {
-        use sha2::Digest;
-        let tmp = tempfile::tempdir().unwrap();
-        let (good, bad) = (make_static_pie(), make_needs_libfoo());
-        std::fs::write(tmp.path().join("good_bin"), &good).unwrap();
-        std::fs::write(tmp.path().join("dyn_bin"), &bad).unwrap();
-        let (text, code) = census(&Options {
-            root: tmp.path().to_path_buf(),
-            binary: None,
-            arch: Some("x86_64".into()),
-        });
-        assert_eq!(code, 1, "a census is never a softer gate: {text}");
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["status"], "violations");
-        let bins = v["census"]["binaries"].as_array().unwrap();
-        assert_eq!(bins.len(), 2, "{text}");
-        let by_name = |n: &str| {
-            bins.iter()
-                .find(|b| b["path"].as_str().unwrap().ends_with(n))
-                .unwrap()
-                .clone()
-        };
-        let g = by_name("good_bin");
-        assert_eq!(g["verdict"], "static");
-        assert_eq!(g["sha256"], format!("{:x}", sha2::Sha256::digest(&good)));
-        assert_eq!(g["arch"], "x86_64");
-        assert_eq!(g["type"], "ET_DYN");
-        let d = by_name("dyn_bin");
-        assert_eq!(d["needed"], serde_json::json!(["libfoo.so"]));
-        assert!(d["verdict"].as_str().unwrap().contains("DT_NEEDED"));
-        assert_eq!(
-            v["census"]["dependencies"]["libfoo.so"],
-            serde_json::json!(["dyn_bin"])
-        );
-    }
-
-    #[test]
-    fn census_of_nothing_cannot_run() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (text, code) = census(&Options {
-            root: tmp.path().to_path_buf(),
-            binary: None,
-            arch: None,
-        });
-        assert_eq!(code, 2, "{text}");
-        assert!(text.contains("could_not_run"), "{text}");
-    }
-
-    #[test]
-    fn positive_control_static_pie_passes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin_path = tmp.path().join("static_bin");
-        std::fs::write(&bin_path, make_static_pie()).unwrap();
-
-        let opts = Options {
-            root: tmp.path().to_path_buf(),
-            binary: Some(bin_path),
-            arch: Some("x86_64".into()),
-        };
-        let report = check(&opts);
-        assert!(
-            report.ok,
-            "Expected static PIE to pass: {:?}",
-            report.findings
-        );
-        assert_eq!(report.code(), 0);
-        assert!(report.findings.is_empty());
-    }
-
-    #[test]
-    fn positive_control_directory_scan_passes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin_path = tmp.path().join("my_service");
-        std::fs::write(&bin_path, make_static_pie()).unwrap();
-
-        let opts = Options {
-            root: tmp.path().to_path_buf(),
-            binary: None,
-            arch: Some("x86_64".into()),
-        };
-        let report = check(&opts);
-        assert!(
-            report.ok,
-            "Expected directory scan to pass: {:?}",
-            report.findings
-        );
-        assert_eq!(report.code(), 0);
-        assert!(report.summary.contains("1 standalone Linux release binary"));
-    }
-
-    #[test]
-    fn negative_control_pt_interp_fails_and_names_defect() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin_path = tmp.path().join("dynamic_interp_bin");
-        std::fs::write(&bin_path, make_dynamic_interp()).unwrap();
-
-        let opts = Options {
-            root: tmp.path().to_path_buf(),
-            binary: Some(bin_path),
-            arch: Some("x86_64".into()),
-        };
-        let report = check(&opts);
-        assert!(!report.ok, "Expected dynamic binary with PT_INTERP to fail");
-        assert_eq!(report.code(), 1);
-        assert!(
-            report.findings.iter().any(|f| f.contains("PT_INTERP")),
-            "Expected defect to name PT_INTERP, got: {:?}",
-            report.findings
-        );
-    }
-
-    #[test]
-    fn negative_control_dt_needed_fails_and_names_defect() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin_path = tmp.path().join("dynamic_needed_bin");
-        std::fs::write(&bin_path, make_dynamic_needed()).unwrap();
-
-        let opts = Options {
-            root: tmp.path().to_path_buf(),
-            binary: Some(bin_path),
-            arch: Some("x86_64".into()),
-        };
-        let report = check(&opts);
-        assert!(!report.ok, "Expected dynamic binary with DT_NEEDED to fail");
-        assert_eq!(report.code(), 1);
-        assert!(
-            report.findings.iter().any(|f| f.contains("DT_NEEDED")),
-            "Expected defect to name DT_NEEDED, got: {:?}",
-            report.findings
-        );
-    }
-
-    #[test]
-    fn negative_control_non_pie_fails_on_x86_64() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin_path = tmp.path().join("non_pie_bin");
-        std::fs::write(&bin_path, make_elf(0)).unwrap();
-
-        let opts = Options {
-            root: tmp.path().to_path_buf(),
-            binary: Some(bin_path),
-            arch: Some("x86_64".into()),
-        };
-        let report = check(&opts);
-        assert!(!report.ok, "Expected non-PIE executable to fail on x86_64");
-        assert_eq!(report.code(), 1);
-        assert!(
-            report.findings.iter().any(|f| f.contains("static-pie")),
-            "Expected defect to name static-pie, got: {:?}",
-            report.findings
-        );
-    }
-
-    #[test]
-    fn negative_control_corrupt_artifact_fails() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin_path = tmp.path().join("corrupt_bin");
-        std::fs::write(&bin_path, b"MZ\x90\x00not_an_elf_binary").unwrap();
-
-        let opts = Options {
-            root: tmp.path().to_path_buf(),
-            binary: Some(bin_path),
-            arch: Some("x86_64".into()),
-        };
-        let report = check(&opts);
-        assert!(!report.ok, "Expected non-ELF artifact to fail");
-        assert_eq!(report.code(), 1);
-    }
-
-    #[test]
-    fn missing_binary_cannot_run() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin_path = tmp.path().join("nonexistent_binary");
-
-        let opts = Options {
-            root: tmp.path().to_path_buf(),
-            binary: Some(bin_path),
-            arch: None,
-        };
-        let report = check(&opts);
-        assert_eq!(report.code(), 2);
-        assert!(report.could_not_run.is_some());
-    }
-
-    #[test]
-    fn empty_directory_cannot_run() {
-        let tmp = tempfile::tempdir().unwrap();
-
-        let opts = Options {
-            root: tmp.path().to_path_buf(),
-            binary: None,
-            arch: None,
-        };
-        let report = check(&opts);
-        assert_eq!(report.code(), 2);
-        assert!(report.could_not_run.is_some());
-    }
-
-    #[test]
-    fn negative_control_directory_scan_violations_summary() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin_path = tmp.path().join("dynamic_service");
-        std::fs::write(&bin_path, make_dynamic_interp()).unwrap();
-
-        let opts = Options {
-            root: tmp.path().to_path_buf(),
-            binary: None,
-            arch: Some("x86_64".into()),
-        };
-        let report = check(&opts);
-        assert!(!report.ok, "Expected directory scan to fail");
-        assert_eq!(report.code(), 1);
-        assert!(!report.summary.contains("verified as static ELF"));
-        assert!(report.summary.contains("static linkage audit failed"));
-    }
-
-    #[test]
-    fn negative_control_single_binary_violations_summary() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin_path = tmp.path().join("dynamic_bin");
-        std::fs::write(&bin_path, make_dynamic_interp()).unwrap();
-
-        let opts = Options {
-            root: tmp.path().to_path_buf(),
-            binary: Some(bin_path),
-            arch: Some("x86_64".into()),
-        };
-        let report = check(&opts);
-        assert!(!report.ok);
-        assert_eq!(report.code(), 1);
-        assert!(!report.summary.contains("verified as static ELF"));
-        assert!(report.summary.contains("static linkage audit failed"));
-    }
-
-    #[test]
-    fn positive_control_recursive_directory_scan_finds_nested_binaries() {
-        let tmp = tempfile::tempdir().unwrap();
-        let nested_dir = tmp
-            .path()
-            .join("usr")
-            .join("bin")
-            .join("deep")
-            .join("nested");
-        std::fs::create_dir_all(&nested_dir).unwrap();
-        let bin_path = nested_dir.join("deep_service");
-        std::fs::write(&bin_path, make_static_pie()).unwrap();
-
-        let opts = Options {
-            root: tmp.path().to_path_buf(),
-            binary: None,
-            arch: Some("x86_64".into()),
-        };
-        let report = check(&opts);
-        assert!(
-            report.ok,
-            "Expected nested directory scan to pass: {:?}",
-            report.findings
-        );
-        assert_eq!(report.code(), 0);
-        assert!(report.summary.contains("1 standalone Linux release binary"));
-    }
-
-    /// A root with an SSOT that audits usr/lib/mios/portal and (optionally) exempts Gecko there.
-    fn gecko_root(exception: Option<&str>) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        let ssot = tmp.path().join("usr/share/mios");
-        std::fs::create_dir_all(&ssot).unwrap();
-        let mut text =
-            String::from("[build.native.linux]\naudit_scopes = [\"usr/lib/mios/portal\"]\n");
-        if let Some(ex) = exception {
-            text.push_str(ex);
+    fn patched(mut elf: Vec<u8>, edits: &[(usize, &[u8])]) -> Vec<u8> {
+        for (at, bytes) in edits {
+            elf[*at..at + bytes.len()].copy_from_slice(bytes);
         }
-        std::fs::write(ssot.join("mios.toml"), text).unwrap();
-        let portal = tmp.path().join("usr/lib/mios/portal");
-        std::fs::create_dir_all(portal.join("gmp-clearkey/0.1")).unwrap();
-        for name in ["mios-portal", "libxul.so", "plugin-container"] {
-            std::fs::write(portal.join(name), make_needs_libfoo()).unwrap();
-        }
-        std::fs::write(
-            portal.join("gmp-clearkey/0.1/libclearkey.so"),
-            make_dynamic_needed(),
+        elf
+    }
+
+    fn static_pie() -> Vec<u8> {
+        patched(
+            make_elf(2),
+            &[
+                (16, &3_u16.to_le_bytes()),            // ET_DYN
+                (224, &0x6fff_fffb_u64.to_le_bytes()), // DT_FLAGS_1
+                (232, &0x0800_0001_u64.to_le_bytes()), // DF_1_PIE
+            ],
         )
-        .unwrap();
+    }
+
+    /// Needs a library whose name no DT_STRTAB resolves.
+    fn needs_unnamed() -> Vec<u8> {
+        patched(make_elf(2), &[(224, &1_u64.to_le_bytes())])
+    }
+
+    fn needs_libfoo() -> Vec<u8> {
+        patched(
+            make_elf(2),
+            &[
+                (224, &5_u64.to_le_bytes()),              // DT_STRTAB
+                (232, &(0x1000_u64 + 200).to_le_bytes()), // -> file offset 200
+                (240, &1_u64.to_le_bytes()),              // DT_NEEDED
+                (248, &1_u64.to_le_bytes()),              // strtab + 1
+                (201, b"libfoo.so"),
+            ],
+        )
+    }
+
+    fn interp() -> Vec<u8> {
+        patched(
+            make_elf(3),
+            &[
+                (128, &200_u64.to_le_bytes()), // p_offset
+                (152, &18_u64.to_le_bytes()),  // p_filesz
+                (200, b"/lib/ld-musl.so.1"),
+            ],
+        )
+    }
+
+    const INTERP: &str =
+        "static policy rejects ELF interpreter (PT_INTERP) [interpreter: /lib/ld-musl.so.1]";
+    const LIBFOO: &str = "static policy rejects dynamic dependency (DT_NEEDED) [needs: libfoo.so]";
+    const NOT_ELF64: &str = "expected a complete little-endian ELF64 executable";
+    const NEEDS_PIE: &str =
+        "[build.native.linux].pie requires a static-pie executable (ET_DYN with DF_1_PIE)";
+    const PORTAL: &str = "usr/lib/mios/portal";
+    const SCOPES: &str = "[build.native.linux]\naudit_scopes = [\"usr/lib/mios/portal\"]\n";
+    const GECKO: &str = "[[build.native.linux.exceptions]]\nscope = \"usr/lib/mios/portal\"\nreason = \"upstream Gecko\"\nbinaries = [\"mios-portal\", \"libxul.so\", \"plugin-container\", \"libclearkey.so\"]\n";
+    const NATIVE: &str = "[build.native]\nworkspaces = [\"ws\"]\n";
+    const NO_REASON: &str = "[[build.native.linux.exceptions]] #0 needs binaries, a relative scope and a reason; it exempts nothing";
+
+    type Files = Vec<(String, Vec<u8>)>;
+
+    fn files(list: &[(&str, Vec<u8>)]) -> Files {
+        list.iter()
+            .map(|(p, b)| (p.to_string(), b.clone()))
+            .collect()
+    }
+
+    /// The portal tree: four dynamic upstream binaries, plus `more`.
+    fn portal(more: &[(&str, Vec<u8>)]) -> Files {
+        let mut out = files(more);
+        for name in ["mios-portal", "libxul.so", "plugin-container"] {
+            out.push((format!("{PORTAL}/{name}"), needs_libfoo()));
+        }
+        let nested = format!("{PORTAL}/gmp-clearkey/0.1/libclearkey.so");
+        out.push((nested, needs_unnamed()));
+        out
+    }
+
+    fn allowed(portal_lib: &str) -> String {
+        format!("{SCOPES}{GECKO}[build.native.linux.exceptions.allowed_needed]\n\"mios-portal\" = [\"{portal_lib}\"]\n\"libxul.so\" = [\"libfoo.so\"]\n\"plugin-container\" = [\"libfoo.so\"]\n\"libclearkey.so\" = [\"strtab+0\"]\n")
+    }
+
+    struct Case {
+        name: &'static str,
+        files: Files,
+        ssot: String,
+        /// Audit this one file instead of scanning the tree.
+        binary: Option<&'static str>,
+        arch: Option<&'static str>,
+        /// What the summary (or the could-not-run reason) says.
+        says: &'static str,
+        code: u8,
+        findings: Vec<String>,
+    }
+
+    fn case(
+        name: &'static str,
+        files: Files,
+        ssot: &str,
+        binary: Option<&'static str>,
+        says: &'static str,
+        findings: &[&str],
+    ) -> Case {
+        Case {
+            name,
+            files,
+            ssot: ssot.to_string(),
+            binary,
+            arch: Some("x86_64"),
+            says,
+            code: u8::from(!findings.is_empty()),
+            findings: findings.iter().map(|f| f.to_string()).collect(),
+        }
+    }
+
+    fn tree(files: &Files, ssot: &str) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut all = files.clone();
+        if !ssot.is_empty() {
+            all.push((SSOT.to_string(), ssot.into()));
+        }
+        for (path, bytes) in all {
+            let path = tmp.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
         tmp
     }
 
-    const GECKO: &str = "[[build.native.linux.exceptions]]\nscope = \"usr/lib/mios/portal\"\nreason = \"upstream Gecko\"\nbinaries = [\"mios-portal\", \"libxul.so\", \"plugin-container\", \"libclearkey.so\"]\n";
+    /// Every way a tree or one artifact passes, fails or cannot be audited. The
+    /// census of the same subject must reach the same exit code: it is never a
+    /// softer gate.
+    #[test]
+    fn linkage_audit() {
+        const ONE: &str = "1 standalone Linux release binary(ies) verified as static ELF (no PT_INTERP, no DT_NEEDED)";
+        const FAILED: &str = "static linkage audit failed";
+        let bad = |name: &str, why: &str| format!("{name}: {why}");
+        // One artifact given by --binary: (case, bytes, reason; empty = static).
+        let singles: [(&str, Vec<u8>, &str); 12] = [
+            ("one static-pie", static_pie(), ""),
+            ("a loader is named", interp(), INTERP),
+            (
+                "a loader whose name cannot be read",
+                patched(make_elf(3), &[(128, &999_999_u64.to_le_bytes())]),
+                "static policy rejects ELF interpreter (PT_INTERP)",
+            ),
+            ("a library is named", needs_libfoo(), LIBFOO),
+            (
+                "a library without a string table",
+                needs_unnamed(),
+                "static policy rejects dynamic dependency (DT_NEEDED) [needs: strtab+0]",
+            ),
+            ("not position independent", make_elf(0), NEEDS_PIE),
+            (
+                "not an ELF",
+                b"MZ\x90\x00not_an_elf_binary".to_vec(),
+                NOT_ELF64,
+            ),
+            ("an empty file", Vec::new(), NOT_ELF64),
+            ("a truncated header", static_pie()[..24].to_vec(), NOT_ELF64),
+            (
+                "corrupt magic",
+                patched(static_pie(), &[(0, b"\x7fBAD")]),
+                NOT_ELF64,
+            ),
+            (
+                "program headers past the end",
+                patched(static_pie(), &[(32, &999_999_u64.to_le_bytes())]),
+                "truncated ELF program header",
+            ),
+            (
+                "another architecture",
+                patched(static_pie(), &[(18, &183_u16.to_le_bytes())]),
+                "ELF architecture or executable type does not match selected target",
+            ),
+        ];
+        let mut cases: Vec<Case> = singles
+            .into_iter()
+            .map(|(name, bytes, why)| {
+                let (says, found) = match why {
+                    "" => (
+                        "verified as static ELF (no PT_INTERP, no DT_NEEDED)",
+                        vec![],
+                    ),
+                    _ => (
+                        "audit failed for binary ROOT/tool: 1 violation(s)",
+                        vec![bad("ROOT/tool", why)],
+                    ),
+                };
+                let found: Vec<&str> = found.iter().map(String::as_str).collect();
+                case(
+                    name,
+                    files(&[("tool", bytes)]),
+                    "",
+                    Some("tool"),
+                    says,
+                    &found,
+                )
+            })
+            .collect();
 
-    fn opts(root: &Path) -> Options {
-        Options {
-            root: root.to_path_buf(),
-            binary: None,
-            arch: Some("x86_64".into()),
+        let aarch64 = patched(make_elf(0), &[(18, &183_u16.to_le_bytes())]);
+        let pie = |name: &str| (name.to_string(), static_pie());
+        let deep = "usr/bin/sub_level_00/sub_level_01/sub_level_02/sub_level_03/sub_level_04/sub_level_05/sub_level_06/sub_level_07/sub_level_08/sub_level_09/deep_service";
+        let workspace = |more: &[(&str, Vec<u8>)]| {
+            let mut out = files(more);
+            out.push((
+                "ws/Cargo.toml".into(),
+                b"[workspace]\nmembers = [\"tool\"]\n".to_vec(),
+            ));
+            out
+        };
+        let member = b"[package]\nname = \"mios-tool\"\n[[bin]]\nname = \"mios-extra\"\n".to_vec();
+        cases.extend([
+            case("a flat tree", files(&[("my_service", static_pie())]), "", None, ONE, &[]),
+            case("a deeply nested program", files(&[(deep, static_pie())]), "", None, ONE, &[]),
+            case("a program under libexec", files(&[("usr/libexec/mios/nested", static_pie())]), "", None, ONE, &[]),
+            case(
+                "every program of a staged image",
+                ["miosd", "mios-gate", "mios-probe", "mios-toml-get", "mios-agent-relay"]
+                    .map(|b| pie(&format!("usr/bin/{b}")))
+                    .to_vec(),
+                "",
+                None,
+                "5 standalone Linux release binary(ies) verified",
+                &[],
+            ),
+            case(
+                "one dynamic program beside a static one",
+                files(&[("dynamic_service", interp()), ("good_service", static_pie())]),
+                "",
+                None,
+                "static linkage audit failed: 1 violation(s) detected across 2 binary(ies)",
+                &[&bad("ROOT/dynamic_service", INTERP)],
+            ),
+            case(
+                "every defect is reported",
+                files(&[("bad1", interp()), ("bad2", needs_libfoo()), ("bad3", b"\x7fELF\0\0\0\0\0\0\0\0\0\0".to_vec())]),
+                "",
+                None,
+                "3 violation(s) detected across 3 binary(ies)",
+                &[&bad("ROOT/bad1", INTERP), &bad("ROOT/bad2", LIBFOO), &bad("ROOT/bad3", NOT_ELF64)],
+            ),
+            Case {
+                arch: None,
+                ..case("the header names the architecture", files(&[("arm", aarch64.clone()), ("x86", static_pie())]), "", None, "2 standalone", &[])
+            },
+            Case {
+                arch: None,
+                ..case(
+                    "the SSOT decides position independence",
+                    files(&[("arm", aarch64)]),
+                    "[build.native.linux.pie]\naarch64 = true\n",
+                    None,
+                    FAILED,
+                    &[&bad("ROOT/arm", NEEDS_PIE)],
+                )
+            },
+            Case {
+                code: 2,
+                ..case("no such binary", files(&[]), "", Some("absent"), "specified binary ROOT/absent does not exist", &[])
+            },
+            Case {
+                code: 2,
+                ..case("nothing to audit", files(&[]), "", None, "no standalone Linux release ELF binaries found to audit in ROOT", &[])
+            },
+            case(
+                "an SSOT that does not parse",
+                files(&[("my_service", static_pie())]),
+                "[build",
+                None,
+                FAILED,
+                &["usr/share/mios/mios.toml does not parse, so its linkage policy is unknown"],
+            ),
+            case(
+                "an SSOT that cannot be read",
+                files(&[("usr/share/mios/mios.toml/x", Vec::new())]),
+                "",
+                None,
+                "found no binary to read: 1 finding(s)",
+                &["usr/share/mios/mios.toml could not be read (Is a directory (os error 21)), so its linkage policy is unknown"],
+            ),
+            case(
+                "programs MiOS does not build are left alone",
+                workspace(&[
+                    ("ws/tool/Cargo.toml", member.clone()),
+                    ("usr/bin/mios-tool", static_pie()),
+                    ("usr/bin/mios-extra", static_pie()),
+                    ("usr/bin/distribution", interp()),
+                ]),
+                NATIVE,
+                None,
+                "2 standalone Linux release binary(ies) verified",
+                &[],
+            ),
+            case(
+                "a second program of a crate is audited",
+                workspace(&[("ws/tool/Cargo.toml", member.clone()), ("usr/bin/mios-extra", interp())]),
+                NATIVE,
+                None,
+                FAILED,
+                &[&bad("ROOT/usr/bin/mios-extra", INTERP)],
+            ),
+            case(
+                "a crate whose manifest is gone",
+                files(&[
+                    ("ws/Cargo.toml", b"[workspace]\nmembers = [\"tool\", \"gone\"]\n".to_vec()),
+                    ("ws/tool/Cargo.toml", member),
+                    ("usr/bin/mios-tool", static_pie()),
+                    ("usr/bin/gone", interp()),
+                ]),
+                NATIVE,
+                None,
+                FAILED,
+                &["ws/gone/Cargo.toml: native programs unknown: No such file or directory (os error 2)"],
+            ),
+            case("listed upstream binaries in scope", portal(&[]), &format!("{SCOPES}{GECKO}"), None, "4 standalone", &[]),
+            case(
+                "an unlisted library in scope",
+                portal(&[("usr/lib/mios/portal/libsneaky.so", needs_libfoo())]),
+                &format!("{SCOPES}{GECKO}"),
+                None,
+                FAILED,
+                &[&bad("ROOT/usr/lib/mios/portal/libsneaky.so", LIBFOO)],
+            ),
+            case(
+                "the exception removed",
+                portal(&[]),
+                SCOPES,
+                None,
+                "4 violation(s) detected across 4 binary(ies)",
+                &[
+                    "ROOT/usr/lib/mios/portal/gmp-clearkey/0.1/libclearkey.so: static policy rejects dynamic dependency (DT_NEEDED) [needs: strtab+0]",
+                    &bad("ROOT/usr/lib/mios/portal/libxul.so", LIBFOO),
+                    &bad("ROOT/usr/lib/mios/portal/mios-portal", LIBFOO),
+                    &bad("ROOT/usr/lib/mios/portal/plugin-container", LIBFOO),
+                ],
+            ),
+            case(
+                "a listed name outside its scope",
+                portal(&[("libxul.so", needs_libfoo())]),
+                &format!("{SCOPES}{GECKO}"),
+                Some("libxul.so"),
+                FAILED,
+                &[&bad("ROOT/libxul.so", LIBFOO)],
+            ),
+            case(
+                "a listed name in a staged copy of its scope",
+                portal(&[("stage/usr/lib/mios/portal/libxul.so", needs_libfoo())]),
+                &format!("{SCOPES}{GECKO}"),
+                Some("stage/usr/lib/mios/portal/libxul.so"),
+                "approved dynamic exception (upstream Gecko) under scope usr/lib/mios/portal",
+                &[],
+            ),
+            case(
+                "one listed binary",
+                portal(&[]),
+                &format!("{SCOPES}{GECKO}"),
+                Some("usr/lib/mios/portal/mios-portal"),
+                "approved dynamic exception (upstream Gecko) under scope usr/lib/mios/portal",
+                &[],
+            ),
+            case(
+                "an exception without a reason",
+                files(&[("my_service", static_pie())]),
+                &format!("{SCOPES}{}", GECKO.replace("reason = \"upstream Gecko\"\n", "")),
+                None,
+                FAILED,
+                &[NO_REASON],
+            ),
+            case(
+                "an exception without a reason exempts nothing",
+                files(&[("usr/lib/mios/portal/libxul.so", needs_libfoo())]),
+                &format!("{SCOPES}{}", GECKO.replace("reason = \"upstream Gecko\"\n", "")),
+                None,
+                FAILED,
+                &[NO_REASON, &bad("ROOT/usr/lib/mios/portal/libxul.so", LIBFOO)],
+            ),
+            case(
+                "an exception with an absolute scope",
+                files(&[]),
+                &format!("{SCOPES}{}", GECKO.replace(PORTAL, "/abs/portal")),
+                None,
+                "found no binary to read: 1 finding(s)",
+                &[NO_REASON],
+            ),
+            case("only allowed libraries", portal(&[]), &allowed("libfoo.so"), None, "4 standalone", &[]),
+            case(
+                "a library that is not allowed",
+                portal(&[]),
+                &allowed("libc.so.6"),
+                None,
+                FAILED,
+                &["ROOT/usr/lib/mios/portal/mios-portal: exempt dynamic binary links unapproved DT_NEEDED library(ies): libfoo.so [allowed: libc.so.6]"],
+            ),
+            case(
+                "an allowed list that leaves a binary out",
+                portal(&[]),
+                &allowed("libfoo.so").replace("\"libxul.so\" = [\"libfoo.so\"]\n", ""),
+                None,
+                FAILED,
+                &["ROOT/usr/lib/mios/portal/libxul.so: exempt binary 'libxul.so' missing from exception allowed_needed table"],
+            ),
+            case(
+                "a listed binary that is not an ELF",
+                files(&[("usr/lib/mios/portal/libxul.so", b"MZ".to_vec())]),
+                &allowed("libfoo.so"),
+                Some("usr/lib/mios/portal/libxul.so"),
+                FAILED,
+                &["ROOT/usr/lib/mios/portal/libxul.so: exempt binary is not a valid ELF64 file"],
+            ),
+        ]);
+
+        let mut failed = Vec::new();
+        for c in &cases {
+            let tmp = tree(&c.files, &c.ssot);
+            let root = tmp.path();
+            let opts = Options {
+                root: root.to_path_buf(),
+                binary: c.binary.map(|b| root.join(b)),
+                arch: c.arch.map(str::to_string),
+            };
+            let report = check(&opts);
+            let plain = |s: &str| s.replace(root.to_str().unwrap(), "ROOT");
+            let findings: Vec<String> = report.findings.iter().map(|f| plain(f)).collect();
+            let said = plain(report.could_not_run.as_deref().unwrap_or(&report.summary));
+            let codes = (report.code(), census(&opts).1);
+            if codes != (c.code, c.code)
+                || findings != c.findings
+                || !said.contains(c.says)
+                || (c.code == 1 && said.contains("verified as static ELF"))
+            {
+                failed.push(format!("{}: {codes:?} {said:?} {findings:#?}", c.name));
+            }
         }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
+    /// The census inventory, what a scan reports it could not read, and the
+    /// exceptions the shipped SSOT really declares.
     #[test]
-    fn positive_control_census_lists_gecko_binaries_in_scope_as_exempt() {
-        let tmp = gecko_root(Some(GECKO));
-        let (text, code) = census(&opts(tmp.path()));
-        assert_eq!(code, 0, "{text}");
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let bins = v["census"]["binaries"].as_array().unwrap();
-        assert_eq!(bins.len(), 4, "{text}");
-        for b in bins {
-            assert_eq!(b["exempt"], true, "{b}");
-            assert_eq!(b["verdict"], "exempt");
-            assert_eq!(b["exempt_scope"], "usr/lib/mios/portal");
-            assert_eq!(b["exempt_reason"], "upstream Gecko");
-        }
-    }
+    fn census_scan_and_shipped_policy() {
+        use sha2::Digest;
+        let census_of = |tmp: &tempfile::TempDir| -> serde_json::Value {
+            let (text, _) = census(&Options {
+                root: tmp.path().to_path_buf(),
+                binary: None,
+                arch: Some("x86_64".into()),
+            });
+            serde_json::from_str(&text).unwrap()
+        };
+        let (good, bad) = (static_pie(), needs_libfoo());
+        let mixed = census_of(&tree(
+            &files(&[("good_bin", good.clone()), ("dyn_bin", bad)]),
+            "",
+        ));
+        let gecko = census_of(&tree(&portal(&[]), &format!("{SCOPES}{GECKO}")));
+        let empty = census_of(&tree(&files(&[]), ""));
+        let bins = |v: &serde_json::Value| v["census"]["binaries"].as_array().unwrap().clone();
 
-    #[test]
-    fn negative_control_an_unlisted_dynamic_elf_in_scope_fails() {
-        let tmp = gecko_root(Some(GECKO));
-        std::fs::write(
-            tmp.path().join("usr/lib/mios/portal/libsneaky.so"),
-            make_needs_libfoo(),
-        )
-        .unwrap();
-        let report = check(&opts(tmp.path()));
-        assert_eq!(report.code(), 1);
-        assert!(
-            report.findings.iter().any(|f| f.contains("libsneaky.so")),
-            "{:?}",
-            report.findings
-        );
-        assert_eq!(
-            report.findings.len(),
-            1,
-            "only the unlisted one: {:?}",
-            report.findings
-        );
-    }
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |sub: &str| tmp.path().join(sub);
+        std::fs::create_dir_all(at("usr/bin")).unwrap();
+        std::fs::write(at("usr/bin/tool"), static_pie()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(".", at("usr/bin/loop")).unwrap();
+        let mut absent = Scan::default();
+        absent.collect(&at("absent"), None, true);
+        absent.collect_overrides(Some(&at("absent")), Some(&at("absent")));
+        let mut named = Scan::default();
+        named.collect_overrides(Some(&at("usr")), Some(tmp.path()));
 
-    #[test]
-    fn negative_control_removing_the_exception_fails_the_binaries_in_scope() {
-        let tmp = gecko_root(None);
-        let report = check(&opts(tmp.path()));
-        assert_eq!(report.code(), 1, "{:?}", report.findings);
-        assert_eq!(report.findings.len(), 4, "{:?}", report.findings);
-        assert!(report.findings.iter().any(|f| f.contains("libxul.so")));
-    }
-
-    #[test]
-    fn negative_control_a_listed_name_outside_its_scope_is_not_exempt() {
-        let tmp = gecko_root(Some(GECKO));
-        let elsewhere = tmp.path().join("libxul.so");
-        std::fs::write(&elsewhere, make_needs_libfoo()).unwrap();
-        let report = check(&Options {
-            binary: Some(elsewhere),
-            ..opts(tmp.path())
-        });
-        assert_eq!(report.code(), 1, "{:?}", report.findings);
-        // The same name inside a staged copy of the scope is exempt.
-        let staged = tmp.path().join("stage/usr/lib/mios/portal");
-        std::fs::create_dir_all(&staged).unwrap();
-        std::fs::write(staged.join("libxul.so"), make_needs_libfoo()).unwrap();
-        let report = check(&Options {
-            binary: Some(staged.join("libxul.so")),
-            ..opts(tmp.path())
-        });
-        assert_eq!(report.code(), 0, "{:?}", report.findings);
-    }
-
-    #[test]
-    fn negative_control_an_exception_without_a_reason_exempts_nothing() {
-        let tmp = gecko_root(Some(&GECKO.replace("reason = \"upstream Gecko\"\n", "")));
-        let report = check(&opts(tmp.path()));
-        assert_eq!(report.code(), 1);
-        assert!(report
-            .findings
-            .iter()
-            .any(|f| f.contains("needs binaries, a relative scope and a reason")));
-        let tmp = gecko_root(Some(&GECKO.replace("usr/lib/mios/portal", "/abs/portal")));
-        assert_eq!(check(&opts(tmp.path())).code(), 1);
-    }
-
-    #[test]
-    fn the_shipped_ssot_exempts_gecko_only_inside_the_portal_install_dir() -> Result<(), String> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let policy = load_policy(&root);
-        assert!(policy.errors.is_empty(), "{:?}", policy.errors);
-        let gecko = policy
+        let shipped = load_policy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."));
+        let exception = shipped
             .exceptions
             .iter()
-            .find(|e| e.binaries.contains("libxul.so"))
-            .ok_or("[[build.native.linux.exceptions]] names libxul.so")?;
-        // Executables the Firefox artifact ships.
-        for name in ["mios-portal", "firefox-bin", "pingsender", "plugin-container"] {
-            assert!(gecko.binaries.contains(name), "{name} is not exempt");
-        }
-        assert_eq!(gecko.scope, PathBuf::from("usr/lib/mios/portal"));
-        assert!(gecko.reason.len() > 20);
-        assert!(policy.audit_scopes.contains(&gecko.scope));
-        Ok(())
-    }
+            .find(|e| e.binaries.contains("libxul.so"));
 
-    #[test]
-    fn positive_control_single_binary_approved_exception_succeeds() {
-        let tmp = gecko_root(Some(GECKO));
-        let portal = tmp.path().join("usr/lib/mios/portal/mios-portal");
-        let report = check(&Options {
-            binary: Some(portal),
-            ..opts(tmp.path())
-        });
-        assert_eq!(report.code(), 0, "{:?}", report.findings);
+        let rows = [
+            (
+                "a mixed tree is a violation",
+                mixed["status"] == "violations",
+            ),
+            ("both binaries are listed", bins(&mixed).len() == 2),
+            ("the dynamic one names its library", {
+                let b = &bins(&mixed)[0];
+                b["path"].as_str().unwrap().ends_with("dyn_bin")
+                    && b["needed"] == serde_json::json!(["libfoo.so"])
+                    && b["interpreter"].is_null()
+                    && b["verdict"].as_str().unwrap().contains("DT_NEEDED")
+            }),
+            ("the static one is inventoried", {
+                let b = &bins(&mixed)[1];
+                b["path"].as_str().unwrap().ends_with("good_bin")
+                    && b["verdict"] == "static"
+                    && b["sha256"] == format!("{:x}", sha2::Sha256::digest(&good))
+                    && b["size"] == good.len()
+                    && b["arch"] == "x86_64"
+                    && b["type"] == "ET_DYN"
+                    && b["needed"] == serde_json::json!([])
+            }),
+            (
+                "libraries name who needs them",
+                mixed["census"]["dependencies"] == serde_json::json!({"libfoo.so": ["dyn_bin"]}),
+            ),
+            (
+                "listed upstream binaries are exempt with scope and reason",
+                gecko["status"] == "clean"
+                    && bins(&gecko).len() == 4
+                    && bins(&gecko).iter().all(|b| {
+                        b["exempt"] == true
+                            && b["verdict"] == "exempt"
+                            && b["exempt_scope"] == PORTAL
+                            && b["exempt_reason"] == "upstream Gecko"
+                    }),
+            ),
+            (
+                "nothing to list could not run",
+                empty["status"] == "could_not_run",
+            ),
+            (
+                "a directory that is not there is reported",
+                absent.binaries.is_empty()
+                    && absent.unread.len() == 3
+                    && absent.unread[0].contains("directory not scanned")
+                    && absent.unread[1].starts_with("MIOS_STATIC_LINKAGE_DIR names ")
+                    && absent.unread[2].starts_with("MIOS_NATIVE_INSTALL_ROOT names "),
+            ),
+            (
+                "both named directories are scanned, and a link to itself ends",
+                named.binaries == [at("usr/bin/tool"), at("usr/bin/tool")]
+                    && named.unread.is_empty(),
+            ),
+            (
+                "the shipped policy is well formed",
+                shipped.errors.is_empty(),
+            ),
+            (
+                "the shipped exception covers what the browser artifact ships",
+                exception.is_some_and(|e| {
+                    [
+                        "mios-portal",
+                        "firefox-bin",
+                        "pingsender",
+                        "plugin-container",
+                    ]
+                    .iter()
+                    .all(|n| e.binaries.contains(*n))
+                }),
+            ),
+            (
+                "and only inside the audited portal directory, with its reason",
+                exception.is_some_and(|e| {
+                    e.scope == Path::new(PORTAL)
+                        && e.reason.len() > 20
+                        && shipped.audit_scopes.contains(&e.scope)
+                }),
+            ),
+        ];
+        let failed: Vec<&str> = rows.iter().filter(|r| !r.1).map(|r| r.0).collect();
         assert!(
-            report.summary.contains("approved dynamic exception"),
-            "{:?}",
-            report.summary
-        );
-    }
-
-    #[test]
-    fn allowed_needed_enforces_exact_dt_needed_subset_on_exempt_binaries() {
-        let ex_ok = format!(
-            "{GECKO}[build.native.linux.exceptions.allowed_needed]\n\"mios-portal\" = [\"libfoo.so\"]\n\"libxul.so\" = [\"libfoo.so\"]\n\"plugin-container\" = [\"libfoo.so\"]\n\"libclearkey.so\" = [\"strtab+0\"]\n"
-        );
-        let tmp_ok = gecko_root(Some(&ex_ok));
-        let report_ok = check(&opts(tmp_ok.path()));
-        assert_eq!(report_ok.code(), 0, "{:?}", report_ok.findings);
-
-        let ex_bad = format!(
-            "{GECKO}[build.native.linux.exceptions.allowed_needed]\n\"mios-portal\" = [\"libc.so.6\"]\n\"libxul.so\" = [\"libfoo.so\"]\n\"plugin-container\" = [\"libfoo.so\"]\n\"libclearkey.so\" = [\"strtab+0\"]\n"
-        );
-        let tmp_bad = gecko_root(Some(&ex_bad));
-        let report_bad = check(&opts(tmp_bad.path()));
-        assert_eq!(
-            report_bad.code(),
-            1,
-            "unapproved DT_NEEDED must fail: {:?}",
-            report_bad.findings
-        );
-        assert!(
-            report_bad.findings.iter().any(|f| f.contains("mios-portal")
-                && f.contains("unapproved DT_NEEDED")
-                && f.contains("libfoo.so")),
-            "{:?}",
-            report_bad.findings
+            failed.is_empty(),
+            "{failed:?}\n{mixed:#}\n{gecko:#}\n{empty:#}\n{:?}\n{:?}\n{:?}",
+            absent.unread,
+            named.binaries,
+            shipped.errors
         );
     }
 }

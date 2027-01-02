@@ -6,7 +6,7 @@
   "weights": {
     "file": "weights.txt",
     "count": 304,
-    "sha256": "cc84cdadb0a569fe6c800894dcd4ac7b810bf654942acf1e5504aa91a33cd39e",
+    "sha256": "d084742bfc9ceeac659379b98de1eaa1a7c46a5b6f1279685a64f96ec141ac04",
     "format": "one decimal number per line, six decimals; order in tools/native/xtask/src/glass_scaler.rs"
   },
   "architecture": "4x4 luma patch -> 8 leaky-ReLU units -> 16 corrections to bicubic weights; the corrections sum to zero",

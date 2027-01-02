@@ -1,5 +1,5 @@
 // AI-hint: miosd stateful-backup: backs a pinned stateful service ([k3s.stateful.<name>]) up to another Blade and restores the newest verified snapshot on a surviving node; refuses a target on the Blade that holds the live data.
-// AI-related: usr/share/mios/mios.toml [k3s.stateful] [k3s] [ssh.mesh.peers], usr/lib/systemd/system/mios-stateful-backup@.service, usr/lib/systemd/system/mios-stateful-backup-pgvector.timer
+// AI-related: usr/share/mios/mios.toml [k3s.stateful] [k3s] [ssh.mesh.peers], usr/lib/systemd/system/mios-stateful-backup-pgvector.timer
 //! Backups of pinned stateful services (`miosd stateful-backup`, ADR-0031 decision 3).
 //!
 //! A service with `data = "pin"` lives on one node. Its `backup_source` is archived on the
@@ -946,6 +946,7 @@ pub fn restore(service: &Service, store: &Path, into: &Path) -> Result<Restored,
         reader.set_preserve_permissions(true);
         reader.set_preserve_mtime(true);
         // SAFETY: geteuid has no preconditions and cannot fail.
+        #[cfg(unix)]
         reader.set_preserve_ownerships(unsafe { libc::geteuid() } == 0);
         reader
             .unpack(&staging)

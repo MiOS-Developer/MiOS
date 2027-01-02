@@ -1,5 +1,5 @@
 // AI-hint: Shared containers-policy.json renderer for [security.sigstore] (mios-gen writes, mios-gate checks): valid types, typed scopes, and no policy that accepts a MiOS-namespace image without a MiOS-anchored signature.
-// AI-related: usr/share/mios/mios.toml, usr/lib/containers/policy.json, automation/49-cosign-policy.sh, tools/native/mios-gen/src/main.rs, src/mios-rs/mios-gate/src/sigpolicy.rs, tests/test-cosign-trust-anchor.sh
+// AI-related: usr/share/mios/mios.toml, usr/lib/containers/policy.json, automation/49-cosign-policy.sh, tools/native/mios-gen/src/main.rs, src/mios-rs/mios-gate/src/sigpolicy.rs, src/mios-rs/mios-tests/src/security_accounts/signatures.rs
 
 use serde_json::{Map, Value as Json};
 use std::collections::BTreeMap;

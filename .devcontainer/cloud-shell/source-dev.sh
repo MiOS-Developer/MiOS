@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the Codespaces profile alongside the Google Cloud Shell web editor.
+# AI-hint: Run the Codespaces profile alongside the Google Cloud Shell web editor.
 set -euo pipefail
 root=$(git -C "$(dirname -- "$0")" rev-parse --show-toplevel)
 cli=$(command -v devcontainer || printf '%s' "$HOME/.local/bin/devcontainer")

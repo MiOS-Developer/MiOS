@@ -1,5 +1,5 @@
-# AI-hint: MiOS Portal as the Xbox mode home app: from portal-home.json (render_spec.py portal_home_config: [windows.xbox.portal_home] + the mios-portal-winpack launch line) lays out the MiOS.PortalHome loose package in home_dir (the launcher mios-portal-home.cs compiled with the inbox .NET Framework csc, its mios-portal-home.json, logo PNGs drawn with System.Drawing from the Portal's window icon or a solid tile_color square, AppxManifest.xml: full trust Windows.FullTrustApplication, the windows.gamingApp app extension, runFullTrust + unvirtualizedResources + the Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability, desktop6 file/registry write virtualization disabled; CustomCapability.SCCD: AllowAny under the development catalog FFFF, which Add-AppxPackage requires even in Developer Mode) and registers it for the CURRENT user (Add-AppxPackage -Register). Idempotent; -LayoutOnly (SYSTEM, the image's SetupComplete stage), -RegisterOnly (the desktop user, MiOS-Xbox.Provision.ps1 -Stage Hydrate), -Unregister, -RenderManifestTo (writes only the manifest). Refuses (exit 3) while Developer Mode is off unless -EnableDeveloperMode is given in an elevated process. Windows PowerShell 5.1.
-# AI-related: usr/share/mios/windows/portal/mios-portal-home.cs, usr/libexec/mios/win/xbox/render_spec.py, usr/libexec/mios/win/xbox/answer.py, usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1, usr/share/mios/mios.toml ([windows.xbox.portal_home]), tests/test-mios-xbox-inbox-apps.py
+# AI-hint: The MiOS Portal as the Xbox mode home app: builds the MiOS.PortalHome package from portal-home.json, registers it for the desktop user and, with -SetHome, makes it the gaming home.
+# AI-related: usr/share/mios/windows/portal/mios-portal-home.cs, usr/libexec/mios/win/xbox/render_spec.py, usr/libexec/mios/win/xbox/answer.py, usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1, usr/share/mios/mios.toml ([windows.xbox.portal_home]), src/mios-rs/mios-tests/src/xbox/portal-home.ps1
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
@@ -47,7 +47,7 @@ $XboxStartupFamilies = @('Microsoft.GamingApp_8wekyb3d8bbwe')   # packages whose
 $GuardTasks = @{ User = 'MiOS-PortalHome-Guard-User'; System = 'MiOS-PortalHome-Guard-System' }
 # Portal shell mode (config.portal_shell): the desktop user's own Winlogon Shell runs this script from home_dir instead
 # of Explorer. A per-user Policies\System\Shell value wins over Winlogon\Shell (a leftover one kept the X570 on
-# Explorer, 2026-12-13), so it is removed (recorded first); removing it needs an administrator run (-GuardOnly).
+# Explorer), so it is removed (recorded first); removing it needs an administrator run (-GuardOnly).
 $ShellScriptName = 'MiOS-PortalShell.ps1'
 $WinlogonKey = 'Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
 $PolicySystemKey = 'Software\Microsoft\Windows\CurrentVersion\Policies\System'
@@ -183,7 +183,7 @@ function Get-Manifest($c) {
 </Package>
 "@
 }
-# Measured on the X570 (build 29704, Developer Mode on, 2026-12-12): Add-AppxPackage -Register refuses a custom capability
+# Measured on the X570 (build 29704, Developer Mode on): Add-AppxPackage -Register refuses a custom capability
 # with 0x80073CF6 unless the package root holds CustomCapability.SCCD, even in Developer Mode. Developer Mode accepts an
 # unsigned SCCD that authorizes any entity (AllowAny) under the development catalog FFFF; the Store would need a signed one.
 function Get-Sccd {
@@ -548,7 +548,7 @@ function Install-HomeGuard($c) {
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
     # The user guard stays running for the session (-Watch): Windows and the Xbox app rewrite HKCU minutes after sign-in.
     # In the user's session PowerShell runs under conhost --headless: with Windows Terminal as the default console,
-    # -WindowStyle Hidden still opens a maximized terminal over the Portal home (measured on the X570, 2026-12-13).
+    # -WindowStyle Hidden still opens a maximized terminal over the Portal home (measured on the X570).
     $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
     $watch = New-ScheduledTaskAction -Execute $conhost -Argument "--headless powershell.exe $arg -Watch"
     $forever = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries

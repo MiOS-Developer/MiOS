@@ -1,10 +1,10 @@
-// AI-hint: Adaptive rendering governor (tasks 3896-3899, 3903, 3904): a frame budget per view, a gate that only lets fresh
-//          evidence decide, hysteresis, the order in which quality is given up (background, glass, scene last), the
-//          difference between a busy GPU and a stalled host, and the split of one GPU between live views and exports.
-//          Pure: the caller passes the clock and the `hyprctl mios-pacing status` document. miosd applies what
-//          `in_force` returns when the policy's mode is `auto`, and only reports it in `shadow`.
+// AI-hint: Adaptive rendering governor (tasks 3896-3899, 3903, 3904): decides from fresh evidence when a view gives up quality and in which order, and splits one GPU between live views and exports.
 // AI-related: src/mios-rs/miosd/src/framerate.rs, tools/native/mios-resolver/src/framerate.rs,
 // AI-related: tools/native/mios-resolver/src/pressure.rs, usr/share/doc/mios/framerate.md
+//! A frame budget per view, hysteresis, and the difference between a busy GPU and a stalled host. Background work goes
+//! first, then glass, the scene last. Pure: the caller passes the clock and the `hyprctl mios-pacing status` document.
+//! miosd applies what `in_force` returns when the policy's mode is `auto`, and only reports it in `shadow`.
+//!
 //! The steps only name background work, glass and the 3D scene. The shell, text and the display mode are never a step.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -265,8 +265,8 @@ impl ViewGovernor {
     fn observe(
         &mut self,
         a: &Adaptive,
-        now_ms: u64,
-        late: bool,
+        // the time, and whether the last look came late
+        (now_ms, late): (u64, bool),
         budget: Option<&Budget>,
         e: Option<&Evidence>,
         load: Option<&Reading>,
@@ -520,8 +520,7 @@ impl Governor {
             let before = view.step;
             let (gate, pressure) = view.observe(
                 cx.policy,
-                now_ms,
-                late,
+                (now_ms, late),
                 budget.as_ref(),
                 evidence.as_ref(),
                 cx.load,

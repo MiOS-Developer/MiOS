@@ -1,20 +1,19 @@
 # AI-hint: Root oneshot writing a world-readable JSON snapshot of all podman containers for non-root readers (agent-pipe, dashboard, SSH users), then, whatever podman returned, the Portal status view's deployed-spec snapshot.
-# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/portal_spec.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, mios-podman-ps.timer, mios.toml [portal.status]
+# AI-related: src/mios-rs/miosd/src/portal_spec.rs, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, mios-podman-ps.timer, mios.toml [portal.status]
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
 Description='MiOS' rootful podman snapshot for the agent-pipe portal/dashboard
-Documentation=file:///usr/lib/mios/agent-pipe/server.py
+Documentation=file:///usr/share/doc/mios/manual/agent-pipe.md
 After=podman.socket
 Wants=podman.socket
 
 # The root-only `podman ps` snapshot for non-root readers (manual/system.md), then
-# the Portal status spec.json as ExecStopPost=-, run whatever podman returned; -P keeps
-# / off sys.path. 2 x [portal.status].probe_timeout_s < TimeoutStopSec (portal_spec._cfg).
+# the Portal status spec.json as ExecStopPost=- (the static `miosd portal-spec` verb), run whatever podman
+# returned. 2 x [portal.status].probe_timeout_s < TimeoutStopSec.
 [Service]
 Type=oneshot
 ExecStart=/bin/sh -c 't=$$(mktemp /var/lib/mios/.podman-ps.XXXXXX) || exit 1; if /usr/bin/podman ps -a --format json >"$$t" 2>/dev/null && chmod 0644 "$$t" && mv -f "$$t" /var/lib/mios/podman-ps.json; then exit 0; fi; rm -f "$$t"; exit 1'
-Environment=PYTHONPATH=/usr/lib/mios/agent-pipe:/usr/lib/mios
-ExecStopPost=-/usr/lib/mios/agents/.venv/bin/python3 -P -m mios_pipe.portal_spec --write-spec
+ExecStopPost=-/usr/bin/miosd portal-spec
 TimeoutStopSec=60s
 
 [Install]

@@ -91,13 +91,8 @@ impl SidebarPolicy {
             [Some("metrics"), Some("chat")] => false,
             _ => return Err("workspace left_roles must contain chat and metrics once".into()),
         };
-        let python = string(doc, "mcp.python")?;
-        if !Path::new(&python).is_absolute() {
-            return Err("mcp.python must be an absolute executable".into());
-        }
         Ok(Some(Self {
             chat_argv: vec![
-                python,
                 "/usr/libexec/mios/mios-mcp-server".into(),
                 "--desktop-chat".into(),
             ],
@@ -3259,7 +3254,8 @@ canvas_help = "Apps: Alt-Space | Window actions: right-click a border"
         let mut doc: Value = include_str!("../../../../usr/share/mios/mios.toml")
             .parse()
             .unwrap();
-        doc["terminal"]["desktop"]["socket_root"] = Value::String(root.path().display().to_string());
+        doc["terminal"]["desktop"]["socket_root"] =
+            Value::String(root.path().display().to_string());
         doc["keybindings"]["tmux"]["desktop"]["binary"] = Value::String("/usr/bin/true".into());
         let mut first = StartConfig::read(root.path(), &doc).unwrap();
         let mut second = StartConfig::read(root.path(), &doc).unwrap();
@@ -3333,28 +3329,30 @@ canvas_help = "Apps: Alt-Space | Window actions: right-click a border"
             .unwrap();
         let policy = SidebarPolicy::read(&doc).unwrap().unwrap();
         assert!(policy.chat_first);
-        assert_eq!(policy.chat_argv[2], "--desktop-chat");
+        assert_eq!(policy.chat_argv[1], "--desktop-chat");
         assert_eq!(
             policy.metrics_command,
-            doc["mcp"]["tmux"]["workspace"]["resource_command"]
+            doc["terminal"]["desktop"]["layout"]["workspace"]["resource_command"]
                 .as_str()
                 .unwrap()
         );
         assert_eq!(
             policy.column_share,
-            doc["mcp"]["tmux"]["workspace"]["layout"]["column_share"]
+            doc["terminal"]["desktop"]["layout"]["workspace"]["layout"]["column_share"]
                 .as_float()
                 .unwrap()
         );
-        doc["mcp"]["tmux"]["workspace"]["layout"]["left_roles"] = Value::Array(vec![
-            Value::String("metrics".into()),
-            Value::String("chat".into()),
-        ]);
+        doc["terminal"]["desktop"]["layout"]["workspace"]["layout"]["left_roles"] =
+            Value::Array(vec![
+                Value::String("metrics".into()),
+                Value::String("chat".into()),
+            ]);
         assert!(!SidebarPolicy::read(&doc).unwrap().unwrap().chat_first);
-        doc["mcp"]["tmux"]["workspace"]["layout"]["left_roles"] = Value::Array(vec![
-            Value::String("chat".into()),
-            Value::String("chat".into()),
-        ]);
+        doc["terminal"]["desktop"]["layout"]["workspace"]["layout"]["left_roles"] =
+            Value::Array(vec![
+                Value::String("chat".into()),
+                Value::String("chat".into()),
+            ]);
         assert!(SidebarPolicy::read(&doc).is_err());
     }
 

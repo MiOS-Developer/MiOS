@@ -38,7 +38,11 @@ pub struct TemplateDiagnostic {
 /// 1-based line number of a byte offset.
 pub fn line_of(source: &str, offset: usize) -> usize {
     let end = offset.min(source.len());
-    source.as_bytes()[..end].iter().filter(|b| **b == b'\n').count() + 1
+    source.as_bytes()[..end]
+        .iter()
+        .filter(|b| **b == b'\n')
+        .count()
+        + 1
 }
 
 fn is_hex_colour(value: &str) -> bool {
@@ -101,20 +105,35 @@ mod tests {
 
     #[test]
     fn bad_hex_names_line_and_byte_span() {
-        let src = "# λ\n[colors]\nbg = \"#282262\"\nfg = \"#12G456\"\n";
-        let err = validate_colors("mios.toml", src).unwrap_err();
-        let d = err.downcast_ref::<BadHexColor>().unwrap();
-        assert_eq!(d.line, 4);
-        assert_eq!(&src[d.span.offset()..d.span.offset() + d.span.len()], "\"#12G456\"");
-        assert!(validate_colors("mios.toml", "[colors]\nbg = \"#282262\"\n").is_ok());
-    }
-
-    #[test]
-    fn unknown_token_is_spanned() {
+        let toml = "# λ\n[colors]\nbg = \"#282262\"\nfg = \"#12G456\"\n";
+        let hex = validate_colors("mios.toml", toml).unwrap_err();
+        let hex = hex.downcast_ref::<BadHexColor>().unwrap();
         let tpl = "a\nλ @MIOS:nope.zzz@\n";
-        let err = render_text_diag("t.tpl", tpl, &HashMap::new(), &toml::Value::Table(Default::default()), LiteralStyle::Conf).unwrap_err();
-        let d = err.downcast_ref::<TemplateDiagnostic>().unwrap();
-        assert_eq!(d.line, 2);
-        assert_eq!(&tpl[d.span.offset()..d.span.offset() + d.span.len()], "@MIOS:nope.zzz@");
+        let empty = toml::Value::Table(Default::default());
+        let token = render_text_diag("t.tpl", tpl, &HashMap::new(), &empty, LiteralStyle::Conf)
+            .unwrap_err();
+        let token = token.downcast_ref::<TemplateDiagnostic>().unwrap();
+        for (label, src, line, span, want_line, want_text) in [
+            ("bad hex", toml, hex.line, hex.span, 4, "\"#12G456\""),
+            (
+                "unknown token",
+                tpl,
+                token.line,
+                token.span,
+                2,
+                "@MIOS:nope.zzz@",
+            ),
+        ] {
+            assert_eq!(line, want_line, "{label}: line");
+            assert_eq!(
+                &src[span.offset()..span.offset() + span.len()],
+                want_text,
+                "{label}: span"
+            );
+        }
+        assert!(
+            validate_colors("mios.toml", "[colors]\nbg = \"#282262\"\n").is_ok(),
+            "good hex"
+        );
     }
 }

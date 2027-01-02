@@ -1,8 +1,4 @@
-// AI-hint: `miosd wsl {early,init,wslg-env,theme-bridge}`: native port of the WSL2 early-boot bootstrap family
-// (usr/libexec/mios/{wsl-early,wsl-init,mios-wslg-env-import,wsl-theme-bridge.sh}). early marks / rshared and creates
-// /dev/net/tun + /dev/fuse with mount/mknod syscalls; init restores /etc/wsl.conf from /usr/lib/wsl.conf, links the WSLg
-// X11 socket and de-conflicts the podman/eth0 subnet, then hands the SSOT-driven tail (bootc store link, Open WebUI drive
-// drop-in) to `wsl-init --tail`. Units run these first and keep the bash as a degrade-open fallback.
+// AI-hint: `miosd wsl {early,init,wslg-env,theme-bridge}`: the WSL2 early-boot set-up: shared root mount, tun and fuse nodes, wsl.conf, the WSLg socket and the podman subnet. Units fall back to the bash versions.
 // AI-related: usr/lib/systemd/system/mios-wsl-early.service, usr/lib/systemd/system/mios-wsl-init.service,
 // usr/lib/systemd/user/mios-wslg-env.service, usr/lib/systemd/user/mios-wsl-theme-bridge.service, usr/lib/wsl.conf
 // AI-doc: usr/share/doc/mios/manual/root.md
@@ -58,7 +54,9 @@ fn under(root: &Path, abs: &str) -> PathBuf {
 }
 
 fn is_wsl(root: &Path) -> bool {
-    if under(root, "/proc/sys/fs/binfmt_misc/WSLInterop").is_file() || under(root, "/run/WSL").is_dir() {
+    if under(root, "/proc/sys/fs/binfmt_misc/WSLInterop").is_file()
+        || under(root, "/run/WSL").is_dir()
+    {
         return true;
     }
     Command::new("systemd-detect-virt")
@@ -77,7 +75,9 @@ fn which(name: &str) -> Option<PathBuf> {
 }
 
 fn executable(p: &Path) -> bool {
-    fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    fs::metadata(p)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 /// Create a char device unless something already exists there; mode 0666 regardless of umask.
@@ -118,7 +118,13 @@ pub fn early(root: &Path) -> Result<(), String> {
     }
     if root == Path::new("/") {
         let r = unsafe {
-            libc::mount(std::ptr::null(), c"/".as_ptr(), std::ptr::null(), libc::MS_SHARED | libc::MS_REC, std::ptr::null())
+            libc::mount(
+                std::ptr::null(),
+                c"/".as_ptr(),
+                std::ptr::null(),
+                libc::MS_SHARED | libc::MS_REC,
+                std::ptr::null(),
+            )
         };
         if r == 0 {
             log(t, "mount --make-rshared / OK");
@@ -196,10 +202,18 @@ pub fn subnet_prefix(cidr: &str) -> Option<String> {
 }
 
 fn eth0_cidr() -> Option<String> {
-    let out = Command::new("ip").args(["-4", "addr", "show", "eth0"]).stderr(Stdio::null()).output().ok()?;
+    let out = Command::new("ip")
+        .args(["-4", "addr", "show", "eth0"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
     String::from_utf8_lossy(&out.stdout)
         .lines()
-        .find_map(|l| l.trim().strip_prefix("inet ").map(|r| r.split_whitespace().next().unwrap_or("").to_string()))
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix("inet ")
+                .map(|r| r.split_whitespace().next().unwrap_or("").to_string())
+        })
         .filter(|s| !s.is_empty())
 }
 
@@ -216,7 +230,14 @@ fn podman_out(args: &[&str]) -> String {
 pub fn inspect_subnet(json: &str) -> String {
     serde_json::from_str::<serde_json::Value>(json)
         .ok()
-        .and_then(|v| v.get(0)?.get("subnets")?.get(0)?.get("subnet")?.as_str().map(String::from))
+        .and_then(|v| {
+            v.get(0)?
+                .get("subnets")?
+                .get(0)?
+                .get("subnet")?
+                .as_str()
+                .map(String::from)
+        })
         .unwrap_or_default()
 }
 
@@ -225,7 +246,9 @@ fn repair_podman_subnet(t: &str) {
         log(t, "subnet-repair: eth0 not found, skipping");
         return;
     };
-    let Some(prefix) = subnet_prefix(&cidr) else { return };
+    let Some(prefix) = subnet_prefix(&cidr) else {
+        return;
+    };
     let conflict = podman_out(&["network", "ls", "--format", "{{.Name}}"])
         .lines()
         .map(str::trim)
@@ -234,14 +257,29 @@ fn repair_podman_subnet(t: &str) {
         .map(String::from);
     match conflict {
         Some(net) => {
-            log(t, &format!("subnet-repair: network '{net}' conflicts with eth0 {cidr} -- recreating"));
-            let _ = Command::new("podman").args(["network", "rm", "-f", &net]).stderr(Stdio::null()).status();
+            log(
+                t,
+                &format!("subnet-repair: network '{net}' conflicts with eth0 {cidr} -- recreating"),
+            );
+            let _ = Command::new("podman")
+                .args(["network", "rm", "-f", &net])
+                .stderr(Stdio::null())
+                .status();
             if net == "podman" {
-                let _ = Command::new("podman").args(["network", "create", "podman"]).stderr(Stdio::null()).status();
+                let _ = Command::new("podman")
+                    .args(["network", "create", "podman"])
+                    .stderr(Stdio::null())
+                    .status();
             }
-            log(t, "subnet-repair: done -- new default bridge will use 172.28.0.0/16");
+            log(
+                t,
+                "subnet-repair: done -- new default bridge will use 172.28.0.0/16",
+            );
         }
-        None => log(t, &format!("subnet-repair: no conflict detected for eth0 {cidr}")),
+        None => log(
+            t,
+            &format!("subnet-repair: no conflict detected for eth0 {cidr}"),
+        ),
     }
 }
 
@@ -255,7 +293,11 @@ pub fn init(root: &Path) -> Result<(), String> {
     }
     let tmpfiles = under(root, "/usr/lib/tmpfiles.d/50-mios.conf");
     if tmpfiles.is_file() {
-        let _ = Command::new("systemd-tmpfiles").arg("--create").arg(&tmpfiles).stderr(Stdio::null()).status();
+        let _ = Command::new("systemd-tmpfiles")
+            .arg("--create")
+            .arg(&tmpfiles)
+            .stderr(Stdio::null())
+            .status();
     }
     link_x11(root);
     if is_wsl(root) {
@@ -264,7 +306,11 @@ pub fn init(root: &Path) -> Result<(), String> {
     // SSOT-driven tail (bootc store link, Open WebUI drive drop-in) stays in the bash until it is ported.
     let tail = under(root, "/usr/libexec/mios/wsl-init");
     if tail.is_file() {
-        let ok = Command::new(&tail).arg("--tail").status().map(|s| s.success()).unwrap_or(false);
+        let ok = Command::new(&tail)
+            .arg("--tail")
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
         if !ok {
             return Err("wsl-init --tail failed".into());
         }
@@ -276,25 +322,45 @@ pub fn init(root: &Path) -> Result<(), String> {
 fn wslg_env() {
     let rd = std::env::var("XDG_RUNTIME_DIR")
         .unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc::getuid() }));
-    let get = |k: &str, d: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| d.to_string());
+    let get = |k: &str, d: &str| {
+        std::env::var(k)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| d.to_string())
+    };
     let _ = Command::new("systemctl")
         .args(["--user", "set-environment"])
         .arg(format!("DISPLAY={}", get("DISPLAY", ":0")))
-        .arg(format!("WAYLAND_DISPLAY={}", get("WAYLAND_DISPLAY", "wayland-0")))
+        .arg(format!(
+            "WAYLAND_DISPLAY={}",
+            get("WAYLAND_DISPLAY", "wayland-0")
+        ))
         .arg(format!("XDG_RUNTIME_DIR={rd}"))
-        .arg(format!("PULSE_SERVER={}", get("PULSE_SERVER", "unix:/mnt/wslg/PulseServer")))
+        .arg(format!(
+            "PULSE_SERVER={}",
+            get("PULSE_SERVER", "unix:/mnt/wslg/PulseServer")
+        ))
         .stderr(Stdio::null())
         .status();
     if which("dbus-update-activation-environment").is_some() {
         let _ = Command::new("dbus-update-activation-environment")
-            .args(["--systemd", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER"])
+            .args([
+                "--systemd",
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "XDG_RUNTIME_DIR",
+                "PULSE_SERVER",
+            ])
             .stderr(Stdio::null())
             .status();
     }
 }
 
 fn find_win_exe(name: &str, override_var: &str) -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os(override_var).map(PathBuf::from).filter(|p| executable(p)) {
+    if let Some(p) = std::env::var_os(override_var)
+        .map(PathBuf::from)
+        .filter(|p| executable(p))
+    {
         return Some(p);
     }
     if let Some(p) = which(name) {
@@ -313,7 +379,10 @@ fn find_win_exe(name: &str, override_var: &str) -> Option<PathBuf> {
         .collect();
     mounts.extend(('a'..='z').map(|c| format!("/mnt/{c}")));
     mounts.iter().find_map(|m| {
-        ["Windows", "WINDOWS"].iter().map(|w| Path::new(m).join(w).join("System32").join(name)).find(|p| executable(p))
+        ["Windows", "WINDOWS"]
+            .iter()
+            .map(|w| Path::new(m).join(w).join("System32").join(name))
+            .find(|p| executable(p))
     })
 }
 
@@ -343,13 +412,30 @@ fn theme_bridge() -> Result<(), String> {
     if !Path::new(&wslg).is_dir() {
         return Ok(());
     }
-    let interval = std::env::var("MIOS_THEME_POLL_INTERVAL").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(15);
+    let interval = std::env::var("MIOS_THEME_POLL_INTERVAL")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(15);
     let once = std::env::var("MIOS_THEME_ONCE").as_deref() == Ok("1");
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     let query: Vec<String> = if let Some(reg) = find_win_exe("reg.exe", "MIOS_WSL_REG_EXE") {
-        vec![reg.to_string_lossy().into(), "query".into(), key.into(), "/v".into(), "AppsUseLightTheme".into()]
+        vec![
+            reg.to_string_lossy().into(),
+            "query".into(),
+            key.into(),
+            "/v".into(),
+            "AppsUseLightTheme".into(),
+        ]
     } else if let Some(cmd) = find_win_exe("cmd.exe", "MIOS_WSL_CMD_EXE") {
-        vec![cmd.to_string_lossy().into(), "/c".into(), "reg".into(), "query".into(), key.into(), "/v".into(), "AppsUseLightTheme".into()]
+        vec![
+            cmd.to_string_lossy().into(),
+            "/c".into(),
+            "reg".into(),
+            "query".into(),
+            key.into(),
+            "/v".into(),
+            "AppsUseLightTheme".into(),
+        ]
     } else {
         return Ok(());
     };
@@ -358,8 +444,13 @@ fn theme_bridge() -> Result<(), String> {
     }
     let mut last = "";
     loop {
-        let out = Command::new(&query[0]).args(&query[1..]).stderr(Stdio::null()).output();
-        let value = out.map(|o| parse_light_theme(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
+        let out = Command::new(&query[0])
+            .args(&query[1..])
+            .stderr(Stdio::null())
+            .output();
+        let value = out
+            .map(|o| parse_light_theme(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or_default();
         if let Some((scheme, gtk)) = theme_for(&value) {
             if scheme != last {
                 for (k, v) in [("color-scheme", scheme), ("gtk-theme", gtk)] {
@@ -387,9 +478,15 @@ mod tests {
     fn prefix_and_theme_parsing() {
         assert_eq!(subnet_prefix("10.88.0.5/16").as_deref(), Some("10.88."));
         assert_eq!(subnet_prefix("nope"), None);
-        assert_eq!(inspect_subnet(r#"[{"subnets":[{"subnet":"10.88.0.0/16"}]}]"#), "10.88.0.0/16");
+        assert_eq!(
+            inspect_subnet(r#"[{"subnets":[{"subnet":"10.88.0.0/16"}]}]"#),
+            "10.88.0.0/16"
+        );
         assert_eq!(inspect_subnet("garbage"), "");
-        assert_eq!(parse_light_theme("    AppsUseLightTheme    REG_DWORD    0x0\r\n"), "0x0");
+        assert_eq!(
+            parse_light_theme("    AppsUseLightTheme    REG_DWORD    0x0\r\n"),
+            "0x0"
+        );
         assert_eq!(theme_for("0x1"), Some(("default", "adw-gtk3")));
         assert_eq!(theme_for(""), None);
     }
@@ -403,8 +500,15 @@ mod tests {
         fs::write(r.join("usr/lib/wsl.conf"), "[boot]\nsystemd=true\n").unwrap();
         fs::write(r.join("etc/wsl.conf"), "drift\n").unwrap();
         assert!(restore_wsl_conf(r).unwrap());
-        assert_eq!(fs::read_to_string(r.join("etc/wsl.conf")).unwrap(), "[boot]\nsystemd=true\n");
-        assert!(fs::read_dir(r.join("etc")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains("drifted-")));
+        assert_eq!(
+            fs::read_to_string(r.join("etc/wsl.conf")).unwrap(),
+            "[boot]\nsystemd=true\n"
+        );
+        assert!(fs::read_dir(r.join("etc")).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("drifted-")));
         assert!(!restore_wsl_conf(r).unwrap());
         // marker refuses symlinks, keeps an existing regular file
         let m = r.join("marker");

@@ -1,3 +1,4 @@
+# AI-hint: MiOS desktop resume: what was open opens again where it was ([desktop.resume]).
 [Unit]
 Description=MiOS desktop resume: what was open opens again where it was ([desktop.resume])
 Documentation=file:///usr/share/doc/mios/desktop-resume.md

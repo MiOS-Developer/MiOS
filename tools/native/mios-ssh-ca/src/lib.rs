@@ -4,6 +4,12 @@
 
 #![forbid(unsafe_code)]
 
+// main.rs names this crate by its public name in both builds.
+extern crate self as mios_ssh_ca;
+/// The program itself, for the binary that hosts it ([build.native.folded]).
+#[path = "main.rs"]
+pub mod cli;
+
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

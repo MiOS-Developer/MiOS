@@ -269,7 +269,7 @@ This manual assembles the 89-chapter documentation suite. Each chapter is an aut
   * [The Wrapper](manual/ch57-powershell-object-flattening.md#57_the_wrapper): Explains the four properties the call form has to hold at once.
   * [The No-Staging Fallback](manual/ch57-powershell-object-flattening.md#57_the_no_staging_fallback): Covers why -EncodedCommand replaces the line-at-a-time stdin reader.
   * [PowerShell Configuration](manual/ch57-powershell-object-flattening.md#57_powershell_configuration): Lists the [powershell] keys and the derived Windows staging path.
-  * [Flattening Tests](manual/ch57-powershell-object-flattening.md#57_flattening_tests): Details the stub and live tiers of test-powershell-flatten.sh.
+  * [Flattening Tests](manual/ch57-powershell-object-flattening.md#57_flattening_tests): Details the stub and live tiers of the PowerShell tests.
 * **[Chapter 58: Roadmap Status Parity](manual/ch58-roadmap-status-parity.md)**
   * [The Drift](manual/ch58-roadmap-status-parity.md#58_the_drift): Covers the 49 rows where TASKS.md disagreed with itself about what was left.
   * [Neither Surface Wins](manual/ch58-roadmap-status-parity.md#58_neither_surface_wins): Explains why each disagreement was settled against the tree, not the prose.
@@ -303,7 +303,7 @@ This manual assembles the 89-chapter documentation suite. Each chapter is an aut
 * **[Chapter 64: AIOS Engine Preemptive Scheduling, Priority Gating & DCI Structured Deliberation](manual/ch64-engine-preemptive-scheduling-and-dci-deliberation.md)**
   * [Priority Scheduling Preemption](manual/ch64-engine-preemptive-scheduling-and-dci-deliberation.md#64_priority_scheduling_preemption): Token-boundary preemption and KV slot paging.
   * [Consequentiality-Gated DCI](manual/ch64-engine-preemptive-scheduling-and-dci-deliberation.md#64_consequentiality_gated_dci): 4-agent structured deliberation with tension tracking.
-  * [Progressive Retrieval and LOO](manual/ch64-engine-preemptive-scheduling-and-dci-deliberation.md#64_progressive_retrieval_loo): Manifest-guided search and IntrospecLOO reputation scoring.
+  * [Progressive Retrieval and LOO](manual/ch64-engine-preemptive-scheduling-and-dci-deliberation.md#64_progressive_retrieval_loo): Manifest-guided search and peer reputation scoring.
 * **[Chapter 65: Edge Micro-Mesh 16-Byte Wire Protocol, Dual-Tier Sandboxing & Hierarchical Work-Stealing](manual/ch65-edge-micro-mesh-binary-wire-protocol-and-sandboxing.md)**
   * [Binary Wire Protocol](manual/ch65-edge-micro-mesh-binary-wire-protocol-and-sandboxing.md#65_binary_wire_protocol): 16-byte binary framing with ChaCha20-Poly1305 encryption.
   * [Dual-Tier Sandboxing](manual/ch65-edge-micro-mesh-binary-wire-protocol-and-sandboxing.md#65_dual_tier_sandboxing): Fuel-bounded Wasm and rootless Podman containers.
@@ -312,10 +312,10 @@ This manual assembles the 89-chapter documentation suite. Each chapter is an aut
   * [V5 Authority Inversion](manual/ch66-v5-authority-inversion-and-cephfs-tiering.md#66_v5_authority_inversion): PostgreSQL config_kv live authority and atomic materialization.
   * [CephFS Storage Tiering](manual/ch66-v5-authority-inversion-and-cephfs-tiering.md#66_cephfs_storage_tiering): Local NVMe fast tier and distributed CephFS subvolume quotas.
   * [Disaster Recovery](manual/ch66-v5-authority-inversion-and-cephfs-tiering.md#66_disaster_recovery): Pre-upgrade zstd backups and transactional database migrations.
-* **[Chapter 67: Discrete GPU VFIO Passthrough, Looking Glass B6 IVSHMEM & Inter-VM Audio](manual/ch67-discrete-gpu-vfio-looking-glass-and-displays.md)**
+* **[Chapter 67: Discrete GPU VFIO Passthrough, Looking Glass & Guest Audio](manual/ch67-discrete-gpu-vfio-looking-glass-and-displays.md)**
   * [Dynamic VFIO Switching](manual/ch67-discrete-gpu-vfio-looking-glass-and-displays.md#67_dynamic_vfio_switching): PCIe IOMMU isolation and dynamic driver unbind/rebind.
-  * [Looking Glass B6](manual/ch67-discrete-gpu-vfio-looking-glass-and-displays.md#67_looking_glass_b6): Shared memory framebuffers and SPICE direct socket input.
-  * [PipeWire JACK Audio](manual/ch67-discrete-gpu-vfio-looking-glass-and-displays.md#67_pipewire_jack_audio): Sub-5ms Scream inter-VM audio bridge.
+  * [Looking Glass](manual/ch67-discrete-gpu-vfio-looking-glass-and-displays.md#67_looking_glass_b6): Shared memory framebuffers and SPICE direct socket input.
+  * [Guest Audio](manual/ch67-discrete-gpu-vfio-looking-glass-and-displays.md#67_pipewire_jack_audio): Guest sound over the SPICE channel.
 * **[Chapter 68: Living Wallpaper WebGL Shaders, FOSS Licensing & Real-Time Theme Synchronization](manual/ch68-living-wallpaper-shaders-and-ssot-theme-engine.md)**
   * [Living Wallpaper Shader](manual/ch68-living-wallpaper-shaders-and-ssot-theme-engine.md#68_living_wallpaper_shader): GPU load-adaptive WebGL/WGSL shaders and license filter.
   * [Live Theme Sync](manual/ch68-living-wallpaper-shaders-and-ssot-theme-engine.md#68_live_theme_sync): Multi-surface real-time IPC and signal theme propagation.
@@ -330,8 +330,8 @@ This manual assembles the 89-chapter documentation suite. Each chapter is an aut
 * **[Chapter 71: Composefs fs-verity Root Filesystem Sealing](manual/ch71-composefs-sealing.md)**
   * [Composefs Architecture](manual/ch71-composefs-sealing.md#71_composefs_architecture): Details kernel-level composefs immutable root sealing architecture.
   * [Fs-Verity Integrity](manual/ch71-composefs-sealing.md#71_fsverity_integrity): Covers cryptographic Merkle tree verification of filesystem descriptors.
-  * [Atomic Validator](manual/ch71-composefs-sealing.md#71_atomic_validator): Explains image descriptor validation tooling (mios-composefs-validator).
-  * [Sealing Automation](manual/ch71-composefs-sealing.md#71_sealing_automation): Documents boot sealing automation and drop-in generation.
+  * [Descriptor Verification](manual/ch71-composefs-sealing.md#71_atomic_validator): Names the checks that measure the sealed root.
+  * [Sealing Automation](manual/ch71-composefs-sealing.md#71_sealing_automation): Documents the bake step that writes the composefs mode.
 * **[Chapter 72: IDE Custom CSS and Edge-to-Edge Integrated Terminal](manual/ch72-ide-custom-css.md)**
   * [IDE Integration](manual/ch72-ide-custom-css.md): Covers provisioning vscode-custom-css and edge-to-edge terminal styling.
 * **[Chapter 73: Global Per-User Encrypted CephFS Subvolumes](manual/ch73-cephfs-user-subvolumes.md)**
@@ -360,10 +360,10 @@ This manual assembles the 89-chapter documentation suite. Each chapter is an aut
   * [Streaming TTS Architecture](manual/ch79-streaming-tts-piper.md#79_streaming_tts_architecture): Covers sentence-chunked ONNX synthesis.
   * [PipeWire Buffer Feeder](manual/ch79-streaming-tts-piper.md#79_pipewire_buffer_feeder): Details low-latency PipeWire audio stream feeding.
   * [Quadlet Containerization](manual/ch79-streaming-tts-piper.md#79_quadlet_containerization): Explains mios-piper container execution.
-* **[Chapter 80: Multi-Vendor Hardware Video Encoder Discovery and DMA-BUF Capture Bridge](manual/ch80-hardware-video-encoding.md)**
-  * [Hardware Encoder Discovery](manual/ch80-hardware-video-encoding.md#80_hardware_encoder_discovery): QuickSync, NVENC, and AMF hardware probing.
-  * [DMA-BUF Zero-Copy Capture](manual/ch80-hardware-video-encoding.md#80_dmabuf_zero_copy_architecture): Wayland zero-copy DMA-BUF frame capture.
-  * [Codec Priority Hierarchy](manual/ch80-hardware-video-encoding.md#80_codec_priority_hierarchy): Documents AV1 > HEVC > AVC priority selection.
+* **[Chapter 80: Hardware Video Encoding and the Sunshine Streaming Host](manual/ch80-hardware-video-encoding.md)**
+  * [Hardware Encoder Discovery](manual/ch80-hardware-video-encoding.md#80_hardware_encoder_discovery): How a host proves that it owns a GPU encoder.
+  * [Desktop Capture](manual/ch80-hardware-video-encoding.md#80_dmabuf_zero_copy_architecture): Capture through the desktop portal and PipeWire.
+  * [Codec Choice](manual/ch80-hardware-video-encoding.md#80_codec_priority_hierarchy): Sunshine and the client agree on the codec.
 * **[Chapter 81: Adaptive Bitrate and Low-Latency Frame Encoding Streaming Benchmark Suite](manual/ch81-video-streaming-benchmarks.md)**
   * [Streaming Latency Budget](manual/ch81-video-streaming-benchmarks.md#81_streaming_latency_budget): Sub-12ms frame encoding SLA for 60 FPS.
   * [Adaptive Bitrate Control Loops](manual/ch81-video-streaming-benchmarks.md#81_adaptive_bitrate_control_loops): Real-time ABR modulation under congestion.
@@ -482,7 +482,7 @@ their AI-hint headers, so a missing or hint-less chapter turns the
 | `usr/share/doc/mios/manual/ch64-engine-preemptive-scheduling-and-dci-deliberation.md` | Chapter 64: AIOS Engine Preemptive Scheduling, Priority Gating & DCI Structured Deliberation. |
 | `usr/share/doc/mios/manual/ch65-edge-micro-mesh-binary-wire-protocol-and-sandboxing.md` | Chapter 65: Edge Micro-Mesh 16-Byte Wire Protocol, Dual-Tier Sandboxing & Hierarchical Work-Stealing. |
 | `usr/share/doc/mios/manual/ch66-v5-authority-inversion-and-cephfs-tiering.md` | Chapter 66: V5 Database Authority Inversion, CephFS Storage Tiering & Disaster Recovery. |
-| `usr/share/doc/mios/manual/ch67-discrete-gpu-vfio-looking-glass-and-displays.md` | Chapter 67: Discrete GPU VFIO Passthrough, Looking Glass B6 IVSHMEM & Inter-VM Audio. |
+| `usr/share/doc/mios/manual/ch67-discrete-gpu-vfio-looking-glass-and-displays.md` | Chapter 67: Discrete GPU VFIO Passthrough, Looking Glass & Guest Audio. |
 | `usr/share/doc/mios/manual/ch68-living-wallpaper-shaders-and-ssot-theme-engine.md` | Chapter 68: Living Wallpaper WebGL Shaders, FOSS Licensing & Real-Time Theme Synchronization. |
 | `usr/share/doc/mios/manual/ch69-autonomous-epistemic-evolution-and-learn-loop.md` | Chapter 69: Autonomous Epistemic Evolution, /learn Distillation & Model Fine-Tuning. |
 | `usr/share/doc/mios/manual/ch70-upstream-technology-registry-and-ecosystem-advances.md` | Chapter 70: Upstream Ecosystem Registry, Upstream Adoption Playbook & FOSS Drift Auditing. |
@@ -495,7 +495,7 @@ their AI-hint headers, so a missing or hint-less chapter turns the
 | `usr/share/doc/mios/manual/ch77-hardware-fallback.md` | Chapter 77: Automated Network and Audio Fallback Manager with Operator Desktop Alert Daemon (task_476, task_2709). Covers peripheral degradation recovery, secondary NIC and USB tethering... |
 | `usr/share/doc/mios/manual/ch78-streaming-audio-whisper.md` | Chapter 78: Low-Latency WebRTC Streaming Audio Ingress and Streaming Whisper Speech-to-Text Bridge (task_477, task_2710). Details WebRTC ingress protocol, 16kHz PCM framing, sub-150ms VAD ring... |
 | `usr/share/doc/mios/manual/ch79-streaming-tts-piper.md` | Chapter 79: Concurrent Streaming Piper TTS Audio Synthesis and PipeWire Buffer Feeder (task_478, task_2711). Details streaming TTS architecture, sentence segmentation, ONNX acceleration, PipeWire... |
-| `usr/share/doc/mios/manual/ch80-hardware-video-encoding.md` | Chapter 80: Multi-Vendor Hardware Video Encoder Discovery and DMA-BUF Capture Bridge (task_479, task_2712). Details hardware ASIC probing (QuickSync, NVENC, AMF), AV1 > HEVC > AVC codec priority... |
+| `usr/share/doc/mios/manual/ch80-hardware-video-encoding.md` | Chapter 80: Hardware Video Encoding and the Sunshine Streaming Host (task_479, task_2712). Covers how a host proves that it owns a GPU encoder, who picks the codec, portal and PipeWire capture, the... |
 | `usr/share/doc/mios/manual/ch81-video-streaming-benchmarks.md` | Chapter 81: Adaptive Bitrate and Low-Latency Frame Encoding Streaming Benchmark Suite (task_480, task_2713). Details remote desktop video streaming benchmarks, sub-12ms frame encoding SLA for 60 FPS,... |
 | `usr/share/doc/mios/manual/ch82-mesh-workload-partitioning.md` | Chapter 82: Multi-Node Dynamic AI Workload Partitioning and Capability-Aware Task Routing (task_481, task_2714). Details 2-6 bare-metal Blade mesh topology discovery, capability matrix scoring,... |
 | `usr/share/doc/mios/manual/ch83-task-failover-resilience.md` | Chapter 83: Automated Node Failure Detection and Zero-Loss Dynamic Task Re-Distribution Engine (task_482, task_2715). Details mesh heartbeat auditing, in-flight task leasing protocols, zero-loss... |

@@ -1,0 +1,444 @@
+// AI-hint: Tests of the Python check programs still run by the gate, of the residual-placeholder check and two promises of the hand-written docs.
+// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, tools/drift-checks.py, automation/98-drift-checks.sh
+use crate::support::*;
+use serde_json::{json, Value};
+use std::{fs, os::unix::fs::symlink, path::Path};
+
+const DRIFT: &str = "tools/drift-checks.py";
+
+fn check(name: &str, root: &Path) -> Run {
+    run("python3")
+        .args([DRIFT, name])
+        .env("MIOS_DRIFT_ROOT", root)
+        .limit(300)
+}
+
+/// A git checkout holding these files, all tracked.
+fn checkout(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    files
+        .iter()
+        .for_each(|(path, body)| write(&dir.path().join(path), body));
+    let git = run("sh").args(["-c", "git init -q && git add -A"]);
+    git.dir(dir.path()).ok().unwrap();
+    dir
+}
+
+/// What `code` prints as JSON, with FILE loaded as the module `m`.
+fn module(file: &str, code: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let load = "import importlib.util as u, json, os, sys\n\
+                s = u.spec_from_file_location('m', sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)\n";
+    let program = run("python3").args(["-c", &format!("{load}{code}"), file]);
+    Ok(serde_json::from_str(
+        &program.env("MIOS_RESOLVER_NATIVE", "0").ok()?,
+    )?)
+}
+
+fn an_unknown_check_is_a_usage_error() -> Check {
+    for args in [&[DRIFT][..], &[DRIFT, "no-such-check"]] {
+        let done = run("python3").args(args).done()?;
+        assert_eq!(done.code, 2, "{args:?}");
+        has(&done.err, &["usage: "])?;
+    }
+    Ok(())
+}
+
+/// A check may report a violation or a missing tool here, but not crash or fail without a word.
+fn every_drift_check_reports_on_the_shipped_tree() -> Check {
+    let names = module(DRIFT, "print(json.dumps(list(m.SUBCOMMANDS)))")?;
+    assert!(!names.as_array().unwrap().is_empty());
+    for name in names.as_array().unwrap() {
+        let done = check(name.as_str().unwrap(), repo()).done()?;
+        let said = done.out + &done.err;
+        lacks(&said, &["Traceback"])?;
+        assert!(
+            done.code == 0 || !said.trim().is_empty(),
+            "{name} failed silently"
+        );
+    }
+    Ok(())
+}
+
+/// The gate starts each check of the program from the function of the same name.
+fn the_gate_runs_every_drift_check() -> Check {
+    let gate: String = text("automation/98-drift-checks.sh")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    lacks(&gate, &["if false"])?;
+    let names = module(DRIFT, "print(json.dumps(list(m.SUBCOMMANDS)))")?;
+    for name in names.as_array().unwrap() {
+        let name = name.as_str().unwrap();
+        let function = format!("check_{}", name.replace('-', "_"));
+        has(&gate, &[&format!("\n    _run_check {function}\n")])?;
+        let body = gate.split_once(&format!("\n{function}() {{\n"));
+        let body = body.and_then(|(_, rest)| rest.split_once("\n}\n"));
+        let (body, _) = body.ok_or_else(|| format!("{function} is not defined"))?;
+        has(&body.replace('"', ""), &[&format!("{DRIFT} {name}")])?;
+    }
+    Ok(())
+}
+
+fn a_broken_configured_resolver_is_refused() -> Check {
+    let name = "resolver-differential-parity";
+    let bin = tempfile::tempdir()?;
+    let at = bin.path().join("mios-resolver");
+    let refused = |why| {
+        check(name, repo())
+            .env("MIOS_NATIVE_BIN_DIR", bin.path())
+            .refused(why)
+    };
+    lacks(&refused("configured resolver is missing")?, &["Traceback"])?;
+    stand_in(bin.path(), "mios-resolver", "invalid executable\n");
+    let said = refused("execution failed")?;
+    has(&said, &[at.to_str().unwrap()])?;
+    lacks(&said, &["Traceback"])
+}
+
+fn a_dropped_or_broken_subject_is_never_a_pass() -> Check {
+    const TEST: &str = "tests/test_a.py";
+    let clean = "test-hermeticity";
+    let (one, pipe) = (
+        [(TEST, "")],
+        [(TEST, ""), ("usr/lib/mios/agent-pipe/a.py", "")],
+    );
+    // The files, what happens to the first of them, and the refusal.
+    for (files, break_it, why) in [
+        (&pipe[..], "rm -r tests", "tests is tracked but missing"),
+        (&one[..], "ln -sf gone $F", "cannot be read"),
+        // What even root cannot list: no folder at all.
+        (&one[..], "rm -r tests; touch tests", "cannot be listed"),
+    ] {
+        let dir = checkout(files);
+        check(clean, dir.path()).ok()?;
+        run("sh")
+            .args(["-c", break_it])
+            .env("F", files[0].0)
+            .dir(dir.path())
+            .ok()?;
+        let done = check(clean, dir.path()).done()?;
+        assert_eq!(done.code, 1, "{break_it}");
+        has(&done.err, &[why])?;
+    }
+    Ok(())
+}
+
+fn untracked_tests_are_scanned_but_not_caches() -> Check {
+    let live = "import psycopg\nconn = psycopg.connect('dbname=x')\n";
+    let dir = checkout(&[("tests/test_ok.py", "import unittest\n")]);
+    let plant = |folder: &str| {
+        write(
+            &dir.path().join("tests").join(folder).join("test_live.py"),
+            live,
+        )
+    };
+    let skipped = [
+        "vendored/tool",
+        ".cargo/registry/src/crate",
+        "target/debug",
+        ".devloop/scratch",
+        ".any",
+        "nested",
+    ];
+    skipped.iter().for_each(|folder| plant(folder));
+    fs::create_dir(dir.path().join("tests/nested/.git"))?;
+    check("test-hermeticity", dir.path()).ok()?;
+    plant("active");
+    let done = check("test-hermeticity", dir.path()).done()?;
+    assert_eq!(
+        (done.code, done.err.lines().count()),
+        (1, 1),
+        "{}",
+        done.err
+    );
+    has(&done.err, &["tests/active/test_live.py:2 "])
+}
+
+/// Each old setting path with its older names, all without their MIOS_ prefix.
+fn every_step_of_the_alias_table_is_used() -> Check {
+    let rows = [
+        ("identity.username", "USER DEFAULT_USER"),
+        ("ai.vllm.v1_engine", "VLLM_USE_V1"),
+        ("ai.vllm.gpu-memory.util", "VLLM_GPU_MEMORY_UTIL"),
+        ("ai.endpoint", "AI_ENDPOINT ENDPOINT"),
+        ("ai.opencode_model", "OPENCODE_MODEL"),
+        ("ai.temperature", ""),
+        ("image.sidecars.forge", "FORGE_IMAGE FORGE_VERSION"),
+        ("image.sidecars.k3s_version", "K3S_VERSION"),
+        ("ports.guacamole_web", "PORT_GUACAMOLE GUACAMOLE_PORT"),
+        ("ports.forge_http", "PORT_FORGE_HTTP FORGE_HTTP_PORT"),
+        ("ports.ssh", ""),
+        ("ports.categories.ai.base", ""),
+        ("routing.launch_timeout", "LAUNCH_TIMEOUT"),
+        ("routing.domains.code", "ROUTING_DOMAINS_CODE"),
+        ("services.webtools.cdp_url", "CRAWL_CDP_URL"),
+        ("services.webtools.other", ""),
+        ("services.forge.image", ""),
+        ("services.forge.http_port", "FORGE_HTTP_PORT"),
+        ("services.open-webui.port", "OPEN_WEBUI_PORT"),
+        ("services.orphan", ""),
+        ("offline.backup_dir", "PG_BACKUP_DIR OFFLINE_BACKUP_DIR"),
+        ("offline.backup.dir", "PG_BACKUP_DIR OFFLINE_BACKUP_DIR"),
+        ("offline.backups", ""),
+        ("paths.mios_toml", "TOML"),
+        ("paths.mios-toml", "MIOS_TOML"),
+        (
+            "units.var-lib-nfs-rpc_pipefs.mount",
+            "UNIT_VAR_LIB_NFS_RPC_PIPEFS_MOUNT",
+        ),
+        ("no.such.section", ""),
+    ];
+    let code = format!(
+        "print(json.dumps([m.get_aliases(p) for p, _ in {}]))",
+        json!(rows)
+    );
+    let got = module("usr/lib/mios/mios_toml.py", &code)?;
+    for ((path, want), got) in rows.iter().zip(got.as_array().unwrap()) {
+        let want: Vec<String> = want
+            .split_whitespace()
+            .map(|name| format!("MIOS_{name}"))
+            .collect();
+        assert_eq!(got, &json!(want), "{path}");
+    }
+    Ok(())
+}
+
+fn a_malformed_alias_table_is_refused() -> Check {
+    // One rule list each, and what is wrong with it.
+    let rules = [
+        ("SHIPPED", ""),
+        ("SHIPPED + (dict(prefix=('converge.',), default=()),)", "is unreachable"),
+        // An earlier rule's `unless` or `need` leaves the later one open.
+        ("(dict(prefix=('a.',), unless=('a.b.',), default=()), dict(prefix=('a.b.',), default=()), \
+           dict(prefix=('c',), need='_.', default=()), dict(prefix=('cd.',), default=()))", ""),
+        ("(dict(prefix=('x.',), default=(), keys={'lower': (P + 'X',)}),)", "never matches"),
+        ("(dict(prefix=('x.',), default=(), keys={'A.B': (P + 'X',)}),)", "never matches"),
+        ("(dict(prefix=('x.',), default=(), keys={'A-B': (P + 'X',)}),)", "never matches"),
+        ("(dict(prefix=('x.',), fold='', default=(), keys={'A.B': (P + 'X',)}),)", ""),
+        ("(dict(prefix=('x.',), default=('X_{}',)),)", "is not a MIOS_* identifier template"),
+        ("(dict(prefix=('x.',), default=(P + '{group}_{}',)),)", "uses {group} outside"),
+        ("(dict(prefix=('x.',), default=P + 'X'),)", "names must be a tuple"),
+        ("(dict(prefix=('x.',), default=(), typo=1),)", "unknown field(s) typo"),
+        ("(dict(prefix=('x.',)),)", "a default"),
+        ("(), {'a.b': ('mios_lower',)}", "is not a MIOS_* identifier template"),
+    ];
+    let tables: String = rules
+        .iter()
+        .map(|(rule, _)| format!("table({rule}),"))
+        .collect();
+    let code = format!(
+        "sys.path.insert(0, 'usr/lib/mios'); import mios_toml\nfrom types import SimpleNamespace\n\
+         SHIPPED, P = mios_toml.COMPAT_ALIAS, 'MIOS' + '_'\n\
+         def table(rules, exact=mios_toml.COMPAT_ALIAS_EXACT):\n    \
+         return m.ca_table_errors(SimpleNamespace(COMPAT_ALIAS=rules, COMPAT_ALIAS_EXACT=exact))\n\
+         print(json.dumps([{tables}]))"
+    );
+    let got = module(DRIFT, &code)?;
+    for ((rule, want), got) in rules.iter().zip(got.as_array().unwrap()) {
+        let errors = got.as_array().unwrap();
+        assert_eq!(
+            errors.len(),
+            usize::from(!want.is_empty()),
+            "{rule}: {errors:?}"
+        );
+        errors
+            .iter()
+            .try_for_each(|error| has(error.as_str().unwrap(), &[want]))?;
+    }
+    Ok(())
+}
+
+/// Python test files, `;` for a line end, and the lines whose directory nothing removes.
+const TEMPORARY: &[(&str, &str, &[u32])] = &[
+    ("masked by another", "class T:;  def setUp(self):;    self.tmp = tempfile.mkdtemp();    self.addCleanup(shutil.rmtree, self.tmp, True);  def test_x(self):;    out = tempfile.mkdtemp();    print(out)", &[6]),
+    ("both removed", "class T:;  def setUp(self):;    self.tmp = tempfile.mkdtemp();    self.addCleanup(shutil.rmtree, self.tmp, True);  def test_x(self):;    out = tempfile.mkdtemp();    self.addCleanup(shutil.rmtree, out, True)", &[]),
+    ("a TemporaryDirectory elsewhere", "a = tempfile.TemporaryDirectory();b = tempfile.mkdtemp()", &[2]),
+    ("addCleanup", "def t(self):;  d = tempfile.mkdtemp();  self.addCleanup(shutil.rmtree, d, True)", &[]),
+    ("opt-in atexit", "OUT = Path(os.environ.get('X') or tempfile.mkdtemp());if not os.environ.get('X'):;  atexit.register(shutil.rmtree, OUT, True)", &[]),
+    ("tearDown attribute", "class T:;  def setUp(self):;    self.tmp = Path(tempfile.mkdtemp()).resolve();  def tearDown(self):;    shutil.rmtree(self.tmp)", &[]),
+    ("class cleanup", "class T:;  @classmethod;  def setUpClass(cls):;    cls.out = tempfile.mkdtemp();    cls.addClassCleanup(shutil.rmtree, cls.out, True)", &[]),
+    ("finally", "def run():;  home = tempfile.mkdtemp();  try:;    pass;  finally:;    shutil.rmtree(home, ignore_errors=True)", &[]),
+    ("inside a removed one", "class T:;  def setUp(self):;    self.tmp = tempfile.mkdtemp();    self.addCleanup(shutil.rmtree, self.tmp);  def test(self):;    d = tempfile.mkdtemp(dir=self.tmp)", &[]),
+    ("parent of a joined path", "def t(self):;  hang = os.path.join(tempfile.mkdtemp(), 'qs');  self.addCleanup(shutil.rmtree, os.path.dirname(hang), True)", &[]),
+    ("helper", "def _rm(path):;  shutil.rmtree(path, ignore_errors=True);def t(self):;  d = tempfile.mkdtemp();  self.addCleanup(_rm, d)", &[]),
+    ("rmdir", "def t(self):;  d = tempfile.mkdtemp();  self.addCleanup(lambda: os.rmdir(d))", &[]),
+    ("removed by the caller", "def _new():;  return tempfile.mkdtemp();def t(self):;  d = _new();  self.addCleanup(shutil.rmtree, d)", &[]),
+    ("container", "_DIRS = [];def _clean():;  for d in _DIRS:;    shutil.rmtree(d, True);atexit.register(_clean);def t():;  d = tempfile.mkdtemp();  _DIRS.append(d)", &[]),
+    ("wrapper", "_orig = tempfile.mkdtemp;def _cleaned(*a, **kw):;  d = _orig(*a, **kw);  atexit.register(shutil.rmtree, d, True);  return d;tempfile.mkdtemp = _cleaned;def t():;  d = tempfile.mkdtemp()", &[]),
+    ("other function", "def a():;  d = tempfile.mkdtemp();  shutil.rmtree(d);def b():;  d = tempfile.mkdtemp()", &[5]),
+    ("kept parent", "class T:;  def setUp(self):;    self.tmp = tempfile.mkdtemp();    self.addCleanup(shutil.rmtree, self.tmp);  def test(self):;    d = tempfile.mkdtemp(dir=self.keep)", &[6]),
+    ("the caller keeps it", "def _new():;  return tempfile.mkdtemp();def t(self):;  d = _new();  shutil.rmtree(tempfile.gettempdir() + '/x')", &[2]),
+    ("never bound", "def t(run):;  shutil.rmtree('/nonexistent', True);  run(env={'XDG_RUNTIME_DIR': tempfile.mkdtemp()})", &[3]),
+    ("empty wrapper", "_orig = tempfile.mkdtemp;def _cleaned(*a, **kw):;  return _orig(*a, **kw);tempfile.mkdtemp = _cleaned;def t():;  d = tempfile.mkdtemp();  shutil.rmtree('/nonexistent', True)", &[6]),
+];
+fn every_temporary_directory_must_be_removed() -> Check {
+    for bad in [false, true] {
+        let rows = TEMPORARY.iter().filter(|row| row.2.is_empty() != bad);
+        let (mut files, mut want) = (Vec::new(), Vec::new());
+        for (name, source, lines) in rows {
+            let path = format!("tests/test-{name}.py");
+            want.extend(lines.iter().map(|line| format!("{path}:{line}")));
+            files.push((path, source.replace(';', "\n")));
+        }
+        let files: Vec<_> = files
+            .iter()
+            .map(|(path, body)| (&**path, &**body))
+            .collect();
+        let done = check("temp-fixture-cleanup", checkout(&files).path()).done()?;
+        let why = " makes a temporary directory nothing removes";
+        let found = done.out.lines().filter(|line| !line.is_empty());
+        let mut got: Vec<_> = found.map(|line| line.split(why).next().unwrap()).collect();
+        got.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(
+            (done.code, got),
+            (i32::from(bad), want.iter().map(|w| &**w).collect())
+        );
+    }
+    Ok(())
+}
+
+fn a_unit_may_not_keep_a_placeholder() -> Check {
+    let gate = |root: &Path, deployed: bool| {
+        run("bash")
+            .args([
+                "automation/98-drift-checks.sh",
+                "check_no_residual_placeholders",
+            ])
+            .env("MIOS_DRIFT_ROOT", root)
+            .env("MIOS_DRIFT_CHECK_ROOT", root)
+            .env("MIOS_DEPLOYED_UNITS", if deployed { "1" } else { "" })
+    };
+    has(
+        &gate(repo(), false).ok()?,
+        &["no residual un-allowlisted ${MIOS_*} placeholders"],
+    )?;
+    let generated = "# DO NOT EDIT -- regenerate via miosd\n[Container]\n";
+    let known = "${MIOS_PORTS_AGENT_PIPE:-8700}";
+    // A unit, why a source tree refuses it and why a deployed one does; "" is a pass.
+    for (name, unit, source, deployed) in [
+        ("a.service", "[Service]\nEnvironment=PORT=${MIOS_PORT_FOO}\n", "MIOS_PORT_FOO", "MIOS_PORT_FOO"),
+        ("b.service", "[Service]\nEnvironmentFile=-/run/x\nExecStart=/bin/true ${MIOS_PORT_FOO:-8643}\n", "MIOS_PORT_FOO", "MIOS_PORT_FOO"),
+        ("c.container", &format!("[Container]\nPublishPort=127.0.0.1:{known}:8700\n"), "c.container", "c.container"),
+        // Phase 34 still renders these two in a source tree.
+        ("d.container", &format!("{generated}PublishPort={known}:8700\n"), "", "deployed unit tree"),
+        ("e.service", &format!("[Service]\nEnvironment=P={known}\n"), "", "deployed unit tree"),
+        ("f.container", &format!("{generated}PublishPort=${{MIOS_PORT_FOO:-1}}:1\n"), "f.container", "f.container"),
+        // systemd or the shell fills these in when the service starts.
+        ("g.service", "# ${MIOS_PORT_FOO}\n[Service]\nEnvironmentFile=-/run/x\nExecStart=/bin/sh -c 'echo $${MIOS_PORT_FOO}' ${MIOS_RUNTIME_ONLY}\n", "", ""),
+    ] {
+        let dir = tree(&["usr/share/mios/mios.toml"]);
+        fs::create_dir(dir.path().join("usr/lib"))?;
+        symlink(repo().join("usr/lib/mios"), dir.path().join("usr/lib/mios"))?;
+        let folder = if name.ends_with(".service") { "usr/lib/systemd/system" } else { "usr/share/containers/systemd" };
+        write(&dir.path().join(folder).join(name), unit);
+        for (why, deployed) in [(source, false), (deployed, true)] {
+            let run = gate(dir.path(), deployed);
+            if why.is_empty() { run.ok()? } else { run.refused(why)? };
+        }
+    }
+    Ok(())
+}
+
+fn the_docs_use_the_name_mios_field() -> Check {
+    // Left out: pages distilled from source comments, and the record of the rename with its title.
+    let distilled = regex::Regex::new(r"/manual/(root\.md|deploy\.md|installation\.md|_harvest/)")?;
+    let named = |path: &str, text: &str| {
+        let body = match text.split("\n---\n").collect::<Vec<_>>()[..] {
+            [head, _, ref rest @ ..] if path.contains("/adr/0008-") => {
+                format!("{head}\n{}", rest.join("\n"))
+            }
+            _ => text.to_owned(),
+        };
+        let told = |line: &&str| {
+            !(path.contains("/adr/0008-") && line.starts_with("> MiOS-Cat was renamed"))
+        };
+        body.lines()
+            .filter(told)
+            .any(|line| line.contains("MiOS-Cat"))
+    };
+    let docs = files(r"^(installation/README\.md|usr/share/doc/mios/.*\.(md|html))$");
+    let mut docs = docs
+        .into_iter()
+        .filter(|path| !distilled.is_match(path))
+        .peekable();
+    assert!(docs.peek().is_some());
+    let record = "hint\n---\ntitle: MiOS-Cat\n---\n> MiOS-Cat was renamed\n";
+    let adr = "/adr/0008-a.md";
+    assert!(!named(adr, record) && named(adr, &format!("{record}MiOS-Cat")));
+    assert!(named("a.md", "> MiOS-Cat was renamed") && named("a.md", "\n---\nMiOS-Cat\n---\n"));
+    let old: Vec<&str> = docs.filter(|path| named(path, text(path))).collect();
+    assert!(old.is_empty(), "{old:?}");
+    Ok(())
+}
+
+fn the_guide_names_both_workspaces_and_the_tools() -> Check {
+    let guide = text("CONTRIBUTING.md");
+    has(
+        guide,
+        &["rustup toolchain install", "MinGW binutils", "dlltool.exe"],
+    )?;
+    for folder in ["src/mios-rs", "tools/native"] {
+        has(
+            guide,
+            &[&format!("(cd {folder} && cargo test --workspace)")],
+        )?;
+        has(text(&format!("{folder}/Cargo.toml")), &["[workspace]"])?;
+    }
+    has(
+        text("rust-toolchain.toml"),
+        &["clippy", "rustfmt", "llvm-tools-preview"],
+    )
+}
+
+pub const CASES: &[Case] = &[
+    (
+        "an unknown check name is a usage error",
+        an_unknown_check_is_a_usage_error,
+    ),
+    (
+        "drift checks report on the shipped tree",
+        every_drift_check_reports_on_the_shipped_tree,
+    ),
+    (
+        "the gate runs every drift check",
+        the_gate_runs_every_drift_check,
+    ),
+    (
+        "a broken configured resolver is refused",
+        a_broken_configured_resolver_is_refused,
+    ),
+    (
+        "a check without its subject fails",
+        a_dropped_or_broken_subject_is_never_a_pass,
+    ),
+    (
+        "untracked tests are scanned, caches not",
+        untracked_tests_are_scanned_but_not_caches,
+    ),
+    (
+        "the alias table gives every old name",
+        every_step_of_the_alias_table_is_used,
+    ),
+    (
+        "a malformed alias table is refused",
+        a_malformed_alias_table_is_refused,
+    ),
+    (
+        "tests remove their temporary directories",
+        every_temporary_directory_must_be_removed,
+    ),
+    (
+        "a unit may not keep a placeholder",
+        a_unit_may_not_keep_a_placeholder,
+    ),
+    (
+        "docs: MiOS-Cat is called MiOS-Field",
+        the_docs_use_the_name_mios_field,
+    ),
+    (
+        "docs: the guide sets up both workspaces",
+        the_guide_names_both_workspaces_and_the_tools,
+    ),
+];

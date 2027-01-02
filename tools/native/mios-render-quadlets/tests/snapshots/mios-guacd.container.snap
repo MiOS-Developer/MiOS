@@ -7,7 +7,7 @@ expression: "std::fs::read_to_string(u).unwrap()"
 # /usr/share/containers/systemd/mios-guacd.container
 
 [Unit]
-After=network-online.target mios-webtools-firstboot.service
+After=network-online.target
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
 Description='MiOS' Apache Guacamole Daemon
@@ -30,5 +30,7 @@ WantedBy=multi-user.target default.target
 
 [Service]
 Delegate=yes
+EnvironmentFile=-/etc/mios/install.env
+NFTSet=cgroup:inet:mios_isolation:svc_guacd
 Restart=on-failure
 RestartSec=10

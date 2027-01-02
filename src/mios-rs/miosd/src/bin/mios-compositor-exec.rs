@@ -139,7 +139,7 @@ mod linux {
     }
 }
 
-fn main() {
+pub fn main() {
     #[cfg(target_os = "linux")]
     eprintln!("mios-compositor-exec: {}", linux::run());
     #[cfg(not(target_os = "linux"))]

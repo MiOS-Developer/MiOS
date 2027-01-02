@@ -58,7 +58,7 @@ Layout of the result:
   to the re-rooted package. Verify the extracted archive (as above) before
   building, not the package.
 - After a skill source changes, run `mios-gen skills-archive --root .` to
-  repack; `--check` (and `tests/test-m4-root-git-substrate.py`) fail until
+  repack; `--check` (and `src/mios-rs/mios-tests/src/units_and_boot/changes_and_git.rs`) fail until
   you do.
 - The procedure definitions need a running MiOS runtime; on a MiOS host
   they are imported with `mios-skills import --source <dir>`. A consumer

@@ -1,3 +1,4 @@
+<!-- AI-hint: Scoped MiOS development setup on a managed Debian 13 shell: prerequisites, steps and limits. -->
 # Scoped MiOS development on the managed Debian shell
 
 This source profile packages the setup verified in the existing Codex Cloud
@@ -55,11 +56,11 @@ outside the verified compatible profile. Use direct registered native helpers.
 ## Source-only checks and rollback
 
 ```bash
-python3 .devcontainer/cloud-shell/inplace-debian/test_bundle.py -v
+MIOS_CASE='Debian bundle' cargo test --manifest-path src/mios-rs/Cargo.toml -p mios-tests cloud
 bash .devcontainer/cloud-shell/inplace-debian/verify.sh
 ```
 
-`test_bundle.py` uses temporary prefixes and no services/network/home writes.
+The Rust test cases use temporary prefixes and no services/network/home writes.
 Negative controls prove no-clobber conflicts, symlink-ancestor rejection and
 retention of user-modified files during rollback.
 

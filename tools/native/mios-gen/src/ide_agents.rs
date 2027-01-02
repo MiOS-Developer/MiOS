@@ -1,10 +1,7 @@
-// AI-hint: The IDE agent payload. [ide.agents] selects [agent_cli].tools rows; this plans and runs the newest-release
-// install of each into the writable Day-N prefix, lists the [ide.extensions] code-server installs from its Open VSX
-// gallery, and renders the environment the IDE hands its integrated terminal. `start` is the one hook an IDE entrypoint
-// calls; `update` is `mios agents --update`, which asks the operator first; `check` is the generation.sync validation.
+// AI-hint: The IDE agent payload: plans and installs the [ide.agents] CLIs and [ide.extensions] and renders the IDE terminal's environment. `start` is the entrypoint hook, `update` is `mios agents --update`, `check` validates.
 // AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-ide-agents
 // usr/libexec/mios/mios-mcp-server, usr/lib/tmpfiles.d/50-mios.conf, usr/share/doc/mios/guides/ide-agents.md,
-// tests/test-ide-agents.py
+// src/mios-rs/mios-tests/src/ide_devcontainer/ide.rs
 // AI-functions: load, config, plan, plan_json, extensions, environment, check, install, install_extensions, start, update, cli
 //! IDE agent CLIs, extensions and terminal environment.
 

@@ -1499,7 +1499,9 @@ window.MIOS_SSOT = {
         "mios-gdm-remote",
         "mios-selkies",
         "mios-llm-igpu",
-        "mios-keys"
+        "mios-keys",
+        "mios-inputd-broker",
+        "mios-compositor"
       ]
     },
     "k3s": {
@@ -1575,7 +1577,7 @@ window.MIOS_SSOT = {
           "env": {
             "GUACD_HOSTNAME": "localhost",
             "GUACD_PORT": "${MIOS_PORTS_GUACD}",
-            "GUACAMOLE_HOME": "/etc/guacamole"
+            "GUACAMOLE_HOME": "${MIOS_GUACAMOLE_TEMPLATE_MOUNT}"
           },
           "host_path": {
             "name": "guacamole-home",
@@ -2066,10 +2068,8 @@ window.MIOS_SSOT = {
       "scope": "per-blade",
       "implies_peers": false,
       "mesh": {
-        "enabled": false,
         "headscale_domain": "mesh.mios.local",
-        "vnet_cidr": "100.64.0.0/10",
-        "swtpm_vtpm": true
+        "vnet_cidr": "100.64.0.0/10"
       },
       "l1": {
         "flavours": [

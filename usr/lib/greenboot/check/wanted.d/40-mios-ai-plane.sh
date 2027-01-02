@@ -67,7 +67,7 @@ except (KeyError, OSError, TypeError, ValueError) as error:
     fi
     while IFS= read -r -d '' key && IFS= read -r -d '' value; do
         printf -v "$key" '%s' "$value"
-        export "$key"
+        export "${key?}"
     done < <(printf '%s' "$health" | python3 -I -c '
 import json, sys
 for name, value in json.load(sys.stdin).items():
@@ -78,7 +78,8 @@ for name, value in json.load(sys.stdin).items():
 _load_health_environment || exit 1
 
 _tcp_up() {
-    local host="$1" port="$2"
+    local host="${1#[}" port="$2"   # bash wants an IPv6 address without its brackets
+    host="${host%]}"
     timeout "$PROBE_TIMEOUT" bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null
 }
 

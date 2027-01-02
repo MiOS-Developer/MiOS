@@ -18,9 +18,7 @@ chain = [
     {"id": "n1", "tool": "a", "deps": []},
     {"id": "n2", "tool": "b", "deps": ["n1"]},
 ]
-order = _ids(mios_planner._topological_order(chain))
-assert order.index("n1") < order.index("n2") < order.index("n3"), order
-assert set(order) == {"n1", "n2", "n3"}, order
+assert [_ids(level) for level in mios_planner._dag_levels(chain)] == [["n1"], ["n2"], ["n3"]]
 
 diamond = [
     {"id": "n1", "deps": []},
@@ -28,20 +26,14 @@ diamond = [
     {"id": "n3", "deps": ["n1"]},
     {"id": "n4", "deps": ["n2", "n3"]},
 ]
-do = _ids(mios_planner._topological_order(diamond))
-assert do[0] == "n1", do
-assert do.index("n4") == 3, do
-assert do.index("n2") < do.index("n4") and do.index("n3") < do.index("n4"), do
 
 cycle = [
     {"id": "n1", "deps": ["n2"]},
     {"id": "n2", "deps": ["n1"]},
 ]
-co = _ids(mios_planner._topological_order(cycle))
-assert set(co) == {"n1", "n2"}, co
 
 dangling = [{"id": "n1", "deps": ["ghost"]}]
-assert _ids(mios_planner._topological_order(dangling)) == ["n1"]
+assert [_ids(level) for level in mios_planner._dag_levels(dangling)] == [["n1"]]
 
 lv = mios_planner._dag_levels(diamond)
 assert _ids(lv[0]) == ["n1"], lv

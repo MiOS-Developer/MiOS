@@ -1,10 +1,4 @@
-// AI-hint: EDID detailed timings (base block + CTA-861 extension DTDs, the display range limits descriptor) and the
-//          extended-vblank derivation the frame-rate policy uses for a rate the panel does not advertise (DP-3: 90 Hz
-//          on a 144 Hz panel): the fastest native timing with a longer vertical FRONT porch -- the horizontal timing
-//          and (to within the whole-MHz clock a Hyprland 0.56 modeline can carry) the line rate of the 144 Hz timing,
-//          only more blank lines per frame. That is what VRR does on every frame and what amdgpu's freesync_video
-//          modes do. Modelines are parsed the way Hyprland programs them (clock truncated to whole MHz).
-//          Pure: unit-tested on the real DP-3 (LG 24GL600F) descriptor bytes.
+// AI-hint: EDID detailed timings and the extended-vblank mode the frame-rate policy uses for a rate the panel does not advertise: its fastest native timing with a longer vertical front porch.
 // AI-related: tools/native/mios-resolver/src/framerate.rs ([desktop.framerate].modes = "extended-vblank"),
 // AI-related: src/mios-rs/miosd/src/framerate/plan.rs (mode fallback), src/mios-rs/miosd/src/framerate.rs (`miosd framerate modeline`)
 // AI-functions: detailed_timings, range_limits, extended_vblank, extended_vblank_modeline, Timing::whole_mhz, Timing::modeline, Timing::parse_modeline, with_extra_dtd

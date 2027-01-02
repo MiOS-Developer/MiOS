@@ -5,9 +5,7 @@
 //! variant is the exact one-line message the drift-gate greps for; the miette report (source
 //! excerpt, byte-offset span, help) is rendered separately and goes to stderr only.
 
-use miette::{
-    Diagnostic, GraphicalReportHandler, GraphicalTheme, NamedSource, SourceSpan,
-};
+use miette::{Diagnostic, GraphicalReportHandler, GraphicalTheme, NamedSource, SourceSpan};
 use thiserror::Error;
 
 #[derive(Debug, Error, Diagnostic)]
@@ -59,7 +57,9 @@ pub enum ConformError {
         #[help]
         help: String,
     },
-    #[error("Install exemption cites Ruling {ruling}, but the unit does not (required by {template})")]
+    #[error(
+        "Install exemption cites Ruling {ruling}, but the unit does not (required by {template})"
+    )]
     #[diagnostic(code(mios::conform::exemption_ruling))]
     ExemptionRuling {
         ruling: String,
@@ -72,7 +72,10 @@ pub enum ConformError {
         help: String,
     },
     #[error("File too large to check ({bytes} bytes > {limit})")]
-    #[diagnostic(code(mios::conform::too_large), help("split the file or move generated content out of the governed path"))]
+    #[diagnostic(
+        code(mios::conform::too_large),
+        help("split the file or move generated content out of the governed path")
+    )]
     TooLarge { bytes: u64, limit: u64 },
 }
 
@@ -153,7 +156,9 @@ pub fn ordered_marker(
         template: template.into(),
         src: named(path, content),
         span: line_span(content, after.saturating_sub(1)),
-        help: format!("place `{marker}` after the preceding required marker; or run `mios new {template}`"),
+        help: format!(
+            "place `{marker}` after the preceding required marker; or run `mios new {template}`"
+        ),
     }
 }
 

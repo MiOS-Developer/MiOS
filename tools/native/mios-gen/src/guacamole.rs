@@ -1,4 +1,4 @@
-// AI-hint: `mios-gen render-guacamole` renders mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml (one connection per mesh host and session type; guacd's credentials are read server-side from secrets.env at render time; root:<file_group> 0640 under /run) and connections.json (the secret-free catalog of stable ids and client URLs the session selector links to). `mios-gen guacamole-url` prints one id and URL from the SSOT alone.
+// AI-hint: `mios-gen render-guacamole`: renders mios-guacamole's user-mapping.xml (one connection per mesh host and session type) and the secret-free connections.json from [guacamole]; `guacamole-url` prints one id and URL.
 // AI-related: usr/share/mios/mios.toml, usr/share/doc/mios/guides/guacamole-connections.md, tools/native/mios-service-core/src/remote_avail.rs, tools/native/mios-service-core/src/tailnet.rs
 // AI-functions: label, connection_id, client_identifier, client_path, settings, hosts, hosts_seen, plan, gate, render, origin, origin_seen, run_render, run_url
 use mios_service_core::tailnet::{self, Source, View};
@@ -508,7 +508,10 @@ pub fn settings(data: &Value) -> Result<Settings, String> {
             && get(data, "remote.vnc.capture_dmabuf").and_then(Value::as_bool) == Some(false),
         host_glob,
         peer_tags: texts(g.get("peer_tags")),
-        skip_offline: g.get("skip_offline").and_then(Value::as_bool).unwrap_or(false),
+        skip_offline: g
+            .get("skip_offline")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         local_vnc_hostname: text(g.get("local_vnc_hostname")),
         etc_dir: required(data, "paths.etc_dir")?,
         service,
@@ -613,10 +616,11 @@ pub fn hosts_seen(
                     continue;
                 }
                 if !st.peer_tags.is_empty() {
-                    let tagged = peer
-                        .get("Tags")
-                        .and_then(Json::as_array)
-                        .is_some_and(|t| t.iter().filter_map(Json::as_str).any(|t| st.peer_tags.iter().any(|w| w == t)));
+                    let tagged = peer.get("Tags").and_then(Json::as_array).is_some_and(|t| {
+                        t.iter()
+                            .filter_map(Json::as_str)
+                            .any(|t| st.peer_tags.iter().any(|w| w == t))
+                    });
                     if !tagged {
                         notes.push(format!("tailnet peer {name}: no MiOS host tag -- skipped"));
                         continue;
@@ -1793,16 +1797,15 @@ capture_dmabuf = false
 
     #[test]
     fn local_vnc_hostname_names_every_local_vnc_connection_and_nothing_else() {
-        let ssot = SSOT
-            .replace(
+        let ssot =
+            SSOT.replace(
                 "guacamole_web = 8220",
                 "guacamole_web = 8220\nvnc = 8350\nvnc_shared = 8360",
             )
             .replace(
                 r#"blade = ["mios", "gnome", "tmux-os"]"#,
                 r#"blade = ["mios", "gnome", "tmux-os", "shared"]"#,
-            )
-            + r#"
+            ) + r#"
 [guacamole.sessions.shared]
 protocol = "vnc"
 port_key = "vnc_shared"
@@ -1820,7 +1823,10 @@ port_key = "vnc_shared"
         assert_eq!(host(&xml, "mios@b550"), "127.0.0.1");
         assert_eq!(host(&xml, "shared@b550"), "127.0.0.1");
         // Set: both local VNC listeners use the name; other protocols and peers do not.
-        let named = ssot.replace("[guacamole]\n", "[guacamole]\nlocal_vnc_hostname = \"mios-4ae60\"\n");
+        let named = ssot.replace(
+            "[guacamole]\n",
+            "[guacamole]\nlocal_vnc_hostname = \"mios-4ae60\"\n",
+        );
         assert_ne!(named, ssot, "fixture has a [guacamole] table");
         let st = settings(&toml::from_str::<Value>(&named).unwrap()).unwrap();
         let (xml, _, _) = rendered(&st, &peers, &secrets);
@@ -2010,30 +2016,55 @@ port_key = "vnc_shared"
 
     #[test]
     fn rendered_xml_parses_and_round_trips_escaped_values() {
-        use std::io::Write;
-        use std::process::{Command, Output, Stdio};
+        use quick_xml::{events::Event, Reader, XmlVersion};
 
-        // Parse the actual renderer output with the SDK's standard XML parser,
-        // without adding a runtime dependency or touching any live mapping.
-        fn parse(xml: &str) -> Output {
-            let mut child = Command::new("python3")
-                .args([
-                    "-I",
-                    "-c",
-                    include_str!("../../../../tests/fixtures/guacamole/xml_parse.py"),
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("the native test SDK requires python3 for XML validation");
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(xml.as_bytes())
-                .unwrap();
-            child.wait_with_output().unwrap()
+        /// The outermost elements, the users who may sign in, and each parameter with its value.
+        type Parsed = (Vec<String>, Vec<Option<String>>, Vec<(String, String)>);
+        fn parse(xml: &str) -> Result<Parsed, quick_xml::Error> {
+            let mut reader = Reader::from_str(xml);
+            reader.config_mut().check_comments = true;
+            let (mut open, mut parsed) = (Vec::<String>::new(), Parsed::default());
+            loop {
+                let event = reader.read_event()?;
+                match &event {
+                    Event::Start(tag) | Event::Empty(tag) => {
+                        let attribute = |name: &str| -> Result<Option<String>, quick_xml::Error> {
+                            for own in tag.attributes() {
+                                let own = own?;
+                                if own.key.as_ref() == name.as_bytes() {
+                                    return Ok(Some(
+                                        own.normalized_value(XmlVersion::Implicit1_0)?.into_owned(),
+                                    ));
+                                }
+                            }
+                            Ok(None)
+                        };
+                        match tag.name().as_ref() {
+                            b"authorize" => parsed.1.push(attribute("username")?),
+                            b"param" => parsed
+                                .2
+                                .push((attribute("name")?.unwrap_or_default(), String::new())),
+                            _ => {}
+                        }
+                        if matches!(event, Event::Start(_)) {
+                            open.push(String::from_utf8_lossy(tag.name().as_ref()).into_owned());
+                            if open.len() == 1 {
+                                parsed.0.push(open[0].clone());
+                            }
+                        }
+                    }
+                    Event::End(_) => drop(open.pop()),
+                    Event::Text(text) if open.last().is_some_and(|tag| tag == "param") => {
+                        parsed.2.last_mut().unwrap().1 += &text.decode()?;
+                    }
+                    Event::GeneralRef(part) if open.last().is_some_and(|tag| tag == "param") => {
+                        let whole = format!("&{};", part.decode()?);
+                        parsed.2.last_mut().unwrap().1 += &quick_xml::escape::unescape(&whole)?;
+                    }
+                    Event::Eof => return Ok(parsed),
+                    _ => {}
+                }
+            }
         }
 
         let mut st = st();
@@ -2042,31 +2073,19 @@ port_key = "vnc_shared"
         let mut secrets = secrets_all();
         secrets.insert("MIOS_GUACAMOLE_RDP_PASSWORD".into(), password.into());
         let (xml, _, _) = rendered(&st, &status(&[]), &secrets);
-        let parsed = parse(&xml);
-        assert!(
-            parsed.status.success(),
-            "{}",
-            String::from_utf8_lossy(&parsed.stderr)
-        );
-        let doc: Json = serde_json::from_slice(&parsed.stdout).unwrap();
-        assert_eq!(doc["root"], "user-mapping");
-        assert_eq!(doc["authorize_usernames"], json!([st.login_user]));
-        assert!(doc["parameters"]
-            .as_array()
-            .unwrap()
-            .contains(&json!({"name": "password", "value": password})));
+        let (roots, users, parameters) = parse(&xml).unwrap();
+        assert_eq!(roots, ["user-mapping"]);
+        assert_eq!(users, [Some(st.login_user.clone())]);
+        assert!(parameters.contains(&("password".into(), password.into())));
 
         // The former generated comment is rejected even with correctly escaped
         // credentials: XML forbids an internal double hyphen in a comment.
         let former = xml.replacen("; do not edit;", " -- do not edit;", 1);
         assert_ne!(former, xml);
-        assert!(!parse(&former).status.success());
+        assert!(parse(&former).is_err());
 
         let (without_login, _, _) = rendered(&st, &status(&[]), &BTreeMap::new());
-        let parsed = parse(&without_login);
-        assert!(parsed.status.success());
-        let doc: Json = serde_json::from_slice(&parsed.stdout).unwrap();
-        assert_eq!(doc["authorize_usernames"], json!([]));
+        assert_eq!(parse(&without_login).unwrap().1, []);
     }
 
     #[test]
@@ -2080,25 +2099,53 @@ port_key = "vnc_shared"
         peers.insert("k3".into(), json!({"HostName": "claude-cloud", "OS": "linux", "TailscaleIPs": ["100.64.0.4"], "Online": true}));
         peers.insert("k4".into(), json!({"HostName": "mios-x870e", "OS": "linux", "TailscaleIPs": ["100.64.0.5"], "Tags": ["tag:mios-blade"], "Online": false}));
         let mut st = st();
-        st.peer_tags = vec!["tag:mios-blade".into(), "tag:mios-full".into(), "tag:mios-dev".into()];
+        st.peer_tags = vec![
+            "tag:mios-blade".into(),
+            "tag:mios-full".into(),
+            "tag:mios-dev".into(),
+        ];
         let names = |st: &Settings| {
             let mut notes = Vec::new();
-            let got: Vec<String> = hosts(st, Some(&status), "b550", &mut notes).into_iter().map(|h| h.name).collect();
+            let got: Vec<String> = hosts(st, Some(&status), "b550", &mut notes)
+                .into_iter()
+                .map(|h| h.name)
+                .collect();
             (got, notes)
         };
         let (got, notes) = names(&st);
-        assert!(got.contains(&"mios-x570".to_string()) && got.contains(&"mios-x570-dev".to_string()), "{got:?}");
-        assert!(got.contains(&"mios-x870e".to_string()), "offline kept while skip_offline is off: {got:?}");
-        assert!(!got.iter().any(|n| n.starts_with("codex") || n.starts_with("claude")), "{got:?}");
-        assert!(notes.iter().any(|n| n.contains("codex-environment-1: no MiOS host tag")), "{notes:?}");
+        assert!(
+            got.contains(&"mios-x570".to_string()) && got.contains(&"mios-x570-dev".to_string()),
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&"mios-x870e".to_string()),
+            "offline kept while skip_offline is off: {got:?}"
+        );
+        assert!(
+            !got.iter()
+                .any(|n| n.starts_with("codex") || n.starts_with("claude")),
+            "{got:?}"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("codex-environment-1: no MiOS host tag")),
+            "{notes:?}"
+        );
         st.skip_offline = true;
         let (got, notes) = names(&st);
         assert!(!got.contains(&"mios-x870e".to_string()), "{got:?}");
-        assert!(notes.iter().any(|n| n.contains("mios-x870e: offline")), "{notes:?}");
+        assert!(
+            notes.iter().any(|n| n.contains("mios-x870e: offline")),
+            "{notes:?}"
+        );
         st.peer_tags.clear();
         st.skip_offline = false;
         let (got, _) = names(&st);
-        assert!(got.contains(&"codex-environment-1".to_string()), "no tag list = no tag filter: {got:?}");
+        assert!(
+            got.contains(&"codex-environment-1".to_string()),
+            "no tag list = no tag filter: {got:?}"
+        );
     }
 
     #[test]

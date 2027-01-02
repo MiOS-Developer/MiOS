@@ -1,3 +1,4 @@
+<!-- AI-hint: Startup steps of the in-place Debian development profile and what they must leave alone. -->
 # MiOS Debian development startup
 
 Use the existing isolated checkouts; do not create another worktree or task.

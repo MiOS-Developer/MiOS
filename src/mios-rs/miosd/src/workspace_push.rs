@@ -1,4 +1,4 @@
-// AI-hint: `miosd workspace push` (`mios sync`): a [workspace] checkout's local changes go upstream on a [workspace.push].branch_prefix branch with a draft pull request, never to the default branch. Excluded paths stay local, a credential in what would be sent stops it, and --from-system first merges the running system's own edits under [workspace.push].system_trees onto the primary checkout (three-way, the system's commit as the base).
+// AI-hint: `miosd workspace push` (`mios sync`): sends a checkout's changes upstream as a branch with a draft pull request, never to the default branch; a credential in them stops it, and --from-system merges system edits first.
 // AI-related: src/mios-rs/miosd/src/workspace.rs, usr/bin/mios, usr/share/mios/mios.toml, usr/share/doc/mios/guides/ide.md
 // AI-functions: push, slug, changes, bring_from_system
 

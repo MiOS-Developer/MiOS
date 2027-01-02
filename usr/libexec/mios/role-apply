@@ -1,5 +1,5 @@
 #!/usr/bin/bash
-# AI-hint: Boot-time blade resolver. Resolves ONE archetype from a five-tier ladder (explicit karg > /etc/mios/role.conf > vendor [blade].type > hardware demotion > hybrid), materializes its capability markers into /etc/mios/blade.d/, writes /run/mios/blade.env, and set-defaults the role target for every subsequent boot. It starts a target ONLY when the role actually changed, and never under --no-start -- steady-state boots are fully declarative and the markers alone decide what runs. The one other start: a remote-login provisioner (`mios-gen remote-desktop provisioners`, e.g. mios-rdp-gnome.service on a Blade and on MiOS-DEV) is preset and started the first boot it is seen, since a git-root host updated by mios-pull never replays presets.
+# AI-hint: Boot-time blade resolver: picks one archetype (karg, /etc/mios/role.conf, [blade].type, hardware, hybrid), writes its markers and /run/mios/blade.env, and sets the role target, started only when the role changed.
 # AI-related: /usr/lib/mios/paths.sh, /usr/lib/mios/blade.sh, /usr/lib/bootc/kargs.d/05-mios-blade.toml, /etc/mios/role.conf, /etc/mios/blade.d/, usr/libexec/mios/mios-blade, usr/share/mios/mios.toml, usr/share/doc/mios/adr/0016-blade-node-topology.md
 # AI-functions: log, warn
 set -euo pipefail
@@ -98,7 +98,9 @@ MACH_ID=$(cat /etc/machine-id 2>/dev/null || echo "")
 if [[ -n "$MACH_ID" ]]; then
     TAG="$(_hostname_tag "$MACH_ID" "$MAC" "$VIRT")"
     CURRENT=$(hostname -s 2>/dev/null || echo "")
-    if [[ "$CURRENT" == "mios" || "$CURRENT" == "localhost" || "$CURRENT" == "linux" ]]; then
+    if [[ "$CURRENT" == "mios" || "$CURRENT" == "localhost" || "$CURRENT" == "linux" ]] ||
+        # The shipped name. A machine that already joined a cluster under it keeps it: nodes are known by name.
+        [[ "$CURRENT" == "user" && ! -d /var/lib/rancher/k3s/server && ! -d /var/lib/rancher/k3s/agent ]]; then
         hostnamectl set-hostname "mios-${TAG}" 2>/dev/null || true
         log "Hostname set to mios-${TAG}"
     fi

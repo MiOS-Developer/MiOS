@@ -1,9 +1,0 @@
-{
-  "argv": [
-    "tests/characterization/probe_daemon.py"
-  ],
-  "id": "daemon-pure-functions",
-  "rc": 0,
-  "stderr": "",
-  "stdout": "{\n  \"launch_claim\": {\n    \"claim\": {},\n    \"detector_off\": null,\n    \"down\": null,\n    \"empty_text\": {},\n    \"junk\": null,\n    \"none\": {}\n  },\n  \"match_excludes\": \"{'a.pyc': True, 'a.py': False, 'x': False}\"\n}\n"
-}

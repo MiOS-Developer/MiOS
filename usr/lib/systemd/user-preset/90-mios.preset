@@ -55,7 +55,7 @@ enable mios-computer-use-server.service
 # agent's tool_calls fail with "missing broker socket" and the pipeline cannot
 # truly act -- only in-process tools (web_search) work. It runs in the operator's
 # session so GUI launches land on their WSLg desktop (never Session 0). Gap found
-# on the fresh MiOS-DEV VM 2026-06-05: WantedBy=default.target but never
+# on the fresh MiOS-DEV VM: WantedBy=default.target but never
 # preset-enabled, so it never autostarted -> every broker verb failed.
 enable mios-launcher.service
 

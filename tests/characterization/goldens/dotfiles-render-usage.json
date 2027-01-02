@@ -1,9 +1,0 @@
-{
-  "argv": [
-    "usr/libexec/mios/mios-dotfiles-render"
-  ],
-  "id": "dotfiles-render-usage",
-  "rc": 2,
-  "stderr": "usage: mios-dotfiles-render <render|check|capture|apply|diff> [surface...]\n  render [names]   write build-tree artifacts from templates (default: all registered)\n                   [--out PATH] one surface to PATH; [--mode M] force a mode-select mode\n  check  [names]   diff committed artifact vs SSOT projection (drift-gate; exit 1 on drift)\n  capture <names|all>  templatize existing artifact(s), self-verifying the round-trip\n  apply  [names] [--dry-run]  write rendered surface(s) to LIVE HOME (backs up existing)\n  diff   [names]   show what `apply` WOULD write to live HOME (writes nothing)\n",
-  "stdout": ""
-}

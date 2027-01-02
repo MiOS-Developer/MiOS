@@ -163,7 +163,7 @@ fn in_render(v: &str, render_lines: &[&str]) -> bool {
     })
 }
 
-fn main() {
+pub fn main() {
     let argv: Vec<String> = env::args().skip(1).collect();
     if argv.first().map(String::as_str) == Some("rpm-gpg") {
         process::exit(rpm_gpg::run(&argv[1..]));

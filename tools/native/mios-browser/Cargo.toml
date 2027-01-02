@@ -6,6 +6,10 @@ version.workspace = true
 edition.workspace = true
 description = "Browser launcher resolving browser families and flags from MiOS SSOT (task_948)"
 
+# The same program as a library, so its host binary ([build.native.folded]) can run it.
+[lib]
+path = "src/main.rs"
+
 [dependencies]
 clap = { workspace = true }
 mios-resolver = { path = "../mios-resolver" }

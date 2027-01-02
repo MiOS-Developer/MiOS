@@ -23,15 +23,15 @@ QtObject {
     id: theme
 
     // Degrade-open fallback = mios.toml [colors] vendor defaults verbatim.
-    property string bg:      "#282262"
+    property string bg:      "#363450"
     property string fg:      "#E7DFD3"
-    property string accent:  "#1A407F"
-    property string cursor:  "#F35C15"
-    property string success: "#3E7765"
-    property string warning: "#F35C15"
-    property string error:   "#DC271B"
+    property string accent:  "#425780"
+    property string cursor:  "#D4A98F"
+    property string success: "#708F85"
+    property string warning: "#D4A98F"
+    property string error:   "#BA8589"
     property string subtle:  "#B7C9D7"
-    property string muted:   "#948E8E"
+    property string muted:   "#A6A1A5"
     property string fontFamily: "GeistMono Nerd Font Mono"
     property int    radius:  28   // shared SSOT surface radius
     // The design language ([theme.shell] in mios.toml; the bridge's "design" table, mios-sync-theme). Read through

@@ -16,13 +16,13 @@ if [[ ! -f "$SCRIPT" ]]; then
 fi
 
 echo "[greenboot] INFO: Running MiOS database integrity check..."
-if python3 "$SCRIPT" --check --db-type all; then
+if "$SCRIPT" --check --db-type all; then
     echo "[greenboot] OK: All database stores verified healthy"
     exit 0
 fi
 
 echo "[greenboot] WARNING: Database corruption detected; attempting automated non-destructive repair..."
-if python3 "$SCRIPT" --repair --db-type all; then
+if "$SCRIPT" --repair --db-type all; then
     echo "[greenboot] OK: Database stores repaired successfully"
     exit 0
 fi

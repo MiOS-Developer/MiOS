@@ -1,4 +1,4 @@
-// AI-hint: `mios-gen k3s` -- renders [k3s.workloads.<name>] (ADR-0031 decisions 3 and 5) into [k3s.manifests].output_dir, one YAML file per stateless K-class workload: a Deployment (topologySpreadConstraints over kubernetes.io/hostname, short not-ready/unreachable tolerationSeconds), a ClusterIP Service and a PodDisruptionBudget. The Service publishes the [ports] value; the container listens where its [containers.<c>] Quadlet makes it listen (the listen_env entry and Exec args, copied with only MIOS_PORTS_* expanded). Vendor tier only, deterministic, no secrets. It also holds the pods to the projection: every [pods.*] member is a [k3s.workloads] container (same image) or is declared in [k3s.pod_projection.not_projected], and a generated ledger of every member's image and ports makes a pod change without re-projection stale. --check regenerates and diffs, names the pod and member that changed, and also fails on an orphaned file. Supersedes the retired generate-k3s-manifests.{sh,ps1} (podman kube generate).
+// AI-hint: `mios-gen k3s`: renders each [k3s.workloads.<name>] (ADR-0031) into [k3s.manifests].output_dir as a Deployment, Service and PodDisruptionBudget, and checks that the pods match the projection.
 // AI-related: usr/share/mios/mios.toml, usr/share/mios/templates/k3s-manifest, usr/share/mios/k3s-manifests/README.md, usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md, docs/design/doc-k3s-fleet-conversion.md, usr/share/mios/mios.toml [generation.sync] (k3s.workloads; CI diffs the rendered tree)
 use std::collections::BTreeMap;
 use std::fs;
@@ -127,8 +127,9 @@ fn lookup<'a>(data: &'a Value, dotted: &str) -> Option<&'a Value> {
     dotted.split('.').try_fold(data, |cur, part| cur.get(part))
 }
 
-/// Expand `${MIOS_PORTS_<KEY>}` / `${MIOS_PORTS_<KEY>:-n}` from [ports] (+ offset); any other
-/// variable is refused, because nothing would expand it inside a k3s Pod.
+/// Expand `${MIOS_PORTS_<KEY>}` / `${MIOS_PORTS_<KEY>:-n}` from [ports] (+ offset) and
+/// `${MIOS_<TABLE>_<KEY>}` from a key of a top table that holds a path. Any other variable is refused: nothing would
+/// expand it inside a k3s Pod, and a Pod must not carry an account's secret in plain text.
 fn expand(text: &str, data: &Value, ports: &toml::Table, offset: i64) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = text;
@@ -143,18 +144,20 @@ fn expand(text: &str, data: &Value, ports: &toml::Table, offset: i64) -> Result<
                 .get(&key.to_ascii_lowercase())
                 .and_then(Value::as_integer)
                 .map(|port| (port + offset).to_string())
-        } else if let Some(key) = var.strip_prefix("MIOS_PATHS_") {
-            lookup(data, &format!("paths.{}", key.to_ascii_lowercase()))
-                .and_then(Value::as_str)
-                .map(str::to_string)
         } else {
-            None
+            // ${MIOS_PATHS_SRV}, ${MIOS_GUACAMOLE_TEMPLATE_MOUNT}
+            let name = var.strip_prefix("MIOS_").unwrap_or("").to_lowercase();
+            name.match_indices('_').find_map(|(at, _)| {
+                lookup(data, &format!("{}.{}", &name[..at], &name[at + 1..]))?
+                    .as_str()
+                    .filter(|value| value.starts_with('/'))
+                    .map(str::to_string)
+            })
         }
         .ok_or_else(|| {
-            let domain = if var.starts_with("MIOS_PATHS_") {
-                "[paths]"
-            } else {
-                "[ports]"
+            let domain = match var.starts_with("MIOS_PORTS_") {
+                true => "[ports]",
+                false => "path",
             };
             format!("${{{var}}} in {text:?} is not a {domain} key")
         })?;
@@ -1853,6 +1856,30 @@ service = "store"
     }
 
     #[test]
+    fn a_reference_takes_its_setting_and_nothing_else() {
+        let data: Value = toml::from_str(
+            "[ports]\nx = 80\n[a_b]\nc_d = '/m'\nn = 1\npassword = 'p'\n[home]\nx = '/h'\n",
+        )
+        .unwrap();
+        let said = |text: &str| expand(text, &data, data["ports"].as_table().unwrap(), 2);
+        assert_eq!(
+            said("${MIOS_PORTS_X:-1}${MIOS_A_B_C_D}/z").unwrap(),
+            "82/m/z"
+        );
+        for unknown in [
+            "MIOS_PORTS_Y",
+            "MIOS_A_B_N",
+            "MIOS_A_B_PASSWORD",
+            "MIOS_A_B_E",
+            "MIOS_A",
+            "HOME_X",
+        ] {
+            let error = said(&format!("${{{unknown}}}")).unwrap_err();
+            assert!(error.contains("is not a "), "{unknown}: {error}");
+        }
+    }
+
+    #[test]
     fn a_k_workload_renders_deployment_service_and_pdb() {
         let (_, files, outcome) = plan(&parse(SSOT)).unwrap();
         assert_eq!(outcome.rendered, ["web"]);
@@ -2008,7 +2035,7 @@ service = "store"
             ),
             (
                 ("PORT=${MIOS_PORTS_WEB:-8200}", "PORT=${MIOS_X}"),
-                "not a [ports] key",
+                "is not a path key",
             ),
             (
                 ("PORT=${MIOS_PORTS_WEB:-8200}", "PORT=auto"),
@@ -2493,14 +2520,16 @@ modes = ["native_launch", "web_stream"]
         assert_eq!(native["image_digest_verified"].as_bool(), Some(false));
         assert_eq!(native["live_deploy_allowed"].as_bool(), Some(false));
 
-        let web =
-            build_romm_launch_descriptor(&cfg, "web_stream", "alice", "ridge_racer").unwrap();
+        let web = build_romm_launch_descriptor(&cfg, "web_stream", "alice", "ridge_racer").unwrap();
         assert_eq!(web["uses_web_stream"].as_bool(), Some(true));
         assert_eq!(web["uses_native_launcher"].as_bool(), Some(false));
 
         let err =
             build_romm_launch_descriptor(&cfg, "unknown_mode", "alice", "ridge_racer").unwrap_err();
-        assert!(err.contains("unsupported or disabled RomM play mode"), "{err}");
+        assert!(
+            err.contains("unsupported or disabled RomM play mode"),
+            "{err}"
+        );
 
         let valid_json = serde_json::to_string(&cfg).unwrap();
         let validated =
@@ -2522,15 +2551,8 @@ modes = ["native_launch", "web_stream"]
             .unwrap()
             .ends_with("/alice/states/ridge_racer"));
 
-        let err = run_romm_preview_stdin_json(
-            &valid_json,
-            "verify-digest",
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap_err();
+        let err = run_romm_preview_stdin_json(&valid_json, "verify-digest", None, None, None, None)
+            .unwrap_err();
         assert!(err.contains("live deployment is blocked"), "{err}");
 
         let dup = r#"{"license":"AGPL-3.0-only","license":"MIT"}"#;

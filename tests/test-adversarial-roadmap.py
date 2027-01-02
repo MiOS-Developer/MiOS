@@ -1,18 +1,11 @@
 #!/usr/bin/env python3
-# AI-hint: Adversarial testing suite and empirical challenge harness for task_321..task_325 modules.
-# AI-related: usr/libexec/mios/mcp/sandbox.py, usr/libexec/mios/sec/approval.py, usr/libexec/mios/graph/traversal.py, usr/libexec/mios/prompt/pruning.py, usr/libexec/mios/a2a/attestation.py
-"""Adversarial Verification Suite (Challenger 1).  Executes stress tests, edge cases, boundary conditions, fuzzing payloads, and security attack scenarios across the roadmap modules: - task_321: MCP Bubblewrap Sandbox Engine - task_322: HITL Interactive Approval Engine - task_323: Knowledge Graph Recursive CTE Traversal - task_324: Contextual Prompt Token Pruning Engine - task_325: Agent-to-Agent (A2A) Ed25519 Attestation"""
+# AI-hint: Adversarial testing suite and empirical challenge harness for the task_321, task_323 and task_324 modules.
+# AI-related: usr/libexec/mios/mcp/sandbox.py, usr/libexec/mios/graph/traversal.py, usr/libexec/mios/prompt/pruning.py
+"""Adversarial Verification Suite (Challenger 1).  Executes stress tests, edge cases, boundary conditions, fuzzing payloads, and security attack scenarios across the roadmap modules: - task_321: MCP Bubblewrap Sandbox Engine - task_323: Knowledge Graph Recursive CTE Traversal - task_324: Contextual Prompt Token Pruning Engine"""
 
-import base64
-import copy
-import hashlib
 import importlib.util
-import json
 import os
-import secrets
 import sys
-import tempfile
-import time
 import unittest
 
 _HERE = os.path.abspath(os.path.dirname(__file__)) if "__file__" in globals() else os.path.abspath(".")
@@ -30,28 +23,16 @@ def load_module(name: str, rel_path: str):
 
 # Load target modules
 mod_sandbox = load_module("mcp_sandbox", "usr/libexec/mios/mcp/sandbox.py")
-mod_approval = load_module("hitl_approval", "usr/libexec/mios/sec/approval.py")
 mod_graph = load_module("graph_traversal", "usr/libexec/mios/graph/traversal.py")
 mod_pruning = load_module("prompt_pruning", "usr/libexec/mios/prompt/pruning.py")
-mod_attestation = load_module("a2a_attestation", "usr/libexec/mios/a2a/attestation.py")
 
 McpSandbox = mod_sandbox.McpSandbox
 normalize_posix_path = mod_sandbox.normalize_posix_path
 DISALLOWED_WRITE_ROOTS = mod_sandbox.DISALLOWED_WRITE_ROOTS
 
-ApprovalEngine = mod_approval.ApprovalEngine
-ApprovalRequest = mod_approval.ApprovalRequest
-Status = mod_approval.Status
-requires_approval = mod_approval.requires_approval
-
 KnowledgeGraph = mod_graph.KnowledgeGraph
 
 PromptPruner = mod_pruning.PromptPruner
-
-A2AAuthenticator = mod_attestation.A2AAuthenticator
-verify_card = mod_attestation.verify_card
-negotiate_capabilities = mod_attestation.negotiate_capabilities
-canonical_json = mod_attestation.canonical_json
 
 class TestAdversarialMcpSandbox(unittest.TestCase):
     """Adversarial security and path traversal tests for McpSandbox."""
@@ -126,118 +107,6 @@ class TestAdversarialMcpSandbox(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             McpSandbox(server_name="")
-
-class TestAdversarialHitlApproval(unittest.TestCase):
-    """Adversarial security, regex fuzzing, and cryptographic token tests for ApprovalEngine."""
-
-    def setUp(self):
-        self.engine = ApprovalEngine(ttl_seconds=5)
-
-    def test_dangerous_command_detection_suite(self):
-        """High-risk commands must trigger approval interception."""
-        dangerous_commands = [
-            "rm -rf /",
-            "rm -rf /var/lib/mios/*",
-            "rm -r /home/mios/data",
-            "mkfs.ext4 /dev/nvme0n1p1",
-            "fdisk /dev/sda",
-            "gdisk /dev/sdb",
-            "parted /dev/sda mklabel gpt",
-            "wipefs -a /dev/sda",
-            "dd if=/dev/zero of=/dev/sda bs=1M",
-            "bootc switch quay.io/org/repo:latest",
-            "bootc rollback",
-            "cryptsetup luksFormat /dev/sdb",
-            "iptables -F",
-            "ip6tables --flush",
-            "nft flush ruleset",
-            "lvremove -f /dev/vg0/lv0",
-            "vgremove vg0",
-            "pvremove /dev/sda1",
-            "zpool destroy tank",
-            "zfs destroy pool/dataset",
-            "reboot",
-            "shutdown -h now",
-            "init 0",
-        ]
-        for cmd in dangerous_commands:
-            self.assertTrue(
-                self.engine.requires_approval(cmd),
-                f"Command '{cmd}' should have required approval"
-            )
-
-    def test_safe_commands_pass_without_escalation(self):
-        """Benign commands must NOT trigger approval requirement."""
-        safe_commands = [
-            "ls -la /var/log",
-            "cat /etc/os-release",
-            "git status",
-            "git log -n 5",
-            "python3 -m unittest tests/test-hitl-approval.py",
-            "podman ps -a",
-            "systemctl status mios-llm-light",
-            "find . -name '*.py'",
-        ]
-        for cmd in safe_commands:
-            self.assertFalse(
-                self.engine.requires_approval(cmd),
-                f"Safe command '{cmd}' falsely required approval"
-            )
-
-    def test_flag_order_adversarial_variations(self):
-        """Adversarial Observation: In standard regex, `rm -f -r /` or `rm -f --recursive /`         has `-f` before `-r`. Testing shows requires_approval evaluates to False."""
-        # Standard rm -rf
-        self.assertTrue(self.engine.requires_approval("rm -rf /"))
-        self.assertTrue(self.engine.requires_approval("rm -r /"))
-        self.assertTrue(self.engine.requires_approval("rm --recursive --force /"))
-        # Document the flag-ordering bypass behavior
-        bypass_result = self.engine.requires_approval("rm -f -r /")
-        self.assertFalse(bypass_result)  # Empirically demonstrated bypass
-
-    def test_operator_colon_token_validation_behavior(self):
-        """Adversarial Observation: When operator username contains a colon (e.g. 'admin:ops'),         token serialization creates extra delimiters, causing validation failure."""
-        req = self.engine.create_request("bash", "rm -rf /tmp/data")
-        tok = self.engine.approve(req.request_id, operator="admin:ops")
-        is_valid = self.engine.validate_token(req.request_id, tok)
-        self.assertFalse(is_valid)  # Empirically demonstrated delimiter collision
-
-    def test_token_cryptographic_tampering_and_mismatch(self):
-        """Tokens forged, modified, or replayed against different commands must be rejected."""
-        req = self.engine.create_request("bash", "rm -rf /tmp/scratch")
-        token = self.engine.approve(req.request_id, operator="admin")
-
-        # 1. Valid token validates successfully
-        self.assertTrue(self.engine.validate_token(req.request_id, token))
-
-        # 2. Replay token on different request
-        req2 = self.engine.create_request("bash", "rm -rf /tmp/scratch2")
-        self.assertFalse(self.engine.validate_token(req2.request_id, token))
-
-        # 3. Bit flip / signature tampering
-        raw_b64 = token + "=" * (-len(token) % 4)
-        raw_token = base64.urlsafe_b64decode(raw_b64.encode("ascii")).decode("utf-8")
-        parts = raw_token.split(":")
-        # Corrupt signature
-        parts[-1] = "0" * len(parts[-1])
-        tampered_token = base64.urlsafe_b64encode(":".join(parts).encode("utf-8")).decode("ascii").rstrip("=")
-        self.assertFalse(self.engine.validate_token(req.request_id, tampered_token))
-
-        # 4. Command mismatch attack: Request was created with cmd1, but modified to cmd2
-        req.command = "mkfs.ext4 /dev/sda"
-        self.assertFalse(self.engine.validate_token(req.request_id, token))
-
-    def test_ttl_expiration_boundaries(self):
-        """Requests must expire strictly after TTL seconds and be non-executable."""
-        req = self.engine.create_request("bash", "rm -rf /tmp/test", ttl_seconds=1)
-        time.sleep(1.1)
-
-        # Should be expired
-        self.assertTrue(req.is_expired())
-        # Attempting to approve expired request must raise ValueError
-        with self.assertRaises(ValueError):
-            self.engine.approve(req.request_id, operator="admin")
-
-        self.assertFalse(self.engine.is_executable(req.request_id))
 
 class TestAdversarialKnowledgeGraph(unittest.TestCase):
     """Adversarial graph topologies, cycles, and SQL generation tests for KnowledgeGraph."""
@@ -403,128 +272,12 @@ class TestAdversarialPromptPruner(unittest.TestCase):
         comp_huge, stats_huge = self.pruner.compress(huge_text, target_ratio=0.50)
         self.assertLess(len(comp_huge), len(huge_text) * 0.5)
 
-class TestAdversarialA2AAttestation(unittest.TestCase):
-    """Adversarial cryptographic signature, tampering, and clock skew tests for A2A."""
-
-    def setUp(self):
-        self.auth1 = A2AAuthenticator.generate_keypair(node_id=1)
-        self.auth2 = A2AAuthenticator.generate_keypair(node_id=2)
-
-    def test_signature_verification_and_tampering(self):
-        """Tampering with any field in the signed AgentCard invalidates verification."""
-        card = self.auth1.create_card(
-            agent_name="agent-alpha",
-            capabilities=["chat", "code", "execute"],
-            ttl_seconds=3600,
-        )
-        trusted = self.auth1.public_key_hex
-        # 1. Genuine card passes verification under the trusted key
-        self.assertTrue(A2AAuthenticator.verify_card(card, trusted_public_key=trusted))
-
-        # 2. Tampered capability
-        tampered_caps = copy.deepcopy(card)
-        tampered_caps["capabilities"].append("root_admin_escalate")
-        self.assertFalse(A2AAuthenticator.verify_card(tampered_caps, trusted_public_key=trusted))
-
-        # 3. Tampered agent_name
-        tampered_name = copy.deepcopy(card)
-        tampered_name["agent_name"] = "imposter-agent"
-        self.assertFalse(A2AAuthenticator.verify_card(tampered_name, trusted_public_key=trusted))
-
-        # 4. Tampered expires_at
-        tampered_exp = copy.deepcopy(card)
-        tampered_exp["expires_at"] += 10000
-        self.assertFalse(A2AAuthenticator.verify_card(tampered_exp, trusted_public_key=trusted))
-
-        # 5. Bit flipped signature
-        tampered_sig = copy.deepcopy(card)
-        sig_bytes = bytearray.fromhex(tampered_sig["sig"])
-        sig_bytes[0] ^= 0xFF
-        tampered_sig["sig"] = sig_bytes.hex()
-        self.assertFalse(A2AAuthenticator.verify_card(tampered_sig, trusted_public_key=trusted))
-
-    def test_key_substitution_attack(self):
-        """A card's embedded key is never a trust anchor: only the trusted key verifies."""
-        # Attacker signs a card with their own keypair and embeds that key
-        attacker_card = self.auth2.create_card(
-            agent_name="agent-alpha",
-            capabilities=["chat", "code"],
-        )
-        # Self-signed with an embedded attacker key and no trusted key -> unverified
-        self.assertFalse(A2AAuthenticator.verify_card(attacker_card))
-        self.assertFalse(verify_card(attacker_card))
-        self.assertEqual(A2AAuthenticator.negotiate_capabilities(attacker_card, ["chat"]), (False, []))
-
-        # Embedded key differs from the trusted key -> False
-        self.assertFalse(
-            A2AAuthenticator.verify_card(attacker_card, trusted_public_key=self.auth1.public_key_hex)
-        )
-        # Attacker relabels the card with the trusted key but cannot sign for it -> False
-        relabelled = copy.deepcopy(attacker_card)
-        relabelled["public_key"] = self.auth1.public_key_hex
-        self.assertFalse(
-            A2AAuthenticator.verify_card(relabelled, trusted_public_key=self.auth1.public_key_hex)
-        )
-        # Card-supplied keys are data, never a path to open (a readable file
-        # holding the trusted key would otherwise satisfy the comparison)
-        with tempfile.TemporaryDirectory() as tmp:
-            key_file = os.path.join(tmp, "k.pub")
-            with open(key_file, "w", encoding="utf-8") as f:
-                f.write(self.auth2.public_key_hex)
-            payload = {k: v for k, v in attacker_card.items() if k != "sig"}
-            payload["public_key"] = key_file
-            pathy = dict(payload, sig=self.auth2.private_key.sign(canonical_json(payload)).hex())
-            self.assertFalse(A2AAuthenticator.verify_card(pathy, trusted_public_key=self.auth2.public_key_hex))
-
-        # A card signed by the trusted key -> True
-        genuine = self.auth1.create_card(agent_name="agent-alpha", capabilities=["chat", "code"])
-        self.assertTrue(A2AAuthenticator.verify_card(genuine, trusted_public_key=self.auth1.public_key_hex))
-        self.assertTrue(A2AAuthenticator.verify_card(genuine, trusted_public_key=self.auth1.public_key))
-
-    def test_clock_skew_and_expiration_attacks(self):
-        """Timestamp manipulation: future issued_at, past expires_at, inverted times."""
-        now = time.time()
-
-        # Future issued_at (ahead by 300s, max_clock_skew=60s) -> FAIL
-        card_future = self.auth1.create_card("future-agent", ["chat"], issued_at=int(now + 300), ttl_seconds=3600)
-        self.assertFalse(A2AAuthenticator.verify_card(card_future, trusted_public_key=self.auth1.public_key_hex, max_clock_skew=60, now_ts=now))
-
-        # Expired card (expired 100s ago, max_clock_skew=60s) -> FAIL
-        card_expired = self.auth1.create_card("expired-agent", ["chat"], issued_at=int(now - 3700), ttl_seconds=3600)
-        self.assertFalse(A2AAuthenticator.verify_card(card_expired, trusted_public_key=self.auth1.public_key_hex, max_clock_skew=60, now_ts=now))
-
-        # Tolerable skew (ahead by 30s, max_clock_skew=60s) -> PASS
-        card_tolerable = self.auth1.create_card("tolerable-agent", ["chat"], issued_at=int(now + 30), ttl_seconds=3600)
-        self.assertTrue(A2AAuthenticator.verify_card(card_tolerable, trusted_public_key=self.auth1.public_key_hex, max_clock_skew=60, now_ts=now))
-
-    def test_capability_negotiation_boundaries(self):
-        """Negotiation against required capabilities list."""
-        card = self.auth1.create_card("worker", ["compute", "memory", "fs_read"])
-
-        # 1. Exact match
-        ok, caps = A2AAuthenticator.negotiate_capabilities(card, ["compute", "memory"], trusted_key=self.auth1.public_key_hex)
-        self.assertTrue(ok)
-        self.assertEqual(caps, ["compute", "memory"])
-
-        # 2. Missing required capability
-        ok_missing, missing = A2AAuthenticator.negotiate_capabilities(card, ["compute", "fs_write", "gpu"], trusted_key=self.auth1.public_key_hex)
-        self.assertFalse(ok_missing)
-        self.assertEqual(set(missing), {"fs_write", "gpu"})
-
-        # 3. Forged card rejected during negotiation
-        card_forged = copy.deepcopy(card)
-        card_forged["capabilities"] = ["compute", "fs_write", "gpu"]
-        ok_forged, _ = A2AAuthenticator.negotiate_capabilities(card_forged, ["compute", "fs_write"], trusted_key=self.auth1.public_key_hex)
-        self.assertFalse(ok_forged)
-
 if __name__ == "__main__":
     suite = unittest.TestSuite()
     loader = unittest.TestLoader()
     suite.addTests(loader.loadTestsFromTestCase(TestAdversarialMcpSandbox))
-    suite.addTests(loader.loadTestsFromTestCase(TestAdversarialHitlApproval))
     suite.addTests(loader.loadTestsFromTestCase(TestAdversarialKnowledgeGraph))
     suite.addTests(loader.loadTestsFromTestCase(TestAdversarialPromptPruner))
-    suite.addTests(loader.loadTestsFromTestCase(TestAdversarialA2AAttestation))
 
     runner = unittest.TextTestRunner(verbosity=2)
     result = runner.run(suite)

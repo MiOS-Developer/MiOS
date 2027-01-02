@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # AI-hint: Stages the built mios oci-archive tarball into the MiOS-Data volume at [field.data_partition].image_archive, where tools/install.sh reads it first (task_1203)
-# AI-related: tools/install.sh, installation/mios-common.sh, usr/lib/mios/mios_toml.py, usr/share/mios/mios.toml [field.data_partition], automation/98-drift-checks.sh (check_oci_archive_path)
+# AI-related: tools/install.sh, installation/mios-common.sh, usr/libexec/mios/mios-toml-get, usr/share/mios/mios.toml [field.data_partition], automation/98-drift-checks.sh (check_oci_archive_path)
 set -euo pipefail
 
 _self="${BASH_SOURCE[0]}"
 _self_dir="$(cd "$(dirname "$_self")" && pwd)"
 # usr/libexec/mios -> the checkout root (or / on a deployed system).
 ROOT="$(cd "$_self_dir/../../.." && pwd)"
-MIOS_PYLIB="$(cd "$_self_dir/../../lib/mios" && pwd)"
 
 usage() {
     cat <<EOF
@@ -31,14 +30,7 @@ esac
 # One [field.data_partition] key from the layered SSOT. Prints nothing when it is
 # unset; the caller never defaults it.
 ssot_field_data() {
-    command -v python3 >/dev/null 2>&1 || return 0
-    python3 - "$MIOS_PYLIB" "$1" <<'PY' 2>/dev/null || true
-import sys
-sys.path.insert(0, sys.argv[1]); import mios_toml  # the ONE shared layered resolver
-value = mios_toml.load_merged().get('field', {}).get('data_partition', {}).get(sys.argv[2])
-if isinstance(value, str) and value.strip():
-    print(value.strip())
-PY
+    "$_self_dir/mios-toml-get" field.data_partition "$1" 2>/dev/null || true
 }
 
 VERSION_FILE="$ROOT/VERSION"
@@ -92,92 +84,8 @@ DEST_TAR="$DATA_MP/$ARCHIVE_REL"
 # This is a repair of a published pair, never a release signer. The publisher
 # binds the archive path, digest and release_commit in manifest.json. Verify
 # that exact snapshot using the live system's trust anchors, never media keys.
-python3 -I - "$SRC_TAR" "$DATA_MP" "$DEST_TAR" "$(ssot_field_data label)" "${MIOS_REPO_MP:-}" <<'PY'
-import hashlib, json, os, re, shutil, stat, subprocess, sys, tempfile
-from pathlib import Path
-
-def require(ok, reason):
-    if not ok:
-        raise SystemExit("mios-stage-oci-archive: " + reason)
-
-def unique(pairs):
-    result = dict(pairs)
-    require(len(result) == len(pairs), "duplicate manifest fields")
-    return result
-
-def verify(document, bundle):
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp)
-        (path / "manifest").write_bytes(document)
-        (path / "bundle").write_bytes(bundle)
-        for name in ("mios-cosign.pub", "mios-cosign-backup.pub"):
-            key = Path("/usr/share/pki/containers") / name
-            if key.is_file() and subprocess.run(
-                    ["cosign", "verify-blob", "--offline", "--key", str(key),
-                     "--bundle", str(path / "bundle"), str(path / "manifest")],
-                    stdin=subprocess.DEVNULL, timeout=60).returncode == 0:
-                return
-    raise SystemExit("mios-stage-oci-archive: unauthenticated release manifest")
-
-def stage(src, root, dest, label, repo):
-    root, dest = root.absolute(), dest.absolute()
-    relative = dest.relative_to(root)
-    require(label and ".." not in relative.parts and dest != root, "unsafe archive path")
-    manifest = root / "manifest.json"
-    signature = root / "manifest.json.bundle"
-    require(dest not in (manifest, signature) and not root.is_symlink(), "unsafe release destination")
-    for item in (manifest, signature):
-        require(not item.is_symlink() and item.is_file(), "missing signed release metadata")
-    document, bundle = manifest.read_bytes(), signature.read_bytes()
-    verify(document, bundle)
-    record = json.loads(document, object_pairs_hook=unique)
-    entry = record["oci_archive"]
-    commit = record.get("release_commit", "")
-    require(record.get("gate_passed") is True and re.fullmatch("[0-9a-f]{40}", commit),
-            "release has no approved commit")
-    require(entry["path"] == label + "/" + relative.as_posix() and
-            re.fullmatch("[0-9a-f]{64}", entry["sha256"]), "archive path or digest mismatch")
-    release = repo / "RELEASE.txt"
-    require(release.is_file() and not release.is_symlink(), "missing Field RELEASE.txt")
-    release_bytes = release.read_bytes()
-    lines = release_bytes.decode().splitlines()
-    require(hashlib.sha256(release_bytes).hexdigest() == record.get("release_sha256") and
-            len(lines) == 2 and lines[0].split()[0] == commit and
-            lines[1].split()[0] == record.get("bootstrap_commit"), "different Field release")
-    require(src.is_file() and not src.is_symlink(), "invalid archive source")
-    parent = root
-    for part in relative.parts[:-1]:
-        parent = parent / part
-        require(not parent.is_symlink() and parent.is_dir(), "unsafe or absent archive directory")
-    require(not dest.is_symlink() and (not dest.exists() or stat.S_ISREG(dest.stat().st_mode)),
-            "invalid archive destination")
-    with tempfile.NamedTemporaryFile(dir=parent, prefix=".mios-", delete=False) as pending:
-        tmp = Path(pending.name)
-        try:
-            with src.open("rb") as stream:
-                shutil.copyfileobj(stream, pending)
-            pending.flush()
-            os.fsync(pending.fileno())
-        except BaseException:
-            pending.close()
-            tmp.unlink(missing_ok=True)
-            raise
-    try:
-        with tmp.open("rb") as staged:
-            actual = hashlib.file_digest(staged, "sha256").hexdigest()
-        size = tmp.stat().st_size
-        require(size > 0 and size == entry.get("size_bytes", size) and actual == entry["sha256"],
-                "copied archive does not match the signed manifest")
-        require(manifest.read_bytes() == document and signature.read_bytes() == bundle and
-                release.read_bytes() == release_bytes,
-                "release changed during copy")
-        os.replace(tmp, dest)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-source, data, target, label, repo = sys.argv[1:]
-adjacent = Path(data).parent / "MiOS-Repo"
-stage(Path(source), Path(data), Path(target), label,
-      Path(repo) if repo else adjacent if adjacent.is_dir() else Path("/mnt/mios-repo"))
-PY
+step=("${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run)
+[[ ! -f "$ROOT/tools/lib/miosd.sh" ]] || step=(bash "$ROOT/tools/lib/miosd.sh")
+"${step[@]}" mios-build-step stage-archive "$SRC_TAR" "$DATA_MP" "$DEST_TAR" \
+    "$(ssot_field_data label)" "${MIOS_REPO_MP:-}"
 echo "[mios-stage-oci-archive] Staged $SRC_TAR -> $DEST_TAR"

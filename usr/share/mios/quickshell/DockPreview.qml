@@ -6,7 +6,7 @@
 // moment the window leaves that state. The compositor side is guarded too (mios-pacing capture_guard.hpp), so neither
 // side alone keeps the desktop up. live = false ([desktop.dock.previews].live) keeps the last frame instead of streaming.
 // AI-related: usr/share/mios/quickshell/DockConfig.qml, DockExpanded.qml, DockPopup.qml, DockLamp.qml,
-// usr/share/mios/hyprland/plugins/mios-pacing/capture_guard.hpp, tests/test-dock-hud.py
+// usr/share/mios/hyprland/plugins/mios-pacing/capture_guard.hpp, src/mios-rs/mios-tests/src/dock_and_shell_qml/dock.rs
 import QtQuick
 import Quickshell as QS
 import Quickshell.Wayland

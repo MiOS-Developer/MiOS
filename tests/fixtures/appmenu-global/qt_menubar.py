@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Qt 6 Widgets global-menu fixture for tests/test-appmenu-global.py (PySide6, else PyQt6).
-# AI-related: src/mios-rs/miosd/src/appmenu.rs, usr/share/mios/hyprland/plugins/mios-appmenu/main.cpp, tests/test-appmenu-global.py
+# AI-hint: Qt 6 Widgets global-menu fixture for src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs (PySide6, else PyQt6).
+# AI-related: src/mios-rs/miosd/src/appmenu.rs, usr/share/mios/hyprland/plugins/mios-appmenu/main.cpp, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shell/menus.rs
 # AI-functions: main
 """Usage: qt_menubar.py APP_ID MARKER_FILE [--tool-window]
 

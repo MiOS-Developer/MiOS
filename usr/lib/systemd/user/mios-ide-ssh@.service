@@ -6,7 +6,7 @@ CollectMode=inactive-or-failed
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/python3 /usr/libexec/mios/mios-ide-ssh serve
+ExecStart=/usr/libexec/mios/mios-ide-ssh serve
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal

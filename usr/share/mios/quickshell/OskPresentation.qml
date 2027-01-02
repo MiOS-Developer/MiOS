@@ -1,3 +1,4 @@
+// AI-hint: Presentation state of the on-screen keyboard: keeps the dock geometry through short focus changes.
 // Presentation only: preserve the dock geometry through short focus transitions.
 // Native IM and accessibility evidence are never latched for input routing.
 import QtQuick

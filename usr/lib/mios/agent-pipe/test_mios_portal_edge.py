@@ -284,6 +284,20 @@ class TestPortalEdge(unittest.TestCase):
             self.assertEqual(bad.returncode, 1)
             self.assertIn("page_sha256", bad.stderr)
 
+    def assert_no_argv_password(self, text, source):
+        for residual in ("ttyd's -c", "login only on argv", "argv-only", "argv is readable in /proc"):
+            self.assertNotIn(residual, text, source)
+
+    def test_credential_help_has_no_ttyd_password_on_argv(self):
+        """mios-credential tells the operator that the web terminals take no password, never that one sits on argv."""
+        out = subprocess.run([os.path.join(ROOT, "tools/lib/miosd.sh"), "mios-credential", "--help"],
+                             capture_output=True, text=True)
+        if out.returncode == 127:
+            self.skipTest(out.stderr.strip())
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("never put on a command line. The web terminals\ntake none", out.stdout)
+        self.assert_no_argv_password(out.stdout, "mios-credential --help")
+
     def test_ttyd_wiring(self):
         data = portal_edge.mios_toml.vendor_tree(ROOT)
         url, sha, out = portal_edge.ttyd_source(data)
@@ -301,11 +315,8 @@ class TestPortalEdge(unittest.TestCase):
         phases = [p["script"] for p in data["build"]["phases"]["list"] if p.get("fatal")]
         self.assertIn("41-services.sh", phases)
         # Negative: the credential plane no longer describes a ttyd password left on argv.
-        for rel in ("usr/lib/mios/mios_credentials.py", "usr/libexec/mios/mios-credential"):
-            with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
-                text = fh.read()
-            for residual in ("ttyd's -c", "login only on argv", "argv-only", "argv is readable in /proc"):
-                self.assertNotIn(residual, text, rel)
+        with open(os.path.join(ROOT, "usr/lib/mios/mios_credentials.py"), encoding="utf-8") as fh:
+            self.assert_no_argv_password(fh.read(), "usr/lib/mios/mios_credentials.py")
         # Negative: the settings hints (and the page built from them) no longer send a person to ttyd's own
         # password or say it sits on a command line -- the web terminals take none; the Portal login is theirs.
         for rel in ("usr/share/mios/mios.toml", "usr/share/mios/configurator/mios.html"):

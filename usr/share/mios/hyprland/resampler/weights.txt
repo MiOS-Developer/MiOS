@@ -1,3 +1,4 @@
+# AI-hint: Weights of the resampler (drawing windows at another size), one per line; written by `xtask resampler` (tools/native/xtask/src/resampler.rs).
 -0.044144
 0.028070
 -0.130190

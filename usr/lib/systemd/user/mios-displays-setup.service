@@ -1,3 +1,4 @@
+# AI-hint: MiOS first-logon display setup (guided Displays app, once per user).
 [Unit]
 Description=MiOS first-logon display setup (guided Displays app, once per user)
 PartOf=mios-desktop.target

@@ -24,33 +24,16 @@ the FILTERED result returns -- the big token win).
 Pure stdlib (no httpx / fastapi / podman / DB), in the sibling-module style of
 mios_sched / mios_evict / mios_aci / mios_hitl, so it unit-tests in isolation
 (test_mios_codemode.py). server.py owns the wiring (the SSOT flag, the
-_exec_tool_calls branch, the broker proxy); the CLI (usr/libexec/mios/
-mios-coderun-codemode) owns the actual podman exec. This module owns only the
-reusable, side-effect-free decisions both of them need to agree on:
-
-  * session id derivation (stable per conversation so a chat reuses one warm
-    sandbox instead of churning a container per call),
-  * the `podman exec` argv that dispatches a snippet into a running sandbox,
-  * normalising the agent's tool-call arguments into a snippet request,
-  * parsing / capping the sandbox's JSON result envelope,
-  * the gating decision (Code Mode is DEFAULT-OFF + degrade-open).
+_exec_tool_calls branch, the broker proxy). The CLI
+(`usr/libexec/mios/mios-coderun-codemode`, code in
+`src/mios-rs/mios-runtime/src/port/mios_coderun_codemode.rs`) derives the session
+id, checks the request, builds the `podman exec` argv, runs it and caps the JSON
+result. This module owns the gating decision (Code Mode is DEFAULT-OFF).
 
 Nothing here launches, writes, or touches the network -- that keeps the security-
 sensitive surface (which the agent can drive) small and fully testable.
 
 <!-- mios-src:394b3c922176 from usr/lib/mios/agent-pipe/mios_codemode.py:4-26 -->
-
-### Validate + normalise an agent Code Mode tool-call into a...
-
-Validate + normalise an agent Code Mode tool-call into a request dict.
-
-    Returns (ok, payload). On success payload = {code, lang, timeout, net}. On
-    failure payload = {"error": "<reason>"} so the caller returns a structured
-    tool result the model can react to (no exceptions across the tool boundary).
-    DEFAULT net=False (offline jail) -- the sandbox denies the network unless the
-    agent opts in AND the deploy allows it.
-
-<!-- mios-src:186c293eec36 from usr/lib/mios/agent-pipe/mios_codemode.py:95-101 -->
 
 ### Code Mode gating (DEFAULT-OFF): only on when...
 
@@ -59,20 +42,6 @@ Code Mode gating (DEFAULT-OFF): only on when [code_mode].enable is an
     closed for a code-EXECUTION feature -- the one place we don't degrade open).
 
 <!-- mios-src:80302a148fc9 from usr/lib/mios/agent-pipe/mios_codemode.py:125-127 -->
-
-### The argv that dispatches a prepared snippet file into a...
-
-The argv that dispatches a prepared snippet file into a RUNNING sandbox
-    container via `podman exec -i`. The snippet is written to the bind-mounted
-    workspace first (the caller does that I/O); here we only build the command
-    that runs the right interpreter on it inside the jail.
-
-    `init` (optional) is the in-container Landlock PID-1 wrapper
-    (/usr/local/bin/exec-init per concepts/coderun-sandbox.md) -- when given, the
-    interpreter is run THROUGH it for the per-process kernel boundary. Pure: this
-    only assembles the list; it never runs anything.
-
-<!-- mios-src:35e58aef566d from usr/lib/mios/agent-pipe/mios_codemode.py:143-151 -->
 
 ### Verb->bash dispatch chokepoint -- the...
 
@@ -274,12 +243,13 @@ surface is byte-identical (surface-parity gate).
 
 <!-- mios-src:6cefc369b17a from usr/lib/mios/agent-pipe/mios_endpoints.py:4-17 -->
 
-### mios_registry -- versioned package + local registry...
+### mios-registry -- versioned package + local registry...
 
-mios_registry -- versioned package + local registry projection (WS-A17, the
-AIOS agent/tool packaging layer).
+mios-registry -- versioned package + local registry projection (WS-A17, the
+AIOS agent/tool packaging layer), in
+`src/mios-rs/mios-runtime/src/port/mios_registry.rs`.
 
-Pure stdlib. A "package" is a versioned, self-describing wrapper around ONE
+A "package" is a versioned, self-describing wrapper around ONE
 capability the live SSOT already defines -- a verb/tool, an agent, or a recipe.
 The registry INDEX is a flat catalogue of those packages keyed by
 author/name/version. Both are deterministic projections of the live catalogs
@@ -291,7 +261,7 @@ Path layout (when materialized):
     ai/v1/packages/<author>/<name>/<version>/mios-pkg.toml   (per-package manifest)
     ai/v1/packages/registry.json                              (the index)
 
-<!-- mios-src:8b04ab691e00 from usr/lib/mios/agent-pipe/mios_registry.py:4-18 -->
+<!-- mios-src:8b04ab691e00 from usr/libexec/mios/mios-registry:4-18 -->
 
 ### SKILLS execution cluster -- skill readers, the step engine...
 
@@ -388,6 +358,16 @@ Render a self-contained SKILL.md (operator brief L6 'closed-loop self-
     recalls it as exemplar context.
 
 <!-- mios-src:1a8135098bf2 from usr/lib/mios/agent-pipe/mios_skills.py:546-550 -->
+
+### The record of served routes
+
+`mios-gen server-routes` reads the routes agent-pipe serves from its Rust source: the routers that
+`ROUTERS` in `src/mios-rs/mios-agent-pipe/src/server/run.rs` names, and every router one of these merges.
+It writes them to `usr/share/mios/ai/v1/surface.generated.json`, one line per method and path with the
+module that answers. `mios-gen sync` runs it, and the gate's `check_surface_parity` fails when a route
+was added, dropped or moved without the record. A route whose path or method it cannot read is an error.
+
+The sections on `mios_surface.py` that follow are about the program that did this for the Python server.
 
 ### Static public-surface projection + diff for the agent-pipe...
 
@@ -1281,59 +1261,6 @@ synthesizes enriched system prompts with domain-specific technical rigor and gui
 while strictly preserving canonical project laws and OpenAI endpoint contracts.
 
 <!-- mios-src:febae7f109cf from usr/lib/mios/agent-pipe/mios_persona.py:4-11 -->
-### Hierarchical semantic context compactor and invariant...
-
-Hierarchical semantic context compactor and invariant pinning manager for MiOS agent-pipe.
-
-Monitors active session token counts, pins system invariants, and summarizes intermediate conversation turns
-into structured recaps, enabling 100k+ token sessions to proceed indefinitely with 100% intent retention.
-
-<!-- mios-src:974df998df9b from usr/lib/mios/agent-pipe/context_compactor.py:4-8 -->
-
-### mios_a2a_delegation.py — task_289 MAO-06 Identity-Aware...
-
-mios_a2a_delegation.py — task_289 MAO-06
-Identity-Aware Delegation & Progressive Payload Negotiation for A2A federation.
-
-Extends AgentCard schema with:
-  supportedInterfaces[]  — ["text", "semantic_frame", "embedding_hints"]
-  reasoning_profile      — "fast" | "deliberate" | "reflexive"
-  cost_hint              — float (relative token cost estimate)
-
-Payload negotiation selects the most compact mutually-supported format,
-targeting ~35% token reduction when semantic_frame is available on both sides.
-
-<!-- mios-src:ee9ccec20fde from usr/lib/mios/agent-pipe/mios_a2a_delegation.py:4-15 -->
-
-### mios_deliberate.py — task_285 MAO-02 Deliberative Collective...
-
-mios_deliberate.py — task_285 MAO-02
-Deliberative Collective Intelligence (DCI) — 4-archetype deliberation council
-with typed interaction grammar and Decision Packet output.
-
-Archetypes: Framer | Explorer | Challenger | Integrator
-Grammar acts: propose | challenge | evidence | reframe | synthesize | concede
-
-Decision Packet schema:
-  {
-    "chosen_actions": [...],
-    "residual_objections": [...],
-    "reopen_conditions": [...],
-    "round_count": N,
-    "consensus_score": 0.0..1.0
-  }
-
-<!-- mios-src:ed01706ece2a from usr/lib/mios/agent-pipe/mios_deliberate.py:4-20 -->
-
-### Orchestrates a single DCI deliberation session. In...
-
-Orchestrates a single DCI deliberation session.
-
-    In production each archetype is backed by an LLM call; in unit-test mode
-    the caller provides a `responder` callable that returns (act, content)
-    tuples per archetype so tests run without a live inference engine.
-
-<!-- mios-src:c81acd91ad5d from usr/lib/mios/agent-pipe/mios_deliberate.py:79-85 -->
 
 ### Distance over WORDS, not characters. A character diff is...
 
@@ -1348,65 +1275,6 @@ Distance over WORDS, not characters.
         sequences are words rather than characters.
 
 <!-- mios-src:23f41ce94db3 from usr/lib/mios/agent-pipe/mios_deliberate.py:245-254 -->
-
-### WS-AI (task_491): Semantic KV-Cache Context Compaction Engine...
-
-WS-AI (task_491): Semantic KV-Cache Context Compaction Engine & Episodic Summary Generator.
-Integrated into agent-pipe to prevent context overflow while preserving agent reasoning integrity.
-Monitors multi-turn conversation token usage; when capacity exceeds 75%, condenses intermediate tool
-executions and verbose historical logs into structured milestones while strictly preserving system/developer
-prompts, active goal constraints, and recent conversational turns.
-
-<!-- mios-src:83599ff490b9 from usr/lib/mios/agent-pipe/mios_kv_compact.py:5-11 -->
-
-### Task / CVE IDs (task_489, task_2724, CVE-2026-1001)
-
-Task / CVE IDs (task_489, task_2724, CVE-2026-1001)
-
-<!-- mios-src:ac84e5672032 from usr/lib/mios/agent-pipe/mios_kv_compact.py:60-60 -->
-
-### Compact conversation history while strictly maintaining: 1....
-
-Compact conversation history while strictly maintaining:
-        1. System / developer prompts (immutable, uncompacted at head).
-        2. Active goal / task definitions.
-        3. Most recent conversational turns (preserve_recent_turns).
-        4. Structured milestone summary replacing verbose middle turns.
-
-<!-- mios-src:801a9fd6d9f6 from usr/lib/mios/agent-pipe/mios_kv_compact.py:158-164 -->
-
-### mios_kvfork.py — task_284 task_3218 Turn-boundary preemption &...
-
-mios_kvfork.py — task_284 task_3218
-Turn-boundary preemption & snapshot-suspend-resume via llama.cpp KV-cache slot
-save/restore API (/slots endpoint).  Suspended conversations are checkpointed
-to /var/lib/mios/llamacpp/slots/ and their task row updated to `suspended`.
-
-The KV slot is keyed by session_id; the file is named
-  /var/lib/mios/llamacpp/slots/<session_id>.kv
-
-Real llama.cpp HTTP endpoint: POST /slots/<slot_id>/action
-  body: {"action": "save",   "filename": "<name>"}
-  body: {"action": "restore", "filename": "<name>"}
-  body: {"action": "erase"}
-
-<!-- mios-src:6a5a972c682c from usr/lib/mios/agent-pipe/mios_kvfork.py:4-17 -->
-
-### Manages KV-cache slot save/restore for session preemption....
-
-Manages KV-cache slot save/restore for session preemption.
-
-    In production this issues HTTP calls to the llama.cpp /slots endpoint.
-    In unit-test mode (no running server) it simulates saves/restores via the
-    local filesystem so CI does not require a live inference engine.
-
-<!-- mios-src:18e525b9a969 from usr/lib/mios/agent-pipe/mios_kvfork.py:109-115 -->
-
-### Resume a previously suspended conversation: restore its KV...
-
-Resume a previously suspended conversation: restore its KV slot.
-
-<!-- mios-src:e1ab6820c8d8 from usr/lib/mios/agent-pipe/mios_kvfork.py:148-150 -->
 
 ### mios_manifest_rag.py — task_287 MAO-04 Manifest-Guided...
 
@@ -1431,8 +1299,7 @@ manifest.json format at each node:
 Progressive disclosure retrieval over a manifest tree.
 
     `pruner` selects and re-ranks child nodes or leaf documents by
-    LLM-assisted relevance.  In dry-run / unit-test mode a simple
-    substring keyword filter serves as the pruner.
+    LLM-assisted relevance.
 
 <!-- mios-src:f36fb680fcae from usr/lib/mios/agent-pipe/mios_manifest_rag.py:49-55 -->
 
@@ -1510,42 +1377,6 @@ injected directly via `inject()` for hermetic CI testing.
 
 <!-- mios-src:860acb2f7bfd from usr/lib/mios/agent-pipe/mios_pg_events.py:4-17 -->
 
-### mios_priority_sched.py — task_283 task_3217 Engine-level...
-
-mios_priority_sched.py — task_283 task_3217
-Engine-level priority scheduling: forward x-priority header to heavy inference
-lanes (vLLM, SGLang, llama-swap) so foreground user turns preempt background
-autonomous-agent batches at the engine level.
-
-Priority scale: 1 (highest) .. 10 (lowest). Foreground user = 1. Autonomous
-agent batches = 5..10.  Values map to vLLM/SGLang priority and llama-swap
-priority_boost.
-
-<!-- mios-src:84c8f830bb1d from usr/lib/mios/agent-pipe/mios_priority_sched.py:5-14 -->
-
-### Simple priority gate — wraps outbound HTTP calls to...
-
-Simple priority gate — wraps outbound HTTP calls to inference lanes and
-    injects the priority signal.  A real production implementation would use
-    an asyncio PriorityQueue; this in-process implementation provides the
-    correct interface for unit testing and progressive enhancement.
-
-<!-- mios-src:4bec9914167d from usr/lib/mios/agent-pipe/mios_priority_sched.py:69-74 -->
-
-### mios_reputation.py — task_288 MAO-07 IntrospecLOO...
-
-mios_reputation.py — task_288 MAO-07
-IntrospecLOO (Introspective Leave-One-Out) marginal contribution evaluation
-for swarm/council agent sessions.
-
-After a multi-agent council completes, each peer's marginal utility is
-computed by evaluating the decision quality with and without that agent's
-contributions.  The delta updates the `peer_reputation` PostgreSQL table.
-
-Dry-run mode (no DB): reputation updates are accumulated in-memory.
-
-<!-- mios-src:598047d024cc from usr/lib/mios/agent-pipe/mios_reputation.py:4-14 -->
-
 ### WS-AI (task_495): Ephemeral Bubblewrap Subagent Isolation...
 
 WS-AI (task_495): Ephemeral Bubblewrap Subagent Isolation Engine with Scoped Bind-Mounts.
@@ -1555,16 +1386,6 @@ designated workspace read-write sandboxes, and strict cgroup resource constraint
 (MemoryMax=4G, CPUQuota=200%, TasksMax=256).
 
 <!-- mios-src:66a22cd88936 from usr/lib/mios/agent-pipe/mios_subagent_sandbox.py:5-11 -->
-
-### pss_regulator.py — task_916 WS-AI PSS memory budget regulator...
-
-pss_regulator.py — task_916 WS-AI
-PSS memory budget regulator and swarm agent OOM circuit breaker in agent-pipe.
-
-Enforces strict Proportional Set Size (PSS) host memory budgets across multi-agent
-swarms, allowing >1,500 concurrent background workers within a 16GB RAM limit.
-
-<!-- mios-src:00763a2eac90 from usr/lib/mios/agent-pipe/pss_regulator.py:4-10 -->
 
 ### Law 5/7
 
@@ -1582,40 +1403,6 @@ mios_pipe/db.py via _configure_db(db_url=...) -- so the stale literal here
 OVERRODE db.py's already-correct SSOT resolution. Resolve the same way it does.
 
 <!-- mios-src:6f5830056385 from usr/lib/mios/agent-pipe/server.py:716-718 -->
-
-### sse_streamer.py — task_691 WS-AI Zero-copy SSE/WebSocket token...
-
-sse_streamer.py — task_691 WS-AI
-Zero-copy SSE/WebSocket token streamer and TCP_NODELAY socket flusher.
-
-Streams chunked OpenAI-compatible token deltas over SSE and WebSockets with
-immediate socket flushing (TCP_NODELAY) and adaptive backpressure (<1ms chunk latency).
-
-Frames are `chat.completion.chunk` objects shaped exactly like the canonical
-emitter in ``mios_pipe/routing/sse.py`` so any OpenAI client can parse them, and
-every stream terminates with the ``[DONE]`` sentinel. Closing a stream wakes its
-blocked producer AND consumer, so a cancelled route never strands a task.
-
-<!-- mios-src:c57b16140c29 from usr/lib/mios/agent-pipe/sse_streamer.py:4-15 -->
-
-### Pushes token delta into client queue, measuring dispatch...
-
-Pushes token delta into client queue, measuring dispatch latency.
-
-        Returns the dispatch latency in ms, or -1.0 if the stream is gone (a
-        closed stream is NOT a 0.0ms success). A terminal `finish` is emitted as
-        its own empty-delta chunk, the way the OpenAI stream protocol specifies.
-
-<!-- mios-src:6c8767e8ebb3 from usr/lib/mios/agent-pipe/sse_streamer.py:120-125 -->
-
-### Drive one HTTP SSE response end-to-end
-
-Drive one HTTP SSE response end-to-end: emits keep-alives while idle,
-        always terminates with `[DONE]`, converts a mid-stream failure into an
-        `error` finish_reason instead of a truncated body, and retires the stream
-        on client disconnect so no producer is left blocked on a dead queue.
-
-<!-- mios-src:47270fc8a4f4 from usr/lib/mios/agent-pipe/sse_streamer.py:212-215 -->
 
 ### Consolidated from test_mios_config_audit.py (task_1006)...
 
@@ -1844,7 +1631,6 @@ Milestone M4 (WS-SEC):
 Tetragon eBPF Enforcement Plane:
 - Out-of-process Cilium Tetragon eBPF syscall probe attaching kprobe to sys_enter_connect.
 - Enforces network egress isolation with in-kernel SIGKILL and <65ms quarantine SLA.
-- Enforces Architectural Law 5 (UNIFIED-AI-REDIRECTS) with Ed25519-signed Merkle-tree cryptographic audit logging in audit_chain.py.
 
 <!-- mios-src:7e4da2f0c562 from usr/lib/mios/agent-pipe/mios_isolation.py:4-16 -->
 

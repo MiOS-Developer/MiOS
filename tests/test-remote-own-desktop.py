@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Opt-in end-to-end check of a remote connection's own MiOS desktop (MIOS_REMOTE_DESKTOP_LIVE=1): the real `mios-gen remote-desktop vnc-serve`, wayvnc, the headless desktop and an RFB client on 127.0.0.1 -- nothing starts before sign-in, the display takes the client's size, pointer and keys arrive in it, a second connection comes back to the same windows, and neither input devices nor the user manager of the machine change.
+# AI-hint: Opt-in end-to-end check (MIOS_REMOTE_DESKTOP_LIVE=1) of a remote connection's own desktop: nothing starts before sign-in, it takes the client's size and input, and a second connection finds the same windows.
 # AI-related: tools/native/mios-gen/src/nested_headless.rs, tools/native/mios-gen/src/remote_desktop.rs, tests/fixtures/mios-vnc/rfb.py, usr/share/doc/mios/remote-desktop.md
 # AI-functions: outer, Desk
 # Runs as a normal user in a sandbox with its own /tmp (X11 sockets included) and process table; needs a graphics device,

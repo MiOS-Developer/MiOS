@@ -4,9 +4,9 @@
 
 #![warn(clippy::unwrap_used, clippy::panic, clippy::todo)]
 
-mod android;
 #[cfg(target_os = "linux")]
 mod agent_apps;
+mod android;
 #[cfg(target_os = "linux")]
 mod appmenu;
 mod build_log_copy;
@@ -19,43 +19,30 @@ mod console_session;
 mod desktop;
 #[cfg(target_os = "linux")]
 mod doctor;
-mod env;
-mod summary;
 mod drift;
-mod healthcheck;
 mod enable_wants;
+mod env;
 #[cfg(target_os = "linux")]
-mod seal_composefs;
-#[cfg(target_os = "linux")]
-mod security;
+mod fetch_verify;
+#[cfg(any(target_os = "linux", windows))]
+mod folded;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
-mod fetch_verify;
-#[cfg(target_os = "linux")]
 mod head_feed;
 #[cfg(target_os = "linux")]
-mod render_cdi;
-#[cfg(target_os = "linux")]
-mod root_tree;
-mod selinux;
-mod ssot_regen;
-#[cfg(target_os = "linux")]
 mod headless;
-#[cfg(target_os = "linux")]
-mod portal_spec;
+mod healthcheck;
 #[cfg(target_os = "linux")]
 mod ide;
 #[cfg(target_os = "linux")]
-mod launcher;
-#[cfg(target_os = "linux")]
 mod lake;
 #[cfg(target_os = "linux")]
-mod placement;
-mod stateful_backup;
-mod render_small;
+mod launcher;
 #[cfg(target_os = "linux")]
-mod vfio;
+mod placement;
+#[cfg(target_os = "linux")]
+mod portal_spec;
 #[cfg(target_os = "linux")]
 mod remote_login;
 #[cfg(target_os = "linux")]
@@ -63,19 +50,34 @@ mod remote_sessions;
 #[cfg(target_os = "linux")]
 mod remote_windows;
 #[cfg(target_os = "linux")]
+mod render_cdi;
+mod render_small;
+#[cfg(target_os = "linux")]
 mod resume;
+#[cfg(target_os = "linux")]
+mod root_tree;
+#[cfg(target_os = "linux")]
+mod seal_composefs;
+#[cfg(target_os = "linux")]
+mod security;
+mod selinux;
 #[cfg(target_os = "linux")]
 mod sessions;
 #[cfg(target_os = "linux")]
 mod shaderglass;
 #[cfg(target_os = "linux")]
 mod shell_watchdog;
+#[cfg(unix)]
+mod stateful_backup;
 #[cfg(target_os = "linux")]
 mod stream_pair;
-#[cfg(target_os = "linux")]
-mod wsl_boot;
+mod summary;
 #[cfg(target_os = "linux")]
 mod tune;
+#[cfg(target_os = "linux")]
+mod vfio;
+#[cfg(target_os = "linux")]
+mod wsl_boot;
 #[cfg(target_os = "linux")]
 mod wsl_login;
 use miosd::fhs_sync;
@@ -541,16 +543,16 @@ enum Commands {
         /// sync only: regenerate just the /etc/mios/theme bridge
         #[arg(long)]
         bridge_only: bool,
-        /// sync only: global theme refresh, also apply the SSOT dotfiles to HOME (task 2028)
-        #[arg(long)]
-        apply_home: bool,
-        /// sync only: select the global theme refresh (task 2028)
+        /// sync only: refresh the theme bridge, every rendered surface and the icons
         #[arg(long)]
         global: bool,
-        /// sync only: global theme refresh preview, writes nothing (task 2028)
+        /// sync only: the --global refresh, and the home folder's files too
+        #[arg(long)]
+        apply_home: bool,
+        /// sync only: show what the --global refresh would write
         #[arg(long)]
         check: bool,
-        /// Repo/system root for the native render|capture verbs (task 2014)
+        /// Repo/system root for the render|capture|check verbs
         #[arg(long, default_value = ".")]
         root: String,
     },
@@ -571,18 +573,8 @@ enum Commands {
         #[arg(long)]
         status: bool,
     },
-    /// Phase-runtime primitives for the bash shims: log, mask, root-merge.
-    PhaseRt {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
     /// Append one validated row to the build version manifest (TSV + JSON sidecar).
     RecordVersion {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
-    /// Capture registry digests for every Quadlet image into the version manifest.
-    CaptureQuadletDigests {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -609,6 +601,7 @@ enum Commands {
     #[cfg(target_os = "linux")]
     RenderCdi(render_cdi::RenderCdiArgs),
     /// Off-Blade backup and restore of pinned stateful services ([k3s.stateful])
+    #[cfg(unix)]
     StatefulBackup {
         #[command(subcommand)]
         action: stateful_backup::StatefulBackupCommand,
@@ -650,13 +643,7 @@ enum Commands {
         #[command(subcommand)]
         action: head_feed::HeadFeedCommand,
     },
-    /// Regenerate every mios.toml-derived projection; exit non-zero if any generator fails
-    SsotRegen {
-        /// Repository / system root (default: MIOS_ROOT, else /)
-        #[arg(long)]
-        root: Option<std::path::PathBuf>,
-    },
-    /// Root-as-git-tree machinery: verify | git-init | sync (port of verify-root.sh, git-root-init.sh, mios-sync-to-root)
+    /// Root-as-git-tree machinery: verify | git-init | sync
     #[cfg(target_os = "linux")]
     Root {
         #[command(subcommand)]
@@ -807,7 +794,7 @@ enum Commands {
         #[arg(long, default_value = "/")]
         root: String,
     },
-    /// Optional graphical agent app catalog, broker preflight and disposable canary
+    /// The optional private image of graphical agent apps: plan, build, catalog, store and disposable canary
     #[cfg(target_os = "linux")]
     AgentApps {
         #[command(subcommand)]
@@ -1022,9 +1009,6 @@ enum Commands {
         /// Run only a specific drift check ID
         #[arg(long)]
         only: Option<String>,
-        /// Run differential parity check vs bash twin
-        #[arg(long)]
-        parity: bool,
     },
     /// Build-time gate for [dotfiles.registry.*]: tracked paths, HOME-relative apply.target (task 2037)
     DotfilesCheckRegistry {
@@ -1428,305 +1412,22 @@ pub enum SecretAction {
     },
 }
 
-/// Prefix + name + suffix. An ordinal prefix is a seed, not a literal.
-/// Twin of `get_dest_path` in usr/libexec/mios/mios-new.
-fn resolve_name(
-    name: &str,
-    cfg: &toml::Value,
-    repo_root: &std::path::Path,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let mut final_name = name.to_string();
-    let dest_dir = cfg.get("dest_dir").and_then(|d| d.as_str()).unwrap_or(".");
-
-    if let Some(prefix) = cfg.get("name_prefix").and_then(|p| p.as_str()) {
-        match regex::Regex::new(r"^(\d+)-$")?.captures(prefix) {
-            Some(caps) => {
-                let width = caps[1].len();
-                if !regex::Regex::new(r"^\d+-")?.is_match(&final_name) {
-                    let n = if cfg
-                        .get("name_ordinal_next")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false)
-                    {
-                        next_ordinal(&repo_root.join(dest_dir), width)
-                    } else {
-                        caps[1].parse::<u32>().unwrap_or(1)
-                    };
-                    final_name = format!("{:0width$}-{}", n, final_name, width = width);
-                }
-            }
-            None => {
-                if !final_name.starts_with(prefix) {
-                    final_name = format!("{}{}", prefix, final_name);
-                }
-            }
-        }
+/// `miosd run mios-new` with the settings and templates of the tree it is told to work in, else of this folder.
+fn scaffold(kind: &str, name: &str) -> i32 {
+    let told = ["MIOS_DRIFT_CHECK_ROOT", "MIOS_THEME_ROOT"]
+        .iter()
+        .find_map(std::env::var_os);
+    let root = std::path::PathBuf::from(told.unwrap_or_else(|| ".".into()));
+    for (name, place) in [
+        ("MIOS_DRIFT_CHECK_ROOT", ""),
+        ("MIOS_TOML_ROOT", ""),
+        ("MIOS_VENDOR_TOML", "usr/share/mios/mios.toml"),
+        ("MIOS_TEMPLATES_DIR", "usr/share/mios/templates"),
+    ] {
+        std::env::set_var(name, root.join(place));
     }
-
-    if let Some(suffix) = cfg.get("name_suffix").and_then(|s| s.as_str()) {
-        if !final_name.ends_with(suffix) {
-            final_name = format!("{}{}", final_name, suffix);
-        }
-    }
-
-    Ok(final_name)
-}
-
-/// Lowest unused ordinal in `dest_dir`. The listing IS the allocation record,
-/// so it cannot drift the way a hand-bumped `name_prefix` did. Missing or empty
-/// yields 1. Twin of `next_ordinal` in usr/libexec/mios/mios-new.
-fn next_ordinal(dest_dir: &std::path::Path, width: usize) -> u32 {
-    let mut used = std::collections::HashSet::new();
-    if let Ok(entries) = std::fs::read_dir(dest_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let digits: String = name.chars().take(width).collect();
-            if digits.len() == width
-                && digits.chars().all(|c| c.is_ascii_digit())
-                && name.chars().nth(width) == Some('-')
-            {
-                if let Ok(n) = digits.parse::<u32>() {
-                    used.insert(n);
-                }
-            }
-        }
-    }
-    let mut n = 1;
-    while used.contains(&n) {
-        n += 1;
-    }
-    n
-}
-
-fn run_scaffold(type_name: &str, name: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let repo_root = match std::env::var("MIOS_DRIFT_CHECK_ROOT")
-        .or_else(|_| std::env::var("MIOS_THEME_ROOT"))
-    {
-        Ok(r) => std::path::PathBuf::from(r),
-        Err(_) => std::env::current_dir()?,
-    };
-
-    let tmpl_file = repo_root.join("usr/share/mios/templates").join(type_name);
-    if !tmpl_file.exists() {
-        eprintln!(
-            "Error: Template for '{}' not found at {:?}",
-            type_name, tmpl_file
-        );
-        std::process::exit(1);
-    }
-
-    let toml_path = repo_root.join("usr/share/mios/mios.toml");
-    let mut placeholders: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    let mut tmpl_cfg: Option<toml::Value> = None;
-
-    if let Ok(toml_str) = std::fs::read_to_string(&toml_path) {
-        if let Ok(val) = toml_str.parse::<toml::Value>() {
-            if let Some(p_tab) = val
-                .get("templates")
-                .and_then(|t| t.get("placeholders"))
-                .and_then(|p| p.as_table())
-            {
-                for (k, v) in p_tab {
-                    if let Some(s) = v.as_str() {
-                        placeholders.insert(k.clone(), s.to_string());
-                    }
-                }
-            }
-            if let Some(t_tab) = val.get("templates").and_then(|t| t.get(type_name)) {
-                tmpl_cfg = Some(t_tab.clone());
-            }
-        }
-    }
-
-    if tmpl_file.is_dir() {
-        let dest_dir = tmpl_cfg
-            .as_ref()
-            .and_then(|c| c.get("dest_dir"))
-            .and_then(|d| d.as_str())
-            .unwrap_or("tools/native");
-        let dest_root = repo_root.join(dest_dir).join(name);
-        std::fs::create_dir_all(&dest_root)?;
-
-        let pascal_name = {
-            let words: Vec<&str> = name.split(&['-', '_'][..]).collect();
-            words
-                .iter()
-                .map(|w| {
-                    let mut c = w.chars();
-                    match c.next() {
-                        None => String::new(),
-                        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                    }
-                })
-                .collect::<String>()
-        };
-
-        fn walk_scaffold(
-            src_dir: &std::path::Path,
-            dst_dir: &std::path::Path,
-            crate_name: &str,
-            p_name: &str,
-            p_map: &std::collections::HashMap<String, String>,
-        ) -> Result<(), Box<dyn std::error::Error>> {
-            for entry in std::fs::read_dir(src_dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                let rel = path.strip_prefix(src_dir)?;
-                let target = dst_dir.join(rel);
-                if path.is_dir() {
-                    std::fs::create_dir_all(&target)?;
-                    walk_scaffold(&path, &target, crate_name, p_name, p_map)?;
-                } else if path.is_file() {
-                    let mut text = std::fs::read_to_string(&path)?;
-                    text = text.replace("{{name}}", crate_name);
-                    text = text.replace("{{PascalName}}", p_name);
-                    for (k, v) in p_map {
-                        text = text.replace(&format!("{{{{{}}}}}", k), v);
-                    }
-                    if let Some(p) = target.parent() {
-                        std::fs::create_dir_all(p)?;
-                    }
-                    std::fs::write(&target, text)?;
-                }
-            }
-            Ok(())
-        }
-
-        walk_scaffold(&tmpl_file, &dest_root, name, &pascal_name, &placeholders)?;
-
-        if type_name == "rust_crate" || type_name == "rust-crate" {
-            let gen_script = repo_root.join("tools/generate-cargo-manifests.py");
-            if gen_script.is_file() {
-                let py = if cfg!(windows) { "python" } else { "python3" };
-                let _ = std::process::Command::new(py)
-                    .arg(&gen_script)
-                    .current_dir(&repo_root)
-                    .output();
-            }
-        }
-
-        println!(
-            "Scaffolded new {} at: {}",
-            type_name,
-            dest_root.display().to_string().replace('\\', "/")
-        );
-        return Ok(());
-    }
-
-    let content = std::fs::read_to_string(&tmpl_file)?;
-
-    // Name BEFORE render: {{id}} must agree with the filename the allocator chose.
-    let final_name = match tmpl_cfg.as_ref() {
-        Some(cfg) => resolve_name(name, cfg, &repo_root)?,
-        None => name.to_string(),
-    };
-    let ordinal = regex::Regex::new(r"^(\d+)-")?
-        .captures(&final_name)
-        .map(|c| c[1].to_string());
-
-    let mut rendered = content;
-    if type_name == "adr" {
-        // The ordinal comes from whoever knows it: the caller if they numbered
-        // the name, otherwise the allocator that chose the destination.
-        let (adr_id, clean_name) =
-            if let Some(m) = regex::Regex::new(r"^(\d{4})[-_]?(.*)$")?.captures(name) {
-                (m[1].to_string(), m[2].to_string())
-            } else {
-                (
-                    ordinal.clone().unwrap_or_else(|| "0000".to_string()),
-                    name.to_string(),
-                )
-            };
-        let raw_title = clean_name.replace(['-', '_'], " ");
-        let title = if raw_title.is_empty() {
-            "New decision".to_string()
-        } else {
-            let mut c = raw_title.chars();
-            match c.next() {
-                None => String::new(),
-                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-            }
-        };
-        rendered = rendered.replace("{{id}}", &adr_id);
-        rendered = rendered.replace("{{title}}", &title);
-        rendered = rendered.replace("{{status}}", "accepted");
-    } else if type_name == "drift-check" {
-        rendered = rendered.replace("{{id}}", "99");
-        rendered = rendered.replace("{{description}}", &format!("static check for {}", name));
-    } else if type_name == "quadlet" {
-        rendered = rendered.replace("{{image}}", &format!("docker.io/library/{}:latest", name));
-        rendered = rendered.replace("{{uid}}", "1000");
-        rendered = rendered.replace("{{gid}}", "1000");
-    } else if type_name == "roadmap-ws" {
-        rendered = rendered.replace("{{id}}", &name.to_uppercase());
-        let title = name.replace('-', " ");
-        let title_cap = {
-            let mut c = title.chars();
-            match c.next() {
-                None => String::new(),
-                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-            }
-        };
-        rendered = rendered.replace("{{title}}", &title_cap);
-        rendered = rendered.replace("{{theme}}", "OS-Image & Build");
-        rendered = rendered.replace("{{status}}", "proposed");
-        rendered = rendered.replace("{{priority}}", "P2");
-        rendered = rendered.replace("{{description}}", &format!("Description of {}", name));
-        rendered = rendered.replace("{{task_title}}", &format!("Task 1 for {}", name));
-        rendered = rendered.replace("{{task_id}}", "999");
-    }
-
-    for (k, v) in &placeholders {
-        rendered = rendered.replace(&format!("{{{{{}}}}}", k), v);
-    }
-    rendered = rendered.replace("{{name}}", name);
-
-    let pascal_name = {
-        let words: Vec<&str> = name.split(&['-', '_'][..]).collect();
-        words
-            .iter()
-            .map(|w| {
-                let mut c = w.chars();
-                match c.next() {
-                    None => String::new(),
-                    Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                }
-            })
-            .collect::<String>()
-    };
-    rendered = rendered.replace("{{PascalName}}", &pascal_name);
-
-    if let Some(cfg) = tmpl_cfg {
-        if cfg.get("emit").and_then(|e| e.as_str()) == Some("stdout") {
-            print!("{}", rendered);
-            return Ok(());
-        }
-
-        let dest_path = match cfg.get("fixed_name").and_then(|f| f.as_str()) {
-            Some(fixed) => repo_root.join(fixed),
-            None => {
-                let dest_dir = cfg.get("dest_dir").and_then(|d| d.as_str()).unwrap_or(".");
-                repo_root.join(dest_dir).join(&final_name)
-            }
-        };
-
-        if let Some(parent) = dest_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        if dest_path.exists() {
-            eprintln!("Error: Target file already exists at {:?}", dest_path);
-            std::process::exit(1);
-        }
-        std::fs::write(&dest_path, rendered)?;
-        println!(
-            "Scaffolded new {} at: {}",
-            type_name,
-            dest_path.display().to_string().replace('\\', "/")
-        );
-    }
-
-    Ok(())
+    let args = ["miosd", "run", "mios-new", kind, name].map(String::from);
+    mios_runtime::dispatch(&args).unwrap_or(2)
 }
 
 fn run_render_kargs(toml_path: &str, kargs_dir: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -1906,14 +1607,13 @@ fn run_render_quadlets(_dirs: &[String]) -> Result<(), Box<dyn std::error::Error
 /// default, the retired literal) stops the build before the engine runs; the hash goes only to
 /// the engine's environment for the build secret, never to a log.
 fn operator_image_hash(root: &std::path::Path) -> Result<String, String> {
-    let cli = root.join("usr/libexec/mios/mios-credential");
-    let output = std::process::Command::new("python3")
-        .arg(&cli)
-        .arg("bake-hash")
+    let own = std::env::current_exe().map_err(|e| format!("mios-credential: {e}"))?;
+    let output = std::process::Command::new(own)
+        .args(["run", "mios-credential", "bake-hash"])
         .env("MIOS_VENDOR_TOML", root.join("usr/share/mios/mios.toml"))
         .stderr(std::process::Stdio::inherit())
         .output()
-        .map_err(|e| format!("{}: {e}", cli.display()))?;
+        .map_err(|e| format!("mios-credential: {e}"))?;
     if !output.status.success() {
         return Err(
             "no operator image password (D0): set your own password in mios.html; \
@@ -1987,20 +1687,31 @@ fn packages_section_table(doc: &toml::Value, section: &str) -> Option<toml::Valu
 }
 
 fn packages_load(path: &std::path::Path) -> Option<toml::Value> {
-    std::fs::read_to_string(path).ok()?.parse::<toml::Value>().ok()
+    std::fs::read_to_string(path)
+        .ok()?
+        .parse::<toml::Value>()
+        .ok()
 }
 
 /// `_get_raw_packages`: first cascade file declaring the section with a non-empty list.
 fn packages_raw(cascade: &[std::path::PathBuf], section: &str) -> Result<Vec<String>, PkgErr> {
     for f in cascade {
-        let Some(doc) = packages_load(f) else { continue };
+        let Some(doc) = packages_load(f) else {
+            continue;
+        };
         let Some(tbl) = packages_section_table(&doc, section) else {
             continue;
         };
         let pkgs = if packages_authoritative(&doc) {
-            let cat = f.parent().unwrap_or(std::path::Path::new(".")).join("package_sets.json");
+            let cat = f
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join("package_sets.json");
             let raw = std::fs::read_to_string(&cat).map_err(|_| {
-                PkgErr::Catalog(format!("authoritative package catalog is missing: {}", cat.display()))
+                PkgErr::Catalog(format!(
+                    "authoritative package catalog is missing: {}",
+                    cat.display()
+                ))
             })?;
             let json: serde_json::Value = serde_json::from_str(&raw).map_err(|_| {
                 PkgErr::Catalog("authoritative package_sets.json is unreadable".into())
@@ -2009,11 +1720,17 @@ fn packages_raw(cascade: &[std::path::PathBuf], section: &str) -> Result<Vec<Str
                 .as_array()
                 .and_then(|a| a.iter().find(|e| e["name"].as_str() == Some(section)))
                 .ok_or_else(|| {
-                    PkgErr::Catalog(format!("authoritative package_sets.json lacks [packages.{section}]"))
+                    PkgErr::Catalog(format!(
+                        "authoritative package_sets.json lacks [packages.{section}]"
+                    ))
                 })?;
             entry["pkgs"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default()
         } else {
             tbl.get("pkgs").map(packages_str_array).unwrap_or_default()
@@ -2028,8 +1745,12 @@ fn packages_raw(cascade: &[std::path::PathBuf], section: &str) -> Result<Vec<Str
 /// `get_package_list_setting`: first file defining the field wins, even when empty.
 fn packages_requires(cascade: &[std::path::PathBuf], section: &str) -> Vec<String> {
     for f in cascade {
-        let Some(doc) = packages_load(f) else { continue };
-        if let Some(v) = packages_section_table(&doc, section).and_then(|t| t.get("requires_sections").cloned()) {
+        let Some(doc) = packages_load(f) else {
+            continue;
+        };
+        if let Some(v) =
+            packages_section_table(&doc, section).and_then(|t| t.get("requires_sections").cloned())
+        {
             return packages_str_array(&v);
         }
     }
@@ -2038,7 +1759,9 @@ fn packages_requires(cascade: &[std::path::PathBuf], section: &str) -> Vec<Strin
 
 fn packages_enabled(cascade: &[std::path::PathBuf], section: &str) -> bool {
     for f in cascade {
-        let Some(doc) = packages_load(f) else { continue };
+        let Some(doc) = packages_load(f) else {
+            continue;
+        };
         if let Some(t) = packages_section_table(&doc, section) {
             return t.get("enable").and_then(|e| e.as_bool()) != Some(false);
         }
@@ -2061,14 +1784,18 @@ fn packages_closure(
     let pkgs = match packages_raw(cascade, section) {
         Ok(p) => p,
         Err(PkgErr::Undeclared) if !trail.is_empty() => {
-            return Err(PkgErr::Other(format!("[packages.{section}].pkgs is empty or undefined")))
+            return Err(PkgErr::Other(format!(
+                "[packages.{section}].pkgs is empty or undefined"
+            )))
         }
         Err(e) => return Err(e),
     };
     trail.push(section.to_string());
     for dep in packages_requires(cascade, section) {
         if !packages_enabled(cascade, &dep) {
-            return Err(PkgErr::Other(format!("[packages.{section}] requires disabled [packages.{dep}]")));
+            return Err(PkgErr::Other(format!(
+                "[packages.{section}] requires disabled [packages.{dep}]"
+            )));
         }
         packages_closure(cascade, &dep, trail, out)?;
     }
@@ -2181,9 +1908,35 @@ fn run_render_ports(toml_path: &str, out_path: &str) -> Result<(), Box<dyn std::
     Ok(())
 }
 
+fn main() -> std::process::ExitCode {
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(code) = mios_resolver::folded::run(folded::PROGRAMS) {
+        return code;
+    }
+    // One that is not UTF-8 is read lossily, where std::env::args() panics.
+    let args: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(code) = mios_mon::dispatch(&args) {
+        return code.into();
+    }
+    // The list of tools; the runtime names the others.
+    #[cfg(unix)]
+    if args.iter().skip(1).eq(["run"]) {
+        println!("mios-mon.py");
+    }
+    // Before the async runtime starts, so a small ported daemon carries no worker threads.
+    #[cfg(unix)]
+    if let Some(rc) = mios_runtime::dispatch(&args) {
+        std::process::exit(rc);
+    }
+    run(args);
+    std::process::ExitCode::SUCCESS
+}
+
 #[tokio::main]
-async fn main() {
-    let args: Vec<String> = std::env::args().collect();
+async fn run(args: Vec<String>) {
     let prog_name = args
         .first()
         .and_then(|a| std::path::Path::new(a).file_name())
@@ -2273,36 +2026,41 @@ async fn main() {
             names,
             dry_run,
             bridge_only,
-            apply_home,
             global,
+            apply_home,
             check,
             root,
         } => {
             if matches!(verb.as_str(), "status" | "sync") {
                 let mut a = vec![verb.clone()];
                 a.extend(names.iter().cloned());
-                if *bridge_only {
-                    a.push("--bridge-only".to_string());
-                }
-                if *global {
-                    a.push("--global".to_string());
-                }
-                if *apply_home {
-                    a.push("--apply-home".to_string());
-                }
-                if *check {
-                    a.push("--check".to_string());
-                }
+                let refresh = [
+                    (*bridge_only, "--bridge-only"),
+                    (*global, "--global"),
+                    (*apply_home, "--apply-home"),
+                    (*check, "--check"),
+                ];
+                a.extend(
+                    refresh
+                        .iter()
+                        .filter(|(on, _)| *on)
+                        .map(|(_, flag)| flag.to_string()),
+                );
                 std::process::exit(miosd::dotfiles::cmd::run(&a));
+            }
+            if !*dry_run && verb == "check" {
+                let done = miosd::dotfiles::check(std::path::Path::new(root), names);
+                std::process::exit(done.unwrap_or_else(|error| {
+                    eprintln!("[miosd] dotfiles: {error}");
+                    2
+                }));
             }
             // render|capture are ported natively (task 2014); the remaining
             // verbs still go through the engine facade (task 2009).
-            if !*dry_run && matches!(verb.as_str(), "render" | "capture" | "check") {
+            if !*dry_run && matches!(verb.as_str(), "render" | "capture") {
                 let root = std::path::Path::new(root);
                 let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-                let code = if verb == "check" {
-                    miosd::dotfiles::check::check(root, names, &mut out, &mut err)
-                } else if verb == "render" {
+                let code = if verb == "render" {
                     miosd::dotfiles::project::render(root, names, &mut out, &mut err)
                 } else {
                     miosd::dotfiles::project::capture(root, names, &mut out, &mut err)
@@ -2310,7 +2068,9 @@ async fn main() {
                 std::process::exit(code);
             }
             if root != "." {
-                eprintln!("[miosd] dotfiles: --root only applies to the render and capture verbs");
+                eprintln!(
+                    "[miosd] dotfiles: --root only applies to the render, capture and check verbs"
+                );
                 std::process::exit(2);
             }
             match miosd::dotfiles::run(verb, names, *dry_run) {
@@ -2363,10 +2123,9 @@ async fn main() {
             soft,
             list,
             only,
-            parity,
         } => {
             let root_dir = root.as_deref().unwrap_or(".");
-            drift::run_checks_cli(root_dir, *soft, *list, only.as_deref(), *parity);
+            drift::run_checks_cli(root_dir, *soft, *list, only.as_deref());
         }
         Commands::DotfilesCheckRegistry { root } => {
             std::process::exit(miosd::dotfiles::gate::run_cli(root));
@@ -2375,10 +2134,7 @@ async fn main() {
             template_type,
             name,
         } => {
-            if let Err(e) = run_scaffold(template_type, name) {
-                eprintln!("[miosd] Scaffold error: {}", e);
-                std::process::exit(1);
-            }
+            std::process::exit(scaffold(template_type, name));
         }
         Commands::ImageBuild { root, target, plan } => {
             let root = std::path::Path::new(root);
@@ -2573,6 +2329,7 @@ async fn main() {
                 }
             }
         }
+        #[cfg(unix)]
         Commands::StatefulBackup { action } => {
             if let Err(error) = stateful_backup::run(action) {
                 eprintln!("[miosd] stateful-backup: {error}");
@@ -2627,12 +2384,6 @@ async fn main() {
         Commands::HeadFeed { action } => {
             if let Err(error) = head_feed::run(action).await {
                 eprintln!("[miosd] head-feed: {error}");
-                std::process::exit(1);
-            }
-        }
-        Commands::SsotRegen { root } => {
-            if let Err(error) = ssot_regen::run(root.clone()) {
-                eprintln!("[miosd] ssot-regen: {error}");
                 std::process::exit(1);
             }
         }
@@ -2804,10 +2555,7 @@ async fn main() {
         }
         #[cfg(target_os = "linux")]
         Commands::AgentApps { action } => {
-            if let Err(error) = agent_apps::run(action) {
-                eprintln!("[miosd] agent-apps: {error}");
-                std::process::exit(1);
-            }
+            std::process::exit(agent_apps::run(action));
         }
         #[cfg(target_os = "linux")]
         Commands::Launcher { action } => {
@@ -3153,9 +2901,9 @@ async fn main() {
                 std::process::exit(code);
             }
         }
-        Commands::RecordVersion { args } => std::process::exit(mios_build::version_manifest::run_record(args)),
-        Commands::CaptureQuadletDigests { args } => std::process::exit(mios_build::version_manifest::run_capture(args)),
-        Commands::PhaseRt { args } => std::process::exit(mios_build::phase_cli::run(args)),
+        Commands::RecordVersion { args } => {
+            std::process::exit(mios_build::version_manifest::run_record(args))
+        }
         Commands::BuildProgress {
             root,
             state,
@@ -3281,7 +3029,11 @@ async fn main() {
                 std::process::exit(1);
             }
         }
-        Commands::RenderHostname { hostname, out, toml } => {
+        Commands::RenderHostname {
+            hostname,
+            out,
+            toml,
+        } => {
             if let Err(e) = render_small::render_hostname(hostname, out, toml.as_deref()) {
                 eprintln!("[miosd] {}", e);
                 std::process::exit(1);
@@ -4235,10 +3987,9 @@ fn code_server_bake_args(get: SsotGet) -> Result<Vec<String>, Box<dyn std::error
 }
 
 /// What the code-server bake copies in: newer than the IDE image, it triggers a rebuild.
-const CODE_SERVER_BAKE_SOURCES: [&str; 4] = [
+const CODE_SERVER_BAKE_SOURCES: [&str; 3] = [
     "/usr/share/mios/themes/code-server-terminal.css",
-    "/usr/libexec/mios/mios-vscode-custom-css",
-    "/usr/libexec/mios/mios-ide-native-preflight",
+    "/usr/bin/miosd",
     "/usr/share/mios/mios.toml",
 ];
 
@@ -4386,7 +4137,8 @@ fn run_registered_phase(root: &std::path::Path, identity: &str) -> Result<(), (S
                 run_render_chrony(&toml, &output).map_err(|error| (error.to_string(), 1))
             }
             mios_resolver::phases::NativeHandler::EnableWants => {
-                let text = std::fs::read_to_string(&*toml).map_err(|error| (error.to_string(), 1))?;
+                let text =
+                    std::fs::read_to_string(&*toml).map_err(|error| (error.to_string(), 1))?;
                 let plan = enable_wants::plan(&text, &phase.script).map_err(|error| (error, 1))?;
                 let dir = std::env::var("SYSTEMD_UNIT_DIR")
                     .ok()
@@ -4591,7 +4343,8 @@ struct StagedContext(std::path::PathBuf);
 impl StagedContext {
     fn new(source: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let nanos = std::time::UNIX_EPOCH.elapsed()?.as_nanos();
-        let base = std::env::var_os("TMPDIR").map_or_else(|| "/var/tmp".into(), std::path::PathBuf::from);
+        let base =
+            std::env::var_os("TMPDIR").map_or_else(|| "/var/tmp".into(), std::path::PathBuf::from);
         let dir = base.join(format!("mios-build-{}-{nanos}", std::process::id()));
         // create_dir refuses a path that is already there, also a planted link.
         std::fs::create_dir(&dir)?;
@@ -4825,11 +4578,16 @@ fi
         assert_ne!(dev.image, doc["image"]["dev_local_tag"].as_str().unwrap());
         assert_eq!(dev.recipe, "/.devcontainer/Containerfile");
         assert_eq!(dev.context, "/.devcontainer");
-        assert!(dev.args.contains(&format!("MIOS_IMAGE_REF={core_ref}")), "{dev:?}");
+        assert!(
+            dev.args.contains(&format!("MIOS_IMAGE_REF={core_ref}")),
+            "{dev:?}"
+        );
         assert_eq!(dev.base, None);
         // A local core build wins and, newer than the devcontainer stage, rebuilds it.
         let local = ide_builds(&vendor_get, &|img| img == core_local).unwrap();
-        assert!(local[0].args.contains(&format!("MIOS_IMAGE_REF={core_local}")));
+        assert!(local[0]
+            .args
+            .contains(&format!("MIOS_IMAGE_REF={core_local}")));
         assert_eq!(local[0].base.as_deref(), Some(core_local));
         // Never the full image.
         for b in builds.iter().chain(local.iter()) {
@@ -4844,10 +4602,21 @@ fi
         assert!(layer
             .args
             .contains(&format!("MIOS_CODE_SERVER_VERSION={tag}")));
-        assert!(layer.args.contains(&format!(
+        let root = format!(
             "MIOS_IDE_SYSTEM_ROOT={}",
-            doc["ide"]["system_root"].as_str().unwrap()
-        )));
+            vendor_get("ide", "system_root").unwrap()
+        );
+        assert!(layer.args.contains(&root), "{root}");
+        // Both widths ship as 0, so values of our own show which setting each one reads.
+        let widths = |s: &str, k: &str| match (s, k) {
+            ("theme.edge", "code_server_scrollbar_px") => Ok("3".into()),
+            ("theme.edge", "code_server_perimeter_px") => Ok("5".into()),
+            _ => vendor_get(s, k),
+        };
+        let wide = ide_builds(&widths, &|_| false).unwrap();
+        for want in ["CODE_SERVER_SCROLLBAR_PX=3", "CODE_SERVER_PERIMETER_PX=5"] {
+            assert!(wide[1].args.contains(&want.into()), "{want}");
+        }
         assert!(layer
             .args
             .windows(2)
@@ -4856,6 +4625,8 @@ fi
             .sources
             .iter()
             .any(|s| s.ends_with("code-server-terminal.css")));
+        // The preflight and the patcher are links to this program, so a new one rebuilds the layer.
+        assert!(layer.sources.iter().any(|s| s == "/usr/bin/miosd"));
         for b in &builds {
             assert!(b.required, "{b:?}");
             assert!(

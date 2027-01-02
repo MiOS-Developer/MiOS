@@ -16,32 +16,14 @@ description: |
 metadata:
   hermes:
     requires_tools:
-      - list_windows
-      - window_state
-      - screen_layout
-      - focus_window
-      - move_window_to_region
-      - place_window_at_pixel
-      - resize_window
-      - minimize_window
-      - maximize_window
-      - restore_window
-      - close_window
-      - windows_desktop_click
-      - windows_desktop_click_element
-      - windows_desktop_find_element_by_name
-      - windows_desktop_list_elements
-      - windows_desktop_type_text
-      - windows_desktop_press_key
-      - linux_desktop_screenshot
-      - linux_desktop_window_list
-      - linux_desktop_find_element_by_name
-      - linux_desktop_locate_element
-      - linux_desktop_click
-      - linux_desktop_type_text
-      - linux_desktop_press_key
-      - linux_desktop_press_key_combo
-      - tool_search
+      [list_windows, window_state, screen_layout, focus_window, move_window_to_region,
+       place_window_at_pixel, resize_window, minimize_window, maximize_window, restore_window,
+       close_window, windows_desktop_click, windows_desktop_click_element,
+       windows_desktop_find_element_by_name, windows_desktop_list_elements,
+       windows_desktop_type_text, windows_desktop_press_key, linux_desktop_screenshot,
+       linux_desktop_window_list, linux_desktop_find_element_by_name,
+       linux_desktop_locate_element, linux_desktop_click, linux_desktop_type_text,
+       linux_desktop_press_key, linux_desktop_press_key_combo, tool_search]
 ---
 <!-- AI-hint: Hermes skill for desktop control under MiOS: Windows-host window management and windows_desktop_* input through the Win32 broker, and Linux/Wayland linux_desktop_* control (AT-SPI first, vision fallback, WSLg and federated remote nodes); per-OS detail lives in references/windows.md and references/linux.md.
      AI-related: /usr/share/mios/hermes/skills/desktop-control/SKILL.md._, /etc/mios/ai/v1/mcp.json, /etc/mios/ai/v1/a2a-peers.json, mios-computer-use, mios-pc-control, mios-pc-vision, mios-grounding, mios-computer-use-server, mios-env-probe

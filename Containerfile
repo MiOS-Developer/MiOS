@@ -185,7 +185,7 @@ RUN --mount=type=bind,from=core-context,source=/ctx,target=/ctx,ro \
     MIOS_THEME_ROOT=/ctx MIOS_TOML_ROOT=/ctx MIOS_TOML=/ctx/usr/share/mios/mios.toml \
         MIOS_VENDOR_TOML=/ctx/usr/share/mios/mios.toml \
         MIOS_HOST_TOML=/nonexistent MIOS_USER_TOML=/nonexistent \
-        python3 -I /ctx/usr/libexec/mios/mios-portal-tree verify-image-context \
+        /usr/bin/miosd run mios-portal-tree verify-image-context \
             --phase-list "$_portal_plan" --run /ctx/artifacts/portal; \
     rm -f "$_portal_plan"; \
     bash /tmp/build/automation/55-native-build.sh --toolchain; \
@@ -206,7 +206,7 @@ RUN --mount=type=bind,from=core-context,source=/ctx,target=/ctx,ro \
     mios-gen sync --root /tmp/build; \
     CTX=/tmp/build bash /tmp/build/automation/01-system-files-overlay.sh; \
     install_packages_strict mcp; \
-    python3.13 /tmp/build/usr/libexec/mios/mios-mcp-server --install-native --source-root /tmp/build; \
+    /usr/libexec/mios/mios-mcp-server --install-native --source-root /tmp/build; \
     chmod +x /tmp/build/automation/build.sh /tmp/build/automation/*.sh 2>/dev/null || true; \
     chmod +x /usr/libexec/mios/copy-build-log.sh 2>/dev/null || true; \
     CTX=/tmp/build MIOS_QUADLET_DEPLOY_ROOT=/ /tmp/build/automation/build.sh; \
@@ -234,8 +234,9 @@ RUN --mount=type=bind,from=core-context,source=/ctx,target=/ctx,ro \
 RUN bootc completion bash > /etc/bash_completion.d/bootc
 CMD ["/sbin/init"]
 RUN set -eu; \
-    skips="$(python3 -c 'import tomllib;t=tomllib.load(open("/usr/share/mios/mios.toml","rb"));print(" ".join("--skip "+n for n in t.get("build",{}).get("lint",{}).get("skip",[])))')"; \
-    bootc container lint --fatal-warnings ${skips}
+    skips="$(/usr/bin/mios-toml-get --from /usr/share/mios/mios.toml --lines 'build.lint.skip?')"; \
+    set --; for lint in ${skips}; do set -- "$@" --skip "$lint"; done; \
+    bootc container lint --fatal-warnings "$@"
 
 # CORE-01: no bootstrap COPY, overlay, compiler install or inherited phase replay.
 # The driver passes the inspected local ID with pulls disabled. The rootfs
@@ -302,19 +303,19 @@ RUN find /usr/lib/containers/storage \( -type d ! -perm -055 -o -type f ! -perm 
 
 CMD ["/sbin/init"]
 
+# BOOT-02: OpenSCAP / oscap-im compliance gate driven solely by [compliance] in mios.toml.
+# Skip rules live exclusively in [compliance].oscap_skip_rules (never hardcoded here).
+# Offline builds without SCAP content defer gracefully when MIOS_COMPLIANCE_OFFLINE=1.
+RUN set -eu; \
+    offline_flag=""; \
+    if [ "${MIOS_COMPLIANCE_OFFLINE}" = "1" ]; then offline_flag="--allow-missing-scap"; fi; \
+    /usr/bin/miosd run mios-build-step oscap-im-gate --toml /usr/share/mios/mios.toml --root / ${offline_flag}
+
 # No `ostree container commit`: the base is now rechunked (chunkah) without /sysroot/ostree/repo,
 # so that deprecated command fails ("Not in an ostree-based container environment"). Its own
 # notice names its replacement, the lint below.
 # Fatal on warnings; lint names to skip come from [build.lint].skip in the image's own SSOT.
 RUN set -eu; \
-    skips="$(python3 -c 'import tomllib;t=tomllib.load(open("/usr/share/mios/mios.toml","rb"));print(" ".join("--skip "+n for n in t.get("build",{}).get("lint",{}).get("skip",[])))')"; \
-    bootc container lint --fatal-warnings ${skips}
-
-# BOOT-02: OpenSCAP / oscap-im compliance gate driven solely by [compliance] in mios.toml.
-# Skip rules live exclusively in [compliance].oscap_skip_rules (never hardcoded here).
-# Offline builds without SCAP content defer gracefully when MIOS_COMPLIANCE_OFFLINE=1.
-RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
-    set -eu; \
-    offline_flag=""; \
-    if [ "${MIOS_COMPLIANCE_OFFLINE}" = "1" ]; then offline_flag="--allow-missing-scap"; fi; \
-    python3 /ctx/automation/lib/oscap-im-gate.py --toml /usr/share/mios/mios.toml --root / ${offline_flag}
+    skips="$(/usr/bin/mios-toml-get --from /usr/share/mios/mios.toml --lines 'build.lint.skip?')"; \
+    set --; for lint in ${skips}; do set -- "$@" --skip "$lint"; done; \
+    bootc container lint --fatal-warnings "$@"

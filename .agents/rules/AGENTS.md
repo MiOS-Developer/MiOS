@@ -38,7 +38,7 @@ When executing in CI/CD pipeline cycles or automated dev-loops:
    - `src/mios-rs/target/debug/mios-gate credential-literals --root /workspaces/MiOS`
    - `src/mios-rs/target/debug/mios-gate version-literals-ssot --root /workspaces/MiOS`
    - `src/mios-rs/target/debug/mios-gate signature-policy --root /workspaces/MiOS`
-   - `python3 tools/ci-suites.py --check`
+   - `bash tools/lib/native.sh mios-gate ci-suites.py --check`
 4. **Projection Synchronization**: Run `bash ./tools/sync-generated.sh` whenever FHS targets, ports, units, or tools are modified. The git index must be clean with 0 unprojected diffs.
 5. **Lossless Merge & Preservation**: Never delete, clobber, or drop code without verifying migration and preservation.
 
@@ -63,6 +63,6 @@ Report a missing live capability before dispatching any work.
 
 ## 7. Agent definitions
 
-The specialist roles are hand-written in `.agents/agents/<role>.md`. `tools/render-mios-workspace-agent.py`
+The specialist roles are hand-written in `.agents/agents/<role>.md`. `tools/lib/native.sh mios-gen render-mios-workspace-agent.py`
 projects them (with `usr/share/mios/ai/mios-workspace-agent.md`) into `.agents/subagents.json`,
 `.claude/agents/<role>.md` and each CLI's `mios-workspace` agent; edit the sources, then re-run it.

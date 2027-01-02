@@ -4,7 +4,7 @@
 //! (no newline translation, mode preserved, atomic rename). `capture` turns a
 //! committed artifact back into a template by replacing palette hex with
 //! `@MIOS:token@`, and refuses to write when a re-render would not reproduce the
-//! artifact byte-for-byte. Merge kinds are still owned by the Python engine.
+//! artifact byte-for-byte. Merge kinds are for mios-dotfiles-render alone.
 
 use super::registry::{Registry, Surface, SurfaceKind};
 use super::template::{self, LiteralStyle};
@@ -83,7 +83,11 @@ pub fn resolved_for(ssot: &Ssot, section: Option<&str>) -> Result<Vec<(String, S
         let floor = exact.floor();
         let diff = exact - floor;
         let r = if (diff - 0.5).abs() < 1e-9 {
-            if (floor as i64) % 2 == 0 { floor } else { floor + 1.0 }
+            if (floor as i64) % 2 == 0 {
+                floor
+            } else {
+                floor + 1.0
+            }
         } else {
             exact.round()
         };
@@ -107,7 +111,10 @@ pub fn resolved_for(ssot: &Ssot, section: Option<&str>) -> Result<Vec<(String, S
     if let (Some(inset), Some(top), Some(rounding)) = (inset, top, rounding) {
         let pad = inset.max(rounding - top.div_euclid(2));
         out.push(("panel.pad_px".into(), pad.to_string()));
-        out.push(("panel.inner_radius_px".into(), (rounding - pad).max(0).to_string()));
+        out.push((
+            "panel.inner_radius_px".into(),
+            (rounding - pad).max(0).to_string(),
+        ));
     }
     Ok(out)
 }
@@ -132,7 +139,9 @@ pub fn flatten_kargs_dir(dir: &Path) -> Result<String, String> {
     let mut args: Vec<String> = Vec::new();
     for path in files {
         let raw = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let doc: toml::Value = raw.parse().map_err(|e| format!("{}: {e}", path.display()))?;
+        let doc: toml::Value = raw
+            .parse()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         if let Some(arr) = doc.get("kargs").and_then(toml::Value::as_array) {
             for item in arr {
                 let s = item
@@ -156,15 +165,18 @@ pub fn derive(root: &Path, ssot: &Ssot, surface: &Surface) -> Result<String, Str
     }
     let text = fs::read_to_string(root.join(&surface.template))
         .map_err(|e| format!("{}: {e}", surface.template))?;
-    let resolved: HashMap<String, String> =
-        resolved_for(ssot, surface.section.as_deref())?.into_iter().collect();
+    let resolved: HashMap<String, String> = resolved_for(ssot, surface.section.as_deref())?
+        .into_iter()
+        .collect();
     template::derive_template(&text, &resolved, &ssot.merged, style_of(surface))
         .map_err(|e| format!("{}: {e}", surface.name))
 }
 
 /// Temp file beside the target, then rename; an existing target's mode is kept.
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    let dir = path.parent().ok_or_else(|| format!("{}: no parent", path.display()))?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("{}: no parent", path.display()))?;
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = dir.join(format!(
         ".{}.{}.tmp",
@@ -191,7 +203,11 @@ fn select<'a>(registry: &'a Registry, names: &[String]) -> Result<Vec<&'a Surfac
     }
     names
         .iter()
-        .map(|n| registry.get(n).ok_or_else(|| format!("unknown surface {n:?}")))
+        .map(|n| {
+            registry
+                .get(n)
+                .ok_or_else(|| format!("unknown surface {n:?}"))
+        })
         .collect()
 }
 
@@ -207,11 +223,23 @@ pub fn render(root: &Path, names: &[String], out: &mut dyn Write, err: &mut dyn 
                 _ => src.is_file(),
             };
             if !exists {
-                let _ = writeln!(err, "{TAG} skip {}: no template ({}) -- run `capture {}`", surface.name, surface.template, surface.name);
+                let _ = writeln!(
+                    err,
+                    "{TAG} skip {}: no template ({}) -- run `capture {}`",
+                    surface.name, surface.template, surface.name
+                );
                 continue;
             }
-            if !matches!(surface.kind, SurfaceKind::Template | SurfaceKind::KargsFlatten) {
-                let _ = writeln!(err, "{TAG} skip {}: kind={} is rendered by the Python engine only", surface.name, surface.kind.as_str());
+            if !matches!(
+                surface.kind,
+                SurfaceKind::Template | SurfaceKind::KargsFlatten
+            ) {
+                let _ = writeln!(
+                    err,
+                    "{TAG} skip {}: kind={} is rendered by mios-dotfiles-render only",
+                    surface.name,
+                    surface.kind.as_str()
+                );
                 continue;
             }
             let bytes = derive(root, &ssot, surface)?;
@@ -239,7 +267,9 @@ pub fn hex_to_tokens(text: &str, tmap: &HashMap<String, String>) -> (String, usi
     while let Some(pos) = rest.find('#') {
         out.push_str(&rest[..pos]);
         let tail = &rest[pos..];
-        let cand = tail.get(..7).filter(|c| c[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+        let cand = tail
+            .get(..7)
+            .filter(|c| c[1..].bytes().all(|b| b.is_ascii_hexdigit()));
         let boundary = cand.is_some_and(|c| !tail[c.len()..].chars().next().is_some_and(is_word));
         match (cand, boundary) {
             (Some(c), true) => {
@@ -301,7 +331,11 @@ pub fn capture(root: &Path, names: &[String], out: &mut dyn Write, err: &mut dyn
             continue;
         }
         let Ok(original) = fs::read_to_string(root.join(&surface.target)) else {
-            let _ = writeln!(err, "{TAG} capture {name}: artifact absent ({})", surface.target);
+            let _ = writeln!(
+                err,
+                "{TAG} capture {name}: artifact absent ({})",
+                surface.target
+            );
             rc = 1;
             continue;
         };
@@ -317,7 +351,11 @@ pub fn capture(root: &Path, names: &[String], out: &mut dyn Write, err: &mut dyn
             rc = 1;
             continue;
         }
-        let _ = writeln!(out, "{TAG} captured {name}: {n} token(s) -> {} (round-trip verified)", surface.template);
+        let _ = writeln!(
+            out,
+            "{TAG} captured {name}: {n} token(s) -> {} (round-trip verified)",
+            surface.template
+        );
     }
     rc
 }

@@ -7,5 +7,5 @@ edition.workspace = true
 description = "Severity-gated pass/fail verdict over an OpenSCAP results file"
 
 [dependencies]
-quick-xml = "0.41"
+roxmltree = "0.21"
 

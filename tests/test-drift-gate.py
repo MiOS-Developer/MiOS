@@ -1,14 +1,25 @@
 #!/usr/bin/env python3
-# AI-hint: The drift-gate suite: planted-violation and contract cases for 98-drift-checks.sh checks that have no other negative test, one section per originating task; new cases for a drift check extend this file rather than adding a tests/test-task-* file.
-# AI-related: automation/98-drift-checks.sh, tools/drift-checks.py, tests/drift-gate-negatives.sh, usr/share/mios/mios.toml [ci.tiers]
+# AI-hint: The drift-gate suite: planted-violation and contract cases for 98-drift-checks.sh checks that have no other negative test, one section per originating task; a check written in Rust has its cases in the table of its own module, and new cases for a shell drift check extend this file rather than adding a tests/test-task-* file.
+# AI-related: automation/98-drift-checks.sh, src/mios-rs/mios-gate/src/port/mod.rs, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs, usr/share/mios/mios.toml [ci.tiers]
 """Run: python3 tests/test-drift-gate.py            (every section)
-        python3 tests/test-drift-gate.py task_1657_Ratchet   (one class)
+        python3 tests/test-drift-gate.py task_1657_T   (one class)
 
-Each section is the body of one former per-task test file, moved here without
-edits and wrapped in a function so its helpers and constants keep their names.
+Each section is the body of one former per-task test file, wrapped in a function
+so its helpers and constants keep their names.
 """
 from __future__ import annotations
+import os
+import subprocess
 import unittest
+
+
+def _tool(name, *args, **options):
+    """Run a tool that is built into miosd; skip the calling case when there is no build."""
+    launcher = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools/lib/miosd.sh")
+    done = subprocess.run([launcher, name, *map(str, args)], capture_output=True, text=True, timeout=60, **options)
+    if done.returncode == 127:
+        raise unittest.SkipTest(done.stderr.strip())
+    return done
 
 
 def _adopt(tag, classes):
@@ -91,7 +102,7 @@ def _section_task_1686():
     TOML = os.path.join(REPO, "usr", "share", "mios", "mios.toml")
     SHIM = "#!/bin/bash\nexec /usr/libexec/mios/mios-foo \"$@\"\n"
     FAT = "#!/bin/bash\n" + "".join("echo step %d\n" % i for i in range(30))
-    PORTED = ('\n[langx.ported.foo]\ntoggle = "use_compiled_ainode"\n'
+    PORTED = ('\n[langx.ported.foo]\ntoggle = "use_compiled_foo"\n'
               'bash = "usr/libexec/mios/foo"\nfixture = "tests/golden/foo.json"\n')
 
 
@@ -110,6 +121,9 @@ def _section_task_1686():
                 shutil.copyfile(os.path.join(REPO, fixture), dest)
             if retired is not None:
                 txt = txt.replace("retired = []", "retired = %s" % retired, 1)
+            # The planted verb is served by its compiled port.
+            txt = txt.replace("\n[migration]\n", "\n[migration]\nuse_compiled_foo = true\n", 1)
+            self.assertIn("use_compiled_foo = true", txt)
             open(os.path.join(d, "usr/share/mios/mios.toml"), "w").write(txt + extra)
             for rel, body in (files or {}).items():
                 os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
@@ -159,200 +173,6 @@ def _section_task_1686():
 _adopt("task_1686", _section_task_1686())
 
 
-def _section_task_2185():
-    import os
-    import subprocess
-    import tempfile
-    import unittest
-
-    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    GATE = os.path.join(ROOT, "automation", "98-drift-checks.sh")
-    GOOD = '#!/usr/bin/env bash\nexec "${MIOS_FOO_BIN:-/usr/libexec/mios/mios-foo}" "$@"\n'
-
-
-    def run(root):
-        env = dict(os.environ, MIOS_DRIFT_CHECK_ROOT=root, MIOS_DRIFT_CHECK_SOFT="0",
-                   MIOS_GATE_BIN=os.getenv("MIOS_GATE_BIN", os.path.join(ROOT, "src/mios-rs/target/debug/mios-gate")))
-        return subprocess.run(["bash", GATE, "check_shim_delegates"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
-
-
-    def scaffold(root, shim, members='"mios-foo"', crate="mios-foo", src=True):
-        def w(rel, txt):
-            p = os.path.join(root, rel)
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, "w") as f:
-                f.write(txt)
-        w("usr/share/mios/mios.toml", '[langx.ported.foo]\ntoggle = "t"\nfixture = "x"\n'
-          'bash = "usr/libexec/mios/foo"\ncrate = "%s"\n' % crate)
-        w("tools/native/Cargo.toml", "[workspace]\nmembers = [%s]\n" % members)
-        w("tools/native/mios-foo/Cargo.toml", '[package]\nname = "mios-foo"\n')
-        if members == '"other"':
-            w("tools/native/other/Cargo.toml", '[package]\nname="other"\n')
-            w("tools/native/other/src/main.rs", "fn main(){}")
-        if not src:
-            w("tools/native/mios-foo/src/lib.rs", "")
-        if src:
-            w("tools/native/mios-foo/src/main.rs", "fn main(){}\n")
-        if shim is not None:
-            w("usr/libexec/mios/foo", shim)
-
-
-    class T(unittest.TestCase):
-        def check(self, ok, needle="", shim=GOOD, **kw):
-            with tempfile.TemporaryDirectory() as d:
-                scaffold(d, shim, **kw)
-                r = run(d)
-                self.assertEqual(r.returncode == 0, ok, r.stdout)
-                self.assertIn(needle, r.stdout)
-
-        def test_thin_shim_passes(self):
-            self.check(True, "1 ported")
-
-        def test_bare_name_passes(self):
-            self.check(True, shim='#!/usr/bin/env bash\nexec mios-foo "$@"\n')
-
-        def test_no_exec_fails(self):
-            self.check(False, "no `exec` line", shim='#!/usr/bin/env bash\n/usr/libexec/mios/mios-foo "$@"\n')
-
-        def test_other_binary_fails(self):
-            self.check(False, "no `exec` line", shim="#!/usr/bin/env bash\nexec /usr/bin/true\n")
-
-            self.check(False, "no `exec` line", shim="exec /usr/bin/not-mios-foo\n")
-            self.check(False, "no `exec` line", shim="exec true\nexec mios-foo\n")
-
-        def test_comment_does_not_count(self):
-            self.check(False, "no `exec` line", shim="#!/usr/bin/env bash\n# exec mios-foo\nexec /usr/bin/true\n")
-
-        def test_not_member_fails(self):
-            self.check(False, "not a workspace member", members='"other"')
-
-        def test_no_src_fails(self):
-            self.check(False, "matching binary target", src=False)
-
-        def test_missing_shim_fails(self):
-            self.check(False, "is missing", shim=None)
-
-        def test_real_tree_passes(self):
-            r = run(ROOT)
-            self.assertEqual(r.returncode, 0, r.stdout)
-            self.assertIn("2 ported", r.stdout)
-
-        def test_gate_registered(self):
-            with open(os.path.join(ROOT, "automation", "98-drift-checks.sh")) as f:
-                self.assertIn("\n    _run_check check_shim_delegates\n", f.read())
-    return [T]
-_adopt("task_2185", _section_task_2185())
-
-
-# ---- cases moved unchanged from tests/test-task-1694-migrate-systemd-execstart-references.py ----
-def _section_task_1694():
-    """Task 1694: ExecStart-resolves gate (tools/check-runtime.py exec-start-resolves)."""
-    import os
-    import shutil
-    import subprocess
-    import sys
-    import tempfile
-    import unittest
-
-    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    GATE = os.path.join(ROOT, "tools", "check-runtime.py")
-    UNIT_DIR = "usr/lib/systemd/system"
-
-
-    def run_gate(root):
-        env = dict(os.environ, MIOS_DRIFT_ROOT=root)
-        return subprocess.run([sys.executable, GATE, "exec-start-resolves"], cwd=root,
-                              env=env, capture_output=True, text=True)
-
-
-    class Scratch(unittest.TestCase):
-        def setUp(self):
-            self.root = tempfile.mkdtemp(prefix="mios-t1694-")
-            os.makedirs(os.path.join(self.root, UNIT_DIR))
-            os.makedirs(os.path.join(self.root, "usr/libexec/mios"))
-            os.makedirs(os.path.join(self.root, "usr/share/mios"))
-            self.toml('["built_libexec" = []]')
-
-        def tearDown(self):
-            shutil.rmtree(self.root, ignore_errors=True)
-
-        def toml(self, _unused=None, built='[]'):
-            with open(os.path.join(self.root, "usr/share/mios/mios.toml"), "w") as f:
-                f.write("[unit_projection]\nbuilt_libexec = %s\n" % built)
-
-        def tool(self, name, mode=0o755):
-            p = os.path.join(self.root, "usr/libexec/mios", name)
-            open(p, "w").write("#!/bin/sh\n")
-            os.chmod(p, mode)
-
-        def unit(self, name, line):
-            with open(os.path.join(self.root, UNIT_DIR, name), "w") as f:
-                f.write("[Service]\n%s\n" % line)
-
-
-    class GateBehaviour(Scratch):
-        def setUp(self):
-            super().setUp()
-            self.toml(built='[]')
-
-        def test_resolving_prefixed_units_pass(self):
-            self.tool("a")
-            self.tool("b")
-            self.unit("a.service", "ExecStart=-/usr/libexec/mios/a --x")
-            self.unit("b.service", "ExecStartPre=+/usr/libexec/mios/b")
-            r = run_gate(self.root)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-
-        def test_dangling_target_fails_even_with_dash_prefix(self):
-            self.unit("a.service", "ExecStart=-/usr/libexec/mios/gone")
-            r = run_gate(self.root)
-            self.assertEqual(r.returncode, 1)
-            self.assertIn("dangling", r.stdout)
-
-        def test_non_executable_target_fails(self):
-            self.tool("a", mode=0o644)
-            self.unit("a.service", "ExecStart=/usr/libexec/mios/a")
-            r = run_gate(self.root)
-            self.assertEqual(r.returncode, 1)
-            self.assertIn("not an executable", r.stdout)
-
-        def test_dropin_is_scanned(self):
-            d = os.path.join(self.root, UNIT_DIR, "a.service.d")
-            os.makedirs(d)
-            open(os.path.join(d, "x.conf"), "w").write("[Service]\nExecStartPost=@/usr/libexec/mios/nope\n")
-            r = run_gate(self.root)
-            self.assertEqual(r.returncode, 1)
-
-        def test_declared_built_binary_resolves_but_undeclared_does_not(self):
-            self.unit("a.service", "ExecStart=/usr/libexec/mios/built")
-            self.toml(built='["built"]')
-            self.assertEqual(run_gate(self.root).returncode, 0)
-            self.toml(built='[]')
-            self.assertEqual(run_gate(self.root).returncode, 1)
-
-        def test_missing_built_list_and_empty_subject_fail(self):
-            self.tool("a")
-            self.unit("a.service", "ExecStart=/usr/libexec/mios/a")
-            open(os.path.join(self.root, "usr/share/mios/mios.toml"), "w").write("[unit_projection]\n")
-            self.assertEqual(run_gate(self.root).returncode, 1)
-            self.toml(built='[]')
-            os.remove(os.path.join(self.root, UNIT_DIR, "a.service"))
-            self.assertEqual(run_gate(self.root).returncode, 1)
-
-
-    class RealTree(unittest.TestCase):
-        def test_real_tree_resolves(self):
-            r = run_gate(ROOT)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-
-        def test_gate_wired_into_drift_checks(self):
-            src = open(os.path.join(ROOT, "automation/98-drift-checks.sh")).read()
-            self.assertIn("check_exec_start_resolves\n", src)
-            self.assertIn("exec-start-resolves", src)
-    return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
-_adopt("task_1694", _section_task_1694())
-
-
 # ---- cases moved unchanged from tests/test-task-1712-pin-audit-python-third.py ----
 def _section_task_1712():
     # AI-hint: task_1712 -- 90-generate-sbom.sh freezes the agent venv into a pinned constraints.lock + CycloneDX components; SSOT [sbom.python] names the imports that need a manifest entry.
@@ -376,6 +196,13 @@ def _section_task_1712():
             env = dict(os.environ, MIOS_USR_DIR=str(d / "usr"), MIOS_TOML=str(toml),
                        MIOS_SBOM_PY_FREEZE_FILE=str(f), MIOS_SBOM_PY_ONLY="1",
                        MIOS_VERSION_OVERRIDE="9.9.9")
+            # The script starts the installed programs; here their places are taken by this checkout's.
+            built = os.environ.get("MIOS_MIOSD_BIN", "")
+            for name, code in (("MIOS_TOML_GET", f"exec bash '{ROOT}/tools/lib/native.sh' mios-toml-get"),
+                               ("MIOS_MIOSD_BIN", f"shift; MIOS_MIOSD_BIN='{built}' exec bash '{ROOT}/tools/lib/miosd.sh'")):
+                (d / name).write_text(f'#!/bin/sh\n{code} "$@"\n')
+                (d / name).chmod(0o755)
+                env[name] = str(d / name)
             p = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
             art = d / "usr" / "artifacts" / "sbom"
             lock = art / "constraints.lock"
@@ -467,25 +294,12 @@ def _section_task_1736():
     SANCTIONED = "#!/usr/bin/env python3"
 
 
-    def first_line(rel):
-        with open(os.path.join(ROOT, rel), "rb") as f:
-            return f.readline().decode().rstrip("\r\n")
-
-
     def run_check(root):
         env = dict(os.environ, MIOS_DRIFT_CHECK_ROOT=root)
         return subprocess.run(["bash", GATE, CHECK], env=env, capture_output=True, text=True)
 
 
     class ShebangTests(unittest.TestCase):
-        def test_two_tools_use_sanctioned_shebang(self):
-            for t in ("mios-cdp-fetch", "mios-smart-resize"):
-                self.assertEqual(first_line("usr/libexec/mios/" + t), SANCTIONED)
-
-        def test_no_venv_interpreter_in_the_two_shebangs(self):
-            for t in ("mios-cdp-fetch", "mios-smart-resize"):
-                self.assertNotIn(".venv", first_line("usr/libexec/mios/" + t))
-
         def _scratch(self, shebang):
             tmp = tempfile.TemporaryDirectory()
             self.addCleanup(tmp.cleanup)
@@ -613,7 +427,7 @@ def _section_task_1747():
             self.assertIn("VIOLATION", out)
 
         def test_gate_is_wired_into_run_list(self):
-            self.assertRegex(DRIFT.read_text(), r"(?m)^    check_agentpipe_coverage$")
+            self.assertRegex(DRIFT.read_text(), r"(?m)^    _run_check check_agentpipe_coverage$")
     return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
 _adopt("task_1747", _section_task_1747())
 
@@ -622,9 +436,13 @@ _adopt("task_1747", _section_task_1747())
 def _section_task_1772():
     """task 1772: code_mode is sandbox-only, degrade-closed, and never eval/execs model output."""
     import asyncio
+    import hashlib
     import json
     import os
+    import pathlib
+    import shutil
     import sys
+    import tempfile
     import unittest
     from unittest import mock
 
@@ -661,26 +479,10 @@ def _section_task_1772():
             self.assertRegex(txt, r"(?m)^codemode_require_sandbox\s*=\s*true")
 
 
-    class ExecPath(unittest.TestCase):
-        def test_only_sandbox_containers(self):
-            argv = cm.sandbox_exec_argv("mios-coderun-sandbox-cm-abc", "python", "/work/s.py")
-            self.assertEqual(argv[:3], ["podman", "exec", "-i"])
-            for bad in ("", "host", "mios-coderun-sandbox-", "other-mios-coderun-sandbox-x", None):
-                with self.assertRaises(ValueError):
-                    cm.sandbox_exec_argv(bad, "python", "/work/s.py")
-
-        def test_profile_selection(self):
-            self.assertEqual(cm.sandbox_exec_argv("mios-coderun-sandbox-a", "bash", "/w")[-2:], ["bash", "/w"])
-            self.assertEqual(cm.sandbox_exec_argv("mios-coderun-sandbox-a", "ruby", "/w")[-2:], ["python3", "/w"])
-            self.assertFalse(cm.net_allowed({"allow_net": False}, True))
-            self.assertTrue(cm.net_allowed({"allow_net": True}, True))
-
-
     class NoDynamicExec(unittest.TestCase):
         def test_clean_modules(self):
-            for p in (os.path.join(AP, "mios_codemode.py"),
-                      os.path.join(ROOT, "usr/libexec/mios/mios-coderun-codemode")):
-                self.assertEqual(cm.find_dynamic_exec(open(p).read()), [], p)
+            p = os.path.join(AP, "mios_codemode.py")
+            self.assertEqual(cm.find_dynamic_exec(open(p).read()), [], p)
 
         def test_planted_violation_detected(self):
             self.assertEqual(cm.find_dynamic_exec("x = eval(code)\n"), [(1, "eval")])
@@ -714,8 +516,74 @@ def _section_task_1772():
             self.assertIn("refusing", why)
 
 
+    class Runner(unittest.TestCase):
+        """mios-coderun-codemode with a stand-in podman that records its calls and runs nothing."""
+
+        def setUp(self):
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            self.dir = pathlib.Path(tmp.name)
+            self.podman = self.dir / "podman"
+            self.podman.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "with open(os.environ['PODMAN_LOG'], 'a') as log:\n"
+                "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                "print(os.environ['PODMAN_RUNNING'] if sys.argv[1] == 'container' else 'from the sandbox')\n")
+            self.podman.chmod(0o755)
+            self.log = self.dir / "log"
+            self.work = self.dir / "work"
+            self.marker = self.dir / "ran-on-the-host"
+
+        def run_code(self, session, lang, code, podman=None, running="true", settings="enable = true",
+                     required="true"):
+            toml = self.dir / "mios.toml"
+            toml.write_text(f"[code_mode]\n{settings}\n[migration]\ncodemode_require_sandbox = {required}\n")
+            env = dict(os.environ, HOME=str(self.dir), MIOS_TOML=str(toml), PODMAN_LOG=str(self.log),
+                       PODMAN_RUNNING=running, MIOS_PODMAN_BIN=podman or str(self.podman),
+                       MIOS_CODERUN_SESSION_BIN="mios-no-such-session",
+                       MIOS_CODEMODE_WORKSPACE_ROOT=str(self.work), MIOS_CODERUN_INIT="/usr/local/bin/exec-init")
+            done = _tool("mios-coderun-codemode", "--session", session, "--lang", lang, input=code, env=env)
+            self.assertFalse(self.marker.exists(), "the snippet ran outside the sandbox")
+            calls = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+            return done.returncode, json.loads(done.stdout), [call for call in calls if call[0] != "container"]
+
+        def test_the_snippet_only_runs_in_its_sandbox_container(self):
+            for session in ("cm-abc", "host", f"x; touch {self.marker}", f"$(touch {self.marker})", "../../other"):
+                for lang, code, tail in (
+                        ("bash", f"touch {self.marker}\n", ["bash", "/work/snippet.sh"]),
+                        ("python", f"open({str(self.marker)!r}, 'w')\n", ["python3", "/work/snippet.py"])):
+                    with self.subTest(session=session, lang=lang):
+                        self.log.unlink(missing_ok=True)
+                        rc, reply, execs = self.run_code(session, lang, code)
+                        sid = "cm-" + hashlib.sha256(session.encode()).hexdigest()[:16]
+                        self.assertEqual((rc, reply["ok"], reply["sandboxed"], reply["stdout"]),
+                                         (0, True, True, "from the sandbox\n"))
+                        self.assertEqual(execs, [["exec", "-i", f"mios-coderun-sandbox-{sid}",
+                                                  "/usr/local/bin/exec-init", *tail]])
+                        self.assertEqual((self.work / sid / tail[1].rpartition("/")[2]).read_text(), code)
+
+        def test_no_running_container_is_a_refusal(self):
+            rc, reply, execs = self.run_code("s", "bash", f"touch {self.marker}\n", running="false")
+            self.assertEqual((rc, reply["ok"], execs), (126, False, []))
+            self.assertIn("refusing unsandboxed run", reply["error"])
+
+        def test_no_podman_is_a_refusal_with_the_gate_on_or_off(self):
+            for required, reason in (("true", "refusing to run model code"), ("false", "podman sandbox unavailable")):
+                with self.subTest(required=required):
+                    rc, reply, execs = self.run_code("s", "bash", f"touch {self.marker}\n", required=required,
+                                                     podman="mios-no-such-podman")
+                    self.assertEqual((rc, reply["ok"], execs), (126, False, []))
+                    self.assertIn(reason, reply["error"])
+                    self.assertFalse(self.work.exists())
+
+        def test_nothing_runs_until_code_mode_is_enabled(self):
+            rc, reply, execs = self.run_code("s", "bash", f"touch {self.marker}\n", settings="enable = false")
+            self.assertEqual((rc, reply["ok"], execs), (0, False, []))
+            self.assertIn("code_mode disabled", reply["error"])
+
+
     class Migration(unittest.TestCase):
-        RUNNER = os.path.join(ROOT, "usr/libexec/mios/mios-coderun-codemode")
         NEW = os.path.join(AP, "mios_pipe/routing/codemode.py")
 
         def test_logic_lives_in_mios_pipe_and_shim_reexports(self):
@@ -724,21 +592,28 @@ def _section_task_1772():
             self.assertIs(cm.sandbox_gate, new.sandbox_gate)
             self.assertNotIn("def sandbox_gate", open(os.path.join(AP, "mios_codemode.py")).read())
 
-        def test_runner_has_no_unwrapped_exec_path(self):
-            src = open(self.RUNNER).read()
-            self.assertIn("cm.sandbox_exec_argv(", src)
-            self.assertIn("cm.sandbox_gate(", src)
-            self.assertNotIn("cm.podman_exec_argv(", src)
-
-        def test_runner_and_module_lint_clean_planted_flagged(self):
-            for f in (self.NEW, self.RUNNER):
-                self.assertEqual(cm.find_dynamic_exec(open(f).read()), [], f)
+        def test_module_lint_clean_planted_flagged(self):
+            self.assertEqual(cm.find_dynamic_exec(open(self.NEW).read()), [], self.NEW)
             self.assertEqual(cm.find_dynamic_exec("x = eval(code)\n")[0][1], "eval")
 
         def test_drift_check_registered_and_runs_lint(self):
             sh = open(os.path.join(ROOT, "automation/98-drift-checks.sh")).read()
             self.assertEqual(sh.count("check_codemode_no_dynamic_exec"), 3)  # call, def, violation prefix
             self.assertIn("find_dynamic_exec", sh)
+
+        def test_drift_check_passes_here_and_names_a_planted_eval(self):
+            gate = [os.path.join(ROOT, "automation/98-drift-checks.sh"), "check_codemode_no_dynamic_exec"]
+            done = subprocess.run(["bash", *gate], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            with tempfile.TemporaryDirectory() as root:
+                package = pathlib.Path(root, os.path.relpath(AP, ROOT))
+                shutil.copytree(AP, package, ignore=shutil.ignore_patterns("__pycache__"))
+                with open(package / "mios_pipe/routing/codemode.py", "a") as source:
+                    source.write("\ndef planted(x):\n    return eval(x)\n")
+                done = subprocess.run(["bash", *gate], env=dict(os.environ, MIOS_DRIFT_CHECK_ROOT=root),
+                                      capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            self.assertRegex(done.stdout + done.stderr, r"codemode\.py:\d+ eval\(\)")
     return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
 _adopt("task_1772", _section_task_1772())
 
@@ -851,101 +726,6 @@ def _section_task_1782():
             self.assertTrue(any("agent-pipe-check" in p for p in wiring(d, j)))
     return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
 _adopt("task_1782", _section_task_1782())
-
-
-# ---- cases moved unchanged from tests/test-task-1907-cross-repo-parity-gate.py ----
-def _section_task_1907():
-    # AI-hint: Task 1907 -- templates-parity gate: divergence fails, absent sibling SOFT-skips, declared subsets pass.
-    """Run: python3 tests/test-task-1907-cross-repo-parity-gate.py"""
-    import os
-    import shutil
-    import subprocess
-    import sys
-    import tempfile
-    import unittest
-
-    ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-    TOOL = os.path.join(ROOT, "tools", "templates-parity.py")
-
-
-    def run(root, sibling=None, extra_env=None):
-        env = {k: v for k, v in os.environ.items() if k != "MIOS_BOOTSTRAP_ROOT"}
-        cmd = [sys.executable, TOOL, "--root", root]
-        if sibling:
-            cmd += ["--sibling", sibling]
-        return subprocess.run(cmd, capture_output=True, text=True, env=env)
-
-
-    def write(path, text):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            f.write(text)
-
-
-    class Parity(unittest.TestCase):
-        def setUp(self):
-            self.tmp = tempfile.mkdtemp(prefix="t1907-")
-            self.addCleanup(shutil.rmtree, self.tmp, True)
-            self.a, self.b = os.path.join(self.tmp, "mios"), os.path.join(self.tmp, "bs")
-            for r in (self.a, self.b):
-                write(os.path.join(r, "usr/share/mios/mios.toml"), self.toml())
-                write(os.path.join(r, "usr/share/mios/templates/x"), "one\n")
-
-        @staticmethod
-        def toml(extra="", keys=("x",)):
-            return "".join("[templates.%s]\nmatch='a'\n" % k for k in keys) + extra
-
-        def set_toml(self, repo, **kw):
-            write(os.path.join(repo, "usr/share/mios/mios.toml"), self.toml(**kw))
-
-        def test_identical_passes(self):
-            r = run(self.a, self.b)
-            self.assertEqual(r.returncode, 0, r.stderr)
-
-        def test_absent_sibling_soft_skips(self):
-            r = run(self.a, os.path.join(self.tmp, "nope"))
-            self.assertEqual(r.returncode, 0)
-            self.assertIn("SOFT skip", r.stdout)
-
-        def test_file_byte_divergence_fails(self):
-            write(os.path.join(self.b, "usr/share/mios/templates/x"), "two\n")
-            r = run(self.a, self.b)
-            self.assertEqual(r.returncode, 1)
-            self.assertIn("bytes differ", r.stderr)
-
-        def test_missing_file_fails(self):
-            write(os.path.join(self.a, "usr/share/mios/templates/y"), "y\n")
-            r = run(self.a, self.b)
-            self.assertEqual(r.returncode, 1)
-            self.assertIn("missing in mios-bootstrap", r.stderr)
-
-        def test_key_divergence_fails(self):
-            self.set_toml(self.a, keys=("x", "z"))
-            r = run(self.a, self.b)
-            self.assertEqual(r.returncode, 1)
-            self.assertIn("[templates.z]", r.stderr)
-
-        def test_declared_subset_passes(self):
-            self.set_toml(self.a, keys=("x", "z"),
-                          extra='[templates_parity]\nmios_only_keys=["z"]\ndiverged_files=["x"]\nreason="test"\n')
-            write(os.path.join(self.b, "usr/share/mios/templates/x"), "two\n")
-            r = run(self.a, self.b)
-            self.assertEqual(r.returncode, 0, r.stderr)
-
-        def test_declared_without_reason_fails(self):
-            self.set_toml(self.a, keys=("x", "z"), extra='[templates_parity]\nmios_only_keys=["z"]\n')
-            r = run(self.a, self.b)
-            self.assertEqual(r.returncode, 1)
-            self.assertIn("reason", r.stderr)
-
-        def test_repo_ssot_declares_table_and_gate_is_wired(self):
-            import tomllib
-            with open(os.path.join(ROOT, "usr/share/mios/mios.toml"), "rb") as f:
-                self.assertIn("templates_parity", tomllib.load(f))
-            with open(os.path.join(ROOT, "automation/98-drift-checks.sh")) as f:
-                self.assertIn("    check_templates_parity\n", f.read())
-    return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
-_adopt("task_1907", _section_task_1907())
 
 
 # ---- cases moved unchanged from tests/test-task-1982-extend-bare-port-literal.py ----
@@ -1093,221 +873,61 @@ def _section_task_2001():
 _adopt("task_2001", _section_task_2001())
 
 
-# ---- cases moved unchanged from tests/test-task-2037-promote-runtime-registry-schema.py ----
+# ---- the live-program cases of tests/test-task-2037-promote-runtime-registry-schema.py ----
 def _section_task_2037():
-    """task_2037: the [dotfiles.registry.*] schema invariants are a BUILD-TIME gate.
+    """miosd dotfiles-check-registry accepts a sound [dotfiles.registry.*] and exits 1 naming each fault.
 
-Two halves:
-  1. wiring: miosd's typed registry validates tracked paths and apply.target
-     safety, and automation/98-drift-checks.sh runs it (fails on the base tree,
-     where only the runtime Python loader enforced them);
-  2. contract: a reference validator of the same rules passes on the real
-     registry and rejects each mis-authored entry (negative cases).
+The rules on tracked paths, apply.target and merge fixtures are table rows in
+src/mios-rs/miosd/src/dotfiles; here the program runs against a scratch git repo.
 """
-    import re, subprocess, sys, tomllib, unittest
+    import subprocess, tempfile, unittest
     from pathlib import Path
 
     ROOT = Path(__file__).resolve().parent.parent
-    HOME_PREFIXES = ("~/", "%USERPROFILE%/", "%LOCALAPPDATA%/", "%APPDATA%/")
-    MERGE = {"json-merge", "ini-merge", "registry", "ssh-merge"}
-
-
-    def tracked():
-        out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout
-        return set(out.decode().split("\0"))
-
-
-    def target_ok(t):
-        if t.startswith("HKCU\\"):
-            return True
-        return t.startswith(HOME_PREFIXES) and ".." not in re.split(r"[\\/]", t)
-
-
-    def validate(reg, files):
-        errs = []
-        for name, cfg in reg.items():
-            if not isinstance(cfg, dict):
-                continue
-            if "." in name:
-                errs.append(f"{name}: dotted name")
-            kind = cfg.get("kind") or "template"
-            paths = [cfg.get("template"), cfg.get("target")]
-            fx = cfg.get("fixture") or {}
-            if kind in MERGE:
-                if not fx.get("base") or not fx.get("expected"):
-                    errs.append(f"{name}: merge kind without fixture pair")
-                paths += [fx.get("base"), fx.get("expected")]
-            for p in paths:
-                if not p:
-                    errs.append(f"{name}: missing path")
-                elif p not in files and not (p == cfg.get("target") and kind in MERGE):
-                    # a merge surface's `target` is the live-file shape, not a committed artifact
-                    errs.append(f"{name}: untracked or absent path {p}")
-            for plat, t in ((cfg.get("apply") or {}).get("target") or {}).items():
-                if not target_ok(t):
-                    errs.append(f"{name}: unsafe apply.target.{plat} {t}")
-        return errs
 
 
     class RegistryGate(unittest.TestCase):
-        @classmethod
-        def setUpClass(cls):
-            cls.reg = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["dotfiles"]["registry"]
-            cls.files = tracked()
-
-        # --- wiring: fails until the compiled gate exists ---
-        def test_miosd_validates_apply_target_and_tracked_paths(self):
-            src = (ROOT / "src/mios-rs/miosd/src/dotfiles/gate.rs").read_text()
-            self.assertIn("fn validate_tracked", src, "fn validate_tracked absent")
-            self.assertIn("fn validate_apply_target", src, "fn validate_apply_target absent")
-            self.assertIn("HKCU", src, "HKCU absent")
-            main = (ROOT / "src/mios-rs/miosd/src/main.rs").read_text()
-            self.assertIn("DotfilesCheckRegistry", main, "subcommand not registered")
-
-        def test_drift_gate_runs_the_registry_check(self):
-            sh = (ROOT / "automation/98-drift-checks.sh").read_text()
-            self.assertTrue(re.search(r"(?m)^check_dotfiles_registry_schema\(\)", sh), "gate function missing")
-            self.assertTrue(re.search(r"(?m)^\s+check_dotfiles_registry_schema\s*$", sh), "gate not invoked")
-            self.assertIn("dotfiles-check-registry", sh)
-
-        # --- contract ---
-        def test_current_registry_passes_unchanged(self):
-            self.assertEqual(validate(self.reg, self.files), [])
-
-        def test_negative_cases(self):
-            good = {"template": "usr/share/mios/mios.toml", "target": "usr/share/mios/mios.toml"}
-            cases = {
-                "missing path": {"x": {**good, "template": "no/such/file"}},
-                "absolute apply target": {"x": {**good, "apply": {"target": {"linux": "/etc/passwd"}}}},
-                "traversal apply target": {"x": {**good, "apply": {"target": {"linux": "~/../etc/passwd"}}}},
-                "dotted name": {"a.b": good},
-                "merge without fixture": {"x": {**good, "kind": "json-merge"}},
-            }
-            for label, reg in cases.items():
-                with self.subTest(label):
-                    self.assertTrue(validate(reg, self.files), label)
-            ok = {"x": {**good, "apply": {"target": {"windows": "HKCU\\Console\\MiOS", "linux": "~/.a"}}}}
-            self.assertEqual(validate(ok, self.files), [])
-
-        # --- live binary against a scratch git repo (never the real root) ---
-        def _bin(self):
-            import os
-            for c in (os.environ.get("MIOS_MIOSD_BIN"), "/var/tmp/mios-lane-x570-t2037/target/debug/miosd"):
-                if c and Path(c).is_file():
-                    return c
-            self.fail("miosd target missing: miosd binary not built")
-
-        def _scratch(self, tmp, apply_target):
-            root = Path(tmp).resolve()
-            if root == Path("/"):
-                raise RuntimeError("refusing to run against the system root")
+        def _scratch(self, apply_target, name="a"):
+            tmp = tempfile.TemporaryDirectory(dir="/var/tmp")
+            self.addCleanup(tmp.cleanup)
+            root = Path(tmp.name).resolve()
             (root / "usr/share/mios").mkdir(parents=True)
             (root / "a.tmpl").write_text("x")
             (root / "a.out").write_text("x")
             (root / "usr/share/mios/mios.toml").write_text('[versions]\nfedora="43"\n' +
-                '[dotfiles.registry.a]\ntemplate="a.tmpl"\ntarget="a.out"\n'
-                f'[dotfiles.registry.a.apply.target]\nlinux="{apply_target}"\n')
+                f'[dotfiles.registry."{name}"]\ntemplate="a.tmpl"\ntarget="a.out"\n'
+                f'[dotfiles.registry."{name}".apply.target]\nlinux="{apply_target}"\n')
             for cmd in (["init", "-q"], ["add", "-A"]):
                 subprocess.run(["git", "-C", str(root)] + cmd, check=True, capture_output=True)
             return root
 
+        def _check(self, root):
+            return subprocess.run([str(ROOT / "tools/lib/native.sh"), "miosd", "dotfiles-check-registry",
+                                   "--root", str(root)], capture_output=True, text=True)
+
         def test_binary_accepts_safe_and_rejects_absolute_target(self):
-            import tempfile
-            b = self._bin()
-            with tempfile.TemporaryDirectory(dir="/var/tmp") as t:
-                root = self._scratch(t, "~/.a")
-                r = subprocess.run([b, "dotfiles-check-registry", "--root", str(root)], capture_output=True, text=True)
-                self.assertEqual(r.returncode, 0, r.stderr)
-            with tempfile.TemporaryDirectory(dir="/var/tmp") as t:
-                root = self._scratch(t, "/etc/passwd")
-                r = subprocess.run([b, "dotfiles-check-registry", "--root", str(root)], capture_output=True, text=True)
-                self.assertEqual(r.returncode, 1)
-                self.assertIn("apply.target", r.stderr)
-                (root / "a.out").unlink()
-                r = subprocess.run([b, "dotfiles-check-registry", "--root", str(root)], capture_output=True, text=True)
-                self.assertIn("absent on disk", r.stderr)
+            r = self._check(self._scratch("~/.a"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            root = self._scratch("/etc/passwd")
+            r = self._check(root)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("apply.target", r.stderr)
+            (root / "a.out").unlink()
+            r = self._check(root)
+            self.assertIn("absent on disk", r.stderr)
+
+        def test_binary_rejects_a_dotted_name(self):
+            r = self._check(self._scratch("~/.a", name="a.b"))
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("contains a '.'", r.stderr)
     return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
 _adopt("task_2037", _section_task_2037())
-
-
-# ---- cases moved unchanged from tests/test-task-2040-law-cross-repo-equivalence.py ----
-def _section_task_2040():
-    """Task 2040: the Law-15 cross-repo equivalence gate detects registry/template/fixture divergence."""
-    import shutil
-    import subprocess
-    import sys
-    import tempfile
-    import unittest
-    from pathlib import Path
-
-    ROOT = Path(__file__).resolve().parent.parent
-    TOOL = ROOT / "tools" / "check-cross-repo-equivalence.py"
-    TREES = ["usr/share/mios/theme/templates", "usr/share/mios/theme/fixtures"]
-    TOML = "usr/share/mios/mios.toml"
-
-
-    def run(root, boot):
-        return subprocess.run([sys.executable, str(TOOL), "--root", str(root), "--bootstrap", str(boot)],
-                              capture_output=True, text=True)
-
-
-    class CrossRepo(unittest.TestCase):
-        def setUp(self):
-            self.tmp = Path(tempfile.mkdtemp())
-            self.addCleanup(shutil.rmtree, self.tmp, True)
-            self.a, self.b = self.tmp / "a", self.tmp / "b"
-            for repo in (self.a, self.b):
-                for t in TREES:
-                    shutil.copytree(ROOT / t, repo / t)
-                (repo / TOML).parent.mkdir(parents=True, exist_ok=True)
-            # the gate config comes from the root SSOT; give both repos a small registry
-            cfg = (ROOT / TOML).read_text().split("[dotfiles.cross_repo]")[1].split("\n\n")[0]
-            self.reg = '[dotfiles.registry.x]\nsurface = "one"\n'
-            (self.a / TOML).write_text("[dotfiles]\n[dotfiles.cross_repo]" + cfg + "\n\n" + self.reg)
-            (self.b / TOML).write_text(self.reg)
-
-        def test_identical_passes(self):
-            r = run(self.a, self.b)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-
-        def test_registry_divergence(self):
-            (self.b / TOML).write_text(self.reg.replace("one", "two"))
-            r = run(self.a, self.b)
-            self.assertEqual(r.returncode, 1)
-            self.assertIn("dotfiles.registry", r.stdout)
-
-        def test_template_divergence(self):
-            f = next((self.b / TREES[0]).iterdir())
-            f.write_bytes(f.read_bytes() + b"x")
-            r = run(self.a, self.b)
-            self.assertEqual(r.returncode, 1)
-            self.assertIn(f.name, r.stdout)
-
-        def test_fixture_missing_and_extra(self):
-            f = next(p for p in (self.b / TREES[1]).iterdir() if p.is_file())
-            f.unlink()
-            (self.b / TREES[1] / "extra.json").write_text("{}")
-            r = run(self.a, self.b)
-            self.assertEqual(r.returncode, 1)
-            self.assertIn("only in bootstrap", r.stdout)
-            self.assertIn("only in mios.git", r.stdout)
-
-        def test_absent_sibling_skips(self):
-            r = run(self.a, self.tmp / "nope")
-            self.assertEqual(r.returncode, 0)
-            self.assertIn("skipped", r.stdout)
-
-        def test_wired(self):
-            self.assertIn("verify-both-repos", (ROOT / "Justfile").read_text())
-            self.assertIn("check_cross_repo_equivalence", (ROOT / "automation/98-drift-checks.sh").read_text())
-    return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
-_adopt("task_2040", _section_task_2040())
 
 
 # ---- cases moved unchanged from tests/test-task-2052-inert-migration-toggle-table.py ----
 def _section_task_2052():
     """Task 2052: inert [migration] toggles and check_migration_toggles."""
-    import re, subprocess, tempfile, tomllib, unittest
+    import os, shutil, subprocess, tempfile, tomllib, unittest
     from pathlib import Path
 
     ROOT = Path(__file__).resolve().parent.parent
@@ -1318,18 +938,10 @@ def _section_task_2052():
 
 
     def run_check(toml_path):
-        """Run the real check_migration_toggles function against a given TOML."""
-        src = SCRIPT.read_text()
-        m = re.search(r"^check_migration_toggles\(\) \{.*?^\}\n", src, re.S | re.M)
-        if not m:
-            return 99, "check_migration_toggles not defined"
-        prog = (
-            'violations=0; _violation(){ echo "VIOLATION: $*"; violations=1; }\n'
-            '_violations_from(){ while IFS= read -r l; do [ -n "$l" ] && _violation "$1$l"; done <<<"$2"; }\n'
-            '_need_python(){ return 0; }\n' + m.group(0) +
-            'check_migration_toggles; exit $violations\n')
-        r = subprocess.run(["bash", "-c", prog], env={"PATH": "/usr/bin:/bin", "ROOT": str(ROOT),
-                           "MIOS_VENDOR_TOML": str(toml_path)}, capture_output=True, text=True)
+        """Run the real check_migration_toggles against a given TOML."""
+        r = subprocess.run(["bash", str(SCRIPT), "check_migration_toggles"],
+                           env={**os.environ, "MIOS_DRIFT_CHECK_ROOT": str(ROOT), "MIOS_VENDOR_TOML": str(toml_path)},
+                           capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr
 
 
@@ -1350,6 +962,7 @@ def _section_task_2052():
 
         def _mutated(self, fn):
             d = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d, True)
             p = Path(d) / "m.toml"
             p.write_text(fn(TOML.read_text()))
             return p
@@ -1452,65 +1065,6 @@ MIOS_GITHUB_TOKEN=abc123
             self.assertIn("\n    _run_check check_install_env_parity\n", src)
     return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
 _adopt("task_2072", _section_task_2072())
-
-
-# ---- cases moved unchanged from tests/test-task-2074-namespace-bijection-collision-invariant.py ----
-def _section_task_2074():
-    """Task 2074: namespace bijection gate (tools/namespace-bijection.py)."""
-    import os, subprocess, sys, tempfile, tomllib, unittest
-
-    ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    TOOL = os.path.join(ROOT, "tools", "namespace-bijection.py")
-    TOML = os.path.join(ROOT, "usr/share/mios/mios.toml")
-
-
-    def run(toml):
-        return subprocess.run([sys.executable, TOOL, ROOT, toml], capture_output=True, text=True)
-
-
-    class T(unittest.TestCase):
-        def test_current_tree_green(self):
-            self.assertTrue(os.path.exists(TOOL))
-            r = run(TOML)
-            self.assertEqual(r.returncode, 0, r.stderr)
-
-        def test_registered_in_drift_checks(self):
-            s = open(os.path.join(ROOT, "automation/98-drift-checks.sh")).read()
-            self.assertIn("check_namespace_bijection() {", s)
-            self.assertRegex(s, r"\n    _run_check check_namespace_bijection\n")
-
-        def _with(self, extra=None, drop=None):
-            text = open(TOML).read()
-            if drop:
-                text = text.replace(f'"{drop}", ', "", 1)
-            with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
-                f.write(text + (extra or ""))
-            self.addCleanup(os.unlink, f.name)
-            return run(f.name)
-
-        def test_planted_collision_fails(self):
-            # ports.ssh and a new path both derive MIOS_REPO_URL? use a fresh pair instead:
-            r = self._with('\n[ports_x]\nzz = 1\n[mios_ports_x]\nzz = 2\n')
-            self.assertNotEqual(r.returncode, 0)
-            self.assertIn("MIOS_PORTS_X_ZZ", r.stderr)
-
-        def test_removed_allowlist_entry_fails(self):
-            r = self._with(drop="MIOS_REPO_URL")
-            self.assertNotEqual(r.returncode, 0)
-            self.assertIn("MIOS_REPO_URL", r.stderr)
-
-        def test_stale_allowlist_entry_fails(self):
-            r = self._with(extra='\n[namespace_bijection_x]\n')  # unrelated table stays green
-            self.assertEqual(r.returncode, 0, r.stderr)
-            text = open(TOML).read().replace('"MIOS_REPO_URL"', '"MIOS_REPO_URL", "MIOS_NEVER_COLLIDES"', 1)
-            with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
-                f.write(text)
-            self.addCleanup(os.unlink, f.name)
-            r = run(f.name)
-            self.assertNotEqual(r.returncode, 0)
-            self.assertIn("MIOS_NEVER_COLLIDES", r.stderr)
-    return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
-_adopt("task_2074", _section_task_2074())
 
 
 # ---- cases moved unchanged from tests/test-task-2114-tailnet-ip-regression-fitness.py ----
@@ -1701,7 +1255,7 @@ def _section_task_2148():
 Run: python3 tests/test-task-2148-no-curl-pipe-sh.py
 Stub curl/git/install first on PATH log their argv; nothing is downloaded or installed.
 """
-    import hashlib, io, os, subprocess, tarfile, tempfile, tomllib, unittest
+    import hashlib, io, os, shutil, subprocess, tarfile, tempfile, tomllib, unittest
     from pathlib import Path
 
     ROOT = Path(__file__).resolve().parent.parent
@@ -1787,7 +1341,7 @@ Stub curl/git/install first on PATH log their argv; nothing is downloaded or ins
 
         def run_stage(self, tamper=False):
             tmp = Path(tempfile.mkdtemp(prefix="mios-t2148-"))
-            self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(tmp)]))
+            self.addCleanup(shutil.rmtree, tmp, True)
             bio = io.BytesIO()
             with tarfile.open(fileobj=bio, mode="w:gz") as tf:
                 data = b"#!/bin/sh\necho syft\n"
@@ -1919,62 +1473,14 @@ _adopt("task_2183", _section_task_2183())
 
 # ---- cases moved unchanged from tests/test-task-225-vector-db-ssot-export.py ----
 def _section_task_225():
-    # AI-hint: Two-sided unittest suite for the task_225 DB-SSOT export contract -- proves the generated mios.toml projection is deterministic and lossless (positive controls) and that stale, divergent, secret-leaking and injection-bearing inputs are refused or classified (negative controls).
-    # AI-related: usr/lib/mios/mios_db_ssot_export.py, usr/share/mios/postgres/schema-init.sql, tests/credential-ssot-checklist.md
-    # AI-functions: TestDeterministicExport, TestLosslessRoundTrip, TestDriftClassification, TestSecretRefusal, TestUnrepresentableValues, TestRowDecoding
-    """Two-sided tests for the V5 DB-SSOT export contract (task_225).
-
-The database ``config_kv`` rows are the source of truth; ``mios.toml`` is a
-generated, stamped projection. These tests pin the contract from both sides:
-
-positive controls -- the export is deterministic (row order cannot change a
-byte), lossless (parsing it back reproduces the projection with JSON types
-intact), carries exactly one valid stamp, honours the layer overlay rules,
-and classifies as ``in_sync``.
-
-negative controls -- stale exports, edited (divergent) exports, non-canonical
-exports, hand-written files and unparseable files are classified correctly;
-credential leaves and credential-shaped values are refused (fail closed when
-no secret policy exists); a value that tries to forge a table or the stamp
-line stays a string; JSON null, non-finite floats, out-of-range integers and
-lone surrogates are refused rather than coerced; corrupt, duplicate or
-malformed rows are errors.
-
-The suite is self-contained: it loads the module by path, needs only the
-standard library, no database and no network.
-"""
-
-
-    import importlib.util
+    """mios-db-export: a database export that is out of step, edited by hand or holding a secret is refused."""
     import json
     import pathlib
     import tomllib
     import unittest
 
-    MODULE_PATH = (pathlib.Path(__file__).resolve().parent.parent
-                   / "usr" / "lib" / "mios" / "mios_db_ssot_export.py")
-
-
-    def _load_module():
-        if not MODULE_PATH.is_file():
-            # A missing module must FAIL (collection error / nonzero exit), never skip.
-            raise ImportError(f"contract module missing: {MODULE_PATH}")
-        spec = importlib.util.spec_from_file_location(
-            "mios_db_ssot_export_under_test", MODULE_PATH)
-        module = importlib.util.module_from_spec(spec)
-        # dataclasses resolves annotations through sys.modules[cls.__module__].
-        __import__("sys").modules[spec.name] = module
-        spec.loader.exec_module(module)
-        return module
-
-
-    mod = _load_module()
-
-    # In-tree secret policy: [security.secret_keys].keys makes every export below
-    # satisfy the fail-closed rule without per-call arguments. The listed name
+    # [security.secret_keys].keys makes every export below satisfy the fail-closed rule. The listed name
     # deliberately matches no leaf in the fixture tree.
-    POLICY_KEYS = ["MIOS_IDENTITY_OWNER_PASSWORD"]
-
     BASE_ROWS = [
         ("identity", "username", "mios", 0),
         ("packages", "editor.pkgs", ["helix", "ripgrep"], 0),
@@ -1983,336 +1489,8 @@ standard library, no database and no network.
         ("settings", "terminal.beta", True, 0),
         ("theme", "accent", "#ff00aa", 0),
         ("security", "secret_keys",
-         {"keys": POLICY_KEYS, "min_keys": 1}, 0),
+         {"keys": ["MIOS_IDENTITY_OWNER_PASSWORD"], "min_keys": 1}, 0),
     ]
-    BASE_LEAVES = 8  # 6 scalar leaves + secret_keys.keys + secret_keys.min_keys
-
-
-    def encoded(rows, layer=None):
-        """Rows as they arrive from PostgreSQL: value as jsonb::text."""
-        out = []
-        for scope, key, value, row_layer in rows:
-            out.append((scope, key, json.dumps(value),
-                        row_layer if layer is None else layer))
-        return out
-
-
-    def decoded(rows):
-        return mod.decode_rows(encoded(rows))
-
-
-    def base_text():
-        return mod.export(decoded(BASE_ROWS))
-
-
-    class TestDeterministicExport(unittest.TestCase):
-        """Positive: same rows, byte-identical export, whatever the order."""
-
-        def test_byte_identical_across_row_order(self):
-            text = base_text()
-            for permutation in (list(reversed(BASE_ROWS)), BASE_ROWS[3:] + BASE_ROWS[:3]):
-                with self.subTest(permutation=len(permutation)):
-                    self.assertEqual(mod.export(decoded(permutation)), text)
-
-        def test_repeat_export_is_stable(self):
-            self.assertEqual(base_text(), base_text())
-
-        def test_header_and_exactly_one_stamp(self):
-            text = base_text()
-            self.assertTrue(text.startswith("# GENERATED FILE -- DO NOT EDIT."))
-            self.assertEqual(text.count(mod.STAMP_PREFIX), 1)
-
-        def test_stamp_shape_and_leaf_count(self):
-            tree = mod.project(decoded(BASE_ROWS))
-            schema, digest, leaves = mod.parse_stamp(base_text())
-            self.assertEqual(schema, mod.SCHEMA_VERSION)
-            self.assertEqual(digest, mod.canonical_digest(tree))
-            self.assertEqual(leaves, BASE_LEAVES)
-
-        def test_digest_is_order_independent(self):
-            tree_a = mod.project(decoded(BASE_ROWS))
-            tree_b = mod.project(decoded(list(reversed(BASE_ROWS))))
-            self.assertEqual(mod.canonical_digest(tree_a), mod.canonical_digest(tree_b))
-
-        def test_layer_filter_and_overlay(self):
-            rows = BASE_ROWS + [
-                ("settings", "motd", "hello", 0),
-                ("settings", "motd", "", 2),
-                ("theme", "accent", "#00bbee", 2),
-            ]
-            merged = mod.export(decoded(rows))
-            tree = tomllib.loads(merged)
-            # layer 2 overrides the value ...
-            self.assertEqual(tree["theme"]["accent"], "#00bbee")
-            # ... but an empty string never overrides a non-empty lower layer.
-            self.assertEqual(tree["settings"]["motd"], "hello")
-            only_zero = tomllib.loads(mod.export(decoded(rows), layer=0))
-            self.assertEqual(only_zero["theme"]["accent"], "#ff00aa")
-            self.assertEqual(only_zero["settings"]["motd"], "hello")
-
-
-    class TestLosslessRoundTrip(unittest.TestCase):
-        """Positive: parsing the export reproduces the projection exactly."""
-
-        def test_parsed_tree_equals_projection(self):
-            tree = mod.project(decoded(BASE_ROWS))
-            self.assertEqual(tomllib.loads(base_text()), tree)
-
-        def test_type_fidelity_int_float_bool(self):
-            rows = [("t", "i", 1, 0), ("t", "f", 1.0, 0), ("t", "b", True, 0)]
-            tree = tomllib.loads(mod.export(decoded(rows), secret_keys=["MIOS_NONE"]))
-            self.assertIs(tree["t"]["i"], 1)
-            self.assertIsInstance(tree["t"]["f"], float)
-            self.assertIs(tree["t"]["b"], True)
-            # 1, 1.0 and true are three different leaves, not one.
-            digests = set()
-            for value in (1, 1.0, True):
-                single = mod.project(decoded([("t", "k", value, 0)]))
-                digests.add(mod.canonical_digest(single))
-            self.assertEqual(len(digests), 3)
-
-        def test_round_trip_escapes_and_injection(self):
-            hostile = [
-                ("host", "quote", 'say "hi"', 0),
-                ("host", "backslash", "C:\\Users\\mios", 0),
-                ("host", "newline", "line1\nline2", 0),
-                ("host", "tab", "a\tb", 0),
-                ("host", "control", "a\x01b", 0),
-                ("host", "unicode", "caf\u00e9 \u00e5\u00df", 0),
-                ("host", "table_inject", "x]\n[evil]\npwn = true", 0),
-                ("host", "stamp_inject",
-                 "# mios-db-ssot-export: schema=1 sha256=" + "f" * 64 + " leaves=0", 0),
-                ("host", "comment_inject", "# hijacked = true", 0),
-            ]
-            text = mod.export(decoded(hostile), secret_keys=["MIOS_NONE"])
-            tree = tomllib.loads(text)
-            self.assertEqual(tree["host"]["table_inject"], "x]\n[evil]\npwn = true")
-            # the injection stays inside a quoted string: no forged table or
-            # comment line ever starts at column 0
-            self.assertNotIn("\n[evil]", text)
-            self.assertNotIn("\n# hijacked = true", text)
-            # The injected stamp text stays inside a string: still one stamp line.
-            self.assertEqual(mod.parse_stamp(text)[2], len(hostile))
-
-        def test_round_trip_nested_and_arrays(self):
-            rows = [
-                ("agent", "pipe", {"router": {"lane": "light"}, "fanout": 3}, 0),
-                ("agent", "schedule", [1, 2.5, "x", True, [1, 2]], 0),
-                ("agent", "peers", [{"name": "a"}, {"name": "b"}], 0),
-            ]
-            tree = tomllib.loads(mod.export(decoded(rows), secret_keys=["MIOS_NONE"]))
-            self.assertEqual(tree["agent"], mod.project(decoded(rows))["agent"])
-
-        def test_quoted_keys_survive(self):
-            rows = [("scope", "weird key.with stuff", 1, 0),
-                    ("scope", "uni\u00e9", 2, 0)]
-            tree = tomllib.loads(mod.export(decoded(rows), secret_keys=["MIOS_NONE"]))
-            self.assertEqual(tree["scope"]["weird key.with stuff"], 1)
-            self.assertEqual(tree["scope"]["uni\u00e9"], 2)
-
-
-    class TestDriftClassification(unittest.TestCase):
-        """Both sides: in_sync / stale / divergent / unmanaged / invalid."""
-
-        def test_in_sync(self):
-            report = mod.check_export(decoded(BASE_ROWS), base_text())
-            self.assertEqual(report.status, mod.IN_SYNC)
-            self.assertTrue(report.ok)
-            self.assertEqual((report.added, report.removed, report.changed),
-                             ((), (), ()))
-
-        def test_stale_when_db_moves_on(self):
-            text = base_text()
-            rows2 = BASE_ROWS + [("extra", "newkey", 1, 0)]
-            report = mod.check_export(decoded(rows2), text)
-            self.assertEqual(report.status, mod.STALE)
-            self.assertEqual(report.removed, ("extra.newkey",))
-
-        def test_stale_on_value_change_reports_path_only(self):
-            rows2 = []
-            for scope, key, value, layer in BASE_ROWS:
-                if (scope, key) == ("theme", "accent"):
-                    value = "#00ffaa"
-                rows2.append((scope, key, value, layer))
-            report = mod.check_export(decoded(rows2), base_text())
-            self.assertEqual(report.status, mod.STALE)
-            self.assertEqual(report.changed, ("theme.accent",))
-            # drift is reported as paths, never as values
-            self.assertNotIn("00ffaa", str(report))
-            self.assertNotIn("#ff00aa", str(report))
-
-        def test_divergent_edited_after_generation(self):
-            text = base_text()
-            self.assertIn(" = true", text)
-            edited = text.replace(" = true", " = false", 1)
-            report = mod.check_export(decoded(BASE_ROWS), edited)
-            self.assertEqual(report.status, mod.DIVERGENT)
-            self.assertIn("edited", report.detail)
-
-        def test_divergent_noncanonical_bytes(self):
-            text = base_text()
-            head, *blocks = text.split("\n\n")
-            # same tree, different byte order: valid TOML, not the canonical export
-            shuffled = "\n\n".join([head, blocks[1], blocks[0]] + blocks[2:])
-            report = mod.check_export(decoded(BASE_ROWS), shuffled)
-            self.assertEqual(report.status, mod.DIVERGENT)
-            self.assertIn("canonical", report.detail)
-
-        def test_unmanaged_hand_written_file(self):
-            report = mod.check_export(decoded(BASE_ROWS),
-                                      '[identity]\nusername = "mios"\n')
-            self.assertEqual(report.status, mod.UNMANAGED)
-
-        def test_invalid_not_toml(self):
-            report = mod.check_export(decoded(BASE_ROWS), "not toml at all {{{")
-            self.assertEqual(report.status, mod.INVALID)
-
-        def test_invalid_malformed_stamp(self):
-            text = base_text().replace(
-                mod.STAMP_PREFIX + " schema=1",
-                mod.STAMP_PREFIX + " schema=x", 1)
-            report = mod.check_export(decoded(BASE_ROWS), text)
-            self.assertEqual(report.status, mod.INVALID)
-
-        def test_invalid_unknown_schema(self):
-            stamp = ("# mios-db-ssot-export: schema=99 sha256="
-                     + "0" * 64 + " leaves=0")
-            text = "\n".join([mod.HEADER_LINES[0], stamp,
-                              '[identity]\nusername = "mios"\n'])
-            report = mod.check_export(decoded(BASE_ROWS), text)
-            self.assertEqual(report.status, mod.INVALID)
-            self.assertIn("schema 99", report.detail)
-
-        def test_invalid_second_stamp_line(self):
-            forged = (mod.STAMP_PREFIX + " schema=1 sha256="
-                      + "0" * 64 + " leaves=0")
-            report = mod.check_export(decoded(BASE_ROWS), base_text() + forged + "\n")
-            self.assertEqual(report.status, mod.INVALID)
-            self.assertIn("more than one", report.detail)
-
-        def test_assert_fresh_raises_drift_error(self):
-            rows2 = BASE_ROWS + [("extra", "newkey", 1, 0)]
-            with self.assertRaises(mod.DriftError) as ctx:
-                mod.assert_fresh(decoded(rows2), base_text())
-            self.assertEqual(ctx.exception.report.status, mod.STALE)
-            self.assertTrue(mod.assert_fresh(decoded(BASE_ROWS), base_text()).ok)
-
-
-    class TestSecretRefusal(unittest.TestCase):
-        """Negative: credentials never reach the export; fail closed."""
-
-        def test_secret_named_leaf_refused(self):
-            rows = BASE_ROWS + [("identity", "owner_password", "hunter2", 0)]
-            with self.assertRaises(mod.SecretLeakError) as ctx:
-                mod.export(decoded(rows))
-            self.assertIn("identity.owner_password", str(ctx.exception))
-
-        def test_secret_named_leaf_refused_via_caller_policy(self):
-            rows = [("identity", "owner_password", "hunter2", 0)]
-            with self.assertRaises(mod.SecretLeakError):
-                mod.export(decoded(rows), secret_keys=["MIOS_IDENTITY_OWNER_PASSWORD"])
-
-        def test_secret_value_shape_refused(self):
-            leaky = [
-                ("forge", "token", "ghp_" + "a" * 36, 0),
-                ("forge", "key", "-----BEGIN OPENSSH PRIVATE KEY-----\nAA==", 0),
-                ("forge", "url", "postgres://admin:hunter2@db:5432/mios", 0),
-            ]
-            for scope, key, value, _ in leaky:
-                with self.subTest(key=key):
-                    rows = BASE_ROWS + [(scope, key, value, 0)]
-                    with self.assertRaises(mod.SecretLeakError):
-                        mod.export(decoded(rows))
-
-        def test_placeholder_reference_is_allowed(self):
-            rows = BASE_ROWS + [
-                ("forge", "url", "postgres://admin:${PGPASSWORD}@db:5432/mios", 0),
-            ]
-            text = mod.export(decoded(rows))
-            self.assertIn("${PGPASSWORD}", text)
-
-        def test_fail_closed_without_policy(self):
-            rows = [("identity", "username", "mios", 0)]
-            with self.assertRaises(mod.SecretLeakError):
-                mod.export(decoded(rows))  # no in-tree policy, no caller keys
-
-        def test_policy_floor_from_min_keys(self):
-            rows = [("identity", "username", "mios", 0),
-                    ("security", "secret_keys", {"keys": [], "min_keys": 2}, 0)]
-            with self.assertRaises(mod.SecretLeakError):
-                mod.export(decoded(rows))
-
-        def test_check_export_enforces_secrets_too(self):
-            rows = BASE_ROWS + [("identity", "owner_password", "hunter2", 0)]
-            with self.assertRaises(mod.SecretLeakError):
-                mod.check_export(decoded(rows), base_text())
-
-        def test_canonical_env_name(self):
-            self.assertEqual(mod.canonical_env_name("identity.owner_password"),
-                             "MIOS_IDENTITY_OWNER_PASSWORD")
-            self.assertEqual(mod.canonical_env_name("MIOS_X-Y"), "MIOS_X_Y")
-
-
-    class TestUnrepresentableValues(unittest.TestCase):
-        """Negative: values without a lossless TOML form are refused, never coerced."""
-
-        def test_json_null_refused(self):
-            rows = [("x", "y", None, 0)]
-            with self.assertRaises(mod.UnrepresentableValueError):
-                mod.export(decoded(rows))
-
-        def test_nonfinite_float_refused(self):
-            with self.assertRaises(mod.UnrepresentableValueError):
-                mod.export([("x", "y", float("nan"), 0)])
-            with self.assertRaises(mod.UnrepresentableValueError):
-                mod.export([("x", "y", float("inf"), 0)])
-
-        def test_out_of_range_integer_refused(self):
-            with self.assertRaises(mod.UnrepresentableValueError):
-                mod.export([("x", "y", 2 ** 63, 0)])
-            text = mod.export(decoded([("x", "y", 2 ** 63 - 1, 0)]),
-                              secret_keys=["MIOS_NONE"])
-            self.assertIn(str(2 ** 63 - 1), text)
-
-        def test_lone_surrogate_refused(self):
-            with self.assertRaises(mod.UnrepresentableValueError):
-                mod.export([("x", "y", "bad \ud800 surrogate", 0)])
-
-        def test_unsupported_type_refused(self):
-            with self.assertRaises(mod.UnrepresentableValueError):
-                mod.emit_toml({"x": b"bytes"})
-
-
-    class TestRowDecoding(unittest.TestCase):
-        """Negative: corrupt, duplicate or malformed rows are errors, not exports."""
-
-        def test_corrupt_json_refused(self):
-            for bad in ("not json", "[1,", "{'a': 1}", "NaN", "Infinity"):
-                with self.subTest(bad=bad):
-                    with self.assertRaises(mod.ExportError):
-                        mod.decode_rows([("x", "y", bad, 0)])
-
-        def test_non_text_value_refused(self):
-            with self.assertRaises(mod.ExportError):
-                mod.decode_rows([("x", "y", 123, 0)])
-
-        def test_duplicate_row_refused(self):
-            rows = [("x", "y", json.dumps(1), 0), ("x", "y", json.dumps(2), 0)]
-            with self.assertRaises(mod.ExportError):
-                mod.project(decoded(rows))
-
-        def test_bad_layer_refused(self):
-            with self.assertRaises(mod.ExportError):
-                mod.project([("x", "y", 1, "high")])
-            with self.assertRaises(mod.ExportError):
-                mod.project([("x", "y", 1, True)])
-
-        def test_bad_row_shape_refused(self):
-            with self.assertRaises(mod.ExportError):
-                mod.project([("x", "y", 1)])
-            with self.assertRaises(mod.ExportError):
-                mod.project([("x", 1, "null", 0)])
-
 
     REPO = pathlib.Path(__file__).resolve().parent.parent
     CLI = REPO / "usr" / "libexec" / "mios" / "mios-db-export"
@@ -2323,7 +1501,7 @@ standard library, no database and no network.
         """The mios-db-export CLI, run as a real process on fixture rows."""
 
         def test_cli_present(self):
-            self.assertTrue(CLI.is_file(), f"CLI missing: {CLI}")
+            self.assertEqual(CLI.resolve(), (REPO / "usr/bin/miosd").resolve())
 
         def setUp(self):
             import tempfile
@@ -2336,9 +1514,7 @@ standard library, no database and no network.
             self.fixture.write_text(json.dumps(self.rows))
 
         def run_cli(self, *args):
-            import subprocess, sys
-            return subprocess.run([sys.executable, str(CLI), *map(str, args)],
-                                  capture_output=True, text=True, timeout=60)
+            return _tool("mios-db-export", *args)
 
         def export(self):
             r = self.run_cli("export", "--out", self.out, "--fixture", self.fixture)
@@ -2392,12 +1568,24 @@ standard library, no database and no network.
             r = self.run_cli("check", "--file", self.out, "--fixture", self.fixture)
             self.assertEqual(r.returncode, 2)
 
+        def test_gate_passes_in_sync_and_reports_an_edited_export(self):
+            self.export()
+            env = dict(os.environ, MIOS_DB_EXPORT_FIXTURE=str(self.fixture), MIOS_DB_EXPORT_FILE=str(self.out))
+            gate = ["bash", str(DRIFT_SH), "check_db_ssot_export"]
+            r = subprocess.run(gate, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("in sync", r.stdout)
+            self.out.write_text(self.out.read_text().replace('"mios"', '"edited"'))
+            r = subprocess.run(gate, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("DRIFT divergent", r.stdout + r.stderr)
+
 
     class TestDriftHook(unittest.TestCase):
         def test_hook_registered_and_skips_explicitly(self):
             text = DRIFT_SH.read_text()
             self.assertIn("check_db_ssot_export()", text)
-            self.assertIn("    check_db_ssot_export\n", text)
+            self.assertIn("    _run_check check_db_ssot_export\n", text)
             self.assertIn("SKIPPED: no row source", text)
             self.assertIn("mios-db-export", text)
     return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
@@ -2436,18 +1624,6 @@ MIOS_DRIFT_REQUIRE_TOOLS=1 and only warn without it."""
         def setUp(self):
             self.tmp = Path(tempfile.mkdtemp(prefix="mios-2342-"))
             self.addCleanup(shutil.rmtree, self.tmp, True)
-
-        def test_deploy_plane_missing_deploy_files(self):
-            rc, out = run("check_deploy_plane", self.tmp, True)
-            self.assertNotEqual(rc, 0, out)
-            self.assertIn("mios-kickstart.cfg not found", out)
-            self.assertIn("ventoy.json not found", out)
-            self.assertIn("MIOS_DRIFT_REQUIRE_TOOLS=1", out)
-
-        def test_deploy_plane_warns_without_require(self):
-            rc, out = run("check_deploy_plane", self.tmp, False)
-            self.assertIn("WARNING: mios-kickstart.cfg not found", out)
-            self.assertNotIn("never asserted", out)
 
         def _path_without_pwsh(self):
             d = self.tmp / "bin"
@@ -2650,7 +1826,7 @@ def _section_task_3589():
                 self.assertEqual(rows[0]["generator"], gen)
                 self.assertTrue((ROOT / gen).is_file())
                 self.assertRegex(DRIFT, rf"(?m)^{chk}\s*\(\)")
-                self.assertRegex(DRIFT, rf"(?m)^    {chk}$", "check is in the run list")
+                self.assertRegex(DRIFT, rf"(?m)^    _run_check {chk}$", "check is in the run list")
 
         def test_a_missing_check_function_would_be_caught(self):
             self.assertNotRegex(DRIFT, r"(?m)^check_no_such_k3s_check\s*\(\)")

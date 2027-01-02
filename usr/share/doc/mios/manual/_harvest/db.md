@@ -14,7 +14,7 @@ AI-related: usr/lib/systemd/system/mios-backup-pgvector.service, tests/test-db.p
 
 !/usr/bin/env python3
 AI-hint: Database integrity checker, corruption detector, and automated non-destructive repair engine for SQLite and PostgreSQL.
-AI-related: usr/lib/greenboot/check/required.d/55-mios-db-check.sh, tests/test-db.py, usr/share/containers/systemd/mios-pgvector.container
+AI-related: usr/lib/greenboot/check/required.d/55-mios-db-check.sh, tests/test-db.py, usr/share/mios/mios.toml
 
 <!-- mios-src:9668bc5814c0 from usr/libexec/mios/db/mios-db-doctor.py:1-3 -->
 
@@ -22,6 +22,6 @@ AI-related: usr/lib/greenboot/check/required.d/55-mios-db-check.sh, tests/test-d
 
 !/usr/bin/env python3
 AI-hint: PostgreSQL hot-standby streaming replication manager, lag monitor, fencing coordinator, and atomic failover promoter.
-AI-related: usr/lib/systemd/system/mios-pg-replica.service, tests/test-db.py, usr/share/containers/systemd/mios-pgvector.container
+AI-related: usr/lib/systemd/system/mios-pg-replica.service, tests/test-db.py, usr/share/mios/mios.toml
 
 <!-- mios-src:f2a17a187d66 from usr/libexec/mios/db/mios-pg-replica.py:1-3 -->

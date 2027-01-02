@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Real-binary test of the caller's Blender Lab MCP through the MiOS MCP front door: the installed Blender launches headless, the add-on bridge serves a private loopback port (background mode), and the actual mios-mcp-server federates the caller's [mcp.servers.blender] stdio server (blender_* tools, one scene round trip). Spawn budget: a list-only session exports the cached catalog without starting the server. Negative controls: no bridge -> tool error; federation off -> no blender_* tools. Opt-in (MIOS_TEST_LIVE=1); skips when the caller declares no Blender server.
-# AI-related: usr/lib/mios/mios_mcp_federation.py, usr/libexec/mios/mios-mcp-server, usr/share/doc/mios/blender-mcp.md, tests/test-mcp-federation.py, tests/test-blender-mcp-live.py
+# AI-hint: Opt-in test (MIOS_TEST_LIVE=1) of the caller's Blender MCP with a headless Blender behind the real mios-mcp-server: one scene round trip, no start for a list, an error without the bridge.
+# AI-related: tools/native/mios-agent-relay/src/front/federation.rs, usr/share/doc/mios/blender-mcp.md, tests/test-blender-mcp-live.py
 
 import asyncio
 import importlib.util
@@ -15,10 +15,12 @@ import tempfile
 import time
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 SSOT = ROOT / "usr/share/mios/mios.toml"
-SERVER = ROOT / "usr/libexec/mios/mios-mcp-server"
+SERVER = ["bash", str(ROOT / "tools/lib/native.sh"), "mios-agent-relay", "run", "mios-mcp-server"]
+LOG_DIRECTORY = tomllib.loads(SSOT.read_text())["mcp"]["federation"]["log_directory"]
 SERVER_ID = "blender"  # the caller-tier id this receipt verifies
 
 if importlib.util.find_spec("mcp") is None:
@@ -28,7 +30,7 @@ if importlib.util.find_spec("mcp") is None:
     raise SystemExit("the MCP Python SDK 2.x ([mcp].python) is required")
 
 sys.path.insert(0, str(ROOT / "usr/lib/mios"))
-import mios_mcp_federation as fed  # noqa: E402
+import mios_toml  # noqa: E402
 
 results = []
 
@@ -51,14 +53,23 @@ def listening(port):
 
 
 def caller_blender():
-    """The caller's own Blender declaration (user tier only), validated."""
+    """The caller's own Blender declaration (user tier only), or None."""
     for key in ("MIOS_TOML", "MIOS_VENDOR_TOML"):
         os.environ.pop(key, None)
     os.environ["MIOS_VENDOR_TOML"] = str(SSOT)
-    specs, rows = fed.caller_servers()
-    spec = next((s for s in specs if s.id == SERVER_ID), None)
-    row = next((r for r in rows if r["id"] == SERVER_ID), None)
-    return spec, row
+    *_, user, user_d = mios_toml._tier_dirs()
+    merged = {}
+    for layer in (user, *mios_toml._frags(user_d)):
+        mios_toml.deep_merge(merged, mios_toml._load_one(layer))
+    cfg = ((merged.get("mcp") or {}).get("servers") or {}).get(SERVER_ID)
+    if not isinstance(cfg, dict) or cfg.get("enabled", True) is not True:
+        return None
+    command = shutil.which(cfg.get("command") or "")
+    if not command:
+        raise SystemExit(f"[mcp.servers.{SERVER_ID}].command is not an executable file")
+    env = {k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in cfg.get("env", {}).items()}
+    return SimpleNamespace(id=SERVER_ID, command=command, args=cfg.get("args", []), env=env, cwd=cfg.get("cwd"),
+                           namespace=cfg.get("namespace") or f"{SERVER_ID}_", label=cfg.get("label") or SERVER_ID)
 
 
 def write_tier(path, spec, port, federation=True):
@@ -88,7 +99,7 @@ async def door(env, calls):
     """List tools and run calls through the actual front door over stdio."""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
-    params = StdioServerParameters(command=sys.executable, args=[str(SERVER)], env=env)
+    params = StdioServerParameters(command=SERVER[0], args=SERVER[1:], env=env)
     with open(Path(env["XDG_STATE_HOME"]) / "front-door.log", "w") as err:
         async with stdio_client(params, errlog=err) as (read, write):
             async with ClientSession(read, write) as client:
@@ -105,9 +116,9 @@ def text(result):
 
 
 def main():
-    spec, row = caller_blender()
+    spec = caller_blender()
     if spec is None:
-        print(f"SKIP no caller-owned [mcp.servers.{SERVER_ID}] ({(row or {}).get('status', 'absent')})")
+        print(f"SKIP no caller-owned [mcp.servers.{SERVER_ID}]")
         return 0
     blender = spec.env.get("BLENDER_PATH") or shutil.which("blender")
     check("receipt: Blender binary present and executable", blender and os.access(blender, os.X_OK), blender)
@@ -135,7 +146,7 @@ def main():
     # Spawn budget: the first session cached the catalog; a NEW session that only
     # lists must export the same tools without starting the Python MCP server
     # (its stderr log is reopened with O_TRUNC on every start, bumping mtime).
-    fed_dir = out / fed.load_config(tomllib.loads(SSOT.read_text()))["log_directory"]
+    fed_dir = out / LOG_DIRECTORY
     cache, log = fed_dir / f"{spec.id}.tools.json", fed_dir / f"{spec.id}.log"
     check("spawn budget: catalog cached 0600", cache.is_file() and cache.stat().st_mode & 0o777 == 0o600)
     before = log.stat().st_mtime_ns

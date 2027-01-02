@@ -9,7 +9,12 @@ fn reject_messages_match_python_golden() {
     let g: Value = serde_json::from_str(include_str!("golden-cases.json")).unwrap();
     let want: Vec<Value> = serde_json::from_str(include_str!("golden-messages.json")).unwrap();
     for (c, w) in g["cases"].as_array().unwrap().iter().zip(want) {
-        let got = validate_enum_args(&g["catalog"], &g["synonyms"], c["tool"].as_str().unwrap(), &c["args"]);
+        let got = validate_enum_args(
+            &g["catalog"],
+            &g["synonyms"],
+            c["tool"].as_str().unwrap(),
+            &c["args"],
+        );
         assert_eq!(got.map(Value::String).unwrap_or(Value::Null), w, "case {c}");
     }
 }

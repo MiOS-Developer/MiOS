@@ -211,6 +211,39 @@ fn widget_clips_to_buffer_and_preserves_fully_transparent_cells() {
     assert_eq!(buf[(2, 2)].symbol(), "x");
 }
 #[test]
+fn an_indexed_colour_is_the_nearest_of_the_whole_palette() {
+    let levels = [0, 95, 135, 175, 215, 255];
+    let mut palette = Vec::new();
+    for r in levels {
+        for g in levels {
+            palette.extend(levels.map(|b| [r, g, b]));
+        }
+    }
+    palette.extend((0..24).map(|step| [8 + 10 * step; 3]));
+    let far = |a: [u8; 3], b: [u8; 3]| -> i32 {
+        let squares = a
+            .iter()
+            .zip(b)
+            .map(|(&a, b)| (i32::from(a) - i32::from(b)).pow(2));
+        squares.sum()
+    };
+    let near = (0..=255).filter(|value| value % 9 == 0 || value % 20 == 15 || value % 10 == 3);
+    let values: Vec<u8> = near.collect();
+    for &r in &values {
+        for &g in &values {
+            for &b in values.iter().step_by(3) {
+                let rgb = [r, g, b];
+                let nearest = (0..palette.len())
+                    .min_by_key(|&at| far(rgb, palette[at]))
+                    .unwrap();
+                let want = Color::Indexed(16 + nearest as u8);
+                assert_eq!(quantize(rgb, Depth::Indexed), want, "{rgb:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn quantization_and_snapshot_respect_monochrome_and_palette_limits() {
     assert_eq!(quantize([255, 0, 0], Depth::Ansi), Color::LightRed);
     assert_eq!(quantize([255, 0, 0], Depth::Indexed), Color::Indexed(196));

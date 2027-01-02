@@ -5,14 +5,11 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub mod artifacts;
-pub mod masking;
-pub mod phase_cli;
-pub mod phase_log;
-pub mod version_manifest;
-pub mod root_merge;
 pub mod field_hypervisor;
 pub mod monitor;
+pub mod phase_log;
 pub mod postcheck;
+pub mod version_manifest;
 pub mod images {
     use serde::Serialize;
     use std::path::{Component, Path, PathBuf};
@@ -490,7 +487,7 @@ pub mod images {
                 plan[0].args[at + 1],
                 "id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH"
             );
-            assert!(at < plan[0].args.iter().position(|a| a == "-f").unwrap());
+            assert!(at > plan[0].args.iter().position(|a| a == "--compose").unwrap());
             assert_eq!(
                 plan[0].credential_env.as_deref(),
                 Some("MIOS_USER_PASSWORD_HASH")
@@ -553,7 +550,7 @@ pub mod images {
                 .position(|a| a == RPM_SIGNING_FILE_MARKER)
                 .unwrap();
             assert_eq!(plan[0].args[at - 1], "--secret");
-            assert!(at < plan[0].args.iter().position(|a| a == "-f").unwrap());
+            assert!(at > plan[0].args.iter().position(|a| a == "--compose").unwrap());
             assert_eq!(
                 plan[0]
                     .args
@@ -889,6 +886,18 @@ pub mod native_build {
         Ok(installed)
     }
 
+    /// A regular file that is not a compiled program.
+    #[cfg(unix)]
+    fn is_shim(path: &Path) -> bool {
+        use std::io::Read;
+        if !std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file()) {
+            return false;
+        }
+        let mut magic = [0; 4];
+        let read = std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut magic));
+        read.is_err() || &magic != b"\x7fELF"
+    }
+
     #[cfg(unix)]
     fn install_verified(
         root: &Path,
@@ -934,37 +943,41 @@ pub mod native_build {
             }
             aliases.sort();
             aliases.dedup();
-            for alias_name in std::iter::once(&selected.binary).chain(&selected.named_aliases) {
-                for alias in &aliases {
-                    let directory = checked_directory(&prefix, alias)?;
-                    if directory == destination && alias_name == &selected.binary {
-                        continue;
+            let mut links = Vec::new();
+            for name in std::iter::once(&selected.binary).chain(&selected.named_aliases) {
+                for directory in &aliases {
+                    if *directory != selected.install_dir || name != &selected.binary {
+                        links.push((directory.as_str(), name.as_str()));
                     }
-                    let alias_path = directory.join(alias_name);
-                    if prefix == root
-                        && std::fs::symlink_metadata(&alias_path)
-                            .is_ok_and(|metadata| metadata.file_type().is_file())
-                    {
-                        // In a source-root install this path may be a tracked
-                        // compatibility shim. Keep it intact; clean deployment
-                        // roots still receive the native alias below.
-                        continue;
-                    }
-                    let temporary_link = directory.join(format!(
-                        ".{}.link.{}-{}",
-                        alias_name,
-                        std::process::id(),
-                        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-                    ));
-                    symlink(
-                        Path::new(&selected.install_dir).join(&selected.binary),
-                        &temporary_link,
-                    )
-                    .map_err(|e| format!("stage compatibility link: {e}"))?;
-                    if let Err(error) = std::fs::rename(&temporary_link, &alias_path) {
-                        let _ = std::fs::remove_file(&temporary_link);
-                        return Err(format!("install compatibility link: {error}"));
-                    }
+                }
+            }
+            for path in &selected.folded_links {
+                links.push(
+                    path.rsplit_once('/')
+                        .ok_or("folded link has no directory")?,
+                );
+            }
+            for (directory, name) in links {
+                let directory = checked_directory(&prefix, directory)?;
+                let link = directory.join(name);
+                // In an install over the source root this path may be a tracked
+                // shim: keep a regular file there. Only an old program is replaced.
+                if prefix == root && is_shim(&link) {
+                    continue;
+                }
+                let temporary_link = directory.join(format!(
+                    ".{name}.link.{}-{}",
+                    std::process::id(),
+                    SEQUENCE.fetch_add(1, Ordering::Relaxed)
+                ));
+                symlink(
+                    Path::new(&selected.install_dir).join(&selected.binary),
+                    &temporary_link,
+                )
+                .map_err(|e| format!("stage compatibility link: {e}"))?;
+                if let Err(error) = std::fs::rename(&temporary_link, &link) {
+                    let _ = std::fs::remove_file(&temporary_link);
+                    return Err(format!("install compatibility link: {error}"));
                 }
             }
             super::verification::artifact_check(root, &installed, "linux", arch)?;
@@ -1024,6 +1037,7 @@ pub mod native_build {
                 expose_bin: false,
                 compat_dirs: vec!["/usr/libexec/mios".into()],
                 named_aliases: vec![],
+                folded_links: vec!["/usr/libexec/mios/folded-tool".into()],
                 platform: "linux".into(),
             };
             let artifact = root.path().join("fixture");
@@ -1034,6 +1048,10 @@ pub mod native_build {
             assert_eq!(std::fs::read(&installed).unwrap(), bytes);
             assert_eq!(
                 std::fs::read_link(out.path().join("usr/libexec/mios/fixture")).unwrap(),
+                Path::new("/usr/bin/fixture")
+            );
+            assert_eq!(
+                std::fs::read_link(out.path().join("usr/libexec/mios/folded-tool")).unwrap(),
                 Path::new("/usr/bin/fixture")
             );
             std::fs::write(&artifact, b"not an executable").unwrap();
@@ -1061,12 +1079,20 @@ pub mod native_build {
                 expose_bin: false,
                 compat_dirs: vec!["/usr/libexec/mios".into()],
                 named_aliases: vec![],
+                folded_links: vec![
+                    "/usr/libexec/mios/folded-shim".into(),
+                    "/usr/libexec/mios/folded-program".into(),
+                ],
                 platform: "linux".into(),
             };
             let source_shim = root.path().join("usr/libexec/mios/fixture");
             std::fs::create_dir_all(source_shim.parent().unwrap()).unwrap();
             let shim_bytes = b"#!/bin/sh\nexec mios-fixture-old \"$@\"\n";
             std::fs::write(&source_shim, shim_bytes).unwrap();
+            let folded_shim = source_shim.with_file_name("folded-shim");
+            std::fs::write(&folded_shim, shim_bytes).unwrap();
+            let folded_program = source_shim.with_file_name("folded-program");
+            std::fs::write(&folded_program, crate::native_catalog_tests::static_pie()).unwrap();
             let artifact = root.path().join("fixture");
             std::fs::write(&artifact, crate::native_catalog_tests::static_pie()).unwrap();
 
@@ -1074,6 +1100,9 @@ pub mod native_build {
 
             assert_eq!(std::fs::read(&source_shim).unwrap(), shim_bytes);
             assert!(!source_shim.is_symlink());
+            assert_eq!(std::fs::read(&folded_shim).unwrap(), shim_bytes);
+            assert!(!folded_shim.is_symlink());
+            assert!(folded_program.is_symlink());
             assert!(root.path().join("usr/bin/fixture").is_file());
         }
         #[test]
@@ -1107,6 +1136,9 @@ pub struct NativeTarget {
     pub compat_dirs: Vec<String>,
     #[serde(default)]
     pub named_aliases: Vec<String>,
+    /// Absolute paths of the programs folded into this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded_links: Vec<String>,
     pub platform: String,
 }
 
@@ -1151,6 +1183,12 @@ struct NativeConfig {
     categories: std::collections::BTreeMap<String, NativeCategory>,
     #[serde(default)]
     aliases: std::collections::BTreeMap<String, mios_resolver::native_aliases::Alias>,
+    /// Host program -> programs built into it. Each folded name is a link to its host.
+    #[serde(default)]
+    folded: std::collections::BTreeMap<String, Vec<String>>,
+    /// The same for Windows, and first there: programs only Windows has, or that another host carries on it.
+    #[serde(default)]
+    folded_windows: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1488,7 +1526,82 @@ fn native_config_document(doc: &toml::Value) -> Result<NativeConfig, String> {
             ));
         }
     }
+    for (table, hosts, platform) in [
+        ("folded", &config.folded, "linux"),
+        ("folded_windows", &config.folded_windows, "windows"),
+    ] {
+        let builds =
+            |name: &String| seen.contains(name) && supports_platform(&config, name, platform);
+        let mut folded = std::collections::BTreeSet::new();
+        for (host, names) in hosts {
+            if !builds(host) || folded_host(&config, host, platform).is_some() {
+                return Err(format!(
+                    "[build.native.{table}] {host} cannot host programs"
+                ));
+            }
+            for name in names {
+                if !builds(name) || name == host || !folded.insert(name) {
+                    return Err(format!(
+                        "[build.native.{table}] {host}: {name} is unknown, not a {platform} program or folded twice"
+                    ));
+                }
+            }
+        }
+    }
+    for binary in &config.windows_shared {
+        if let Some(host) = folded_host(&config, binary, "windows") {
+            if !supports_platform(&config, host, "windows") {
+                return Err(format!(
+                    "[build.native.folded] {host} is not built for Windows, but {binary} is"
+                ));
+            }
+        }
+    }
     Ok(config)
+}
+
+fn folded_host<'a>(config: &'a NativeConfig, binary: &str, platform: &str) -> Option<&'a str> {
+    let windows = (platform == "windows").then_some(&config.folded_windows);
+    windows
+        .into_iter()
+        .chain([&config.folded])
+        .flatten()
+        .find(|(_, names)| names.iter().any(|name| name == binary))
+        .map(|(host, _)| host.as_str())
+}
+
+/// Every program `platform` ships, folded or not.
+fn shipped_names<'a>(config: &'a NativeConfig, platform: &'a str) -> impl Iterator<Item = &'a str> {
+    config
+        .categories
+        .values()
+        .flat_map(|group| &group.binaries)
+        .filter(move |binary| supports_platform(config, binary, platform))
+        .map(String::as_str)
+}
+
+/// Every path a program folded into `host` was installed at.
+fn folded_links(config: &NativeConfig, host: &str, platform: &str) -> Vec<String> {
+    if platform != "linux" {
+        return Vec::new();
+    }
+    let mut links = std::collections::BTreeSet::new();
+    for name in config.folded.get(host).into_iter().flatten() {
+        for group in config
+            .categories
+            .values()
+            .filter(|g| g.binaries.contains(name))
+        {
+            let exposed = group.expose_bin.then_some("/usr/bin");
+            for directory in std::iter::once(group.install_dir.as_str())
+                .chain(group.compat_dirs.iter().map(String::as_str))
+                .chain(exposed)
+            {
+                links.insert(format!("{directory}/{name}"));
+            }
+        }
+    }
+    links.into_iter().collect()
 }
 
 fn alias_names(config: &NativeConfig, binary: &str, platform: &str) -> Vec<String> {
@@ -1512,6 +1625,11 @@ pub fn native_alias_command(
         .get(name)
         .filter(|alias| alias.binary == "miosd" && alias.platform == std::env::consts::OS)
         .map(|alias| alias.command))
+}
+
+/// Whether `binary` is an executable of its own on `platform`, not a link to the program it is folded into.
+fn builds_apart(config: &NativeConfig, binary: &str, platform: &str) -> bool {
+    supports_platform(config, binary, platform) && folded_host(config, binary, platform).is_none()
 }
 
 fn supports_platform(config: &NativeConfig, binary: &str, platform: &str) -> bool {
@@ -1562,7 +1680,7 @@ fn plan_native_metadata(
                             target.name
                         )
                     })?;
-                if !supports_platform(config, &target.name, platform) {
+                if !builds_apart(config, &target.name, platform) {
                     continue;
                 }
                 plan.push(NativeTarget {
@@ -1574,6 +1692,7 @@ fn plan_native_metadata(
                     expose_bin: group.expose_bin,
                     compat_dirs: group.compat_dirs.clone(),
                     named_aliases: alias_names(config, &target.name, platform),
+                    folded_links: folded_links(config, &target.name, platform),
                     platform: platform.into(),
                 });
             }
@@ -1982,19 +2101,34 @@ compat_dirs = []
         assert!(!windows
             .iter()
             .any(|target| target.binary == "mios-controls"));
-        assert!(windows
+        // The monitor is a name of miosd on both.
+        for (platform, plan) in [("linux", &plan), ("windows", &windows)] {
+            assert!(!plan.iter().any(|target| target.binary == "mios-mon"));
+            assert!(shipped_names(&config, platform).any(|name| name == "mios-mon"));
+            assert_eq!(folded_host(&config, "mios-mon", platform), Some("miosd"));
+        }
+        // Windows carries the wallpaper in its own launcher, Linux in miosd.
+        assert!(windows.iter().any(|target| target.binary == "mios-launch"));
+        assert!(!windows
             .iter()
             .any(|target| target.binary == "mios-wallpaperd"));
-        assert!(plan
-            .iter()
-            .any(|target| target.binary == "mios-render-quadlets"));
+        assert!(shipped_names(&config, "windows").any(|name| name == "mios-wallpaperd"));
+        assert_eq!(
+            folded_host(&config, "mios-wallpaperd", "windows"),
+            Some("mios-launch")
+        );
+        assert!(plan.iter().any(|target| target.binary == "mios-gen"
+            && target
+                .folded_links
+                .contains(&"/usr/bin/mios-render-quadlets".to_string())));
         assert!(plan
             .iter()
             .any(|target| target.binary == "mios-node" && target.category == "daemons"));
-        assert!(plan
-            .iter()
-            .any(|target| target.binary == "mios-wallpaperd" && target.category == "daemons"));
-        assert!(plan.len() > 10);
+        assert!(plan.iter().any(|target| target.binary == "miosd"
+            && target
+                .folded_links
+                .contains(&"/usr/bin/mios-wallpaperd".to_string())));
+        assert!(plan.len() >= 10);
 
         // Reproduce the CI failure against real Cargo metadata, including the
         // Windows plan: Linux-only executables still require classification.

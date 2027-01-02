@@ -4,6 +4,7 @@
 set -euo pipefail
 
 _CALLER_ROOT="${MIOS_ROOT:-}"
+_CALLER_TOML="${MIOS_TOML:-}"
 _read_security_array() {
     local _sec="$1" _toml="${_CALLER_ROOT}/usr/share/mios/mios.toml"
     [[ -r "$_toml" ]] || _toml="${MIOS_TOML_VENDOR:-/usr/share/mios/mios.toml}"
@@ -94,6 +95,16 @@ emit() {
     printf '%s=%s\n' "$_k" "$_v"
 }
 
+_native_env() {
+    if [[ -n "$_CALLER_ROOT" ]]; then
+        # userenv.sh exported the installed MIOS_TOML, which would win over --root.
+        MIOS_TOML="${_CALLER_TOML:-$_CALLER_ROOT/usr/share/mios/mios.toml}" \
+            "$NATIVE_RESOLVER" --emit=install-env --root "$_CALLER_ROOT"
+    else
+        "$NATIVE_RESOLVER" --emit=install-env
+    fi
+}
+
 # The native emitter walks the merged export map; the legacy writer below is
 # an explicit bridge-key projection. Safe native-only MIOS_ keys are intentional
 # and stay in install.env. Native rows use a data-only key/value grammar and are
@@ -109,11 +120,7 @@ generate_rust_env() {
     )
     local -A _seen_keys=()
     local _raw
-    if [[ -n "$_CALLER_ROOT" ]]; then
-        _raw="$("$NATIVE_RESOLVER" --emit=install-env --root "$_CALLER_ROOT")" || return
-    else
-        _raw="$("$NATIVE_RESOLVER" --emit=install-env)" || return
-    fi
+    _raw="$(_native_env)" || return
     if [[ -z "$_raw" ]]; then
         printf 'Mios-sync-env: ERROR native resolver emitted no install.env assignments\n' >&2
         return 1
@@ -307,12 +314,8 @@ verify_install_env() {
     local -A _want=() _have=()
     local _raw
     _install_env_safe "$_f" || _rc=1
-    if [[ -n "$_CALLER_ROOT" ]]; then
-        _raw="$("$NATIVE_RESOLVER" --emit=install-env --root "$_CALLER_ROOT")" || return 1
-    else
-        _raw="$("$NATIVE_RESOLVER" --emit=install-env)" || return 1
-    fi
-    local _secrets=",$(_read_security_array "secret_keys" | tr '\n' ',')"
+    _raw="$(_native_env)" || return 1
+    local _secrets; _secrets=",$(_read_security_array "secret_keys" | tr '\n' ',')"
     while IFS= read -r _l; do
         [[ -z "$_l" || "$_l" == \#* || "$_l" != *=* ]] && continue
         _k="${_l%%=*}"; _v="${_l#*=}"

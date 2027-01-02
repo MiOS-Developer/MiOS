@@ -1,5 +1,5 @@
 // AI-hint: Native build-phase handler `enable-wants`: links the systemd units a [build.phases].list row names in `units` into that row's `wants_target` .wants directory, the same `ln -sf ../<unit>` an enable script ran. A missing unit file is a warning, not a failure. Replaces automation/47-init-service.sh and automation/53-enable-log-copy-service.sh.
-// AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/main.rs, tools/native/mios-resolver/src/lib.rs, tests/test-task-3669-m9-f7-automation-phases.py
+// AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/main.rs, tools/native/mios-resolver/src/lib.rs, src/mios-rs/mios-tests/src/image_build/ported_tools.rs
 
 use std::path::Path;
 
@@ -44,7 +44,9 @@ pub fn plan(toml_text: &str, script: &str) -> Result<Plan, String> {
     }
     for name in units.iter().chain(std::iter::once(&target)) {
         if name.is_empty() || name.contains('/') || name.starts_with('.') {
-            return Err(format!("{script}: unit name {name:?} is not a bare unit name"));
+            return Err(format!(
+                "{script}: unit name {name:?} is not a bare unit name"
+            ));
         }
     }
     Ok(Plan { target, units })

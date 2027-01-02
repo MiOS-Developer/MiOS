@@ -166,7 +166,11 @@ pub fn project_headless(data: &Value) -> Result<String, String> {
         .and_then(|v| v.get_mut("scaling"))
         .and_then(Value::as_table_mut)
     {
-        let origins = if client_scale { vec![Value::String("remote".into())] } else { vec![] };
+        let origins = if client_scale {
+            vec![Value::String("remote".into())]
+        } else {
+            vec![]
+        };
         sc.insert("apply_to".into(), Value::Array(origins));
     }
     let h = d
@@ -1335,7 +1339,12 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
     // compositor reaches the parent through a proxy that announces that node (and LINEAR-only formats, the layout both
     // GPUs share); its shell and clients then follow the nested compositor's own main device.
     let without_screen = match &desk {
-        Some(_) => Some(headless::Running::start(&owned.0, &render, &gpus, (number(n, "width")? as u32, number(n, "height")? as u32))?),
+        Some(_) => Some(headless::Running::start(
+            &owned.0,
+            &render,
+            &gpus,
+            (number(n, "width")? as u32, number(n, "height")? as u32),
+        )?),
         None => None,
     };
     let parent_display = match render.rdev() {
@@ -1491,12 +1500,23 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
             };
             while !ipc(&owned.0, isig, "j/monitors").is_ok_and(drawn) {
                 if Instant::now() > end {
-                    return Err(format!("{} shows nothing: this machine's graphics device cannot draw a desktop", d.output));
+                    return Err(format!(
+                        "{} shows nothing: this machine's graphics device cannot draw a desktop",
+                        d.output
+                    ));
                 }
-                let _ = ipc(&owned.0, isig, &format!("output create headless {}", d.output));
+                let _ = ipc(
+                    &owned.0,
+                    isig,
+                    &format!("output create headless {}", d.output),
+                );
                 thread::sleep(Duration::from_millis(100));
             }
-            eval(&owned.0, isig, "hl.monitor({output='WAYLAND-1',disabled=true})")?;
+            eval(
+                &owned.0,
+                isig,
+                "hl.monitor({output='WAYLAND-1',disabled=true})",
+            )?;
             r.programs(d, &owned.0, &session_env)?;
         }
         shell_child = Some(spawn_sandboxed(&owned.0.join("shell.log"), || {
@@ -1735,7 +1755,11 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
                 let sig = inst["instance"].as_str().unwrap_or_default();
                 let show = |on: bool| {
                     let state = if on { "on" } else { "off" };
-                    if let Err(e) = eval(&owned.0, sig, &format!("hl.dispatch(hl.dsp.dpms({{action='{state}'}}))")) {
+                    if let Err(e) = eval(
+                        &owned.0,
+                        sig,
+                        &format!("hl.dispatch(hl.dsp.dpms({{action='{state}'}}))"),
+                    ) {
                         eprintln!("[mios-desktop] display {state}: {e}");
                     }
                 };
@@ -2619,7 +2643,11 @@ io.write('0 ',nested_density({{width=1280,height=800}}),' 0 ',math.floor(nested_
             assert!(off * 200 <= r[1].max(200), "within half a percent: {r:?}");
             assert_eq!(r[2], r[3], "unzoomed, one host pixel stays one: {r:?}");
         }
-        assert_eq!(*last, vec![0, 1, 0, 198], "no physical size: 1; 1.5 zoomed by 1.1");
+        assert_eq!(
+            *last,
+            vec![0, 1, 0, 198],
+            "no physical size: 1; 1.5 zoomed by 1.1"
+        );
     }
     #[test]
     fn nested_resize_interval_is_validated() {

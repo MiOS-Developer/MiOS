@@ -69,7 +69,13 @@ mod tests {
     }
     #[test]
     fn rejects_bad_input() {
-        assert_eq!(PhaseFailure::new("", 1, Path::new("/x")).unwrap_err(), DiagnosticError::BadPhase);
-        assert_eq!(PhaseFailure::new("a", 1, Path::new("")).unwrap_err(), DiagnosticError::BadLogPath);
+        assert_eq!(
+            PhaseFailure::new("", 1, Path::new("/x")).unwrap_err(),
+            DiagnosticError::BadPhase
+        );
+        assert_eq!(
+            PhaseFailure::new("a", 1, Path::new("")).unwrap_err(),
+            DiagnosticError::BadLogPath
+        );
     }
 }

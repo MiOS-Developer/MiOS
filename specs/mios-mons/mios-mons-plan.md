@@ -1,3 +1,4 @@
+<!-- AI-hint: Plan of the Rust-native MiOS-Mons terminal app and its implemented scope. -->
 # MiOS Rust-Native MiOS-Mons TUI App - Comprehensive Plan
 
 ## Implemented graphics scope (task_3711)

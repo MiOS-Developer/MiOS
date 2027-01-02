@@ -1,3 +1,4 @@
+// AI-hint: HDR probe: two small known surfaces with an alpha ramp, captured by the operator proof.
 import QtQuick
 import org.kde.layershell as LayerShell
 // Only these two known 32x16 surfaces may be captured by the operator proof.

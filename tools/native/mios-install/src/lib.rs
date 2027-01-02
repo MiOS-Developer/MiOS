@@ -8,6 +8,8 @@ pub mod answer;
 pub mod mutable;
 #[cfg(target_os = "linux")]
 pub mod mutable_rpm;
+#[cfg(target_os = "linux")]
+pub mod xbox;
 
 use serde::Serialize;
 use std::fs;

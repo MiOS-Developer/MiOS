@@ -1,3 +1,4 @@
+# AI-hint: MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264).
 [Unit]
 Description=MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264)
 Documentation=file:///usr/libexec/mios/mios-rdp

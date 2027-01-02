@@ -45,6 +45,14 @@ FocusScope {
     readonly property int paneFocusIndex: paneRow.activeFocus ? paneRow.currentIndex : -1
     readonly property QtObject portalData: PortalSession.portal   // the shell's single Portal client, shared by every output
     readonly property var loginWindow: PortalLogin.promptWindow    // the Portal sign-in prompt while it shows, else null
+    // A session that ended by itself asks for the password once, when a Portal page is in view: never over other work.
+    readonly property bool askAgain: open && portalPane && portalData.expired
+    onAskAgainChanged: if (askAgain) Qt.callLater(ex.signInAgain)
+    function signInAgain() {
+        if (!askAgain) return
+        portalData.expired = false
+        PortalLogin.request()
+    }
     property string openFolder: ""
     property string folderReturnId: ""
     property string selectedAppId: ""

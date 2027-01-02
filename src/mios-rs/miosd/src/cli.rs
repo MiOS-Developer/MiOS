@@ -300,7 +300,10 @@ pub mod dispatcher {
         ("virt", &["/usr/libexec/mios/virt-apply.sh"]),
         ("vfio", &["/usr/libexec/mios/miosd", "vfio", "config"]),
         ("vfio-check", &["/usr/libexec/mios/miosd", "vfio", "check"]),
-        ("vfio-toggle", &["/usr/libexec/mios/miosd", "vfio", "toggle"]),
+        (
+            "vfio-toggle",
+            &["/usr/libexec/mios/miosd", "vfio", "toggle"],
+        ),
         ("tune", &["/usr/libexec/mios/tune-performance.sh"]),
         ("summary", &["/usr/libexec/mios/miosd", "summary"]),
         ("profile", &["/usr/libexec/mios/system-profile.sh"]),
@@ -426,6 +429,10 @@ pub mod dispatcher {
             assert!(CliDispatcher::find_verb("check").is_some());
             assert!(CliDispatcher::find_verb("status").is_some());
             assert!(CliDispatcher::find_verb("logs").is_some());
+            for verb in ["env", "summary"] {
+                let command = ["/usr/libexec/mios/miosd", verb];
+                assert_eq!(CliDispatcher::find_verb(verb), Some(&command[..]));
+            }
         }
 
         #[test]

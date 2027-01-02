@@ -209,7 +209,7 @@ CREATE INDEX IF NOT EXISTS tool_call_ts      ON tool_call (ts DESC);
 
 -- ── session: agent-side sessions (link to OWUI chat ids) ─────────────────────
 CREATE TABLE IF NOT EXISTS session (
-    id            text PRIMARY KEY,                 -- caller-provided id
+    id            text PRIMARY KEY DEFAULT gen_random_uuid()::text, -- caller-provided id; a row without one gets its own
     kind          text,                             -- hermes | cron | cli | delegate | mcp
     owui_chat_id  text,
     meta          jsonb,
@@ -218,6 +218,8 @@ CREATE TABLE IF NOT EXISTS session (
     logical_ts    bigint NOT NULL DEFAULT 0,
     logical_clock bigint NOT NULL DEFAULT 0
 );
+-- A refused insert stops every agent-pipe write for 30 s, so an existing table gets the default too.
+ALTER TABLE session ALTER COLUMN id SET DEFAULT gen_random_uuid()::text;
 CREATE INDEX IF NOT EXISTS session_chat ON session (owui_chat_id);
 
 -- WS-BLADE provenance for divergence reconciliation (ADR-0017 D5 / task_2239)
@@ -1607,10 +1609,10 @@ CREATE TRIGGER mios_agent_memory_notify_trigger
 
 -- ===== Consumer manifest (task_941) =====
 -- One line per table that code really reads or writes: `-- consumer: <table> <file>`.
--- tools/check-testhygiene.py schema-consumers verifies each named tracked file addresses
+-- mios-gate schema-consumers verifies each named tracked file addresses
 -- the table in SQL keyword position (optional schema qualifier) or as a quoted name.
 -- A table with no line and no [schema].unconsumed entry is dead, whatever words collide.
--- consumer: knowledge automation/support/reattach-knowledge.sh
+-- consumer: knowledge usr/lib/mios/agent-pipe/mios_pipe/kernel/daemons.py
 -- consumer: agent_memory usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py
 -- consumer: event usr/lib/mios/agent-pipe/mios_pipe/access/hitlflow.py
 -- consumer: tool_call usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py
@@ -1641,6 +1643,7 @@ CREATE TRIGGER mios_agent_memory_notify_trigger
 -- consumer: portal_session usr/lib/mios/agent-pipe/mios_pipe/auth.py
 -- consumer: fact_ledger usr/lib/mios/agent-pipe/mios_pipe/routing/dag_exec.py
 -- consumer: progress_ledger usr/lib/mios/agent-pipe/mios_pipe/routing/swarm.py
+-- consumer: lsfs_entries src/mios-rs/mios-runtime/src/port/mios_lsfs.rs
 -- consumer: config_layer usr/lib/mios/agent-pipe/test_mios_pg.py
 -- consumer: drift_snapshot usr/lib/mios/agent-pipe/server.py
 -- consumer: config_event usr/lib/mios/agent-pipe/test_mios_config.py
@@ -1670,3 +1673,4 @@ CREATE TRIGGER mios_agent_memory_notify_trigger
 -- consumer: agent_inbox usr/lib/mios/agent-pipe/mios_webhook.py
 -- consumer: manifest_node usr/lib/mios/agent-pipe/mios_manifest_rag.py
 -- consumer: manifest_leaf usr/lib/mios/agent-pipe/mios_manifest_rag.py
+-- consumer: document_mutation_receipt src/mios-rs/mios-agent-pipe/src/pg_events.rs

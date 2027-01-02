@@ -1429,8 +1429,7 @@ periodic-evaluating services (mios-log-watcher + mios-agent-nudger
                   cadence; YES gates fire their action (was:
                   mios-cron-director)
   * Writes a UNIFIED state file at /var/lib/mios/daemon/state.json
-    with all three handler outputs. mios_sidecar_filter.py polls
-    this single file (replaces the three SIBLING_AGENTS entries).
+    with all three handler outputs.
 
 Architecture per Law 7 OFFLINE-FIRST: all LLM calls go to the local
 mios-llm-light OpenAI /v1 lane at /v1/chat/completions (MiOS is
@@ -1439,10 +1438,7 @@ models' output is read from message.content first, then
 message.reasoning_content / message.reasoning fallback (qwen3.5-family
 puts CoT in those fields).
 
-For the OWUI sidecar filter: state.json keys map 1:1 to the prior
-SIBLING_AGENTS labels so the filter just reads ONE file instead
-of three. Per-section sub-objects let the filter format each
-category exactly as before. Schema:
+One sub-object of state.json per handler. Schema:
 
     {
       "ts": <epoch>,
@@ -2380,48 +2376,15 @@ existing _add_reaction / _remove_reaction helpers, so the progression
 degrades silently.
 
 Usage:
-    hermes-discord-reactions-patch.py /path/to/discord.py
+    mios-hermes-discord-reactions-patch /path/to/discord.py
 
 <!-- mios-src:367c2094d010 from usr/libexec/mios/mios-hermes-discord-reactions-patch:3-40 -->
-
-### mios-hermes-init-hook -- Hermes pre_llm_call hook that...
-
-mios-hermes-init-hook -- Hermes pre_llm_call hook that injects a
-fresh environment-probe snapshot on the first turn of every session.
-
-Operator directive 2026-05-15: "MiOS-Agents should be aware of all
-systems; and be able to launch apps regardless of environment ...
-the Agents dispatched Globally Should be informed of the environment
-via an agent init/probe pass on first query".
-
-WIRE PROTOCOL (from agent/shell_hooks.py)
------------------------------------------
-stdin: JSON. For pre_llm_call:
-    {"hook_event_name": "pre_llm_call",
-     "session_id": "...", "user_message": "...",
-     "conversation_history": [...], "is_first_turn": true|false,
-     "model": "...", "platform": "..."}
-
-stdout: JSON. To inject context for pre_llm_call:
-    {"context": "<text>"}
-Anything else (incl. empty / non-JSON) is treated as no-op.
-
-BEHAVIOUR
----------
-- is_first_turn != true -> silent no-op (hook fires every turn but
-  only injects on the first one).
-- is_first_turn == true -> shell out to `mios-env-probe --brief`,
-  wrap the output as the injected context.
-- mios-env-probe missing or errors -> silent no-op (NEVER block the
-  conversation; the hook is best-effort awareness).
-
-<!-- mios-src:0906fcde5232 from usr/libexec/mios/mios-hermes-init-hook:4-32 -->
 
 ### mios-hermes-tail -- background tail of hermes-agent.service...
 
 mios-hermes-tail -- background tail of hermes-agent.service journal,
-extracts in-flight delegate_task + tool-call activity, writes state
-file the OWUI mios_sidecar Filter polls for real-time chat emission.
+extracts in-flight delegate_task + tool-call activity, writes a state
+file the agent-pipe reads for the status lines of a running chat.
 
 Operator directive 2026-05-16: "MiOS-Agent (the OWUI CPU
 Agent/refinement Agent) waits for answers from anywhere, prints using
@@ -2432,8 +2395,8 @@ Flow:
   hermes-agent.service journal
     -> mios-hermes-tail (this script, runs as root w/ journal access)
        -> writes /var/lib/mios/hermes-tail/latest.json
-          -> mios_sidecar Filter (runs as mios-open-webui inside OWUI)
-             polls the JSON, emits status events via __event_emitter__
+          -> agent-pipe (mios_pipe/routing/sse.py) reads the JSON and
+             streams status events
              -> operator sees real-time "what hermes is doing" in chat
 
 State file shape (atomic write):
@@ -3747,7 +3710,7 @@ extended protocol) -- no filesystem-sourced value is ever spliced into SQL.
 
 Config (SSOT-overridable via env):
   MIOS_RAG_EMBED_ENDPOINT  default http://localhost:8450 (mios-llm-light /v1)
-  MIOS_RAG_EMBED_MODEL     default nomic-embed-text
+  MIOS_AI_EMBED_MODEL      default nomic-embed-text
   MIOS_RAG_DOCS_DIR        default /usr/share/mios/docs
   MIOS_RAG_CHUNK_CHARS     default 700
 
@@ -5197,32 +5160,6 @@ Env:  MIOS_PG_QUERY        (default /usr/libexec/mios/mios-pg-query)
 
 <!-- mios-src:63ac53820650 from usr/libexec/mios/mios-chain-verify:5-26 -->
 
-### Known Composefs Magic Numbers
-
-Known Composefs Magic Numbers:
-0xd078629a: Standard libcomposefs CFS_MAGIC (little-endian: 9a 62 78 d0)
-0x00736663: 'cfs\0' (little-endian: 63 66 73 00)
-0x00534643: 'CFS\0' (little-endian: 43 46 53 00)
-0x66706d63: 'cmpf'
-0x636d7066: 'fpmc'
-
-<!-- mios-src:4af6324cf0e3 from usr/libexec/mios/mios-composefs-validator:23-28 -->
-
-### Linux kernel fsverity_descriptor struct (256 bytes total)...
-
-Linux kernel fsverity_descriptor struct (256 bytes total):
-u8 version (1)
-u8 hash_algorithm (1 = SHA-256)
-u8 log_blocksize (12 = 4096)
-u8 salt_size (0)
-u32 sig_size (0)
-u64 data_size (len(data))
-u8 root_hash[64]
-u8 salt[32]
-u8 reserved[144]
-
-<!-- mios-src:2a97130cfe25 from usr/libexec/mios/mios-composefs-validator:77-86 -->
-
 ### MiOS Core Scheduling and SMT Sibling Isolation Utility...
 
 MiOS Core Scheduling and SMT Sibling Isolation Utility (task_802).
@@ -6125,26 +6062,6 @@ never printed except as a hash, never logged and never put on a command line (tt
 is the one documented residual).
 
 <!-- mios-src:542b35bfdc76 from usr/libexec/mios/mios-credential:4-31 -->
-
-### Universal USB/Bluetooth Controller Daemon for Hypr3D....
-
-Universal USB/Bluetooth Controller Daemon for Hypr3D.
-
-Features:
-- evdev device discovery on /dev/input/event* filtering for gamepads (EV_KEY + EV_ABS) with EVIOCGABS per-axis range detection.
-- Simultaneous L3 + R3 (BTN_THUMBL + BTN_THUMBR) toggle chord with debounce window.
-- Dual-stick controls when Hypr3D mode is active:
-  * Left Stick (ABS_X, ABS_Y, and optional D-pad ABS_HAT0X, ABS_HAT0Y): 3D translation.
-  * Right Stick (ABS_RX, ABS_RY with fallback to ABS_Z, ABS_RZ): 3D camera yaw/pitch.
-  * Radial deadzone filtering (default 0.15).
-  * Sensitivity scaling and optional pitch inversion.
-- Trigger window manipulation when Hypr3D mode is active:
-  * RT (BTN_TR2 / ABS_RZ): Grabs/drags aimed or focused window in 3D space while held (hypr3d:grab down/up).
-  * LT (BTN_TL2 / ABS_Z): Resizes aimed or focused window in 3D space while held (hypr3d:resize down/up).
-- Inactive suppression: stick movements and trigger gestures are suppressed when Hypr3D is inactive.
-- CLI modes: --daemon, --check-config, --simulate, --dry-run.
-
-<!-- mios-src:a7b998441598 from usr/libexec/mios/mios-gamepad-hypr3d:5-21 -->
 
 ### Override only when firmware already makes the iGPU the...
 
@@ -7823,7 +7740,7 @@ COMPAT-ALIAS: the one declaration of every legacy MIOS_* spelling a dotted SSOT
 path still answers to (ADR-0015). get_aliases() below only interprets it, and
 userenv.sh carries no alias rule of its own: its Python tier prints this module's
 exports and its native tier is the names.rs twin (Law 13), which
-`tools/check-runtime.py resolver-twin` holds equal to this table.
+`tools/drift-checks.py resolver-twin-equivalence` holds equal to this table.
 
 An exact path wins outright. Otherwise the FIRST rule whose prefix matches
 decides and later rules are never consulted. Within a rule the text after the

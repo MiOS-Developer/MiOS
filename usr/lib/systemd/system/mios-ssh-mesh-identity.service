@@ -1,4 +1,4 @@
-# AI-hint: Provisions this node's mesh SSH trust at boot (mios-ssh-ca mesh-identity, idempotent; [ssh.mesh]): each SSH Guacamole session's private key in secrets.env when unset, the login's mesh SSH identity ([terminal.sessions].mesh_identity_file, made as the login), both public keys authorized for the login's sshd, and on a WSL guest seen through its Windows host the guest's own host keys trusted under its name for the web terminal hop. Never prints key material.
+# AI-hint: Provisions this node's mesh SSH trust at boot (mios-ssh-ca mesh-identity, [ssh.mesh]): the Guacamole session keys, the login's mesh identity, both authorized for its sshd, and a WSL guest's host keys. Prints no key.
 # AI-related: /usr/libexec/mios/mios-ssh-ca, /usr/share/mios/mios.toml, mios-guacamole.service, sshd.service
 [Unit]
 Description='MiOS' mesh SSH identity and Guacamole SSH key provisioning

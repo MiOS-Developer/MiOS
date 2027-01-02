@@ -407,8 +407,8 @@ ROUTER_ENDPOINT = env_str(
 ROUTER_TIMEOUT_S = int(env_str("MIOS_AGENT_PIPE_ROUTER_TIMEOUT_S", "30"))
 ROUTER_MAX_TOKENS = int(env_str("MIOS_AGENT_PIPE_ROUTER_MAX_TOKENS", "200"))
 
-# [routing] keys read by the layer-1 classifiers (mios_pipe/routing/classify.py:
-# classify_intent and _route_domain). Each key resolves from its canonical env
+# [routing] keys read by the layer-1 classifier (mios_pipe/routing/classify.py:
+# _route_domain). Each key resolves from its canonical env
 # name (install.env), then the resolver's alias env name, then the layered
 # mios.toml [routing] table. A layer that holds an unusable value is logged and
 # skipped. When no layer is usable, the legacy default applies, so a bad value
@@ -463,10 +463,9 @@ def _accept_bypass_mode(raw):
     value = raw.strip().lower()
     return value if value in _BYPASS_MODES else None
 
-# [routing].prefilter_classify_timeout_s: the HTTP budget, in seconds, of each
-# layer-1 classify call. None means no usable value, and each call keeps its
-# legacy budget (ROUTER_TIMEOUT_S for classify_intent, PLANNER_TIMEOUT_S for
-# _route_domain). A classify that runs out of time degrades open: no verdict.
+# [routing].prefilter_classify_timeout_s: the HTTP budget, in seconds, of the
+# layer-1 classify call. None means no usable value, and the call keeps its
+# legacy budget (PLANNER_TIMEOUT_S). A classify that runs out of time degrades open: no verdict.
 PREFILTER_CLASSIFY_TIMEOUT_S = _routing_value(
     "prefilter_classify_timeout_s",
     ("MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S", "MIOS_PREFILTER_CLASSIFY_TIMEOUT_S"),
@@ -491,7 +490,7 @@ PREFILTER_CLASSIFY_INPUT_CHARS = max(
 # [routing].prefilter_conversational_bypass_mode: whether a conversational
 # verdict (refined intent "chat") may skip the agent pipeline. Read by
 # mios_pipe/routing/router.py (Router.route, the live decision every chat turn
-# passes through) and by classify_intent. "model" trusts the verdict, which is
+# passes through). "model" trusts the verdict, which is
 # the legacy behaviour and the shipped value. "off" turns every "chat" verdict
 # into "agent". Any other value is rejected and the legacy "model" applies.
 PREFILTER_CONVERSATIONAL_BYPASS_MODE = _routing_value(
@@ -659,12 +658,17 @@ KV_SLOT_PERSIST = (
     or str(_MEMORY_TOML.get("kv_slot_persist", "true")).strip().lower() in {"1", "true", "yes", "on"}
 )
 
+def _quoted(s: str) -> str:
+    """s as a TOML basic string; TOML allows no control character but tab unescaped."""
+    import re
+    s = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return '"' + re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", lambda m: f"\\u{ord(m[0]):04X}", s) + '"'
+
 def quote_key(k: str) -> str:
     import re
     if re.match(r"^[A-Za-z0-9_-]+$", k):
         return k
-    escaped = k.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-    return f'"{escaped}"'
+    return _quoted(k)
 
 def _toml_inline(v) -> str:
     """v in TOML inline syntax; arrays nest and may hold inline tables."""
@@ -674,7 +678,7 @@ def _toml_inline(v) -> str:
     if isinstance(v, (int, float)):
         return str(v)
     if isinstance(v, str):
-        return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+        return _quoted(v)
     if isinstance(v, (datetime.datetime, datetime.date, datetime.time)):
         return v.isoformat()
     if isinstance(v, list):
@@ -702,8 +706,7 @@ def to_toml(d: dict, prefix: list = None) -> str:
         elif isinstance(v, (int, float)):
             lines.append(f"{k_str} = {v}")
         elif isinstance(v, str):
-            escaped = v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-            lines.append(f'{k_str} = "{escaped}"')
+            lines.append(f"{k_str} = {_quoted(v)}")
         elif isinstance(v, (datetime.datetime, datetime.date, datetime.time)):
             lines.append(f"{k_str} = {v.isoformat()}")
         elif isinstance(v, list):
@@ -1030,7 +1033,7 @@ def _unparsed_layers(paths) -> list:
 
 def operator_toggles_view(cfg: dict) -> dict:
     """{dotted: bool}: the [security.operator_tier] toggles as ROOT acts on them, from the
-    file mios_credentials.publish_operator_toggles writes at <[paths].run_operator_toggles>;
+    file `mios-credential apply` writes at <[paths].run_operator_toggles>;
     {} while none is readable. This uid never reads the operator tier itself."""
     import json
     path = str((cfg.get("paths") or {}).get("run_operator_toggles") or "")

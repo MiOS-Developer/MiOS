@@ -37,7 +37,7 @@ WantedBy=multi-user.target default.target
 
 [Service]
 Delegate=yes
-ExecStartPre=/usr/bin/python3 /usr/libexec/mios/db/mios-login-db.py server
+ExecStartPre=/usr/libexec/mios/db/mios-login-db.py server
 Restart=always
 RestartSec=10s
 TimeoutStartSec=180s

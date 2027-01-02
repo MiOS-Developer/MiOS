@@ -7,7 +7,7 @@ expression: "std::fs::read_to_string(u).unwrap()"
 # /usr/share/containers/systemd/mios-llm-worker@.container
 
 [Unit]
-After=network-online.target mios-cdi-detect.service mios-webtools-firstboot.service
+After=network-online.target mios-cdi-detect.service
 ConditionPathExists=/run/mios/swarm/%i.env
 ConditionPathExists=/usr/share/mios/llamacpp/models/.ready
 Description='MiOS' swarm worker %i (single-model llama-server, FOSS)

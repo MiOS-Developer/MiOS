@@ -2,7 +2,7 @@
 // AI-related: tools/native/mios-ssh-ca/src/main.rs, tools/native/mios-ssh-ca/src/lib.rs, .devcontainer/cloud-shell/bootstrap.sh, usr/share/mios/mios.toml [ssh.ca]
 // AI-functions: Options, run, public_line, fingerprint, listing, installed_until, exchange, install_certificate, write_atomic
 
-use crate::generate_key;
+use super::generate_key;
 use mios_ssh_ca::{
     check_host_cert, check_issued, check_key_line, fingerprint_token, needs_renewal,
     parse_cert_listing, parse_http_response, render_request, render_route_request,
@@ -97,7 +97,7 @@ pub fn run(cfg: &Config, root: Option<&Path>, opts: &Options) -> Result<(), Stri
     };
     let now = now();
 
-    let binary = std::env::current_exe().map_err(|e| format!("own path: {e}"))?;
+    let binary = mios_resolver::folded::own_path().map_err(|e| format!("own path: {e}"))?;
     let carried: Vec<(String, String)> = CARRIED_ENV
         .iter()
         .filter_map(|k| {

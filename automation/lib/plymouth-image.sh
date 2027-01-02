@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# AI-hint: Puts the MiOS splash in the initramfs of a graphical bootc image, and refuses the build when a part of it is missing.
+# AI-related: automation/lib/packages.sh, usr/share/plymouth/themes/mios
 # Only graphic bootc targets opt in. Preserve serial, rescue and WSL defaults.
 set -euo pipefail
 case ${1:-console} in

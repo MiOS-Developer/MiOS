@@ -108,9 +108,97 @@ mios_ci_container_name() {
     printf 'podman-MiOS-DEV-%s-%s-%s\n' "$1" "$(date -u +%Y%m%dT%H%M%SZ)" "$$"
 }
 
+# Prints a static PROGRAM that has TOOL, a tool of its `run` list: the given one, this checkout's, or
+# the installed one. Without any, it is built here, in WORKSPACE.
+mios_ci_program() {
+    local root="$1" workspace="$2" program="$3" tool="$4" given="$5" installed="$6" target bin built
+    target="$(uname -m)-unknown-linux-musl"
+    built="$root/$workspace/target/$target/release/$program"
+    for bin in "$given" "$built" "$installed"; do
+        [[ -x "$bin" ]] && tr ' |' '\n\n' < <("$bin" run 2>&1) | grep -xF -- "$tool" >/dev/null || continue
+        readlink -f -- "$bin"
+        return
+    done
+    (
+        cd "$root"
+        rustup target add "$target"
+        cargo build --locked --release --manifest-path "$workspace/Cargo.toml" \
+            --target "$target" --target-dir "$workspace/target" -p "$program"
+    ) >&2 || { echo "The Portal build needs $program, and it did not build" >&2; return 1; }
+    readlink -f -- "$built"
+}
+
+# The Portal's staging tools are compiled into miosd.
+mios_ci_miosd() {
+    mios_ci_program "${1:?usage: mios_ci_miosd ROOT}" src/mios-rs miosd mios-portal-tree \
+        "${MIOS_MIOSD_BIN:-}" /usr/bin/miosd
+}
+
+# The Portal's server is agent-pipe, a tool of mios-agent-relay.
+mios_ci_relay() {
+    mios_ci_program "${1:?usage: mios_ci_relay ROOT}" tools/native mios-agent-relay mios-agent-pipe \
+        "${MIOS_NATIVE_BIN_DIR:-/nonexistent}/mios-agent-relay" /usr/libexec/mios/mios-agent-relay
+}
+
+# Runs COMMAND under the heavy lock while agent-pipe, the program RELAY, serves the Portal at URL, and
+# ends as COMMAND did. The browser smoke opens that URL, and a CI machine has no gateway service.
+mios_ci_with_portal() (
+    set -euo pipefail
+    [[ "$#" -ge 4 ]] || { echo "usage: mios_ci_with_portal RELAY URL LOCK COMMAND [ARG...]" >&2; exit 2; }
+    relay="$1"
+    url="$2"
+    shift 2
+    [[ "$url" =~ ^http://localhost:([1-9][0-9]*)(/.*)?$ ]] || {
+        echo "Portal smoke requires its configured localhost HTTP endpoint" >&2; exit 1;
+    }
+    port="${BASH_REMATCH[1]}"
+    limit="$("${BASH_SOURCE[0]%/*}/../../usr/libexec/mios/mios-toml-get" ci suite_timeout_s)"
+    [[ "$limit" =~ ^[1-9][0-9]*$ ]] || { echo "[ci].suite_timeout_s is not a number of seconds" >&2; exit 1; }
+    source "${BASH_SOURCE[0]%/*}/../../usr/lib/mios/heavy-lock.sh"
+    state="$(mktemp -d)"
+    server="" work=""
+    # shellcheck disable=SC2329 # called by the trap
+    stop() {
+        local pid
+        for pid in $work $server; do kill -- "-$pid" 2>/dev/null || true; done
+        for pid in $work $server; do wait "$pid" 2>/dev/null || true; done
+        rm -rf "$state"
+    }
+    trap stop EXIT
+    # Each of the two gets its own process group, so that its children end with it.
+    set -m
+    # No database is there, and a busy build machine must not answer the smoke with "throttled".
+    MIOS_PORTS_AGENT_PIPE="$port" MIOS_BIND_HOST=127.0.0.1 MIOS_AGENT_PIPE_SOCKET="$state/socket" \
+        MIOS_PGVECTOR_ENABLE=0 MIOS_PSI_ENABLE=false "$relay" run mios-agent-pipe >"$state/log" 2>&1 &
+    server=$!
+    # The socket opens after the port, so an answer on it says that the port is this server's own.
+    for ((end = SECONDS + limit; ; )); do
+        ! curl -sS -o /dev/null --max-time 5 --unix-socket "$state/socket" http://localhost/health 2>/dev/null || break
+        kill -0 "$server" 2>/dev/null && ((SECONDS < end)) || {
+            tail -n 30 "$state/log" >&2
+            echo "Portal server did not start on its endpoint $url" >&2
+            exit 1
+        }
+        sleep 0.2
+    done
+    page="$(curl -sS --noproxy '*' --max-time "$limit" -L -o /dev/null -w '%{http_code} %{content_type}' "$url")"
+    [[ "$page" = "200 text/html"* ]] || { echo "Portal endpoint did not serve its HTML page: $page" >&2; exit 1; }
+    echo "Portal smoke backend ready at $url"
+    mios_heavy_lock_exec "$@" &
+    work=$!
+    rc=0
+    wait -n -p ended "$server" "$work" || rc=$?
+    [[ "$ended" = "$work" ]] || {
+        tail -n 30 "$state/log" >&2
+        echo "Portal server exited during the build or smoke" >&2
+        exit 1
+    }
+    exit "$rc"
+)
+
 mios_ci_verify_portal() (
     set -euo pipefail
-    local root run image config
+    local root run image config miosd
     root="$(cd "${1:-.}" && pwd)"
     run="$(cd "${2:?usage: mios_ci_verify_portal ROOT RUN_DIR}" && pwd)"
     image="$(python3 "$root/tools/ci-suites.py" --fedora-image)"
@@ -133,11 +221,13 @@ PY
 )"
     eval "$config"
     mios_ci_require_cpus "$root" "$PV_CPUS"
-    # Both mounts are read-only; the complete original verify-run still checks
+    miosd="$(mios_ci_miosd "$root")"
+    # Every mount is read-only; the complete original verify-run still checks
     # the package digest, source-derived branding, overlay, and smoke receipts.
     sudo podman run --rm --name "$(mios_ci_container_name portal-verify)" --user 0:0 \
         --cpus "$PV_CPUS" --memory "$PV_MEMORY" --memory-swap "$PV_MEMORY" \
-        -v "$root:/ctx:ro" -v "$run:/run/mios-portal:ro" --workdir /ctx \
+        -v "$root:/ctx:ro" -v "$run:/run/mios-portal:ro" \
+        -v "$miosd:/usr/bin/miosd:ro" --workdir /ctx \
         -e MIOS_PORTAL_VERIFY_PACKAGES="$PV_PACKAGES" \
         -e MIOS_THEME_ROOT=/ctx -e MIOS_TOML_ROOT=/ctx \
         -e MIOS_VENDOR_TOML=/ctx/usr/share/mios/mios.toml \
@@ -148,7 +238,7 @@ PY
             # shellcheck disable=SC2086
             dnf install -y --setopt=install_weak_deps=False $MIOS_PORTAL_VERIFY_PACKAGES
             python3 -c "import PIL, zlib; print(\"Portal verifier:\", PIL.__version__, zlib.ZLIB_RUNTIME_VERSION)"
-            exec python3 ./usr/libexec/mios/mios-portal-tree verify-run --run /run/mios-portal
+            exec ./tools/lib/miosd.sh mios-portal-tree verify-run --run /run/mios-portal
         '
 )
 
@@ -156,7 +246,7 @@ PY
 # only stage-run's verified deliverable; no Gecko source/compiler enters that bake.
 mios_ci_build_portal() (
     set -euo pipefail
-    local root state image overlay ts config bootstrap_packages icon_source workspace
+    local root state image overlay ts config bootstrap_packages icon_source workspace miosd relay
     root="$(cd "${1:-.}" && pwd)"
     # The source context uses the same internal path as the OCI build. A host
     # /home path cannot be a mount target before ostree tmpfiles creates /var/home.
@@ -169,6 +259,8 @@ mios_ci_build_portal() (
         MIOS_USER_TOML=/nonexistent "$root/usr/libexec/mios/mios-portal-build" config)"
     eval "$config"
     mios_ci_require_cpus "$root" "${PB_CPUS:-}"
+    miosd="$(mios_ci_miosd "$root")"
+    relay="$(mios_ci_relay "$root")"
     mkdir -p "$state"
     state="$(cd "$state" && pwd)"
     # Buildah context-overlay upper/work stays on the runner filesystem.
@@ -225,6 +317,8 @@ PY
         --memory-swap "$PB_SCOPE_MEM" --cpus "$PB_CPUS" \
         -v "$root:$workspace:rw" -v "$state:/var/lib/mios-build:rw" \
         -v "$state/tmp:/var/tmp:rw" -v "$icon_source:$PB_ICON_SRC:ro" \
+        -v "$miosd:/usr/bin/miosd:ro" \
+        -v "$relay:/usr/libexec/mios/mios-agent-relay:ro" \
         --workdir "$workspace" --entrypoint /sbin/init "$image"
     trap 'sudo podman rm --force "$builder_name" >/dev/null' EXIT
     ts="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -273,76 +367,11 @@ PY
             echo "portal-cgroup systemd: $(systemctl --version 2>&1 | head -n 1 || true); exec shell: $(sed -n s/^0:://p /proc/self/cgroup)"
             systemd-run --scope --quiet --collect -p MemoryMax="$PB_SCOPE_MEM" -p Delegate=yes \
                 sh -c "c=/sys/fs/cgroup\$(sed -n s/^0:://p /proc/self/cgroup); echo portal-cgroup probe \$c: \$(ls \$c | tr \"\\n\" \" \")" || true
-            # The browser smoke opens the real Portal URL. A fresh CI machine
-            # has no gateway service, so serve its actual router in this private
-            # development namespace for the complete build/smoke lifetime.
-            runtime=/var/lib/mios-build/portal-runtime
-            python3 -m venv "$runtime"
-            "$runtime/bin/python3" -m pip install -r ./usr/lib/mios/agent-pipe/requirements.txt
-            PYTHONPATH="$PWD/usr/lib/mios/agent-pipe:$PWD/usr/lib/mios" \
-                "$runtime/bin/python3" - "$PB_PORTAL_URL" "$PB_LOCK" systemd-run --scope --quiet --collect \
+            mios_ci_with_portal /usr/libexec/mios/mios-agent-relay "$PB_PORTAL_URL" "$PB_LOCK" \
+                systemd-run --scope --quiet --collect \
                 -p MemoryMax="$PB_SCOPE_MEM" -p MemorySwapMax="$PB_SCOPE_SWAP" -p Delegate=yes \
-                ./usr/libexec/mios/mios-portal-build build <<"MIOS_PORTAL_RUNTIME"
-import asyncio
-import sys
-from urllib.parse import urlsplit
-
-import httpx
-import uvicorn
-from fastapi import FastAPI
-
-import mios_toml
-from mios_pipe.routing.portal import portal_router
-
-url = urlsplit(sys.argv[1])
-if url.scheme != "http" or url.hostname != "localhost" or not url.port:
-    raise SystemExit("Portal smoke requires its configured localhost HTTP endpoint")
-startup_timeout = mios_toml.load_merged()["ci"]["suite_timeout_s"]
-app = FastAPI()
-app.include_router(portal_router)
-server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=url.port, access_log=False))
-
-async def main():
-    serving = asyncio.create_task(server.serve())
-    process = None
-    waiting = None
-    try:
-        async def ready():
-            while not server.started:
-                if serving.done():
-                    await serving
-                    raise RuntimeError("Portal server exited before binding its endpoint")
-                await asyncio.sleep(0.01)
-        await asyncio.wait_for(ready(), timeout=startup_timeout)
-        async with httpx.AsyncClient(trust_env=False, follow_redirects=True) as client:
-            response = await client.get(sys.argv[1])
-            response.raise_for_status()
-            if response.status_code != 200 or not response.headers.get("content-type", "").startswith("text/html"):
-                raise RuntimeError("Portal endpoint did not serve its HTML page")
-        print("Portal smoke backend ready at " + sys.argv[1], flush=True)
-        # Preserve the canonical lock helper and every bounded scope argument.
-        process = await asyncio.create_subprocess_exec(
-            "bash", "--noprofile", "--norc", "-c",
-            "source \"$1\"; shift; mios_heavy_lock_exec \"$@\"",
-            "mios-portal-ci", "./usr/lib/mios/heavy-lock.sh", *sys.argv[2:])
-        waiting = asyncio.create_task(process.wait())
-        finished, _ = await asyncio.wait((waiting, serving), return_when=asyncio.FIRST_COMPLETED)
-        if serving in finished and not waiting.done():
-            await serving
-            raise RuntimeError("Portal server exited during the build or smoke")
-        return await waiting
-    finally:
-        if process is not None and process.returncode is None:
-            process.terminate()
-            await process.wait()
-        if waiting is not None:
-            await waiting
-        server.should_exit = True
-        await serving
-
-raise SystemExit(asyncio.run(main()))
-MIOS_PORTAL_RUNTIME
-            ./usr/libexec/mios/mios-portal-tree stage-run \
+                ./usr/libexec/mios/mios-portal-build build
+            ./tools/lib/miosd.sh mios-portal-tree stage-run \
                 --run "/var/lib/mios-build/artifacts/mios-portal/$MIOS_PORTAL_BUILD_TS" \
                 --out "$PWD/.staged-portal"
         '

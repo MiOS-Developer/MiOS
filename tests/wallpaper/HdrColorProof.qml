@@ -1,3 +1,4 @@
+// AI-hint: HDR wallpaper proof: an 8 by 8 surface that draws known colours once the output has an HDR swapchain.
 import QtQuick
 import org.kde.layershell as LayerShell
 Window {

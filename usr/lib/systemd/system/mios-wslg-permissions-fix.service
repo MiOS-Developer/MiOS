@@ -2,7 +2,7 @@
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
 Description='MiOS': chmod /mnt/wslg/runtime-dir to 0700 so weston accepts it as XDG_RUNTIME_DIR
-Documentation=https://github.com/mios-dev/MiOS
+Documentation=https://github.com/mios-developer/MiOS
 Documentation=https://github.com/microsoft/wslg/discussions/312
 
 # WSL2 mounts /mnt/wslg/runtime-dir with mode 0777 (world-writable),
@@ -42,7 +42,7 @@ ExecStart=/usr/bin/chown user:user /mnt/wslg/runtime-dir
 # epiphany under XWayland fallback, etc.). Replace symlink with a
 # real directory + bind-mount the host's WSLg X11 socket dir onto
 # it so bwrap can chroot freely without losing X11 access.
-# Operator-flagged 2026-05-10: "bwrap: Can't mount tmpfs on
+# Operator-flagged: "bwrap: Can't mount tmpfs on
 # /newroot/tmp/.X11-unix: No such file or directory" when launching
 # Nautilus.Devel from gnome-nightly.
 ExecStart=-/usr/bin/test -L /tmp/.X11-unix

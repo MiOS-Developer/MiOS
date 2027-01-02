@@ -1,6 +1,6 @@
 #!/bin/bash
-# AI-hint: Private camera lab for tests/fixtures/mios-rdp/camera.py inside ONE nested MiOS session runtime R: its own D-Bus bus, PipeWire, WirePlumber with every hardware monitor disabled (no ALSA, V4L2, libcamera or Bluetooth device is opened) and xdg-desktop-portal (Camera portal for picker probes and OBS). The lab's own permission store holds the "allow camera" answer for host apps (the lab has no Access-dialog backend). Nothing uses the operator's runtime dir, bus or PipeWire graph.
-# AI-related: tests/fixtures/mios-rdp/camera.py, tests/fixtures/mios-rdp/obs.py, usr/share/doc/mios/remote-camera.md, tests/test-document-portal-isolation.py
+# AI-hint: Private camera lab for the real_camera test of mios-tests in one nested session: its own D-Bus, PipeWire, WirePlumber without hardware and desktop portal; nothing uses the operator's.
+# AI-related: src/mios-rs/mios-tests/src/remote_desktop_streaming/real_camera.rs, usr/share/doc/mios/remote-camera.md, src/mios-rs/mios-tests/src/theme_and_apps/flatpak.rs
 # AI-functions: main, lab_env, up, down
 
 set -euo pipefail
@@ -16,7 +16,7 @@ EOF
 
 # Every lab process gets this explicit environment and nothing inherited: a bus or
 # portal started with the operator's XDG_RUNTIME_DIR would replace the operator's
-# document portal (see tests/test-document-portal-isolation.py).
+# document portal (see src/mios-rs/mios-tests/src/theme_and_apps/flatpak.rs).
 lab_env() {
     local state=$R/camlab-state
     LAB=(env -i "HOME=$state/home" PATH=/usr/bin:/bin LANG=C.UTF-8 "XDG_RUNTIME_DIR=$R" "PIPEWIRE_RUNTIME_DIR=$R"

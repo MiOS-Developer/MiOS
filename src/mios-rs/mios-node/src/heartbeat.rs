@@ -1,5 +1,5 @@
 // AI-hint: Node heartbeat monitor, 3-strike dead peer detection, and routing table eviction for mios-node.
-// AI-related: src/mios-rs/mios-node/src/node.rs, src/mios-rs/mios-node/src/lib.rs, tests/test-node-mesh.py
+// AI-related: src/mios-rs/mios-node/src/node.rs, src/mios-rs/mios-node/src/lib.rs
 //! MiOS Node Heartbeat Monitor & Dead-Peer Eviction Engine (task_331 / task_2564)
 //!
 //! Enforces the 5s heartbeat interval, 3-strike failure rule (15s eviction threshold),
@@ -321,5 +321,96 @@ mod tests {
         let re_admitted = monitor.get_peer(201).unwrap();
         assert_eq!(re_admitted.status, PeerHealth::Healthy);
         assert_eq!(re_admitted.missed_strikes, 0);
+        assert_eq!(re_admitted.uptime_secs, 3620);
+    }
+
+    #[test]
+    fn strikes_and_health_follow_the_elapsed_time() {
+        use PeerHealth::*;
+        let normal = HeartbeatMonitor::new(1);
+        let fast = HeartbeatMonitor::with_thresholds(1, 1, 2, 3);
+        for (monitor, elapsed, health, strikes) in [
+            (&normal, 0, Healthy, 0),
+            (&normal, 4, Healthy, 0),
+            (&normal, 5, Healthy, 1),
+            (&normal, 9, Healthy, 1),
+            (&normal, 10, Degraded, 2),
+            (&normal, 14, Degraded, 2),
+            (&normal, 15, Dead, 3),
+            (&normal, 20, Dead, 4),
+            (&normal, 100, Dead, 20),
+            (&fast, 1, Healthy, 1),
+            (&fast, 2, Degraded, 2),
+            (&fast, 3, Dead, 3),
+        ] {
+            let interval = monitor.heartbeat_interval_secs;
+            assert_eq!(
+                monitor.assess_peer_health(elapsed),
+                (health, strikes),
+                "{elapsed}s of silence at one beat every {interval}s"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sweep_sorts_every_peer_and_drops_the_dead() {
+        let addr: SocketAddr = "127.0.0.1:8650".parse().unwrap();
+        let mut monitor = HeartbeatMonitor::new(1);
+        let beat = |monitor: &mut HeartbeatMonitor, id, at| {
+            monitor.record_heartbeat(id, addr, 0, 0, 0, at);
+        };
+
+        // Its own frames never make a node its own peer.
+        beat(&mut monitor, 1, 100);
+        monitor.record_announce(1, addr, 100);
+        assert_eq!(monitor.peer_count(), 0);
+
+        for id in 10..30 {
+            beat(&mut monitor, id, 998);
+        }
+        for id in 30..50 {
+            beat(&mut monitor, id, 988);
+        }
+        for id in 50..150 {
+            beat(&mut monitor, id, 980);
+        }
+        // A clock that jumped back is no silence.
+        assert_eq!(monitor.sweep(900).healthy_peers.len(), 140);
+
+        let mut sweep = monitor.sweep(1000);
+        sweep.healthy_peers.sort_unstable();
+        sweep.degraded_peers.sort_unstable();
+        assert_eq!(sweep.healthy_peers, (10..30).collect::<Vec<u32>>());
+        assert_eq!(sweep.degraded_peers, (30..50).collect::<Vec<u32>>());
+        assert_eq!(sweep.evicted_peers.len(), 100);
+        for notice in &sweep.evicted_peers {
+            assert!(notice.reason.contains("3-strike timeout"));
+            assert_eq!((notice.elapsed_secs, notice.missed_strikes), (20, 4));
+            assert!(monitor.get_peer(notice.node_id).is_none());
+        }
+        let degraded = monitor.get_peer(30).unwrap();
+        assert_eq!(
+            (degraded.status, degraded.missed_strikes),
+            (PeerHealth::Degraded, 2)
+        );
+        assert_eq!(monitor.active_peers().len(), 40);
+
+        // Any order of beats, silence and returns keeps the table equal to the last sweep.
+        for step in 1..=100u64 {
+            for id in (10..30u32).filter(|id| (u64::from(*id) * 7 + step * step) % 11 > 6) {
+                beat(&mut monitor, id, 1000 + step * 2);
+            }
+            let sweep = monitor.sweep(1000 + step * 2);
+            for (ids, health) in [
+                (&sweep.healthy_peers, PeerHealth::Healthy),
+                (&sweep.degraded_peers, PeerHealth::Degraded),
+            ] {
+                for id in ids {
+                    assert_eq!(monitor.get_peer(*id).unwrap().status, health);
+                }
+            }
+            let kept = sweep.healthy_peers.len() + sweep.degraded_peers.len();
+            assert_eq!(monitor.peer_count(), kept);
+        }
     }
 }

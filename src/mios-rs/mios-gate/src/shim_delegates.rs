@@ -1,5 +1,5 @@
 // AI-hint: Verify the executable of each crate-backed shim against Cargo's workspace binary targets.
-// AI-related: automation/98-drift-checks.sh, usr/share/mios/mios.toml [langx.ported], tests/test-drift-gate.py
+// AI-related: automation/98-drift-checks.sh, usr/share/mios/mios.toml [langx.ported]
 use crate::Report;
 use serde_json::Value;
 use std::{collections::BTreeSet, path::Path, process::Command};
@@ -107,5 +107,123 @@ pub fn check(root: &Path) -> Report {
         ),
         could_not_run: result.err(),
         findings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHIM: &str = "usr/libexec/mios/foo";
+    const MAIN: &str = "tools/native/mios-foo/src/main.rs";
+    const MEMBERS: &str = "tools/native/Cargo.toml";
+    const GOOD: &str = "#!/usr/bin/env bash\nset -e\nexec \"${MIOS_FOO_BIN:-/usr/libexec/mios/mios-foo}\" \"$@\"\n";
+    const NO_EXEC: &str = "foo: usr/libexec/mios/foo has no `exec` line dispatching to mios-foo";
+    const NO_MEMBER: &str = "foo: mios-foo is not a workspace member with a matching binary target";
+
+    /// The row, the files that differ from a sound tree (empty: gone), and what the check finds.
+    type Row = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static [&'static str],
+    );
+    const ROWS: &[Row] = &[
+        ("a thin shim with a fallback", &[], &[]),
+        ("a bare name", &[(SHIM, "exec mios-foo \"$@\"\n")], &[]),
+        (
+            "a path in quotes",
+            &[(SHIM, "exec '/usr/bin/mios-foo'\n")],
+            &[],
+        ),
+        (
+            "a call without exec",
+            &[(SHIM, "/usr/bin/mios-foo \"$@\"\n")],
+            &[NO_EXEC],
+        ),
+        (
+            "another program",
+            &[(SHIM, "exec /usr/bin/true\n")],
+            &[NO_EXEC],
+        ),
+        (
+            "a longer name",
+            &[(SHIM, "exec /usr/bin/not-mios-foo\n")],
+            &[NO_EXEC],
+        ),
+        (
+            "the name as an argument",
+            &[(SHIM, "exec true mios-foo\n")],
+            &[NO_EXEC],
+        ),
+        (
+            "an exec that is never reached",
+            &[(SHIM, "exec true\nexec mios-foo\n")],
+            &[NO_EXEC],
+        ),
+        (
+            "the name in a comment",
+            &[(SHIM, "# exec mios-foo\nexec true\n")],
+            &[NO_EXEC],
+        ),
+        ("an empty shim", &[(SHIM, "\n")], &[NO_EXEC]),
+        (
+            "no shim",
+            &[(SHIM, "")],
+            &["foo: shim usr/libexec/mios/foo is missing"],
+        ),
+        (
+            "a crate that is no member",
+            &[
+                (
+                    MEMBERS,
+                    "[workspace]\nresolver = \"2\"\nmembers = [\"other\"]\n",
+                ),
+                (
+                    "tools/native/other/Cargo.toml",
+                    "[package]\nname = \"other\"\n",
+                ),
+                ("tools/native/other/src/main.rs", "fn main() {}\n"),
+            ],
+            &[NO_MEMBER],
+        ),
+        (
+            "a crate that builds no program",
+            &[(MAIN, ""), ("tools/native/mios-foo/src/lib.rs", "\n")],
+            &[NO_MEMBER],
+        ),
+    ];
+
+    #[test]
+    fn each_shim_must_exec_the_program_of_its_crate() -> Result<(), Box<dyn std::error::Error>> {
+        let sound = [
+            ("usr/share/mios/mios.toml", "[langx.ported.foo]\nbash = \"usr/libexec/mios/foo\"\ncrate = \"mios-foo\"\n[langx.ported.shell]\nbash = \"gone\"\n"),
+            (MEMBERS, "[workspace]\nresolver = \"2\"\nmembers = [\"mios-foo\"]\n"),
+            ("tools/native/mios-foo/Cargo.toml", "[package]\nname = \"mios-foo\"\n"),
+            (MAIN, "fn main() {}\n"),
+            (SHIM, GOOD),
+        ];
+        for (name, changes, want) in ROWS {
+            let tree = tempfile::tempdir()?;
+            for (path, text) in sound.iter().chain(*changes) {
+                let path = tree.path().join(path);
+                if text.is_empty() {
+                    std::fs::remove_file(path)?;
+                    continue;
+                }
+                std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
+                std::fs::write(path, text)?;
+            }
+            let report = check(tree.path());
+            assert_eq!(report.could_not_run, None, "{name}");
+            assert_eq!(report.findings, *want, "{name}");
+            assert_eq!(report.ok, want.is_empty(), "{name}");
+            assert_eq!(
+                report.summary,
+                "1 ported verb(s) exec a workspace-member crate"
+            );
+        }
+        let empty = check(tempfile::tempdir()?.path());
+        assert!(empty.could_not_run.is_some() && !empty.ok);
+        Ok(())
     }
 }

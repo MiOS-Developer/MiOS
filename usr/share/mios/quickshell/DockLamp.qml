@@ -8,8 +8,8 @@
 // fallback when the plugin is not loaded.
 // AI-related: usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/hyprland/plugins/mios-wobbly/lamp.cpp,
 // usr/share/mios/hyprland/plugins/mios-wobbly/lampmath.hpp, usr/share/mios/mios.toml [desktop.hyprland.lamp],
-// /home/mios/mios-desktop-work-1/lamp-contract.md, tests/test-mios-lamp.py,
-// usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py, tests/test-dock-pins-sync.py
+// /home/mios/mios-desktop-work-1/lamp-contract.md, src/mios-rs/mios-tests/src/hyprland_and_3d/lamp.rs,
+// usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py, src/mios-rs/mios-tests/src/dock_and_shell_qml/dock/live.rs
 pragma Singleton
 import QtQuick
 import Quickshell
@@ -151,7 +151,7 @@ Singleton {
     // and XDG OnlyShowIn/NotShowIn. The UI never promotes arbitrary category strings into system apps.
     property var desktopInventory: ({})
     property Process inventoryReader: Process {
-        command: ["/usr/bin/python3", Quickshell.env("MIOS_DOCK_INVENTORY") || "/usr/libexec/mios/mios-dock-app-inventory"]
+        command: [Quickshell.env("MIOS_DOCK_INVENTORY") || "/usr/libexec/mios/mios-dock-app-inventory"]
         stdout: StdioCollector {
             onStreamFinished: {
                 try {
@@ -216,7 +216,7 @@ Singleton {
     // Actual raster assets only from the bounded local verifier, never from a raw catalog URL.
     property var iconAssets: ({agent:{},services:{}})
     property Process iconReader: Process {
-        command: ["/usr/bin/python3", Quickshell.env("MIOS_DOCK_ICON_ASSETS") || "/usr/libexec/mios/mios-dock-icon-assets"]
+        command: [Quickshell.env("MIOS_DOCK_ICON_ASSETS") || "/usr/libexec/mios/mios-dock-icon-assets"]
         stdout: StdioCollector {
             onStreamFinished: {
                 try {

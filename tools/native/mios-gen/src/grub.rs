@@ -1,9 +1,4 @@
-// AI-hint: SSOT projector for the GRUB boot menu. mios.toml [boot.grub], [boot.grub.theme] and [colors] become the
-// /etc/default/grub managed block, the static recovery entry /etc/grub.d/41_mios_recovery, the MiOS GRUB theme,
-// grubenv defaults (boot the entry booted last) and a BLS menu that holds only the managed GPU entries
-// (mios-desktop-<profile>.conf). Every other BLS entry moves to [boot.grub].archive_dir; no kernel file is removed.
-// On kernel-install events the managed GPU entries are first re-rendered from the newest installed kernel
-// (render_hyprland::run_boot_profiles), so the menu never points at a removed kernel.
+// AI-hint: SSOT projector for the GRUB menu ([boot.grub], [boot.grub.theme], [colors]): the /etc/default/grub block, recovery entry, theme, grubenv defaults and the managed GPU entries; other BLS entries move to archive_dir.
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/render.rs, tools/native/mios-gen/src/main.rs
 
 #![forbid(unsafe_code)]

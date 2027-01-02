@@ -1,5 +1,5 @@
 # AI-hint: Oneshot that makes Open WebUI's accounts follow the MiOS accounts ([owui.accounts]): the people in PostgreSQL and the owner, admin only when MiOS says so, after a copy of webui.db.
-# AI-related: /usr/libexec/mios/mios-owui-accounts, /usr/lib/mios/mios_owui_accounts.py, mios-owui-accounts.timer, mios-open-webui.service, mios-pgvector.service
+# AI-related: /usr/libexec/mios/mios-owui-accounts, mios-owui-accounts.timer, mios-open-webui.service, mios-pgvector.service
 [Unit]
 Description='MiOS' Open WebUI accounts from the MiOS accounts
 Documentation=file:///usr/libexec/mios/mios-owui-accounts

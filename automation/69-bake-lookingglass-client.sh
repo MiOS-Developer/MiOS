@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # MIOS_APPLY_CLASS=bake-only
-# AI-hint: Builds the Looking Glass client from upstream gnif/LookingGlass and installs it to /usr/bin/looking-glass-client. mios.toml [build.bake_refs].lookingglass = "latest" means the tip of the upstream default branch (the IDD era: the Windows guest runs the Looking Glass IDD of the same commit); the resolved commit is only logged and recorded as build output in /usr/share/mios/looking-glass/build.json, never written back to the SSOT.
+# AI-hint: Builds the Looking Glass client from upstream to /usr/bin/looking-glass-client; [build.bake_refs].lookingglass = "latest" is the tip of the default branch, and the resolved commit is recorded in build.json.
 # AI-related: usr/libexec/mios/vfio/setup-looking-glass.py (--write-client-ini; --provision-guest installs the IDD of the recorded commit in the MiOS-Xbox guest), usr/share/mios/windows/mios-looking-glass-idd.ps1, usr/share/mios/mios.toml
 set -euo pipefail
 # shellcheck source=/dev/null
@@ -18,9 +18,7 @@ LG_RECORD="$DESTDIR/usr/share/mios/looking-glass/build.json"
 # Client config from mios.toml [vm.looking_glass] (SPICE host/port/audio, shmFile, win:/egl: options) ->
 # /etc/looking-glass-client.ini, the same values the VM domain profile carries; mios-vfio-setup.service
 # re-projects it on every boot.
-_LG_SETUP=/usr/libexec/mios/vfio/setup-looking-glass.py
-[[ -x "$_LG_SETUP" ]] || _LG_SETUP="$(dirname "${BASH_SOURCE[0]}")/../usr/libexec/mios/vfio/setup-looking-glass.py"
-python3 "$_LG_SETUP" --write-client-ini "$DESTDIR/etc/looking-glass-client.ini" || mios_warn "Looking Glass client config not written"
+"$(dirname "${BASH_SOURCE[0]}")/../tools/lib/miosd.sh" setup-looking-glass.py --write-client-ini "$DESTDIR/etc/looking-glass-client.ini" || mios_warn "Looking Glass client config not written"
 
 # "latest" floats with upstream: the default-branch HEAD (never a pinned commit). Any other value is a
 # branch or tag name.

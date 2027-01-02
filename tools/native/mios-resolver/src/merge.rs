@@ -203,7 +203,7 @@ pub fn deep_merge_table(dst: &mut toml::Table, src: toml::Table) {
 /// empty string, as mios_toml.deep_merge reads the rule. Shadowing only a
 /// non-empty STRING let `port = ""` in a user tier blank an integer port, a
 /// boolean or a table for every native reader while mios_toml.py kept it
-/// (Law 13; tests/test-resolver-dropin-parity.py).
+/// (Law 13; src/mios-rs/mios-tests/src/ssot_and_config/resolver.rs).
 fn is_empty_string_shadow(dst_val: &Value, src_val: &Value) -> bool {
     matches!(src_val, Value::String(s) if s.is_empty())
         && !matches!(dst_val, Value::String(s) if s.is_empty())

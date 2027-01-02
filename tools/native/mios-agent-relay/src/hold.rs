@@ -1,5 +1,5 @@
 // AI-hint: The waiting half of an agent launch. The Python launcher prepares a launch, then execs this process in its place (same PID, so pane and receipt witnesses stay valid), which starts the child, waits, records the exit and releases the worker's relay identity. Replaces a 100 MB interpreter that only blocked in wait().
-// AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_worker_launch.py, tools/native/mios-agent-relay/src/main.rs
+// AI-related: usr/libexec/mios/mios-mcp-server, tools/native/mios-agent-relay/src/front/mod.rs, tools/native/mios-agent-relay/src/main.rs
 // AI-functions: main, hold, settle_worker, wait_code
 //! Plan (JSON, read once from an inherited descriptor, never argv or environment, because it can carry a relay token):
 //! `argv` child command; `input` optional text for its stdin; `on_success` optional argv to exec when it exits 0;
@@ -74,7 +74,7 @@ fn wait_code(status: ExitStatus) -> i32 {
         .unwrap_or_else(|| 256 - status.signal().unwrap_or(1))
 }
 
-fn hold(plan: &Value) -> Outcome<i32> {
+pub(crate) fn hold(plan: &Value) -> Outcome<i32> {
     let command = argv(&plan["argv"])?;
     // Ctrl-C and Ctrl-\ belong to the child in the foreground. Handlers, unlike
     // an ignored signal, reset to the default in the child when it execs.
@@ -412,10 +412,14 @@ mod tests {
     fn input_reaches_the_child_and_after_rows_run() {
         let dir = tempfile::tempdir().unwrap();
         let (got, ran) = (dir.path().join("got"), dir.path().join("ran"));
-        let plan = json!({"argv":shell(&format!("cat > {}", got.display())),"input":"request",
+        let plan = json!({"argv":shell(&format!("(ls -l /proc/$$/fd | grep -c hold-kept; cat) > {}", got.display())),"input":"request",
             "after":[["/nonexistent/tool"],["/bin/sh","-c",format!("echo yes > {}", ran.display())]]});
+        // SAFETY: the name is a C string; without MFD_CLOEXEC a child would inherit the descriptor.
+        let fd = unsafe { libc::memfd_create(c"mios-hold-kept".as_ptr(), 0) };
+        fs::write(format!("/proc/self/fd/{fd}"), plan.to_string()).unwrap();
+        let plan = read_plan(Some(&fd.to_string())).unwrap();
         assert_eq!(hold(&plan).unwrap(), 0);
-        assert_eq!(fs::read_to_string(got).unwrap(), "request");
+        assert_eq!(fs::read_to_string(got).unwrap(), "0\nrequest");
         assert_eq!(fs::read_to_string(ran).unwrap(), "yes\n");
     }
 

@@ -80,7 +80,7 @@ measurement by `mios-size-ceiling` after each deletion; **they must only fall**.
 | Build/pipeline (`automation/` 01–99, `globals.{sh,ps1}` 3.1k ln each) | ~190 files | drivers → `mios-build`/`miosd` verbs (Phase 4/8); glue stays |
 | Windows host surface (`usr/share/mios/windows/` ~20 ps1; root `build-mios.ps1` 8,867 ln, `Get-MiOS.ps1` 6,027 ln) | 25+ files | windows-gnu binaries (Phase 4/7) |
 | Installer/bootstrap (both repos; `field/autounattend/` 29 files) | ~92 files | `mios-install` (Phase 7) |
-| UX/desktop (`ux/` 18 py, profile.d, TUI, `mios-mon.py`) | ~45 files | CLI verbs (Phase 6) |
+| UX/desktop (`ux/` 18 py, profile.d, TUI) | ~45 files | CLI verbs (Phase 6) |
 | Dual-platform `.sh`/`.ps1` mirror pairs | **16 pairs** (8 per repo) | one binary per pair (Phase 4) |
 
 ### 3.2 The Rust surface that already exists
@@ -210,7 +210,7 @@ red-baked the pipeline at 1m18s) burned a full CI cycle.
    deleted in the same commit); CI gains/updates the `cargo build -p` line; systemd units
    switch `ExecStart` via NATIVE-DROPINS drop-in, not by editing generated bodies.
 7. **Standing gates green** (§8): the five `mios-gate` policy checks, `tools/ci-suites.py
-   --check`, `tools/sync-bootstrap.py --apply && --check`, `cargo fmt --check`,
+   --check`, `tools/lib/native.sh mios-gen bootstrap-sync --apply` then `--check`, `cargo fmt --check`,
    `clippy -D warnings`, workspace tests, `static-linkage` on the musl artifact
    (`miosd native-artifact-check`).
 8. **Delete the script(s) in the SAME commit** that proves parity. `git revert` of that commit
@@ -352,9 +352,8 @@ CLIs or small binaries; classify first via the `[rust.categories]` registry):
 
 `db/` (small; fixes the 5432 SSOT key §7) → `git/` (5) → `storage/` (9) → `net/` (10) →
 `win/` (5) → `deploy/` (11; absorbed into `mios-install`) → `sec/` (30) → `kernel/` (6) →
-`virt/` (10) → `node/` (16) → `hw/` (17) → `ai/` non-plane (18) → `ux/` (18 — port
-`mios_agent_tui.py` colors from `[colors]` during its port) → root extensions
-(`capability-audit.sh` 2,453 ln, `mios-mon.py` TUI, launcher helpers).
+`virt/` (10) → `node/` (16) → `hw/` (17) → `ai/` non-plane (18) → `ux/` (18) → root extensions
+(`capability-audit.sh` 2,453 ln, launcher helpers).
 
 DoD: extensionless-python census in `[rust.categories]` reaches zero unowned entries;
 `usr/libexec/mios/` contains binaries + the exempt AI plane + bash glue only.
@@ -362,9 +361,8 @@ DoD: extensionless-python census in `[rust.categories]` reaches zero unowned ent
 ### Phase 7 — Installer core + C# retirement (L)
 
 `mios-install` absorbs `deploy/baremetal_install.py` (already partly done per ADR-0014), then
-the `Get-MiOS.ps1` core (6,027 ln) and `field/autounattend/` generators (29 files — the
-extensionless `unattend_gen.py`/`driver_slipstream.py` convert; the 26 Pester-era `.ps1`
-retire behind them). Fold `MiOS-Launcher.cs` + `MiosServiceTool.cs` into `mios-install`/
+the `Get-MiOS.ps1` core (6,027 ln) and `field/autounattend/` generators (the 26 Pester-era
+`.ps1` retire behind them; `unattend_gen.py`/`driver_slipstream.py` had no caller and were deleted). Fold `MiOS-Launcher.cs` + `MiosServiceTool.cs` into `mios-install`/
 `mios-launch` and drop `[laws.target_languages].grandfathered_cs` — the Law 14 grandfather
 clause reaches zero. Decompose `build-mios.ps1` (8,867 ln) into `mios-build` verbs; the
 PowerShell wrapper reduces to a shim that execs the binary and exits.
@@ -393,9 +391,7 @@ the file** or immediately, never by carrying literals into Rust:
    `mios-pgvector-optimize.py`) and `8080` (searxng internal;
    `usr/lib/mios/gateway-agent/tool_registry.py:60`) need `[ports]` keys — the `guacd=4822`
    precedent. Add keys + `[ssot_consumers]` entries in Phase 6's `db/` pass.
-3. **Palette duplication:** `usr/lib/mios/mios_agent_tui.py` carries 22 hex literals with zero
-   SSOT reads — its Phase 6 port reads `[colors]` via the resolver.
-   `ux/theme_sync.py`'s 65 fallback literals reduce to resolver reads.
+3. **Palette duplication:** `ux/theme_sync.py`'s 65 fallback literals reduce to resolver reads.
 4. **Configurator coverage:** expose `[rust.categories]` (and the new port keys) in
    `usr/share/mios/configurator/mios.html`; the emitter already preserves unknown sections, so
    this is UI-only.
@@ -413,7 +409,7 @@ src/mios-rs/target/release/mios-gate version-literals-ssot --root C:\MiOS
 src/mios-rs/target/release/mios-gate signature-policy    --root C:\MiOS
 miosd native-artifact-check (static-linkage, per musl artifact)
 python tools/ci-suites.py --check
-python tools/sync-bootstrap.py --apply && python tools/sync-bootstrap.py --check
+tools/lib/native.sh mios-gen bootstrap-sync --apply && tools/lib/native.sh mios-gen bootstrap-sync --check
 tools/sync-generated.sh (must be native-clean for flipped steps)
 cargo fmt --check && cargo clippy -D warnings && cargo test (both workspaces)
 ```

@@ -561,13 +561,8 @@ is_bootc_booted() {
     command -v bootc >/dev/null 2>&1 || return 1
     local status_json
     status_json="$(bootc status --format=json 2>/dev/null)" || return 1
-    if command -v python3 >/dev/null 2>&1; then
-        printf '%s' "$status_json" | python3 -c \
-            'import json, sys; d = json.load(sys.stdin); b = (d.get("status") or {}).get("booted"); sys.exit(0 if isinstance(b, dict) and bool(b) else 1)' \
-            2>/dev/null
-    else
-        printf '%s' "$status_json" | tr -d '[:space:]' | grep -Eq '"booted":\{[^}]'
-    fi
+    # Booted is an object with content on a bootc host, and null elsewhere.
+    grep -Eq '"booted":\{[^}]' <<< "$(tr -d '[:space:]' <<< "$status_json")"
 }
 
 detect_host_kind() {
@@ -1232,7 +1227,7 @@ OPERATOR_CREDENTIAL_PY
 
 # The machine's uid-1000 login takes the chosen name; home, password and files stay.
 claim_login() {
-    python3 "${ROOT}/usr/libexec/mios/user/uid_enforce.py" "${LINUX_USER}" && return 0
+    "${ROOT}/usr/libexec/mios/user/uid_enforce.py" "${LINUX_USER}" && return 0
     log_err "The uid-1000 login could not be named ${LINUX_USER}"
     return 1
 }
@@ -1555,7 +1550,13 @@ prepare_fedora_host() {
     write_host_identity "${LINUX_USER}" || return 1
     claim_login || return 1
     export MIOS_IDENTITY_USERNAME="${LINUX_USER}"
-    if ! python3.13 /usr/libexec/mios/mios-mcp-server --install-native --source-root /; then
+    # The runtime's installer and the stage runner are native programs. This source builds them when the
+    # machine has none, or has older ones that do not know the runner.
+    if ! /automation/mios-apply --list-stages >/dev/null 2>&1 && ! bash /automation/55-native-build.sh; then
+        log_err "The native programs could not be built"
+        return 1
+    fi
+    if ! /usr/libexec/mios/mios-mcp-server --install-native --source-root /; then
         log_err "The MCP runtime could not be installed"
         return 1
     fi
@@ -1775,7 +1776,7 @@ trigger_mios_install() {
             # goes on after a failed stage and keeps the receipt, so one unreachable download does not
             # withhold the stages after it; the failure is returned once the rest is in place.
             local stages_rc=0
-            python3 /automation/mios-apply --apply || stages_rc=$?
+            /automation/mios-apply --apply || stages_rc=$?
             if [[ $stages_rc -ne 0 && $stages_rc -ne 3 ]]; then
                 log_err "The install stages could not be run"
                 return 1
@@ -1800,7 +1801,7 @@ trigger_mios_install() {
                 log_ok "Systemd daemon reloaded"
             fi
             if [[ $stages_rc -ne 0 ]]; then
-                log_err "Some MiOS stages failed: 'sudo python3 /automation/mios-apply --apply --resume' runs only those again"
+                log_err "Some MiOS stages failed: 'sudo /automation/mios-apply --apply --resume' runs only those again"
                 return 3
             fi
             log_ok "FHS system init complete"
@@ -1870,7 +1871,7 @@ do_install_core() {
     fi
 
     if [[ $system_rc -ne 0 ]]; then
-        log_err "Installation incomplete: 'sudo python3 /automation/mios-apply --status' lists what is missing"
+        log_err "Installation incomplete: 'sudo /automation/mios-apply --status' lists what is missing"
         return 1
     fi
 

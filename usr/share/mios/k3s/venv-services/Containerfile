@@ -9,12 +9,9 @@ USER root
 WORKDIR /var/lib/mios
 
 # Copy shared application payloads; the host unit supplies which service runs.
+# miosd, mios-agent-relay and the tools compiled into them are in the base image already.
 COPY usr/lib/mios/agents/opencode-gateway /usr/lib/mios/agents/opencode-gateway
-COPY usr/lib/mios/agent-pipe /usr/lib/mios/agent-pipe
-COPY usr/libexec/mios/mios-policy-arbiter /usr/libexec/mios/mios-policy-arbiter
 COPY usr/libexec/mios/mcp-server-runner /usr/libexec/mios/mcp-server-runner
-COPY usr/libexec/mios/mios-model-router /usr/libexec/mios/mios-model-router
-COPY usr/libexec/mios/mios-daemon /usr/libexec/mios/mios-daemon
 
 RUN set -eu; \
     for runtime in \
@@ -24,13 +21,13 @@ RUN set -eu; \
         /usr/libexec/mios/mios-mcp-server \
         /usr/bin/python3 \
         /usr/libexec/mios/mcp-server-runner \
+        /usr/libexec/mios/mios-agent-relay \
         /usr/libexec/mios/mios-policy-arbiter \
         /usr/libexec/mios/mios-model-router \
         /usr/libexec/mios/mios-daemon; do \
         test -x "$runtime" || { echo "[mios-venv-images] missing image runtime: $runtime" >&2; exit 1; }; \
     done; \
     for source in \
-        /usr/lib/mios/agent-pipe/server.py \
         /usr/lib/mios/agents/opencode-gateway/server.py; do \
         test -f "$source" || { echo "[mios-venv-images] missing image entrypoint: $source" >&2; exit 1; }; \
     done; \

@@ -1,3 +1,4 @@
+<!-- AI-hint: Research note: one glass geometry for Portal panels at every viewport width, and where its two sources are edited. -->
 # Portal glass on desktop and mobile
 
 Use the same geometry for a Portal panel at every viewport width. The outer corner comes from `desktop.hyprland.config.decoration.rounding`. Browsers supporting CSS corner shapes use the desktop superellipse exponent (CSS takes its base-2 logarithm); other engines keep circular arcs at the same radius. Inset controls subtract `theme.shell.inset_px` with a floor of zero. The shell's focused glass fill, outline and Hyprglass theme come from the merged configuration. Older installations can supply a Portal radius when desktop geometry is absent.

@@ -148,8 +148,12 @@ pub fn compile_template(
                 return Some(format!("TOML Parse Error: {}", e));
             }
         }
-        "yaml" => {
-            if let Err(e) = serde_yaml::from_str::<serde_yaml::Value>(&rendered) {
+        "yaml" | "k3s-manifest" => {
+            // A manifest holds several documents.
+            let parsed = serde_yaml::Deserializer::from_str(&rendered).try_for_each(|one| {
+                <serde_yaml::Value as serde::Deserialize>::deserialize(one).map(drop)
+            });
+            if let Err(e) = parsed {
                 return Some(format!("YAML Parse Error: {}", e));
             }
         }
@@ -186,7 +190,9 @@ pub fn compile_template(
                 }
             }
             if !ran {
-                return Some("python interpreter not available: cannot validate (fail-closed)".to_string());
+                return Some(
+                    "python interpreter not available: cannot validate (fail-closed)".to_string(),
+                );
             }
         }
         "bash" | "bash-tool" | "bash-verb" | "drift-check" | "automation-step" => {
@@ -234,7 +240,10 @@ pub fn compile_template(
 pub fn get_unvalidated(root_path: &Path) -> Option<BTreeMap<String, String>> {
     let content = fs::read_to_string(root_path.join("usr/share/mios/mios.toml")).ok()?;
     let val = toml::from_str::<toml::Value>(&content).ok()?;
-    let t = val.get("template_validation")?.get("unvalidated")?.as_table()?;
+    let t = val
+        .get("template_validation")?
+        .get("unvalidated")?
+        .as_table()?;
     Some(
         t.iter()
             .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
@@ -274,13 +283,19 @@ pub fn execute(cli: &Cli) -> (i32, Option<String>, Option<String>) {
     // A recorded reason is mandatory, and a stale entry (type now validated) is drift.
     for (k, reason) in &unvalidated {
         if reason.trim().is_empty() {
-            failures.insert(format!("[unvalidated] {k}"), "allowlist entry has no reason".into());
+            failures.insert(
+                format!("[unvalidated] {k}"),
+                "allowlist entry has no reason".into(),
+            );
         }
         if validators::BUILTIN_TYPES.contains(&k.as_str()) {
-            failures.insert(format!("[unvalidated] {k}"), "stale allowlist entry: type has a validator".into());
+            failures.insert(
+                format!("[unvalidated] {k}"),
+                "stale allowlist entry: type has a validator".into(),
+            );
         }
     }
-        let mut success_count = 0;
+    let mut success_count = 0;
 
     let entries = match fs::read_dir(&templates_dir) {
         Ok(e) => e,
@@ -368,7 +383,7 @@ pub fn execute(cli: &Cli) -> (i32, Option<String>, Option<String>) {
     }
 }
 
-fn main() {
+pub fn main() {
     let cli = Cli::parse();
     let (code, stdout, stderr) = execute(&cli);
     if let Some(out) = stdout {
@@ -425,6 +440,11 @@ mod tests {
         let content = "name: {{name}}\n";
         let err = compile_template("yaml", content, &mocks, None);
         assert!(err.is_none());
+
+        let two = "name: {{name}}\n---\nname: [\n";
+        assert!(compile_template("k3s-manifest", two, &mocks, None).is_some());
+        let two = two.replace('[', "'{{name}}'");
+        assert!(compile_template("k3s-manifest", &two, &mocks, None).is_none());
 
         let invalid = ": invalid: yaml: [";
         let err_inv = compile_template("yaml", invalid, &mocks, None);

@@ -1,4 +1,4 @@
-// AI-hint: mios-controls pads: the dedicated evdev input thread (pinned with the terminal input thread) that reads controllers -- a pad nobody grabs, a private mios-input-fixture-* pad, or mios-inputd's virtual pad (mios-vctl-*) -- and, while capturing, mice; it turns events into input edges (buttons, HAT and analog d-pad, stick directions with hysteresis, analog triggers, wheel) with bounded auto-repeat for held directions, and grabs pads (EVIOCGRAB through mios-inputd's guarded Device) only for the length of a capture.
+// AI-hint: mios-controls pads: the evdev thread that reads free, fixture and mios-inputd pads, and mice during a capture, turns events into input edges with auto-repeat, and grabs a pad only while capturing.
 // AI-related: tools/native/mios-inputd/src/linux.rs (Device::open/grab/read_events), tools/native/mios-controls/src/input.rs, tools/native/mios-controls/src/tui.rs (Msg::Pad), usr/share/mios/mios.toml [desktop.controls]
 // AI-functions: spawn, Translator::feed, parse_events, button_name, PadHandle::send
 use crate::devices::{Device as Info, Kind};

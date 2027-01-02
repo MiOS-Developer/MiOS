@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Actual authenticated MCP HTTP smoke; an ephemeral loopback fixture only.
 """Actual authenticated MCP HTTP smoke; an ephemeral loopback fixture only."""
 import asyncio
 import http.client

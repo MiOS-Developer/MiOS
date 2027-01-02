@@ -1,5 +1,5 @@
 // AI-hint: mios-node device layer: GPIO/I2C hardware abstraction with allowlists, capability advertising in Announce frames, and the /dev/watchdog integration (task_338).
-// AI-related: src/mios-rs/mios-node/src/wire.rs, usr/libexec/mios/node/capabilities.py, tests/test-node.py, src/mios-rs/mios-node/src/exec.rs, usr/libexec/mios/node/hardware.py, usr/libexec/mios/node/wasm_sandbox.py, src/mios-rs/mios-node/src/node.rs
+// AI-related: src/mios-rs/mios-node/src/wire.rs, usr/libexec/mios/node/capabilities.py, tests/test-node.py, src/mios-rs/mios-node/src/exec.rs, src/mios-rs/mios-node/src/node.rs
 
 pub mod capabilities {
     //! MiOS Edge Node Capability Advertising & Telemetry Engine
@@ -638,9 +638,11 @@ pub mod capabilities {
             assert_eq!(frame.header.msg_type, MessageType::NodeAnnounce);
             assert_eq!(frame.header.node_id, 42);
 
-            let decoded = NodeAnnouncePayload::from_frame(&frame).unwrap();
+            let received = Frame::decode(&frame.encode().unwrap()).unwrap();
+            let decoded = NodeAnnouncePayload::from_frame(&received).unwrap();
             assert_eq!(decoded.node_id, 42);
             assert_eq!(decoded.hostname, "edge-blade-01");
+            assert_eq!(decoded.capabilities.vram.gpu_vendor, "NVIDIA");
             assert_eq!(decoded.capabilities.vram.vram_total_mb, 12288);
             assert!(decoded.capabilities.has_gpio);
         }
@@ -672,6 +674,11 @@ pub mod capabilities {
             // Find nodes with GPIO support
             let gpio_nodes = registry.find_eligible_nodes(1024, 0, false, false, true, false);
             assert_eq!(gpio_nodes, vec![101]);
+
+            // Find nodes with RAM >= 3GB
+            let ram_nodes =
+                registry.find_eligible_nodes(3 * 1024 * 1024, 0, false, false, false, false);
+            assert_eq!(ram_nodes, vec![102]);
 
             // Test stale eviction at t=1050 with max_age=30s
             let evicted = registry.evict_stale(30, 1050);
@@ -878,7 +885,6 @@ pub mod hardware {
             regs.insert((bus, addr, reg), val);
         }
 
-        /// Parity twin: usr/libexec/mios/node/hardware.py (MockHardwareDriver.get_mock_i2c_register)
         pub fn get_mock_i2c_register(&self, bus: u8, addr: u16, reg: u8) -> Option<u8> {
             let regs = self.i2c_registers.lock().unwrap();
             regs.get(&(bus, addr, reg)).copied()
@@ -947,7 +953,6 @@ pub mod hardware {
             }
         }
 
-        /// Parity twin: usr/libexec/mios/node/hardware.py (LinuxSysfsHardwareDriver roots)
         pub fn with_custom_roots(sysfs_gpio_root: &str, dev_i2c_root: &str) -> Self {
             Self {
                 sysfs_gpio_root: sysfs_gpio_root.to_string(),

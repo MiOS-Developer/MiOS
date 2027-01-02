@@ -1,4 +1,4 @@
-// AI-hint: Native comment lexer for MiOS -- hot-path Rust lexer matching mios_comments.py.
+// AI-hint: Native comment lexer for MiOS -- the drift gate holds its blocks equal to those of mios_resolver::comments.
 use clap::Parser;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -156,8 +156,8 @@ fn ident_len(s: &str) -> usize {
         .count()
 }
 
-/// The terminator a `<<TAG` / `<<-'TAG'` / `<<"TAG"` opens, as mios_comments'
-/// `_HEREDOC` finds it: the first `<<` at line start or after whitespace.
+/// The terminator a `<<TAG` / `<<-'TAG'` / `<<"TAG"` opens, as mios_resolver::comments
+/// finds it: the first `<<` at line start or after whitespace.
 fn heredoc_tag(raw: &str) -> Option<String> {
     let mut from = 0;
     while let Some(off) = raw[from..].find("<<") {
@@ -264,7 +264,7 @@ fn markup_block(path: &str, start: usize, end: usize, body: &[String], in_hdr: b
     make_block(at, "blockcomment", "<!--", body, attach, "", in_hdr)
 }
 
-/// mios_comments._lex_generic, line for line: the drift gate holds them equal.
+/// The blocks mios_resolver::comments::lex_plain gives: the drift gate holds them equal.
 fn lex_generic(path: &str, src: &str, style: &str) -> Vec<Block> {
     let re = res();
     let lines = py_splitlines(src);
@@ -358,7 +358,7 @@ fn lex_generic(path: &str, src: &str, style: &str) -> Vec<Block> {
     out
 }
 
-/// Decoded as mios_comments.lex reads a file: lossy UTF-8, BOM dropped, LF.
+/// Decoded as mios_resolver::comments reads a file: lossy UTF-8, BOM dropped, LF.
 pub fn lex_file(path: &str) -> Vec<Block> {
     let Ok(bytes) = fs::read(path) else {
         return Vec::new();
@@ -601,7 +601,7 @@ pub fn check_git_diff(root: &str, base: &str) -> (bool, Vec<String>) {
     (violations.is_empty(), violations)
 }
 
-fn main() {
+pub fn main() {
     let args = Args::parse();
 
     if let Some(ref diff_files) = args.diff_files {

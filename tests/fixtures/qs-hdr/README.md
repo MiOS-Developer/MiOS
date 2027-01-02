@@ -1,3 +1,4 @@
+<!-- AI-hint: What the transparent native HDR probe shows on Qt 6.12.1; not production enablement. -->
 # Transparent native HDR capability probe (not production enablement)
 
 On Fedora Qt 6.12.1, OpenGL QRhi accepts SDR only; the Vulkan backend
@@ -31,7 +32,8 @@ g++ -O0 -std=c++17 Fp16Bridge.cpp -o Fp16Bridge \
 Use the normal MiOS program-trust deployment workflow for the disposable
 probe; never bypass execution policy. On an admitted HDR test output,
 launch only this noninteractive process with WAYLAND_DEBUG=client and
-collect its own trace. The verifier checks actual QRhi format, support and
+collect its own trace. The verifier (`miosd run mios-hdr-probe trace FILE`)
+checks actual QRhi format, support and
 premultiplied-alpha flags, a ready linear sRGB or Windows-scRGB image
 description on the same surface, a committed AB4H/AR4H float16 alpha
 DMABUF, and actual presentation feedback. It rejects opaque FP16, HDR10,
@@ -43,6 +45,8 @@ keep conventional SDR and the compositor's proper SDR-to-HDR mapping.
 Production admission requires a distinct, output-specific test:
 - Verify actual buffer precision, alpha and metadata together, and
   capture a known alpha ramp over controlled light and dark backdrops.
+  With Fp16AlphaRamp.qml shown, `miosd run mios-hdr-probe capture FILE` saves
+  its two layers as PPM and `miosd run mios-hdr-probe ramp FILE` judges them.
 - Verify the scene uses linear light, decoding encoded sRGB theme colors
   before multiplication by alpha; the entire scenegraph must blend in
   the same transfer space, not just one shader.

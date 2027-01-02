@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# AI-hint: RDP touch and pen test on the live session, guarded: frames become uinput devices mapped to the test output and arrive in the GTK logger.
 """T1/T2 (live session, guarded): synthetic MS-RDPEI touch and pen frames (test-auth FIFO, delivered exactly as
 the RDPEI handler delivers them) -> uinput "MiOS Remote Touch test" / "MiOS Remote Pen test", mapped to
 HEADLESS-MIOS-SCALETEST by the display service BEFORE the devices exist -> Hyprland libinput -> wl_touch /

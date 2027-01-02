@@ -1,4 +1,4 @@
-// AI-hint: Model tiers of the inference lanes. `mios-gen light-tiers` generates the CPU-tier llama-swap model map from the light lane's source map ([llamacpp].config): [llamacpp.light_cpu_tier].peer_model and its aliases move to a llama-swap peer on [ports].cpu_node, the entries in drop are removed, everything else is carried over (--check fails when the committed map is stale). `mios-gen model-tier --lane heavy|cpu-node` measures the host (its spec'd RAM as MemTotal, dGPU VRAM, APU VRAM+GTT), picks the lane's [[llamacpp.tiers.<lane>]] row that fits its budget and writes it to the lane's EnvironmentFile; for [ai].heavy_engine = "auto" it detects the GPU ([llamacpp.heavy_auto]: NVIDIA -> CUDA, amdgpu render node -> Vulkan) and `--probe` exits 1 when there is none. `mios-gen tool-safe --check` fails when any lane, tier row or model-map entry is below the [llamacpp.tool_safe] floor.
+// AI-hint: Model tiers of the inference lanes: `light-tiers` generates the CPU-tier llama-swap map from the light lane's, `model-tier --lane heavy|cpu-node` measures the host and writes the [[llamacpp.tiers.<lane>]] row that fits.
 // AI-related: usr/share/mios/mios.toml, usr/share/mios/llamacpp/mios-llm-light.yaml, usr/share/mios/llamacpp/mios-llm-light-cpu.yaml, tools/native/mios-gen/src/gpu_topology.rs, usr/share/doc/mios/manual/ch10-local-inference-lanes-and-llama-cpp.md
 use std::collections::BTreeMap;
 use std::fs;
@@ -1469,6 +1469,25 @@ mod tier_tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let n = run_tool_safe(&root).unwrap_or_else(|v| panic!("tool-safe violations:\n{v}"));
         assert!(n > 0);
+    }
+
+    #[test]
+    fn the_light_map_names_each_model_once_and_renders_tool_calls() {
+        let map = include_str!("../../../../usr/share/mios/llamacpp/mios-llm-light.yaml");
+        let map: Yaml = serde_yaml::from_str(map).unwrap();
+        let mut served = std::collections::BTreeSet::new();
+        for (name, model) in map["models"].as_mapping().unwrap() {
+            let aliases = model.get("aliases").and_then(Yaml::as_sequence);
+            for name in std::iter::once(name).chain(aliases.into_iter().flatten()) {
+                let name = name.as_str().unwrap();
+                assert!(served.insert(name), "{name} is served twice");
+            }
+            // Embedding and image-reading entries take no tool calls.
+            let argv: Vec<&str> = model["cmd"].as_str().unwrap().split_whitespace().collect();
+            let chat = !argv.contains(&"--embedding") && !argv.contains(&"--mmproj");
+            assert!(!chat || argv.contains(&"--jinja"), "{name:?}");
+        }
+        assert!(served.contains("granite4.1:8b") && served.contains("lfm2:700m"));
     }
 
     #[test]

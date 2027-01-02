@@ -38,10 +38,12 @@ pub fn validate_no_cloud_endpoints(url: &str) -> Result<(), ConfigError> {
 
 /// The merged layered SSOT, through the resolver.
 fn merged() -> Result<toml::Value, ConfigError> {
+    // The resolver merges no layers into an empty table; a caller must not take that for a missing key.
+    if mios_resolver::layers::resolve_layer_paths(None).is_empty() {
+        find_ssot_path()?;
+    }
     mios_resolver::resolve_merged(None, false).map_err(|e| match e {
-        mios_resolver::error::ResolverError::LayerParse { .. } => {
-            ConfigError::ParseError(e.to_string())
-        }
+        mios_resolver::error::ResolverError::Located(_) => ConfigError::ParseError(e.to_string()),
         other => ConfigError::NotFound(other.to_string()),
     })
 }
@@ -88,7 +90,10 @@ pub fn require_port(key: &str) -> Result<u16, ConfigError> {
         .get("ports")
         .and_then(|v| v.as_table())
         .ok_or_else(|| ConfigError::MissingKey("ports".into()))?;
-    let raw = match ports.get(&lookup_key.to_lowercase()).or_else(|| ports.get(key)) {
+    let raw = match ports
+        .get(&lookup_key.to_lowercase())
+        .or_else(|| ports.get(key))
+    {
         Some(toml::Value::Integer(i)) => *i,
         Some(toml::Value::String(s)) => s.parse::<i64>().map_err(|_| invalid(s.clone()))?,
         Some(other) => return Err(invalid(other.to_string())),

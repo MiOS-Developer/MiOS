@@ -1,4 +1,4 @@
-// AI-hint: mios-controls TUI: device views (keyboard with every key, mouse with wheel and side buttons, controller per family) drawn as key caps that light up per modifier/pad layer, the list of every action bound to the selected input (global, compositor, tmux-os, Guide layer, Hypr3D room, terminal, fixed roles), rebind / change action / new / delete through the draft -> validate -> apply pipeline, capture-to-bind (press the physical key, button, stick or wheel), search, conflict highlighting, a per-device profile view, undo/redo, and full keyboard, mouse and controller navigation of the editor itself (action menu, pickers); input arrives from the dedicated input threads, validation runs on a worker, the render thread only blocks on its channel.
+// AI-hint: mios-controls TUI: device views whose key caps light up by layer, the actions bound to the chosen input, rebinding through draft, validate and apply, capture-to-bind, search, undo and per-device profiles.
 // AI-related: tools/native/mios-controls/src/model.rs, tools/native/mios-controls/src/bindmap.rs, tools/native/mios-controls/src/layout.rs, tools/native/mios-controls/src/pads.rs, tools/native/mios-controls/src/validate.rs, tools/native/mios-controls/src/apply.rs, tools/native/mios-controls/src/input.rs, tools/native/mios-controls/src/devices.rs, usr/share/mios/mios.toml
 // AI-functions: run, App::handle, App::draw, App::rebind, App::capture_done, App::pad_nav, App::menu_items, App::panel_uses
 use crate::bindmap::{self, layer_title, Source, Use, PAD_DESKTOP, PAD_GUIDE, PAD_ROOM};
@@ -874,8 +874,8 @@ impl App {
                 self.search.clone().unwrap_or_default().as_str(),
             ),
             Act::Family => {
-                let n = self.families.len();
-                self.family_override = Some(self.family_override.map(|i| (i + 1) % n).unwrap_or(0));
+                let shown = self.families.iter().position(|f| f == self.family());
+                self.family_override = Some(shown.map_or(0, |i| (i + 1) % self.families.len()));
                 self.status = format!("controller drawing: {}", self.family().title);
             }
             Act::Columns => {
@@ -4304,6 +4304,12 @@ mod tests {
             repeat: false,
         });
         assert_eq!(a.pad_dev, Some(1), "a release does not switch the drawing");
+        a.act(Act::Family);
+        assert_ne!(
+            a.family().id,
+            "xbox",
+            "the next family follows the shown one"
+        );
     }
 
     #[test]

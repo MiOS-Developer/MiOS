@@ -236,7 +236,7 @@ $Recycle.Bin\**
 /usr/share/man/
 /usr/share/man/**
 # The block-all `/*` rule never un-ignored tests/. Files already tracked there
-# (drift-gate-negatives.sh) survived only because tracking predates the rule --
+# survived only because tracking predates the rule --
 # any NEW test was silently unstageable, which is how tests/powershell/ came to
 # be referenced by a CI step while being impossible to commit (exit 127,
 # "No such file or directory").
@@ -316,7 +316,6 @@ docs/design/w10-live-boot/*
 !/Justfile
 !/LICENSE
 !/MiOS.md
-!/MiOS-SBOM.csv
 !/README.md
 !/SECURITY.md
 !/VERSION
@@ -1058,7 +1057,6 @@ etc/profile.d/80-systemd-osc-context.sh
 tools/native/target/
 **/target/
 /.devloop/native/
-tests/powershell/*.exe
 
 # Native terminal defaults are required on every MiOS image.
 !/etc/tmux.conf
@@ -1166,7 +1164,6 @@ usr/share/mios/virtio/*.iso
 !/usr/lib/udev/rules.d/70-mios-input.rules
 !/usr/lib/systemd/user/mios-inputd.service
 !/tests/test-mios-inputd.py
-!/tests/test-keybind-collisions.py
 # ADR-0033: the sign-in second factor (off by default, [security.sign_in])
 !/tests/test-sign-in-pam.py
 !/tests/fixtures/pam/pam-converse.c
@@ -1194,6 +1191,12 @@ usr/share/mios/virtio/*.iso
 !/tools/native/mios-controls/Cargo.toml
 !/tools/native/mios-controls/src/
 !/tools/native/mios-controls/src/*.rs
+!/tools/native/mios-mon/
+!/tools/native/mios-mon/Cargo.toml
+!/tools/native/mios-mon/src/
+!/tools/native/mios-mon/src/*.rs
+!/tools/native/mios-mon/src/sys/
+!/tools/native/mios-mon/src/sys/*.rs
 !/usr/lib/systemd/user/mios-pip-gravity.service
 # Compiled native daemons installed into the live tree; built from tools/native, never tracked.
 /usr/libexec/mios/mios-inputd
@@ -1206,7 +1209,6 @@ usr/share/mios/virtio/*.iso
 !/usr/share/applications/mios-nested-session.desktop
 
 !/usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch
-!/usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch
 
 !/docs/design/mios-desktop-continuation-handoff.md
 !/tests/fixtures/mios-rdp/storage.py
@@ -1238,8 +1240,6 @@ usr/share/mios/virtio/*.iso
 # Runtime resolver databases and downloaded filter state stay on the host.
 /var/lib/mios/adguard/data/
 
-!/usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch
-!/tests/test-hypr3d-dock-capture.py
 !tests/test-machine-os-mirror.py
 
 # Native MiOS-Mons terminal foundation; binaries and build caches stay untracked.
@@ -1386,7 +1386,6 @@ usr/share/mios/virtio/*.iso
 !/usr/lib/systemd/system/uupd.service.d/50-mios-session-bus.conf
 # Runtime repair regressions scaffolded from the canonical python-test template.
 !/usr/lib/mios/agent-pipe/test_mios_socket_activation.py
-!/usr/lib/mios/agent-pipe/test_mios_luks_enrollment.py
 !/usr/lib/mios/agent-pipe/test_mios_coderun_lifecycle.py
 !/usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py
 !/usr/share/doc/mios/fleet-runtime-repairs.md
@@ -1399,10 +1398,6 @@ usr/share/mios/virtio/*.iso
 !/tools/patches/portal/b550-installed-ios-frame-20261208.patch
 !/tools/patches/portal/b550-installed-mobile-fill-20261208.patch
 !/tools/patches/portal/x570-installed-ios-frame-20261208.patch
-!/tools/patches/portal/phone_mode.py
-!/tools/patches/portal/private_output_apply.py
-!/tools/patches/portal/test_phone_mode.py
-!/tools/patches/portal/test_private_output_apply.py
 
 !/usr/share/mios/node/
 !/usr/share/mios/node/Containerfile
@@ -1455,7 +1450,6 @@ usr/share/mios/virtio/*.iso
 !/usr/share/doc/mios/examples/open-terminal/58-open-terminal.host.toml
 !/usr/share/doc/mios/examples/open-terminal/mios-open-terminal.host.service
 !/usr/share/doc/mios/examples/open-terminal/mios-open-terminal-shell-config.host.rs
-!/tests/test_open_terminal_image.py
 !/usr/lib/systemd/system/mios-open-terminal.service
 !/.devloop/handoff/mios-open-terminal-image.json
 
@@ -1516,7 +1510,7 @@ usr/share/mios/virtio/*.iso
 !/.agents/agents/mios-workspace/
 !/.agents/agents/mios-workspace/agent.md
 # Per-CLI role shims are rendered from .agents/agents by `just dev-setup`
-# (tools/render-mios-workspace-agent.py); they are never tracked.
+# (mios-gen render-mios-workspace-agent.py); they are never tracked.
 /.claude/agents/
 /.codex/agents/
 /.gemini/agents/
@@ -1529,8 +1523,10 @@ usr/share/mios/virtio/*.iso
 
 # M9 F1 (task 3655): rendered by the build (mios-gen render-desktop, mios-unit-gen blade-dropins) from the SSOT, not tracked.
 /usr/share/applications/mios-ai.desktop
+/usr/share/applications/mios-bluetooth.desktop
 /usr/share/applications/mios-configurator.desktop
 /usr/share/applications/mios-displays.desktop
+/usr/share/applications/mios-field.desktop
 /usr/share/applications/mios-nested-session.desktop
 /usr/share/applications/mios-portal.desktop
 /usr/share/applications/mios-shaderglass.desktop
@@ -1543,6 +1539,7 @@ usr/share/mios/virtio/*.iso
 /usr/share/applications/mios-svc-hermes.desktop
 /usr/share/applications/mios-svc-searxng.desktop
 /usr/share/applications/mios-terminal.desktop
+/usr/share/applications/mios-winapp.desktop
 /usr/share/applications/mios-xbox.desktop
 /usr/share/mios/dropins/blade-agent-browser.conf
 /usr/share/mios/dropins/blade-controller.conf

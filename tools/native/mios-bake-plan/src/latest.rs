@@ -1,4 +1,5 @@
-// AI-hint: Floats bake inputs on their newest upstream release: `latest-image <ref>` and `latest-git <url>` print the concrete ref to fetch, using the release shapes in mios.toml [build.float]; `latest-portal` prints the MiOS-Portal Firefox release, its build and source revision, and the npm `latest` Surfer as key=value lines.
+// AI-hint: Resolves the newest upstream release of bake inputs by [build.float]: `latest-image <ref>` and `latest-git <url>` print the ref to fetch, `latest-portal` the Firefox release, its build and Surfer.
+// AI-related: usr/share/mios/mios.toml, automation/lib/upstream-latest.sh
 //! Registries that publish no `latest` tag, and git projects whose releases are
 //! tags, still need one concrete ref to fetch. "The biggest tag" is wrong on real
 //! data: lowercase alpha series sort above uppercase release series, and every
@@ -219,12 +220,18 @@ fn run_stdin(cmd: &str, args: &[&str], input: &str) -> Result<String, String> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("could not run {cmd}: {e}"))?;
-    child
+    let sent = child
         .stdin
         .take()
         .ok_or("no stdin")?
-        .write_all(input.as_bytes())
-        .map_err(|e| format!("{cmd}: {e}"))?;
+        .write_all(input.as_bytes());
+    // A program that ended without reading says itself whether that was a failure.
+    if let Err(e) = sent.or_else(|e| match e.kind() {
+        std::io::ErrorKind::BrokenPipe => Ok(()),
+        _ => Err(e),
+    }) {
+        return Err(format!("{cmd}: {e}"));
+    }
     let out = child
         .wait_with_output()
         .map_err(|e| format!("{cmd}: {e}"))?;

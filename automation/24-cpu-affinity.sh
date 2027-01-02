@@ -2,7 +2,7 @@
 # MIOS_APPLY_CLASS=universal
 # AI-hint: Configures CPU affinity, systemd slice hierarchy (system.slice, user.slice, subagent.slice), discovers SMT topology, and validates Linux Core Scheduling (CONFIG_SCHED_CORE).
 # AI-doc: usr/share/doc/mios/manual/automation.md
-# AI-related: usr/libexec/mios/mios-core-sched, tests/test-core-sched.sh, usr/lib/systemd/system/subagent.slice
+# AI-related: usr/libexec/mios/mios-core-sched, src/mios-rs/mios-tests/src/units_and_boot/performance.rs, usr/lib/systemd/system/subagent.slice
 set -euo pipefail
 
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do
@@ -188,8 +188,7 @@ fi
 mios_log "Step 4: Verifying mios-core-sched utility permissions"
 
 CORE_SCHED_BIN="${TARGET_ROOT}/usr/libexec/mios/mios-core-sched"
-if [ -f "${CORE_SCHED_BIN}" ]; then
-    chmod 0755 "${CORE_SCHED_BIN}"
+if [ -x "${CORE_SCHED_BIN}" ]; then
     mios_ok "Verified executable permissions on ${CORE_SCHED_BIN}"
 fi
 

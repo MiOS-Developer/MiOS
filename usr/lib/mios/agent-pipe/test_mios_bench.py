@@ -120,11 +120,13 @@ import sys
 import os
 import json
 import subprocess
+import tempfile
 import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.abspath(os.path.join(_HERE, "..", "..", "..", ".."))
-MIOS_BENCH = os.path.join(_REPO, "usr", "libexec", "mios", "mios-bench")
+# mios-bench is compiled into miosd; the runner exits 127 when no build has it.
+MIOS_BENCH = ["bash", os.path.join(_REPO, "tools", "lib", "miosd.sh"), "mios-bench"]
 
 _fails_bench_harness = 0
 
@@ -140,13 +142,13 @@ def test_offline_score_table():
         {"task": "t1", "ok": False, "cost": 0.2, "latency_ms": 2500, "error": False, "security_violation": False},
         {"task": "t2", "ok": True, "cost": 0.15, "latency_ms": 1000, "error": False, "security_violation": False}
     ]
-    tmp_path = "/tmp/test_bench_results.json"
-    with open(tmp_path, "w") as fh:
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+        tmp_path = fh.name
         json.dump({"results": results}, fh)
 
     try:
         p = subprocess.Popen(
-            [sys.executable, MIOS_BENCH, "score", tmp_path, "--k", "2"],
+            [*MIOS_BENCH, "score", tmp_path, "--k", "2"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
         out, err = p.communicate()
@@ -171,8 +173,8 @@ def test_run_command_suite_routing():
     suite = [
         {"task": "addition", "prompt": "40+2", "expect": "42"}
     ]
-    tmp_suite = "/tmp/test_bench_suite.json"
-    with open(tmp_suite, "w") as fh:
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+        tmp_suite = fh.name
         json.dump(suite, fh)
 
     import http.server
@@ -189,14 +191,14 @@ def test_run_command_suite_routing():
         def log_message(self, format, *args):
             pass  # Suppress logging noise
 
-    server = http.server.HTTPServer(("127.0.0.1", 8699), MockHandler)
+    server = http.server.HTTPServer(("127.0.0.1", 0), MockHandler)
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
     time.sleep(0.1)
 
     try:
         p = subprocess.Popen(
-            [sys.executable, MIOS_BENCH, "run", tmp_suite, "--endpoint", "http://127.0.0.1:8699/v1", "--k", "1"],
+            [*MIOS_BENCH, "run", tmp_suite, "--endpoint", f"http://127.0.0.1:{server.server_port}/v1", "--k", "1"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
         out, err = p.communicate()
@@ -209,6 +211,10 @@ def test_run_command_suite_routing():
             os.remove(tmp_suite)
 
 def _main_bench_harness():
+    probe = subprocess.run([*MIOS_BENCH, "--help"], capture_output=True, text=True)
+    if probe.returncode == 127:
+        print(f"[SKIP] mios-bench harness -- {probe.stderr.strip()}")
+        return 0
     test_offline_score_table()
     test_run_command_suite_routing()
     print(f"\n{'ok' if _fails_bench_harness == 0 else str(_fails_bench_harness) + ' FAILED'}")

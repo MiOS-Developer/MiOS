@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Builds MiOS-Field images as an ordinary user: `memtest` (small UEFI memory test), `build` (the whole Ventoy drive) and `mios` (replace only MiOS on a drive or image). Settings: mios.toml [field.*].
-# AI-related: usr/share/mios/mios.toml, installation/mios-common.sh, tests/test-usb-format.py, usr/share/mios/ventoy/ventoy.json
+# AI-related: usr/share/mios/mios.toml, installation/mios-common.sh, src/mios-rs/mios-tests/src/windows_and_installer/disks_and_media.rs, usr/share/mios/ventoy/ventoy.json
 set -euo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -133,7 +133,7 @@ menu_json() { # DIR -- Ventoy's settings for the files that are in DIR
     local theme_file="" ventoy_color=""
     if [[ -s "$d/ventoy/theme/uefi/theme.txt" ]]; then
         theme_file="/ventoy/theme/uefi/theme.txt"
-        ventoy_color="$(mios_ssot_value colors warning '#D4A98F')"
+        ventoy_color="$(mios_ssot_value colors warning)"
     fi
     # shellcheck disable=SC2016  # jq variables
     jq -n \
@@ -149,7 +149,7 @@ menu_json() { # DIR -- Ventoy's settings for the files that are in DIR
                     {VTOY_LINUX_REMOUNT: "1"},
                     {VTOY_SECONDARY_BOOT_MENU: "1"}],
           menu_alias: [$ARGS.positional as $a | range(0; $a | length; 2) | {image: $a[.], alias: $a[. + 1]}]}
-         + (if $theme == "" then {} else {theme: {file: $theme, ventoy_color: $vcolor}} end)
+         + (if $theme == "" then {} else {theme: ({file: $theme} + (if $vcolor == "" then {} else {ventoy_color: $vcolor} end))} end)
          + (if ($auto | length) == 0 then {} else {auto_install: $auto} end)
          + (if ($ruefi | length) == 0 then {} else {conf_replace_uefi: $ruefi} end)
          + (if ($rleg | length) == 0 then {} else {conf_replace_legacy: $rleg} end)' \
@@ -351,13 +351,13 @@ prepare_release_repo() {
 cmd_publish() (
     (( $# == 5 && DRY_RUN == 0 )) || die "publish needs a real image, archive, fresh output and both local repositories"
     [[ -f "$2" && ! -e "$3" && ! -L "$3" && -d "$4" && -d "$5" ]] || die "invalid Field release inputs"
-    need git python3 cosign
+    need git cosign
     work="$(mktemp -d "${TMPDIR:-/tmp}/mios-publish.XXXXXXXX")" || exit 1
     [[ -d "$work" && "$work" == */mios-publish.???????? ]] || die "invalid release scratch"
     readonly work
     trap 'rm -rf -- "$work"' EXIT
     prepare_release_repo "$work" "$4" "$5"
-    python3 -I "$ROOT/usr/libexec/mios/mios-cosign-publish" --image "$1" --field-release "$work" "$2" "$3"
+    "$ROOT/tools/lib/miosd.sh" mios-cosign-publish --image "$1" --field-release "$work" "$2" "$3"
 )
 
 installer() { # what a person runs on a fresh Fedora Server

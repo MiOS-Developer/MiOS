@@ -1,7 +1,7 @@
 // AI-hint: mios-probe ras -- counts this boot's hardware errors (EDAC memory-controller ce_count/ue_count and the kernel's "Machine check events logged" notices), warns at [hardware.ras].corrected_warn_per_boot and fails on any uncorrected error, pointing at rasdaemon's per-event record.
 // AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/mios-ras-check.service, usr/lib/systemd/system/mios-ras-check.timer, rasdaemon.service
 
-use crate::report::{Probe, Verdict};
+use super::report::{Probe, Verdict};
 use std::fs;
 use std::path::Path;
 

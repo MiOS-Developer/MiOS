@@ -109,14 +109,22 @@ impl Config {
         if let Some(layered) = value.get("mons") {
             mios_resolver::merge::deep_merge(&mut table, layered.clone());
         }
+        // [mons.verify] is the terminal test's matrix, not a setting of the game.
+        if let Some(settings) = table.as_table_mut() {
+            settings.remove("verify");
+        }
         let mut config: Self = table.try_into().map_err(|e| format!("[mons]: {e}"))?;
         let workspace = |document: &toml::Value, key: &str| {
-            document
-                .get("mcp")
-                .and_then(|v| v.get("tmux"))
-                .and_then(|v| v.get("workspace"))
-                .and_then(|v| v.get(key))
-                .cloned()
+            // A user's older settings file still has the geometry beside the agents.
+            [
+                &["terminal", "desktop", "layout", "workspace"][..],
+                &["mcp", "tmux", "workspace"],
+            ]
+            .iter()
+            .find_map(|table| {
+                let table = table.iter().try_fold(document, |at, name| at.get(name))?;
+                table.get(key).cloned()
+            })
         };
         let resolved = |key: &str| {
             workspace(value, key)

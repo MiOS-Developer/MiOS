@@ -36,7 +36,7 @@ pub enum ConfigDiagnostic {
         span: SourceSpan,
     },
 
-    #[error("{file}: [ports].{key} must be an integer from 1 to 65535")]
+    #[error("{file}: [ports].{key} = {value} is not a TCP port: write an integer from 1 to 65535")]
     #[diagnostic(
         code(mios_resolver::invalid_port),
         help("write the port as a bare integer, e.g. {key} = 8080")
@@ -44,6 +44,7 @@ pub enum ConfigDiagnostic {
     InvalidPort {
         file: String,
         key: String,
+        value: String,
         #[source_code]
         src: NamedSource,
         #[label("not a valid port")]
@@ -98,19 +99,24 @@ fn value_span(body: &str, section: &str, key: &str) -> Option<std::ops::Range<us
     None
 }
 
-/// Check `body` (the text of `name`): TOML syntax, then every scalar under
-/// `[colors]` and `[ports]`. Arrays and sub-tables under `[ports]` (category
-/// schemas, lists) and `stack_id` are structural and not port numbers.
-pub fn check_layer(name: &str, body: &str) -> Result<(), Box<ConfigDiagnostic>> {
-    let source = || NamedSource::new(name, body.to_string());
-    let table: toml::Table = body.parse().map_err(|error: toml::de::Error| {
+/// One layer's text as a table, whatever its values are.
+pub fn parse_layer(name: &str, body: &str) -> Result<toml::Table, Box<ConfigDiagnostic>> {
+    body.parse().map_err(|error: toml::de::Error| {
         Box::new(ConfigDiagnostic::Parse {
             file: name.to_string(),
             message: error.message().to_string(),
-            src: source(),
+            src: NamedSource::new(name, body.to_string()),
             span: span_of(error.span().unwrap_or(0..0)),
         })
-    })?;
+    })
+}
+
+/// Check `body` (the text of `name`): TOML syntax, then every scalar under
+/// `[colors]` and `[ports]`. Arrays and sub-tables under `[ports]` (category
+/// schemas, lists) and `stack_id` are structural and not port numbers.
+pub fn check_layer(name: &str, body: &str) -> Result<toml::Table, Box<ConfigDiagnostic>> {
+    let source = || NamedSource::new(name, body.to_string());
+    let table = parse_layer(name, body)?;
     let section = |name: &str| table.get(name).and_then(toml::Value::as_table);
     for (key, value) in section("colors").into_iter().flatten() {
         if !matches!(value, toml::Value::String(s) if is_hex_colour(s)) {
@@ -133,12 +139,17 @@ pub fn check_layer(name: &str, body: &str) -> Result<(), Box<ConfigDiagnostic>> 
             return Err(Box::new(ConfigDiagnostic::InvalidPort {
                 file: name.to_string(),
                 key: key.clone(),
+                // toml's Display writes a date as its serde wrapper table.
+                value: match value {
+                    toml::Value::Datetime(date) => date.to_string(),
+                    other => other.to_string(),
+                },
                 src: source(),
                 span: span_of(value_span(body, "ports", key).unwrap_or(0..0)),
             }));
         }
     }
-    Ok(())
+    Ok(table)
 }
 
 #[cfg(test)]
@@ -159,7 +170,11 @@ mod tests {
 
     #[test]
     fn port_string_is_rejected_and_integers_pass() {
-        assert!(check_layer("t", "[ports]\nssh = \"x\"\n").is_err());
+        for bad in ["\"x\"", "0", "65536", "1.5", "true", "1979-05-27"] {
+            let error = check_layer("t", &format!("[ports]\nssh = {bad}\n")).unwrap_err();
+            let want = format!("t: [ports].ssh = {bad} is not a TCP port: ");
+            assert!(error.to_string().starts_with(&want), "{error}");
+        }
         assert!(check_layer("t", "[ports]\nssh = 22\nlist = [\"a\"]\n").is_ok());
     }
 }

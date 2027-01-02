@@ -246,8 +246,8 @@ package manager; install what has a candidate, record the rest. Two traps:
 ### Step 7: tools the generated config needs
 
 - **tmux >= 3.5.** MiOS's generated `tmux.conf` sets `extended-keys-format`; tmux 3.4
-  (Ubuntu noble) rejects it and every `mios_tmux_*` tool fails with "Connection
-  closed". Build the upstream release into `/usr/local` and verify the tarball
+  (Ubuntu noble) has no such option and ignores the line, so modified keys reach the
+  programs in the older format. Build the upstream release into `/usr/local` and verify the tarball
   against an independent digest (Fedora dist-git `sources` SHA-512). Do not copy a
   Blade-built tmux: it is dynamically linked against a newer glibc.
 - **code-server:** take `[image.sidecars].code_server` (an OCI ref): pull, record the
@@ -265,7 +265,7 @@ package manager; install what has a candidate, record the rest. Two traps:
   socket at `/run/tailscale/tailscaled.sock` and `tailscale set --operator=<user>`.
 - Run `mios-tailscale-sync --socket=/run/tailscale/tailscaled.sock` **as the
   canonical user**; compare `tailscale debug prefs` before/after (expect unchanged
-  on an already-matching node). `usr/libexec/mios/test_mios_tailscale_sync.py` must pass.
+  on an already-matching node). The `tailnet` rows of `mios-tests` must pass.
 - Fresh node: export `MIOS_TAILSCALE_AUTHKEY` (or set `[tailscale].auth_key_file`)
   and let the sync enroll; it writes the key to a 0600 temp file and removes it.
 

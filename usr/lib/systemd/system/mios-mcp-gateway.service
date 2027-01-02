@@ -9,7 +9,7 @@ After=network.target
 DynamicUser=yes
 # install.env carries MIOS_PORTS_MCP_GATEWAY; mios-tailscale-sync writes the rest for this machine.
 EnvironmentFile=/etc/mios/install.env
-ExecStart=/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-gateway %t/mios-tailscale-sync/mcp-gateway.json
+ExecStart=/usr/libexec/mios/mios-mcp-gateway %t/mios-tailscale-sync/mcp-gateway.json
 Restart=on-failure
 RestartSec=10s
 MemoryMax=256M

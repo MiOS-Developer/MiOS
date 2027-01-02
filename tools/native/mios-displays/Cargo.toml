@@ -8,6 +8,10 @@ edition.workspace = true
 description = "Monitor settings backend for the MiOS Displays app (Hyprland, SSOT-persisted)"
 license = "MIT"
 
+# The same program as a library, so its host binary ([build.native.folded]) can run it.
+[lib]
+path = "src/main.rs"
+
 [[bin]]
 name = "mios-displays"
 path = "src/main.rs"

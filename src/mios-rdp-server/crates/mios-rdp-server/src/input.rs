@@ -1,3 +1,4 @@
+// AI-hint: Remote input into the live Hyprland seat: virtual keyboards for scancodes and Unicode text, a virtual pointer bound to the remote output, touch and pen through uinput.
 //! Remote input into the live Hyprland seat (single seat, rdp-native-design.md 5):
 //! keyboard through zwp_virtual_keyboard_v1 (xkb keymap of [remote.rdp].keyboard_layout, RDP set-1
 //! scancodes -> evdev), Unicode text through a second virtual keyboard whose keymap carries the

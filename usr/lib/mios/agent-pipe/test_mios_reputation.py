@@ -112,9 +112,25 @@ def t_federation_reexport() -> None:
     _check("reexport: not aliased to the session ReputationEngine",
            R.PeerReputation is not getattr(R, "ReputationEngine", None))
 
+def t_session_engine() -> None:
+    """The council's own scores: each peer's share of the moves, kept apart from the federation counters."""
+    engine = R.ReputationEngine(dry_run=True)
+    moves = {"a": [{}, {}], "b": [{}], "c": []}
+    council = [R.PeerContribution(peer_id=p, moves=m) for p, m in moves.items()]
+    by_id = {r.peer_id: r for r in engine.evaluate_session("s1", council)}
+    _check("engine: one record for each peer", set(by_id) == set(moves), str(by_id))
+    _check("engine: no moves counts least", by_id["c"].delta < by_id["b"].delta < by_id["a"].delta, str(by_id))
+    engine.evaluate_session("s2", council)
+    _check("engine: each session counts", engine.get_reputation("a").eval_count == 2)
+    scores = [r.score for r in engine.sorted_peers()]
+    _check("engine: the best comes first", scores == sorted(scores, reverse=True), str(scores))
+    engine.restore([{"peer_id": "x", "score": 0.9, "delta": 0.1, "eval_count": 3}, {"peer_id": "y", "score": 2}, None])
+    _check("engine: only sound rows come back", [r.peer_id for r in engine.sorted_peers()] == ["x"])
+
 def main() -> int:
     for t in (t_neutral, t_scoring, t_recent_penalty, t_rank_stable,
-              t_rank_prefers_reliable, t_persistence, t_federation_reexport):
+              t_rank_prefers_reliable, t_persistence, t_federation_reexport,
+              t_session_engine):
         t()
     passed = sum(1 for _, ok in _RESULTS if ok)
     total = len(_RESULTS)

@@ -1176,7 +1176,8 @@ pub(crate) fn render_tmux_keys(
     }
     out += &format!("set -s extended-keys {ext}\n");
     if ext != "off" {
-        out += &format!("set -s extended-keys-format {fmt}\n");
+        // Quiet: tmux 3.4 has no such option, and a refused line would show its error over the first pane.
+        out += &format!("set -sq extended-keys-format {fmt}\n");
         for (i, t) in terms.iter().enumerate() {
             out += &format!(
                 "set -s terminal-features[{}] '{t}:extkeys'\n",
@@ -1589,7 +1590,10 @@ pub(crate) fn render_tmux_keys(
         if root_keys.is_empty() {
             out += &format!("set-option -gu {ROOT_KEYS}\n");
         } else {
-            let unbind: Vec<String> = root_keys.iter().map(|k| format!("unbind-key -T root {k}")).collect();
+            let unbind: Vec<String> = root_keys
+                .iter()
+                .map(|k| format!("unbind-key -T root {k}"))
+                .collect();
             out += &format!("set-option -g {ROOT_KEYS} {}\n", quote(&unbind.join(" ; ")));
         }
     }
@@ -1658,7 +1662,9 @@ fn root_chord(key: &str) -> Result<String, String> {
     }
     parts.push(rest);
     let canonical = mios_resolver::keybindings::normalize_chord(&parts.join("+"), "\0")?;
-    let (mods, name) = canonical.rsplit_once('+').unwrap_or(("", canonical.as_str()));
+    let (mods, name) = canonical
+        .rsplit_once('+')
+        .unwrap_or(("", canonical.as_str()));
     let mut mods: Vec<&str> = mods.split('+').filter(|m| !m.is_empty()).collect();
     let folded = match name {
         "m" => Some("return"),
@@ -1703,9 +1709,9 @@ fn console_binds(
 ) -> Result<Vec<ConsoleBind>, UnitGenError> {
     let rows = match get(doc, "keybindings.global.bindings") {
         None => &[][..],
-        Some(rows) => rows
-            .as_array()
-            .ok_or_else(|| gm("[[keybindings.global.bindings]] must be an array of tables".into()))?,
+        Some(rows) => rows.as_array().ok_or_else(|| {
+            gm("[[keybindings.global.bindings]] must be an array of tables".into())
+        })?,
     };
     let prefix = req_str(config, "keybindings", "tmux_prefix")?;
     let accept_chord = get(config, "agent.accept_chord").and_then(toml::Value::as_str);
@@ -1726,7 +1732,11 @@ fn console_binds(
             .iter()
             .find(|b| b.key == key)
             .map(|b| (b.note.clone(), menu_row_command(b)))
-            .ok_or_else(|| gm(format!("{tag}: prefix key {key:?} is not bound in [keybindings.tmux]")))
+            .ok_or_else(|| {
+                gm(format!(
+                    "{tag}: prefix key {key:?} is not bound in [keybindings.tmux]"
+                ))
+            })
     };
     // (tag, id, label, console.tmux, console.native) of every key to bind, in row order.
     let mut wanted: Vec<(String, String, Option<String>, String, String)> = Vec::new();
@@ -1746,19 +1756,34 @@ fn console_binds(
     }
     for (i, row) in rows.iter().enumerate() {
         let id = row.get("id").and_then(toml::Value::as_str).unwrap_or("");
-        let tag = format!("[[keybindings.global.bindings]] {}", if id.is_empty() { format!("#{i}") } else { id.to_owned() });
+        let tag = format!(
+            "[[keybindings.global.bindings]] {}",
+            if id.is_empty() {
+                format!("#{i}")
+            } else {
+                id.to_owned()
+            }
+        );
         let console = match row.get("console") {
             None => continue,
             Some(toml::Value::String(s)) if s == "none" => continue,
             Some(t @ toml::Value::Table(_)) => t,
-            Some(_) => return Err(gm(format!("{tag}: console must be \"none\" or {{ tmux, native, plain }}"))),
+            Some(_) => {
+                return Err(gm(format!(
+                    "{tag}: console must be \"none\" or {{ tmux, native, plain }}"
+                )))
+            }
         };
         let field = |k: &str| -> Result<&str, UnitGenError> {
             console
                 .get(k)
                 .and_then(toml::Value::as_str)
                 .filter(|v| !v.is_empty())
-                .ok_or_else(|| gm(format!("{tag}: console.{k} is missing (a projection or \"none\")")))
+                .ok_or_else(|| {
+                    gm(format!(
+                        "{tag}: console.{k} is missing (a projection or \"none\")"
+                    ))
+                })
         };
         let key = field("tmux")?;
         if key == "none" {
@@ -1774,15 +1799,20 @@ fn console_binds(
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     let mut out = Vec::new();
     for (tag, id, label, key, native) in wanted {
-        let chord = root_chord(&key)
-            .map_err(|e| gm(format!("{tag}: console.tmux {key:?} is not a tmux key name: {e}")))?;
+        let chord = root_chord(&key).map_err(|e| {
+            gm(format!(
+                "{tag}: console.tmux {key:?} is not a tmux key name: {e}"
+            ))
+        })?;
         if !chord.split('+').any(|m| m == "CTRL" || m == "ALT") {
             return Err(gm(format!("{tag}: console.tmux {key:?} is a root-table key and needs C- or M- (a bare key is the focused pane's typing)")));
         }
         let word = root_key_word(&key)
             .ok_or_else(|| gm(format!("{tag}: console.tmux {key:?} is not a key tmux can bind from this file (letters, digits, a named key or one of / . , = [ ] : ? ! * _)")))?;
         if taken.contains(&chord) {
-            return Err(gm(format!("{tag}: console.tmux {key} is the tmux prefix or [keybindings.agent].accept_chord")));
+            return Err(gm(format!(
+                "{tag}: console.tmux {key} is the tmux prefix or [keybindings.agent].accept_chord"
+            )));
         }
         if let Some(r) = reserved.iter().find(|r| {
             same_chord(&key, r)
@@ -1791,7 +1821,9 @@ fn console_binds(
             return Err(gm(format!("{tag}: console.tmux {key} shadows [keybindings.global].reserved_terminal chord {r:?} in every terminal")));
         }
         if let Some(other) = seen.insert(chord, tag.clone()) {
-            return Err(gm(format!("{tag}: console.tmux {key} is bound by another row ({other})")));
+            return Err(gm(format!(
+                "{tag}: console.tmux {key} is bound by another row ({other})"
+            )));
         }
         let words: Vec<&str> = native
             .strip_prefix("tmux:")
@@ -1806,7 +1838,11 @@ fn console_binds(
                 let k = FOCUS_KEYS
                     .iter()
                     .find(|(dir, _)| dir == d)
-                    .ok_or_else(|| gm(format!("{tag}: tmux:focus takes left, right, up or down, not {d:?}")))?
+                    .ok_or_else(|| {
+                        gm(format!(
+                            "{tag}: tmux:focus takes left, right, up or down, not {d:?}"
+                        ))
+                    })?
                     .1;
                 prefix_bind(k, &tag)?
             }
@@ -1815,7 +1851,8 @@ fn console_binds(
             ["session-prev"] => (label, "switch-client -p".into()),
             ["session-next"] => (label, "switch-client -n".into()),
             ["desktop", action]
-                if !action.is_empty() && action.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') =>
+                if !action.is_empty()
+                    && action.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') =>
             {
                 (label, crate::tmux_desktop::key_callback(action))
             }
@@ -1828,14 +1865,31 @@ fn console_binds(
                     .map(|w| w.as_str().filter(|w| !w.is_empty() && !w.chars().any(|c| c.is_control() || c == '#')))
                     .collect::<Option<Vec<_>>>()
                     .ok_or_else(|| gm("[keybindings.global.controller.console].keymap_argv: words must be plain strings without #".into()))?;
-                let pager = argv.iter().map(|w| sh_word(w)).collect::<Vec<_>>().join(" ");
-                let shell = format!("f=$(mktemp) && {INPUTD} map --text >\"$f\" && {pager}; rm -f \"$f\"");
-                (label, format!("display-popup -E -w 90% -h 90% -T \" MiOS controller \" {}", quote(&shell)))
+                let pager = argv
+                    .iter()
+                    .map(|w| sh_word(w))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let shell =
+                    format!("f=$(mktemp) && {INPUTD} map --text >\"$f\" && {pager}; rm -f \"$f\"");
+                (
+                    label,
+                    format!(
+                        "display-popup -E -w 90% -h 90% -T \" MiOS controller \" {}",
+                        quote(&shell)
+                    ),
+                )
             }
-            _ => return Err(gm(format!("{tag}: console.native {native:?} has no tmux root-key projection"))),
+            _ => {
+                return Err(gm(format!(
+                    "{tag}: console.native {native:?} has no tmux root-key projection"
+                )))
+            }
         };
         if !plain_text(&note) {
-            return Err(gm(format!("{tag}: a console.tmux key needs a plain label or id for its note")));
+            return Err(gm(format!(
+                "{tag}: a console.tmux key needs a plain label or id for its note"
+            )));
         }
         out.push(ConsoleBind {
             key: word,
@@ -2092,7 +2146,7 @@ mod tests {
     #[test]
     fn extended_keys_come_from_the_ssot_and_off_clears_them() {
         let conf = render(&ssot()).unwrap();
-        assert!(conf.contains("set -s extended-keys on\nset -s extended-keys-format csi-u\n"));
+        assert!(conf.contains("set -s extended-keys on\nset -sq extended-keys-format csi-u\n"));
         assert!(conf.contains("set -su terminal-features[127]\n"));
         assert!(conf.contains("set -s terminal-features[123] 'alacritty*:extkeys'"));
         let mut d = ssot();
@@ -2358,22 +2412,45 @@ mod tests {
         let root_keys = |conf: &str| -> Vec<String> {
             conf.lines()
                 .filter(|l| l.starts_with("bind-key -N") && l.contains("\" -n "))
-                .map(|l| l.split("\" -n ").nth(1).unwrap().split(' ').next().unwrap().to_owned())
+                .map(|l| {
+                    l.split("\" -n ")
+                        .nth(1)
+                        .unwrap()
+                        .split(' ')
+                        .next()
+                        .unwrap()
+                        .to_owned()
+                })
                 .collect()
         };
         // Positive control: the shipped rows bind exactly the Dock row's key, to the prefix menu key's command.
         let mut d = ssot();
-        let key = console_of(&mut d, "app-drawer")["tmux"].as_str().unwrap().to_owned();
+        let key = console_of(&mut d, "app-drawer")["tmux"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let conf = render(&d).unwrap();
         assert_eq!(root_keys(&conf), vec![key.clone()]);
-        let space = conf.lines().find(|l| l.contains("\" Space run-shell")).unwrap();
-        let root = conf.lines().find(|l| l.contains(&format!("\" -n {key} "))).unwrap();
-        assert_eq!(root.split(&format!(" -n {key} ")).nth(1), space.split("\" Space ").nth(1));
+        let space = conf
+            .lines()
+            .find(|l| l.contains("\" Space run-shell"))
+            .unwrap();
+        let root = conf
+            .lines()
+            .find(|l| l.contains(&format!("\" -n {key} ")))
+            .unwrap();
+        assert_eq!(
+            root.split(&format!(" -n {key} ")).nth(1),
+            space.split("\" Space ").nth(1)
+        );
         assert!(conf.contains(&format!("unbind-key -T root {key}\nbind-key -N ")));
         // Negative control: "none" removes the key and nothing else.
         console_of(&mut d, "app-drawer")["tmux"] = "none".into();
         let none = render(&d).unwrap();
-        assert!(root_keys(&none).is_empty() && !none.contains(&key), "{key} still bound");
+        assert!(
+            root_keys(&none).is_empty() && !none.contains(&key),
+            "{key} still bound"
+        );
         assert_eq!(none.lines().count() + 2, conf.lines().count());
         // A changed key moves the bind; a second row gets its own key from its own verb.
         console_of(&mut d, "app-drawer")["tmux"] = "M-a".into();
@@ -2382,7 +2459,10 @@ mod tests {
         let moved = render(&d).unwrap();
         assert_eq!(root_keys(&moved), ["M-a", "C-M-t", "M-k"]);
         let keymap = moved.lines().find(|l| l.contains(" -n M-k ")).unwrap();
-        assert!(keymap.starts_with("bind-key -N \"Keybind map\" -n M-k display-popup -E "), "{keymap}");
+        assert!(
+            keymap.starts_with("bind-key -N \"Keybind map\" -n M-k display-popup -E "),
+            "{keymap}"
+        );
         assert!(keymap.contains("/usr/libexec/mios/mios-inputd map --text >\\\"\\$f\\\" && '/usr/bin/less' '-R' ''\\\"\\$f\\\"''; rm -f"), "{keymap}");
         let terminal = moved.lines().find(|l| l.contains(" -n C-M-t ")).unwrap();
         assert!(terminal.contains("mios-gen tmux-os --root / desktop new --socket #{q:socket_path} --client #{q:client_name} --pane #{q:pane_id}"), "{terminal}");
@@ -2406,7 +2486,11 @@ mod tests {
             ("native", "key:ESC", "needs a tmux: verb"),
             ("native", "tmux:key ~", "is not bound"),
             ("native", "tmux:focus sideways", "left, right, up or down"),
-            ("native", "tmux:desktop new;kill-server", "no tmux root-key projection"),
+            (
+                "native",
+                "tmux:desktop new;kill-server",
+                "no tmux root-key projection",
+            ),
             ("native", "tmux:nope", "no tmux root-key projection"),
         ];
         for (field, value, why) in cases {
@@ -2429,13 +2513,23 @@ mod tests {
         console_of(&mut d, "app-drawer")["tmux"] = "C-M-t".into();
         console_of(&mut d, "keymap")["tmux"] = "M-C-t".into();
         let err = render(&d).unwrap_err();
-        assert!(err.contains("keymap: console.tmux M-C-t is bound by another row") && err.contains("app-drawer"), "{err}");
+        assert!(
+            err.contains("keymap: console.tmux M-C-t is bound by another row")
+                && err.contains("app-drawer"),
+            "{err}"
+        );
         // Positive control for the grammar the gate shares: any modifier order, Shift, and a punctuation key.
         let mut d = ssot();
         console_of(&mut d, "app-drawer")["tmux"] = "S-M-x".into();
         console_of(&mut d, "keymap")["tmux"] = "M-/".into();
         let conf = render(&d).unwrap();
-        assert!(conf.contains("\" -n S-M-x run-shell") && conf.contains("unbind-key -T root 'M-/'\nbind-key -N \"Keybind map\" -n 'M-/' display-popup"), "{conf}");
+        assert!(
+            conf.contains("\" -n S-M-x run-shell")
+                && conf.contains(
+                    "unbind-key -T root 'M-/'\nbind-key -N \"Keybind map\" -n 'M-/' display-popup"
+                ),
+            "{conf}"
+        );
         // Prefix-table verbs reuse the SSOT command of that prefix key.
         let mut d = ssot();
         console_of(&mut d, "app-drawer")["native"] = "tmux:focus left".into();
@@ -2449,29 +2543,55 @@ mod tests {
         let vendor = render(&ssot()).unwrap();
         // No [[keybindings.global.bindings]] at all: the render is the vendor one.
         let mut d = ssot();
-        d["keybindings"]["global"].as_table_mut().unwrap().remove("bindings").unwrap();
+        d["keybindings"]["global"]
+            .as_table_mut()
+            .unwrap()
+            .remove("bindings")
+            .unwrap();
         assert_eq!(render(&d).unwrap(), vendor);
         // The Dock row without the column, the other rows with it.
         let mut d = ssot();
-        let rows = d["keybindings"]["global"]["bindings"].as_array_mut().unwrap();
-        let dock = rows.iter_mut().find(|r| r["id"].as_str() == Some("app-drawer")).unwrap();
+        let rows = d["keybindings"]["global"]["bindings"]
+            .as_array_mut()
+            .unwrap();
+        let dock = rows
+            .iter_mut()
+            .find(|r| r["id"].as_str() == Some("app-drawer"))
+            .unwrap();
         dock.as_table_mut().unwrap().remove("console").unwrap();
         assert_eq!(render(&d).unwrap(), vendor);
         // No row carries the column (a row set written before it existed).
-        for r in d["keybindings"]["global"]["bindings"].as_array_mut().unwrap() {
+        for r in d["keybindings"]["global"]["bindings"]
+            .as_array_mut()
+            .unwrap()
+        {
             r.as_table_mut().unwrap().remove("console");
         }
         assert_eq!(render(&d).unwrap(), vendor);
         // Negative controls: an explicit "none" still removes the key, in either spelling ...
-        for none in [toml::Value::from("none"), toml::from_str::<toml::Value>("c = { tmux = \"none\", native = \"tmux:menu\", plain = \"none\" }").unwrap()["c"].clone()] {
+        for none in [
+            toml::Value::from("none"),
+            toml::from_str::<toml::Value>(
+                "c = { tmux = \"none\", native = \"tmux:menu\", plain = \"none\" }",
+            )
+            .unwrap()["c"]
+                .clone(),
+        ] {
             let mut d = ssot();
             *console_of(&mut d, "app-drawer") = none;
             assert!(!render(&d).unwrap().contains("M-Space"));
         }
         // ... and the kept key is checked like a row key: another row cannot take it too.
         let mut d = ssot();
-        let rows = d["keybindings"]["global"]["bindings"].as_array_mut().unwrap();
-        rows.iter_mut().find(|r| r["id"].as_str() == Some("app-drawer")).unwrap().as_table_mut().unwrap().remove("console");
+        let rows = d["keybindings"]["global"]["bindings"]
+            .as_array_mut()
+            .unwrap();
+        rows.iter_mut()
+            .find(|r| r["id"].as_str() == Some("app-drawer"))
+            .unwrap()
+            .as_table_mut()
+            .unwrap()
+            .remove("console");
         console_of(&mut d, "keymap")["tmux"] = "M-Space".into();
         assert!(render(&d).unwrap_err().contains("bound by another row"));
     }
@@ -2481,14 +2601,24 @@ mod tests {
         let conf = render(&ssot()).unwrap();
         let wipe = "if-shell -F '#{@mios-root-keys}' 'run-shell -C \"#{@mios-root-keys}\"'\n";
         // The wipe runs before the first root key is bound; the record is written after the last.
-        let (at_wipe, at_bind) = (conf.find(wipe).unwrap(), conf.find("\" -n M-Space ").unwrap());
+        let (at_wipe, at_bind) = (
+            conf.find(wipe).unwrap(),
+            conf.find("\" -n M-Space ").unwrap(),
+        );
         let record = "set-option -g @mios-root-keys \"unbind-key -T root M-Space ; unbind-key -T root S-Enter\"\n";
-        assert!(at_wipe < at_bind && at_bind < conf.find(record).expect("record"), "{conf}");
+        assert!(
+            at_wipe < at_bind && at_bind < conf.find(record).expect("record"),
+            "{conf}"
+        );
         // "none" takes the key out of the record, so the load after next has nothing stale to keep.
         let mut d = ssot();
         console_of(&mut d, "app-drawer")["tmux"] = "none".into();
         let none = render(&d).unwrap();
-        assert!(none.contains(wipe) && none.contains("set-option -g @mios-root-keys \"unbind-key -T root S-Enter\"\n"), "{none}");
+        assert!(
+            none.contains(wipe)
+                && none.contains("set-option -g @mios-root-keys \"unbind-key -T root S-Enter\"\n"),
+            "{none}"
+        );
         // Off Linux the projection is unchanged: no server option, no run-shell -C.
         assert!(!render_for(&windows_doc(), "windows").contains("@mios-root-keys"));
     }

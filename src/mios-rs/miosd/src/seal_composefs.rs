@@ -34,7 +34,10 @@ pub struct SealComposefsArgs {
 pub enum SealError {
     ConfMissing(PathBuf),
     ConfUnreadable(PathBuf, String),
-    ModeMismatch { expected: String, found: Option<String> },
+    ModeMismatch {
+        expected: String,
+        found: Option<String>,
+    },
     TransientSet(String),
     MaskMissing(PathBuf),
     Io(String),
@@ -43,7 +46,11 @@ pub enum SealError {
 impl fmt::Display for SealError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ConfMissing(p) => write!(f, "ConfMissing: {} does not exist (image is not sealed)", p.display()),
+            Self::ConfMissing(p) => write!(
+                f,
+                "ConfMissing: {} does not exist (image is not sealed)",
+                p.display()
+            ),
             Self::ConfUnreadable(p, e) => write!(f, "ConfUnreadable: {}: {e}", p.display()),
             Self::ModeMismatch { expected, found } => write!(
                 f,
@@ -51,7 +58,11 @@ impl fmt::Display for SealError {
                 found.as_deref().unwrap_or("<unset>")
             ),
             Self::TransientSet(s) => write!(f, "TransientSet: [{s}] transient is not false"),
-            Self::MaskMissing(p) => write!(f, "MaskMissing: {} is not a symlink to /dev/null", p.display()),
+            Self::MaskMissing(p) => write!(
+                f,
+                "MaskMissing: {} is not a symlink to /dev/null",
+                p.display()
+            ),
             Self::Io(e) => write!(f, "Io: {e}"),
         }
     }
@@ -92,7 +103,10 @@ pub fn load_policy(toml_path: &Option<PathBuf>) -> Policy {
     let doc = resolve_toml(toml_path)
         .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|s| s.parse::<toml::Table>().ok());
-    let sec = doc.as_ref().and_then(|d| d.get("security")).and_then(|v| v.as_table());
+    let sec = doc
+        .as_ref()
+        .and_then(|d| d.get("security"))
+        .and_then(|v| v.as_table());
     let scalar = |k: &str| {
         sec.and_then(|t| t.get(k)).map(|v| match v {
             toml::Value::String(s) => s.clone(),
@@ -104,7 +118,9 @@ pub fn load_policy(toml_path: &Option<PathBuf>) -> Policy {
         eprintln!("[WARN] Unknown composefs_mode='{mode}', falling back to 'verity'");
         mode = "verity".into();
     }
-    let mask_remount = scalar("mask_systemd_remount_fs").map(|v| truthy(&v)).unwrap_or(true);
+    let mask_remount = scalar("mask_systemd_remount_fs")
+        .map(|v| truthy(&v))
+        .unwrap_or(true);
     Policy { mode, mask_remount }
 }
 
@@ -130,7 +146,14 @@ fn conf_value(text: &str, section: &str, key: &str) -> Option<String> {
         if cur == section {
             if let Some((k, v)) = line.split_once('=') {
                 if k.trim() == key {
-                    return Some(v.split('#').next().unwrap_or("").trim().trim_matches('"').to_string());
+                    return Some(
+                        v.split('#')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .trim_matches('"')
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -152,7 +175,12 @@ struct Resolved {
 }
 
 fn resolve(args: &SealComposefsArgs) -> Resolved {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).map(PathBuf::from);
+    let env = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
     let env_conf = env("COMPOSEFS_CONF");
     let conf_overridden = env_conf.is_some(); // parity: only $COMPOSEFS_CONF disables the mask
     let conf = args
@@ -166,11 +194,18 @@ fn resolve(args: &SealComposefsArgs) -> Resolved {
         .clone()
         .or_else(|| env("SYSTEMD_ETC_DIR"))
         .unwrap_or_else(|| PathBuf::from(DEFAULT_ETC_SYSTEMD));
-    Resolved { conf, conf_overridden, etc_systemd }
+    Resolved {
+        conf,
+        conf_overridden,
+        etc_systemd,
+    }
 }
 
 fn mask_required(policy: &Policy, r: &Resolved) -> bool {
-    !r.conf_overridden && policy.mode == "verity" && policy.mask_remount && ostree_context(&r.etc_systemd)
+    !r.conf_overridden
+        && policy.mode == "verity"
+        && policy.mask_remount
+        && ostree_context(&r.etc_systemd)
 }
 
 pub fn seal(args: &SealComposefsArgs) -> Result<(), SealError> {
@@ -183,16 +218,27 @@ pub fn seal(args: &SealComposefsArgs) -> Result<(), SealError> {
     let io = |e: std::io::Error| SealError::Io(e.to_string());
     let orig = PathBuf::from(format!("{}.orig", r.conf.display()));
     if r.conf.is_file() && !orig.exists() {
-        println!("[INFO] Backing up existing {} -> {}", r.conf.display(), orig.display());
+        println!(
+            "[INFO] Backing up existing {} -> {}",
+            r.conf.display(),
+            orig.display()
+        );
         fs::copy(&r.conf, &orig).map_err(io)?;
     }
-    println!("[INFO] Writing {} with composefs mode={}", r.conf.display(), policy.mode);
+    println!(
+        "[INFO] Writing {} with composefs mode={}",
+        r.conf.display(),
+        policy.mode
+    );
     if let Some(parent) = r.conf.parent() {
         fs::create_dir_all(parent).map_err(io)?;
     }
     fs::write(&r.conf, render_conf(&policy.mode)).map_err(io)?;
     if mask_required(&policy, &r) {
-        println!("[INFO] Masking {REMOUNT_UNIT} in {}", r.etc_systemd.display());
+        println!(
+            "[INFO] Masking {REMOUNT_UNIT} in {}",
+            r.etc_systemd.display()
+        );
         fs::create_dir_all(&r.etc_systemd).map_err(io)?;
         let link = r.etc_systemd.join(REMOUNT_UNIT);
         if link.symlink_metadata().is_ok() {
@@ -214,13 +260,18 @@ pub fn check(args: &SealComposefsArgs) -> Vec<SealError> {
     }
     let text = match fs::read_to_string(&r.conf) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![SealError::ConfMissing(r.conf)],
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return vec![SealError::ConfMissing(r.conf)]
+        }
         Err(e) => return vec![SealError::ConfUnreadable(r.conf, e.to_string())],
     };
     let mut errs = Vec::new();
     let found = conf_value(&text, "composefs", "enabled");
     if found.as_deref() != Some(policy.mode.as_str()) {
-        errs.push(SealError::ModeMismatch { expected: policy.mode.clone(), found });
+        errs.push(SealError::ModeMismatch {
+            expected: policy.mode.clone(),
+            found,
+        });
     }
     for sec in ["root", "etc"] {
         if conf_value(&text, sec, "transient").as_deref() != Some("false") {
@@ -229,7 +280,9 @@ pub fn check(args: &SealComposefsArgs) -> Vec<SealError> {
     }
     if mask_required(&policy, &r) {
         let link = r.etc_systemd.join(REMOUNT_UNIT);
-        let ok = fs::read_link(&link).map(|t| t == Path::new("/dev/null")).unwrap_or(false);
+        let ok = fs::read_link(&link)
+            .map(|t| t == Path::new("/dev/null"))
+            .unwrap_or(false);
         if !ok {
             errs.push(SealError::MaskMissing(link));
         }
@@ -265,8 +318,59 @@ mod tests {
     #[test]
     fn conf_parser_is_section_aware() {
         let t = render_conf("verity");
-        assert_eq!(conf_value(&t, "composefs", "enabled").as_deref(), Some("verity"));
-        assert_eq!(conf_value(&t, "root", "transient").as_deref(), Some("false"));
+        assert_eq!(
+            conf_value(&t, "composefs", "enabled").as_deref(),
+            Some("verity")
+        );
+        assert_eq!(
+            conf_value(&t, "root", "transient").as_deref(),
+            Some("false")
+        );
         assert_eq!(conf_value(&t, "root", "enabled"), None);
+    }
+
+    #[test]
+    fn a_seal_passes_its_check_and_each_damage_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        fs::write(
+            file("mios.toml"),
+            "[security]\ncomposefs_mode = \"verity\"\nmask_systemd_remount_fs = true\n",
+        )
+        .unwrap();
+        let args = SealComposefsArgs {
+            check: false,
+            conf: Some(file("etc/prepare-root.conf")),
+            etc_systemd: Some(file("systemd")),
+            toml: Some(file("mios.toml")),
+        };
+        let (conf, mask) = (
+            file("etc/prepare-root.conf"),
+            file("systemd").join(REMOUNT_UNIT),
+        );
+        assert_eq!(check(&args), [SealError::ConfMissing(conf.clone())]);
+        seal(&args).unwrap();
+        assert_eq!(fs::read_to_string(&conf).unwrap(), render_conf("verity"));
+        assert_eq!(fs::read_link(&mask).unwrap(), Path::new("/dev/null"));
+        assert_eq!(check(&args), []);
+
+        fs::remove_file(&mask).unwrap();
+        assert_eq!(check(&args), [SealError::MaskMissing(mask)]);
+        seal(&args).unwrap();
+        fs::write(
+            &conf,
+            "[composefs]\nenabled = off\n[root]\ntransient = true\n[etc]\ntransient = false\n",
+        )
+        .unwrap();
+        let mode = SealError::ModeMismatch {
+            expected: "verity".into(),
+            found: Some("off".into()),
+        };
+        assert_eq!(check(&args), [mode, SealError::TransientSet("root".into())]);
+        let failed = run(&SealComposefsArgs {
+            check: true,
+            ..args
+        });
+        assert_eq!(failed.unwrap_err(), "2 composefs posture check(s) failed");
     }
 }

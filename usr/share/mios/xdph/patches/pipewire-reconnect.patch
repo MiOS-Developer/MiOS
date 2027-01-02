@@ -1,5 +1,5 @@
 # AI-hint: xdg-desktop-portal-hyprland 1.5.0 PipeWire reconnect. A stale Hyprland portal backend can still answer SelectSources, then Start fails because the PipeWire core stayed disconnected. Reconnect the core before creating a stream, keep the backend alive across a PipeWire hangup, and exit non-zero so systemd restarts a stale backend.
-# AI-related: tests/test-audio-sharing.py, usr/lib/systemd/user/xdg-desktop-portal-hyprland.service.d/10-mios.conf
+# AI-related: src/mios-rs/mios-tests/src/audio_video_gpu/sound_and_camera.rs, usr/lib/systemd/user/xdg-desktop-portal-hyprland.service.d/10-mios.conf
 --- a/src/portals/Screencopy.hpp
 +++ b/src/portals/Screencopy.hpp
 @@ -162,6 +162,8 @@

@@ -1,5 +1,5 @@
 // AI-hint: The Portal's Settings page at work (usr/lib/mios/ts/portal/setpage.ts) with keys and clicks in a small document: a value that is not allowed stays and is named, what somebody else changed is not overwritten unseen, what another file decides is said, and the keyboard keeps its place.
-// AI-related: /usr/lib/mios/ts/portal/setpage.ts, /tests/portal-home/page.ts, /tests/test-portal-home.sh
+// AI-related: /usr/lib/mios/ts/portal/setpage.ts, /tests/portal-home/page.ts, /src/mios-rs/mios-tests/src/portal/build_and_launch.rs
 // AI-functions: settings, open
 
 import { test } from "node:test";
@@ -29,6 +29,8 @@ groups = [{ id = "start", label = "Start", tables = [] }, { id = "all", label = 
 fields = [{ key = "demo.size", label = "Size", min = 1, max = 9 }, { key = "demo.rows", entry = { name = "" } }]
 `;
 const rest = () => new Promise((done) => setTimeout(done, 25));
+/** Waits until something is so, ten seconds at most; the caller's own check then says what is wrong. */
+const until = async (so: () => boolean) => { for (const end = Date.now() + 10_000; !so() && Date.now() < end;) await rest(); };
 
 async function open(item: string) {
   const page = openPage();
@@ -95,7 +97,7 @@ test("a setting that another file decides is not called saved and done", async (
   p.server.frozen = "demo.size";
   p.type("demo.size", "7");
   await p.press(p.button("set-save"));
-  await rest();
+  await until(() => p.foot().includes("stayed as it was"));
   assert.match(p.foot(), /Saved, but this stayed as it was\..*“Size”/);
   assert.equal(p.field("demo.size").value, "5");
 });

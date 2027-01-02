@@ -176,7 +176,6 @@ mod node_mesh_test {
 
 mod parity_stubs_test {
     use anyhow::Result;
-    use mios_node::ble::{BleMeshBootstrap, MockBleAdapter};
     use mios_node::capabilities::{
         probe_node_capabilities, CapabilityRegistry, NodeAnnouncePayload,
     };
@@ -212,7 +211,12 @@ mod parity_stubs_test {
     #[test]
     fn test_parity_capabilities_stubs() {
         // Parity twin: usr/libexec/mios/node/capabilities.py (probe_node_capabilities, get_announce)
+        std::env::set_var("MIOS_PORTS_NODE", "8650");
         let caps = probe_node_capabilities();
+        assert!(!caps.hardware.cpu_arch.is_empty() && caps.hardware.cpu_cores > 0);
+        assert!(caps.hardware.ram_total_kb > 0);
+        assert!(caps.engines.wasm_tier && caps.engines.native_tier);
+        assert_eq!(caps.transports.endpoints, ["127.0.0.1:8650"]);
         let registry = CapabilityRegistry::new();
         let announce = NodeAnnouncePayload::new(42, "node-42".to_string(), caps);
         registry.register_announce(announce.clone(), 1000);
@@ -264,8 +268,11 @@ mod parity_stubs_test {
         assert_eq!(strikes, 2);
 
         let eviction = monitor.evict_peer(2, "manual eviction", 150);
-        assert!(eviction.is_some());
-        assert_eq!(eviction.unwrap().node_id, 2);
+        let eviction = eviction.expect("a known peer is evicted");
+        assert_eq!(
+            (eviction.node_id, &eviction.reason[..]),
+            (2, "manual eviction")
+        );
         assert_eq!(monitor.active_peers().len(), 0);
     }
 
@@ -297,7 +304,6 @@ mod parity_stubs_test {
 
     #[test]
     fn test_parity_executor_hardware_stubs() {
-        // Parity twin: usr/libexec/mios/node/hardware.py (with_hardware, hardware_controller)
         let state_store = Arc::new(Mutex::new(StateStore::new(1)));
         let (hw, _) = SandboxedHardwareController::new_mock(HardwareAllowlist::default());
         let hw = Arc::new(hw);
@@ -308,7 +314,6 @@ mod parity_stubs_test {
 
     #[test]
     fn test_parity_hardware_driver_stubs() {
-        // Parity twin: usr/libexec/mios/node/hardware.py (with_custom_roots, get_mock_i2c_register)
         let mock_hw = MockHardwareDriver::new();
         mock_hw.set_mock_i2c_register(1, 0x48, 0x05, 42);
         assert_eq!(mock_hw.get_mock_i2c_register(1, 0x48, 0x05), Some(42));
@@ -321,12 +326,7 @@ mod parity_stubs_test {
     }
 
     #[test]
-    fn test_parity_ble_and_scheduler_stubs() {
-        // Parity twin: usr/libexec/mios/node/ble.py (get_credentials)
-        let adapter = Arc::new(MockBleAdapter::new());
-        let ble_session = BleMeshBootstrap::new(101, adapter).unwrap();
-        assert!(ble_session.get_credentials().is_none());
-
+    fn test_parity_scheduler_stubs() {
         // Parity twin: usr/libexec/mios/node/scheduler.py (TaskPriority.as_u8)
         assert_eq!(TaskPriority::Critical.as_u8(), 0);
         assert_eq!(TaskPriority::High.as_u8(), 1);

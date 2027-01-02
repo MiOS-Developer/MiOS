@@ -1053,7 +1053,7 @@ def _port_alias_rule():
 # path still answers to (ADR-0015). get_aliases() below only interprets it, and
 # userenv.sh carries no alias rule of its own: its Python tier prints this module's
 # exports and its native tier is the names.rs twin (Law 13), which
-# `tools/check-runtime.py resolver-twin` holds equal to this table.
+# `tools/drift-checks.py resolver-twin-equivalence` holds equal to this table.
 #
 # An exact path wins outright. Otherwise the FIRST rule whose prefix matches
 # decides and later rules are never consulted. Within a rule the text after the
@@ -1389,7 +1389,7 @@ def process_val(dotted, v, stack_offset=0):
         #
         # A boolean member renders as TOML spells it (`true`), never Python's
         # `True`: mios-resolver joined `["ai", 7, true]` as `ai,7,true` while this
-        # twin printed `ai,7,True` (Law 13; tests/test-resolver-dropin-parity.py).
+        # twin printed `ai,7,True` (Law 13; src/mios-rs/mios-tests/src/ssot_and_config/resolver.rs).
         return ",".join(
             _toml_inline(x) if isinstance(x, (dict, list, bool)) else str(x) for x in v
         )

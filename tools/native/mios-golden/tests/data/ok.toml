@@ -1,3 +1,4 @@
+# AI-hint: Fixture: [security.luks] with the tang pin and two registers.
 [security.luks]
 enabled = true
 pin = "tang"

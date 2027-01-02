@@ -1,5 +1,5 @@
 // AI-hint: miosd tune: Rust port of usr/libexec/mios/tune-performance.sh's mutation set. `--dry-run` prints one `PLAN ...` line per mutation (identical to the script's own --dry-run); `--apply` performs them as explicit, error-checked writes and exits non-zero if any fails. Parameters come from [tune] in the layered mios.toml; flags override.
-// AI-related: usr/libexec/mios/tune-performance.sh, usr/share/mios/mios.toml, tests/test-task-1684-port-tune-performance-sh.py
+// AI-related: usr/libexec/mios/tune-performance.sh, usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/units_and_boot/performance.rs
 // AI-functions: run, plan, expand_cpus, apply, load_params
 
 use std::fs;
@@ -15,10 +15,21 @@ pub struct Params {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    Cmdline { file: PathBuf, kind: &'static str, params: String },
-    SystemConf { file: PathBuf, cpus: String },
-    Hook { file: PathBuf },
-    Helper { file: PathBuf },
+    Cmdline {
+        file: PathBuf,
+        kind: &'static str,
+        params: String,
+    },
+    SystemConf {
+        file: PathBuf,
+        cpus: String,
+    },
+    Hook {
+        file: PathBuf,
+    },
+    Helper {
+        file: PathBuf,
+    },
     Exec(String),
     Affinity(String),
     Manual(String),
@@ -28,7 +39,10 @@ pub enum Step {
 pub fn expand_cpus(spec: &str) -> Result<Vec<u32>, String> {
     let mut out = Vec::new();
     for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        let num = |s: &str| s.parse::<u32>().map_err(|_| format!("bad cpu list '{spec}'"));
+        let num = |s: &str| {
+            s.parse::<u32>()
+                .map_err(|_| format!("bad cpu list '{spec}'"))
+        };
         match part.split_once('-') {
             Some((a, b)) => {
                 let (a, b) = (num(a)?, num(b)?);
@@ -79,21 +93,38 @@ pub fn load_params(root: &Path) -> toml::Table {
     merged
 }
 
-pub fn resolve(root: &Path, isolated: Option<&str>, host: Option<&str>, method: Option<&str>) -> Result<Params, String> {
+pub fn resolve(
+    root: &Path,
+    isolated: Option<&str>,
+    host: Option<&str>,
+    method: Option<&str>,
+) -> Result<Params, String> {
     let t = load_params(root);
     let pick = |flag: Option<&str>, key: &str| -> Option<String> {
-        flag.map(str::to_string).or_else(|| t.get(key).and_then(|v| v.as_str()).map(str::to_string))
+        flag.map(str::to_string)
+            .or_else(|| t.get(key).and_then(|v| v.as_str()).map(str::to_string))
     };
-    let isolated = expand_cpus(&pick(isolated, "isolated_cpus").ok_or("no isolated cpus: set [tune].isolated_cpus or --isolated")?)?;
-    let host = expand_cpus(&pick(host, "host_cpus").ok_or("no host cpus: set [tune].host_cpus or --host")?)?;
+    let isolated = expand_cpus(
+        &pick(isolated, "isolated_cpus")
+            .ok_or("no isolated cpus: set [tune].isolated_cpus or --isolated")?,
+    )?;
+    let host = expand_cpus(
+        &pick(host, "host_cpus").ok_or("no host cpus: set [tune].host_cpus or --host")?,
+    )?;
     if isolated.iter().any(|c| host.contains(c)) {
         return Err("isolated and host cpu sets overlap".into());
     }
     let method = pick(method, "method").unwrap_or_else(|| "both".into());
     if !["isolcpus", "affinity", "both"].contains(&method.as_str()) {
-        return Err(format!("unknown method '{method}' (isolcpus|affinity|both)"));
+        return Err(format!(
+            "unknown method '{method}' (isolcpus|affinity|both)"
+        ));
     }
-    Ok(Params { isolated, host, method })
+    Ok(Params {
+        isolated,
+        host,
+        method,
+    })
 }
 
 pub fn plan(root: &Path, p: &Params) -> Vec<Step> {
@@ -109,16 +140,28 @@ pub fn plan(root: &Path, p: &Params) -> Vec<Step> {
                 .map(|d| d.flatten().map(|x| x.path()).collect())
                 .unwrap_or_default();
             e.retain(|f| {
-                let n = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let n = f
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
                 n.ends_with(".conf") && !n.contains("backup")
             });
             e.sort();
             for f in e {
-                steps.push(Step::Cmdline { file: f, kind: "systemd-boot", params: params.clone() });
+                steps.push(Step::Cmdline {
+                    file: f,
+                    kind: "systemd-boot",
+                    params: params.clone(),
+                });
             }
             steps.push(Step::Exec("bootctl update".into()));
         } else if grub.is_file() {
-            steps.push(Step::Cmdline { file: grub, kind: "grub", params: params.clone() });
+            steps.push(Step::Cmdline {
+                file: grub,
+                kind: "grub",
+                params: params.clone(),
+            });
             if on_path("grub-mkconfig") {
                 steps.push(Step::Exec("grub-mkconfig -o /boot/grub/grub.cfg".into()));
             } else if on_path("grub2-mkconfig") {
@@ -129,13 +172,20 @@ pub fn plan(root: &Path, p: &Params) -> Vec<Step> {
         }
     }
     if p.method != "isolcpus" {
-        steps.push(Step::SystemConf { file: under(root, "/etc/systemd/system.conf"), cpus: host_sp.clone() });
+        steps.push(Step::SystemConf {
+            file: under(root, "/etc/systemd/system.conf"),
+            cpus: host_sp.clone(),
+        });
         steps.push(Step::Exec("systemctl daemon-reexec".into()));
         steps.push(Step::Affinity(host_sp));
     }
-    steps.push(Step::Hook { file: under(root, "/etc/libvirt/hooks/qemu") });
+    steps.push(Step::Hook {
+        file: under(root, "/etc/libvirt/hooks/qemu"),
+    });
     for n in ["cpu-topology", "cpu-isolate", "cpu-verify"] {
-        steps.push(Step::Helper { file: under(root, &format!("/usr/local/bin/{n}")) });
+        steps.push(Step::Helper {
+            file: under(root, &format!("/usr/local/bin/{n}")),
+        });
     }
     steps
 }
@@ -145,8 +195,12 @@ pub fn render(root: &Path, steps: &[Step]) -> Vec<String> {
     steps
         .iter()
         .map(|s| match s {
-            Step::Cmdline { file, kind, params } => format!("PLAN cmdline {kind} {} {params}", rel(file)),
-            Step::SystemConf { file, cpus } => format!("PLAN file {} CPUAffinity={cpus}", rel(file)),
+            Step::Cmdline { file, kind, params } => {
+                format!("PLAN cmdline {kind} {} {params}", rel(file))
+            }
+            Step::SystemConf { file, cpus } => {
+                format!("PLAN file {} CPUAffinity={cpus}", rel(file))
+            }
             Step::Hook { file } => format!("PLAN file {} mode=0755", rel(file)),
             Step::Helper { file } => format!("PLAN file {} mode=0755", rel(file)),
             Step::Exec(c) => format!("PLAN exec {c}"),
@@ -158,7 +212,11 @@ pub fn render(root: &Path, steps: &[Step]) -> Vec<String> {
 
 fn strip_params(line: &str) -> String {
     line.split(' ')
-        .filter(|w| !["isolcpus=", "nohz_full=", "rcu_nocbs="].iter().any(|k| w.starts_with(k)))
+        .filter(|w| {
+            !["isolcpus=", "nohz_full=", "rcu_nocbs="]
+                .iter()
+                .any(|k| w.starts_with(k))
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -171,7 +229,9 @@ pub fn edit_cmdline(file: &Path, kind: &str, params: &str, suffix: &str) -> Resu
     let mut out = String::new();
     for line in text.lines() {
         let l = if kind == "grub" && line.trim_start().starts_with("GRUB_CMDLINE_LINUX_DEFAULT") {
-            let body = strip_params(line.trim_end().trim_end_matches('"')).trim_end().to_string();
+            let body = strip_params(line.trim_end().trim_end_matches('"'))
+                .trim_end()
+                .to_string();
             format!("{body} {params}\"")
         } else if kind == "systemd-boot" && line.starts_with("options ") {
             format!("{} {params}", strip_params(line).trim_end())
@@ -215,7 +275,8 @@ fn write_exec(file: &Path, body: &str) -> Result<(), String> {
         fs::create_dir_all(d).map_err(|e| format!("mkdir {}: {e}", d.display()))?;
     }
     fs::write(file, body).map_err(|e| format!("write {}: {e}", file.display()))?;
-    fs::set_permissions(file, fs::Permissions::from_mode(0o755)).map_err(|e| format!("chmod {}: {e}", file.display()))
+    fs::set_permissions(file, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("chmod {}: {e}", file.display()))
 }
 
 fn hook_body(iso: &str, host: &str) -> String {
@@ -232,9 +293,13 @@ fn helper_body(name: &str, iso: &str, host: &str) -> String {
 
 fn pin_all(cpus: &[u32]) -> (usize, usize) {
     let (mut ok, mut bad) = (0, 0);
-    let Ok(rd) = fs::read_dir("/proc") else { return (0, 0) };
+    let Ok(rd) = fs::read_dir("/proc") else {
+        return (0, 0);
+    };
     for e in rd.flatten() {
-        let Ok(pid) = e.file_name().to_string_lossy().parse::<libc::pid_t>() else { continue };
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<libc::pid_t>() else {
+            continue;
+        };
         let rc = unsafe {
             let mut set: libc::cpu_set_t = std::mem::zeroed();
             for c in cpus {
@@ -242,7 +307,11 @@ fn pin_all(cpus: &[u32]) -> (usize, usize) {
             }
             libc::sched_setaffinity(pid, std::mem::size_of::<libc::cpu_set_t>(), &set)
         };
-        if rc == 0 { ok += 1 } else { bad += 1 }
+        if rc == 0 {
+            ok += 1
+        } else {
+            bad += 1
+        }
     }
     (ok, bad)
 }
@@ -257,7 +326,11 @@ pub fn apply(root: &Path, p: &Params, steps: &[Step], suffix: &str) -> Vec<Strin
             Step::SystemConf { file, cpus } => edit_system_conf(file, cpus, suffix),
             Step::Hook { file } => write_exec(file, &hook_body(&iso, &host)),
             Step::Helper { file } => {
-                let n = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let n = file
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
                 write_exec(file, &helper_body(&n, &iso, &host))
             }
             Step::Exec(c) => {
@@ -271,7 +344,9 @@ pub fn apply(root: &Path, p: &Params, steps: &[Step], suffix: &str) -> Vec<Strin
             Step::Affinity(_) if root != Path::new("/") => Ok(()),
             Step::Affinity(_) => {
                 let (ok, bad) = pin_all(&p.host);
-                eprintln!("[tune] moved {ok} processes ({bad} refused, expected for kernel threads)");
+                eprintln!(
+                    "[tune] moved {ok} processes ({bad} refused, expected for kernel threads)"
+                );
                 Ok(())
             }
             Step::Manual(params) => {
@@ -286,7 +361,13 @@ pub fn apply(root: &Path, p: &Params, steps: &[Step], suffix: &str) -> Vec<Strin
     errs
 }
 
-pub fn run(root: &Path, isolated: Option<&str>, host: Option<&str>, method: Option<&str>, dry_run: bool) -> Result<i32, String> {
+pub fn run(
+    root: &Path,
+    isolated: Option<&str>,
+    host: Option<&str>,
+    method: Option<&str>,
+    dry_run: bool,
+) -> Result<i32, String> {
     let p = resolve(root, isolated, host, method)?;
     let steps = plan(root, &p);
     if dry_run {

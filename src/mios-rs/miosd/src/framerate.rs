@@ -1,13 +1,4 @@
-// AI-hint: miosd framerate -- the desktop frame-rate policy daemon ([desktop.framerate]; user unit mios-framerate.service).
-//          Watches the power profile (net.hadess.PowerProfiles / tuned), UPower OnBattery and GameMode's client count
-//          on D-Bus plus Hyprland's event socket; debounces; picks the tier (unlocked > gaming > battery > profile,
-//          mios_resolver::framerate) and applies it in ONE `hyprctl eval`: the mios-pacing cap (VRR outputs), the
-//          Hyprglass glass rate, Hypr3D's room/glass/dome rates; on an output without VRR (or in mode_outputs) it
-//          switches to the nearest advertised mode or, with modes = "extended-vblank", a modeline derived from the
-//          panel's sysfs EDID (`miosd framerate modeline` prints it) (verified, reverted and blocklisted on failure; hysteresis; pinned modes untouched; a new
-//          mode is restored after mode_confirm_s unless `miosd framerate confirm-mode` keeps it; stopping restores every
-//          mode the daemon changed). Writes
-//          $XDG_RUNTIME_DIR/<state_file> for the login projection, Host.qml (wallpaper rate) and the Hypr3D room toggle.
+// AI-hint: miosd framerate: the desktop frame-rate policy daemon ([desktop.framerate], mios-framerate.service). Picks the tier from power profile, battery and GameMode and applies cap, glass and Hypr3D rates in one `hyprctl eval`.
 // AI-related: src/mios-rs/miosd/src/framerate/plan.rs, tools/native/mios-resolver/src/framerate.rs,
 // AI-related: usr/share/mios/mios.toml, usr/lib/systemd/user/mios-framerate.service,
 // AI-related: usr/share/mios/hyprland/plugins/mios-pacing, usr/share/mios/wallpaper/Host.qml
@@ -1588,6 +1579,9 @@ impl Server {
     /// panel (else the plan would try the next-nearest mode and blank the screen again) until confirm-mode --reset.
     fn expire_pending(&mut self) {
         let Some(p) = self.pending.take() else { return };
+        if self.hypr.is_none() {
+            self.connect_hypr();
+        }
         log(&format!("{}: {} not confirmed within the deadline: restoring {}; no more automatic modesets on this panel", p.output, p.mode, p.previous));
         if let Some(h) = self.hypr.as_ref() {
             if let Err(e) = h.eval(&p.restore_lua) {
@@ -1612,6 +1606,9 @@ impl Server {
     /// Stopping (or the policy disabled): every display mode the daemon changed goes back -- a modeset still waiting
     /// for its answer first, then each output's baseline (the mode it showed before the first switch).
     fn restore_modes(&mut self) {
+        if self.hypr.is_none() {
+            self.connect_hypr();
+        }
         let Some(h) = self.hypr.as_ref() else { return };
         if let Some(p) = self.pending.take() {
             log(&format!(
@@ -1786,8 +1783,9 @@ async fn serve() -> Result<(), String> {
                     dirty.get_or_insert(Instant::now() + debounce);
                 }
             }
+            // The daemon asks through a connection of its own, so the compositor may still answer: keep it until the
+            // reconnect after the debounce, or a stop in between could not put the screen modes back.
             Ok(Some(Ev::HyprLost)) => {
-                srv.hypr = None;
                 force = true;
                 dirty.get_or_insert(Instant::now() + debounce);
             }

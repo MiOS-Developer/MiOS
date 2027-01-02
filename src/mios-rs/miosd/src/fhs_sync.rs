@@ -1515,6 +1515,16 @@ mod tests {
 
     #[test]
     fn test_namespaces_prefix_exclusion_microsecond() {
+        for ns in WINDOWS_HOST_NAMESPACES {
+            for path in [format!(r"C:\{ns}\sub\item"), format!("/{ns}/sub/item")] {
+                assert!(is_host_namespace_str(&path), "{path}");
+            }
+        }
+        for dir in REQUIRED_FHS_DIRS {
+            for path in [format!(r"C:\{dir}\item"), format!("/{dir}/item")] {
+                assert!(!is_host_namespace_str(&path), "{path}");
+            }
+        }
         // Positive tests (Host namespaces must be strictly excluded)
         assert!(is_host_namespace_str(r"C:\Windows\System32\cmd.exe"));
         assert!(is_host_namespace_str(r"C:\Program Files\App\data.bin"));

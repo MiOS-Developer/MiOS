@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Runs one registered suite tier to completion and reports every failure, so a single run says everything that is wrong.
-# AI-related: tools/ci-suites.py, usr/share/mios/mios.toml
+# AI-related: src/mios-rs/mios-gate/src/port/ci_suites.rs, tools/lib/native.sh, usr/share/mios/mios.toml
 #
 # Sequential steps stop at the first failure, so each red run taught exactly one
 # thing and the next failure cost another round trip. This runs the whole tier
@@ -58,14 +58,16 @@ mios_scrub_env() {
 
 PYTHON_BIN="$(mios_resolve_python)"
 mios_scrub_env
+# The suite registry of [ci] (src/mios-rs/mios-gate/src/port/ci_suites.rs).
+registry() { (cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" bash tools/lib/native.sh mios-gate ci-suites.py "$@"); }
 
 if [[ -z "$TIER" ]]; then
-    echo "usage: run-suites.sh <tier>   (tiers: $("$PYTHON_BIN" "${ROOT}/tools/ci-suites.py" --tier '' 2>&1 | sed -n 's/^unknown tier.*//p'))" >&2
+    echo "usage: run-suites.sh <tier>   (tiers: $(registry --tier '' 2>&1 | sed -n 's/^unknown tier.*//p'))" >&2
     echo "       registered tiers are the keys of [ci.tiers] in usr/share/mios/mios.toml" >&2
     exit 2
 fi
 
-mapfile -t SUITES < <(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" "$PYTHON_BIN" tools/ci-suites.py --tier "$TIER" | tr -d '\r')
+mapfile -t SUITES < <(registry --tier "$TIER")
 if [[ ${#SUITES[@]} -eq 0 ]]; then
     # An empty tier is a runner that reports success having done nothing, which
     # is the failure mode this whole registry exists to prevent.
@@ -75,10 +77,9 @@ fi
 
 # The registry, the skip reasons and the [ci].max_tool_skips ceiling are checked on every tier.
 # Its findings go to stderr: discarding them left CI with "--check failed" and no reason.
-(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" "$PYTHON_BIN" tools/ci-suites.py --check >&2) || { echo "[run-suites] tools/ci-suites.py --check failed" >&2; exit 1; }
-mapfile -t TOOL_SKIPS < <(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" "$PYTHON_BIN" tools/ci-suites.py --tool-skips | tr -d '\r')
-SUITE_TIMEOUT="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" "$PYTHON_BIN" tools/ci-suites.py --suite-timeout | tr -d '\r')" \
-    || { echo "[run-suites] [ci].suite_timeout_s unresolved" >&2; exit 1; }
+registry --check >&2 || { echo "[run-suites] mios-gate ci-suites.py --check failed" >&2; exit 1; }
+mapfile -t TOOL_SKIPS < <(registry --tool-skips)
+SUITE_TIMEOUT="$(registry --suite-timeout)" || { echo "[run-suites] [ci].suite_timeout_s unresolved" >&2; exit 1; }
 echo "[run-suites] tier=${TIER} suites=${#SUITES[@]} root=${ROOT}"
 FAILED=()
 SKIPPED=()

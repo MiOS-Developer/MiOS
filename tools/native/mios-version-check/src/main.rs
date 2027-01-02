@@ -1,8 +1,4 @@
-// AI-hint: Rust native tool for version SSOT verification (WS-LANG / ADR-0011 / task_1078).
-// Port of automation/98-drift-checks.sh check_version_ssot (task_2059): VERSION, every *Containerfile*
-// ARG MIOS_VERSION, usr/lib/os-release (VERSION/BUILD_ID/IMAGE_VERSION/OSTREE_VERSION/PRETTY_NAME/CPE_NAME/
-// VERSION_ID/PLATFORM_ID) and every Cargo manifest version against mios.toml [meta].mios_version.
-// The stray-literal scan stays in `mios-gate version-literals-ssot` (ADR-0021), not here.
+// AI-hint: Checks VERSION, every Containerfile's MIOS_VERSION, usr/lib/os-release and every Cargo manifest against mios.toml [meta].mios_version. Stray literals are `mios-gate version-literals-ssot`'s part.
 
 #![deny(clippy::unwrap_used, clippy::panic, clippy::todo)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::panic))]
@@ -114,7 +110,9 @@ fn osr_value(content: &str, key: &str) -> Option<String> {
 fn osr_tail(content: &str, key: &str, marker: &str) -> Option<String> {
     let prefix = format!("{key}=");
     let line = content.lines().find(|l| l.starts_with(prefix.as_str()))?;
-    let cut = line.rfind(marker).map_or(line, |i| &line[i + marker.len()..]);
+    let cut = line
+        .rfind(marker)
+        .map_or(line, |i| &line[i + marker.len()..]);
     let cut = cut.trim_end().strip_suffix('"').unwrap_or(cut);
     Some(cut.to_string())
 }
@@ -276,7 +274,7 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
     Ok(bad)
 }
 
-fn main() {
+pub fn main() {
     let root = find_repo_root();
     match check(&root) {
         Err(e) => {
@@ -344,14 +342,79 @@ mod tests {
             osr_tail("PRETTY_NAME=\"Other 1.2.3\"\n", "PRETTY_NAME", "MiOS "),
             Some("PRETTY_NAME=\"Other 1.2.3".to_string())
         );
-        assert_eq!(osr_tail("VERSION=\"1.2.3\"\n", "PRETTY_NAME", "MiOS "), None);
+        assert_eq!(
+            osr_tail("VERSION=\"1.2.3\"\n", "PRETTY_NAME", "MiOS "),
+            None
+        );
         let d = scratch("marker", "1.2.3");
         let osr = d.join("usr/lib/os-release");
         let text = fs::read_to_string(&osr).unwrap();
-        fs::write(&osr, text.replace("MiOS 1.2.3", "Other 1.2.3").replace(":mios:", ":other:")).unwrap();
+        fs::write(
+            &osr,
+            text.replace("MiOS 1.2.3", "Other 1.2.3")
+                .replace(":mios:", ":other:"),
+        )
+        .unwrap();
         let bad = check(&d).unwrap();
-        assert!(bad.iter().any(|l| l.contains("os-release PRETTY_NAME version = [")), "{bad:?}");
-        assert!(bad.iter().any(|l| l.contains("os-release CPE_NAME version = [")), "{bad:?}");
+        assert!(
+            bad.iter()
+                .any(|l| l.contains("os-release PRETTY_NAME version = [")),
+            "{bad:?}"
+        );
+        assert!(
+            bad.iter()
+                .any(|l| l.contains("os-release CPE_NAME version = [")),
+            "{bad:?}"
+        );
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn every_surface_is_compared_on_its_own() {
+        let d = scratch("each", "1.2.3");
+        let os_release = d.join("usr/lib/os-release");
+        let more = "IMAGE_VERSION=\"1.2.3\"\nOSTREE_VERSION=\"1.2.3\"\n";
+        let osr = fs::read_to_string(&os_release).unwrap() + more;
+        fs::write(&os_release, osr).unwrap();
+        fs::write(d.join("Containerfile.alt"), "ARG MIOS_VERSION=1.2.3\n").unwrap();
+        fs::create_dir_all(d.join("tools/native/crate-a")).unwrap();
+        for (file, table) in [
+            ("tools/native/Cargo.toml", "workspace.package"),
+            ("tools/native/crate-a/Cargo.toml", "package"),
+        ] {
+            fs::write(d.join(file), format!("[{table}]\nversion = \"1.2.3\"\n")).unwrap();
+        }
+        assert_eq!(check(&d).unwrap(), Vec::<String>::new());
+        // File|text|its replacement|what the violation names.
+        let rows = r#"VERSION|1.2.3|9.9.9|VERSION file
+Containerfile|1.2.3|9.9.9|Containerfile ARG MIOS_VERSION
+Containerfile.alt|1.2.3|9.9.9|Containerfile.alt ARG MIOS_VERSION
+usr/lib/os-release|VERSION="1.2.3|VERSION="9.9.9|os-release VERSION =
+usr/lib/os-release|BUILD_ID="1.2.3|BUILD_ID="9.9.9|os-release BUILD_ID
+usr/lib/os-release|IMAGE_VERSION="1.2.3|IMAGE_VERSION="9.9.9|os-release IMAGE_VERSION
+usr/lib/os-release|OSTREE_VERSION="1.2.3|OSTREE_VERSION="9.9.9|os-release OSTREE_VERSION
+usr/lib/os-release|MiOS 1.2.3|MiOS 9.9.9|os-release PRETTY_NAME
+usr/lib/os-release|:mios:1.2.3|:mios:9.9.9|os-release CPE_NAME
+usr/lib/os-release|VERSION_ID="45|VERSION_ID="1.2.3|os-release VERSION_ID
+usr/lib/os-release|platform:f45|platform:f44|os-release PLATFORM_ID
+tools/native/Cargo.toml|1.2.3|9.9.9|tools/native/Cargo.toml version
+tools/native/crate-a/Cargo.toml|1.2.3|9.9.9|tools/native/crate-a/Cargo.toml version"#;
+        for row in rows.lines() {
+            let [file, from, to, named] = row.split('|').collect::<Vec<_>>()[..] else {
+                panic!("{row}");
+            };
+            let good = fs::read_to_string(d.join(file)).unwrap();
+            assert!(good.contains(from), "{file} has no {from}");
+            fs::write(d.join(file), good.replacen(from, to, 1)).unwrap();
+            let bad = check(&d).unwrap();
+            assert!(
+                matches!(&bad[..], [one] if one.contains(named)),
+                "{file} {to}: {bad:?}"
+            );
+            fs::write(d.join(file), good).unwrap();
+        }
+        fs::write(d.join("usr/share/mios/mios.toml"), "[meta]\n").unwrap();
+        assert!(check(&d).unwrap_err().contains("empty/unparseable"));
         let _ = fs::remove_dir_all(d);
     }
 
@@ -360,12 +423,24 @@ mod tests {
     fn fallback_walk_does_not_follow_a_symlink_loop() {
         let d = scratch("loop", "1.2.3");
         fs::create_dir_all(d.join("sub")).unwrap();
-        fs::write(d.join("sub/Containerfile.inner"), "ARG MIOS_VERSION=1.2.3\n").unwrap();
+        fs::write(
+            d.join("sub/Containerfile.inner"),
+            "ARG MIOS_VERSION=1.2.3\n",
+        )
+        .unwrap();
         std::os::unix::fs::symlink(&d, d.join("sub/up")).unwrap();
         std::os::unix::fs::symlink(d.join("Containerfile"), d.join("Containerfile.link")).unwrap();
         let found = containerfiles(&d);
-        assert!(found.contains(&"sub/Containerfile.inner".to_string()), "{found:?}");
-        assert!(found.iter().all(|f| !f.contains("up/") && f != "Containerfile.link"), "{found:?}");
+        assert!(
+            found.contains(&"sub/Containerfile.inner".to_string()),
+            "{found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .all(|f| !f.contains("up/") && f != "Containerfile.link"),
+            "{found:?}"
+        );
         let _ = fs::remove_dir_all(d);
     }
 

@@ -4,7 +4,7 @@
 
 > Part VIII: Substrate Daemons, Resilient Clustering & Hardware Acceleration of the [MiOS manual](../manual.md).
 
-This chapter documents the proactive PID thermal daemon, dynamic CPU/GPU power cap modulation, and automated hysteresis recovery implemented in [`usr/libexec/mios/mios-thermald`](file:///usr/libexec/mios/mios-thermald), managed by the systemd unit [`usr/lib/systemd/system/mios-thermald.service`](file:///usr/lib/systemd/system/mios-thermald.service), and verified by [`tests/test-thermal-governor-recovery.sh`](file:///tests/test-thermal-governor-recovery.sh).
+This chapter documents the proactive PID thermal daemon, dynamic CPU/GPU power cap modulation, and automated hysteresis recovery implemented in [`usr/libexec/mios/mios-thermald`](file:///usr/libexec/mios/mios-thermald), managed by the systemd unit [`usr/lib/systemd/system/mios-thermald.service`](file:///usr/lib/systemd/system/mios-thermald.service), and verified by `src/mios-rs/mios-tests/src/units_and_boot/performance.rs`.
 
 ```mermaid
 flowchart TD
@@ -289,27 +289,18 @@ The `mios-thermald` executable provides comprehensive inspection, daemon executi
 
 > Path Reference: `/usr/share/doc/mios/manual.md#88_verification_and_stress_testing`
 
-The implementation is verified by the integration test suite [`tests/test-thermal-governor-recovery.sh`](file:///tests/test-thermal-governor-recovery.sh), covering 7 exhaustive validation tiers:
-1. **CLI & Help Conformance**: Validates root `-h/--help`, subcommands (`daemon`, `status`, `set-policy`), and rejection of malformed or invalid subcommands.
-2. **Hardware Sensor Discovery (Positive Control)**: Validates correct parsing of multi-core CPU package temperatures, GPU core temperatures, and cpufreq scaling under mock sysfs structures.
-3. **Power Cap Modulation (Positive Control)**: Asserts that synthetic thermal elevation ($82^\circ\text{C}$) triggers `PROACTIVE_THROTTLE`, stepping down EPP to `balance_power`/`balance_performance` and dropping GPU TDP to $\le 213\text{W}$ ($\ge 15\%$ reduction from 250W baseline).
-4. **Dynamic Recovery (Positive Control)**: Asserts that synthetic cooldown to $62^\circ\text{C}$ held for $\ge 10$ seconds (11 ticks with $dt=1.0\text{s}$) successfully restores `performance` EPP and 100% baseline GPU TDP (250W).
-5. **Fault Isolation & Negative Control**: Confirms that non-numeric corrupted sensor data (`INVALID_HEX_DATA_CORRUPT`) and empty `/sys/class/hwmon` directories are handled gracefully with safe fallbacks and zero unhandled Python tracebacks.
-6. **Systemd Unit Verification**: Verifies presence of mandatory unit directives (`Description`, `ExecStart`, `Restart`, `WantedBy`) and passes `systemd-analyze verify`.
-7. **End-to-End Stress & Recovery Lifecycle**: Runs a multi-stage thermal burst scenario (Idle $45^\circ\text{C} \to$ Thermal Burst $84^\circ\text{C} \to$ Cooldown Hold $64^\circ\text{C} \to$ Full Restoration at 11s) validating state transitions.
+`src/mios-rs/mios-tests/src/units_and_boot/performance.rs` ("the thermal service throttles a hot machine until it has been cool for ten seconds") runs the `ExecStart` of the unit on a mock sysfs tree, so it needs no root and no hardware:
+1. **Unit**: `mios-thermald.service` restarts on failure and is wanted by `multi-user.target`.
+2. **Broken sensors**: no sensor, and one that holds `CORRUPT`, both give a fallback reading and no failure.
+3. **Throttle**: 84 °C gives `PROACTIVE_THROTTLE`, EPP `balance_power` and a GPU cap of 200 W from 250 W.
+4. **Recovery**: 64 °C for 5 s gives `RECOVERING`, `balance_performance` and 225 W; cool for the rest of the ten seconds gives `NORMAL`, `performance` and 250 W.
 
-#### Running the Test Suite
-Because `test-thermal-governor-recovery.sh` automatically provisions isolated synthetic sysfs trees in temporary directories (`$TMP_DIR/mock_sysfs`), it can be executed safely in any development or CI environment without root privileges or physical hardware:
+The calculations have their own tests in `src/mios-rs/mios-runtime/src/port/mios_thermald.rs`.
 
 ```bash
-# Execute integration test suite with verbose diagnostics
-./tests/test-thermal-governor-recovery.sh -v
-
-# Run dry-run validation (verifies syntax, paths, and unit file presence)
-./tests/test-thermal-governor-recovery.sh --dry-run
+(cd src/mios-rs && cargo test -p mios-tests units_and_boot)
 ```
 
 #### Complementary Hardware Test Suites
 The thermal governor is further covered in unit and adversarial tests in [`tests/test-hw.py`](file:///tests/test-hw.py):
 - `ahp_TestAdversarialGPUThermalWatchdog`: Stress-tests junction temperature telemetry parsing, non-zero fan floor preservation, and fan curve stepping.
-- `ahp_TestThermalGovernorManager`: Validates the lightweight standalone EPP stepping logic in [`usr/libexec/mios/hw/thermald.py`](file:///usr/libexec/mios/hw/thermald.py).

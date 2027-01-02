@@ -1,3 +1,4 @@
+<!-- AI-hint: The source-only native HDR integration stage, its SSOT permission and what it does not prove. -->
 # Native alpha-safe HDR integration stage
 
 This is a source-only integration stage, not an installed Qt/Quickshell patch.
@@ -84,8 +85,10 @@ verify linear source-over and actual luminance separately.
 
 ## Testing and build gates
 
-- `tests/test-qs-hdr-alpha-probe.py`: protocol admission and controlled
-  rectangle/alpha-level negative controls.
+- `miosd run mios-hdr-probe trace|capture|ramp|canary` with its own tests:
+  protocol admission, controlled rectangle/alpha-level and receipt negative
+  controls. `cargo test -p mios-tests dock_and_shell_qml` holds this folder's
+  source contract.
 - `tests/fixtures/qs-hdr/stock-sdr-fallback.cpp`: native stock/unpatched
   Qt offscreen candidate test. Generate the same official Wayland C
   protocol client headers and code used by the optional bridge build,
@@ -93,8 +96,7 @@ verify linear source-over and actual luminance separately.
   run with QT_QPA_PLATFORM=offscreen. It confirms a real ineligible
   QWindow remains unchanged and receives no HDR request.
 - `tests/fixtures/qs-hdr/surface-admission.cpp`: native state/generation
-  and premultiplication regression; compile-only test until an admitted
-  native trusted execution window.
+  and premultiplication regression; the same test table builds and runs it.
 - `qt-native-surface-bridge.hpp`: type/syntax check against exact installed
   Qt private QRhi headers; complete native Quickshell and Qt package
   build/test required before adding any normal build application.

@@ -1,5 +1,5 @@
 // AI-hint: `miosd healthcheck`: the typed boot-health SLA greenboot runs as a warn-only wanted.d check -- core Quadlet units active and the Hermes gateway answering on /v1 -- driven by [greenboot.healthcheck] in mios.toml; absent units degrade open, a loaded-but-dead one makes the check fail (greenboot warns).
-// AI-related: usr/lib/greenboot/check/wanted.d/45-mios-healthcheck.sh, automation/78-greenboot.sh, usr/share/mios/mios.toml, tests/test-task-1630-give-greenboot-real-required.py
+// AI-related: usr/lib/greenboot/check/wanted.d/45-mios-healthcheck.sh, automation/78-greenboot.sh, usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/units_and_boot/greenboot.rs
 //
 // Follow-on: greenboot-rs (Fedora 43) replaces the shell runner; this binary stays
 // the check body, so only the wanted.d entry point changes.
@@ -42,7 +42,11 @@ pub trait Probe {
 
 fn str_list(v: Option<&toml::Value>) -> Vec<String> {
     v.and_then(toml::Value::as_array)
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -93,11 +97,16 @@ pub fn evaluate(cfg: &Config, probe: &dyn Probe) -> Vec<Outcome> {
     }
     out.push(match probe.unit(&cfg.hermes_unit) {
         UnitState::NotInstalled => Outcome::Skip(format!("{} not installed", cfg.hermes_unit)),
-        UnitState::Inactive => Outcome::Fail(format!("{} installed but not active", cfg.hermes_unit)),
+        UnitState::Inactive => {
+            Outcome::Fail(format!("{} installed but not active", cfg.hermes_unit))
+        }
         UnitState::Active => {
             let wait = Duration::from_secs(cfg.wait_secs);
             if probe.http_ok(cfg.hermes_port, &cfg.hermes_path, wait) {
-                Outcome::Pass(format!("Hermes answers on :{}{}", cfg.hermes_port, cfg.hermes_path))
+                Outcome::Pass(format!(
+                    "Hermes answers on :{}{}",
+                    cfg.hermes_port, cfg.hermes_path
+                ))
             } else {
                 Outcome::Fail(format!(
                     "Hermes did not answer on :{}{} within {}s",
@@ -113,9 +122,18 @@ pub struct SystemProbe;
 
 impl Probe for SystemProbe {
     fn unit(&self, name: &str) -> UnitState {
-        let bin = std::env::var("MIOS_HEALTHCHECK_SYSTEMCTL").unwrap_or_else(|_| "systemctl".into());
+        let bin =
+            std::env::var("MIOS_HEALTHCHECK_SYSTEMCTL").unwrap_or_else(|_| "systemctl".into());
         let Ok(o) = Command::new(bin)
-            .args(["show", "-p", "LoadState", "-p", "ActiveState", "--value", name])
+            .args([
+                "show",
+                "-p",
+                "LoadState",
+                "-p",
+                "ActiveState",
+                "--value",
+                name,
+            ])
             .output()
         else {
             return UnitState::NotInstalled;
@@ -211,7 +229,12 @@ mod tests {
     #[test]
     fn hermes_down_is_red_and_port_precedence_holds() {
         assert_eq!(cfg().hermes_port, 8720);
-        assert_eq!(parse_config("[greenboot.healthcheck]\n", None).expect("c").hermes_port, 8642);
+        assert_eq!(
+            parse_config("[greenboot.healthcheck]\n", None)
+                .expect("c")
+                .hermes_port,
+            8642
+        );
         let c = parse_config("[ports]\nhermes=1\n[greenboot.healthcheck]\n", Some("9")).expect("c");
         assert_eq!(c.hermes_port, 9);
         let r = evaluate(&cfg(), &Fake(UnitState::Active, false));

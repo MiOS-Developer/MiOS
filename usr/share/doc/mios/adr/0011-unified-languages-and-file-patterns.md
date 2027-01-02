@@ -1,5 +1,5 @@
 <!-- AI-hint: Unify the codebase to language-per-domain: Rust miosd is the native authority for system verbs and dotfiles projection (the Python projector is a migration fallback selected by [migration].use_rust_projector/[migration].rust_surfaces); Python stays for the AI plane; Bun/TS for the Portal; TOML SSOT, YAML pipelines, Markdown docs, and bash as thin glue. Also defines one compiled template per file type + `mios new <type>` + conformance checks. Read before choosing a language or adding a file type. -->
-<!-- AI-related: automation/98-drift-checks.sh (44 checks), automation/build.sh, src/mios-rs/miosd/src/dotfiles/, /usr/libexec/mios/miosd, usr/lib/mios/mios_toml.py, tools/lib/userenv.sh, usr/lib/mios/agent-pipe/server.py (5042 ln), usr/lib/mios/agent-pipe/mios_dispatch.py, usr/libexec/mios/mios-ai-tag, usr/libexec/mios/mios-dotfiles-render (Python transition backend), C:\MiOS\src\mios-launch.cs, C:\mios-bootstrap\cat\, usr/share/mios/mios.toml [laws] [migration], usr/share/doc/mios/adr/0007-governance-model-laws-adrs-spec.md, usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md -->
+<!-- AI-related: automation/98-drift-checks.sh (44 checks), automation/build.sh, src/mios-rs/miosd/src/dotfiles/, src/mios-rs/miosd/src/main.rs, usr/lib/mios/mios_toml.py, tools/lib/userenv.sh, usr/lib/mios/agent-pipe/server.py (5042 ln), usr/lib/mios/agent-pipe/mios_dispatch.py, usr/libexec/mios/mios-ai-tag, usr/libexec/mios/mios-dotfiles-render (Python transition backend), C:\MiOS\src\mios-launch.cs, C:\mios-bootstrap\cat\, usr/share/mios/mios.toml [laws] [migration], usr/share/doc/mios/adr/0007-governance-model-laws-adrs-spec.md, usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md -->
 ---
 adr: 0011
 title: Unified languages & compiled file-patterns — language-per-domain + one-template-per-type
@@ -91,7 +91,9 @@ Adopt a **language-per-domain contract** with bash demoted to thin glue, plus a
    - **C++** confined to compositor plugins (operator decision): Hyprland loads
      plugins through its C++ plugin ABI. The domain's globs live in
      `mios.toml [laws.target_languages.domains]`, read by
-     `check_target_languages`; C++ anywhere else stays a Law 14 violation.
+     `check_target_languages`. Two more C++ domains stand beside it: test fixtures,
+     and the wallpaper's HDR host, whose Qt interfaces exist in C++ only. C++
+     anywhere else stays a Law 14 violation.
    - **TOML** SSOT · **YAML** pipelines/quadlets (generated-only) · **Markdown**
      docs (template-compiled). **Batch eliminated (100%); C# `mios-launch.cs`
      folded into the Rust installer core.**

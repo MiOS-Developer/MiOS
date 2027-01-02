@@ -9,6 +9,7 @@ expression: "std::fs::read_to_string(u).unwrap()"
 [Unit]
 After=mios-webtools-redis.service mios-webtools-firstboot.service
 Description='MiOS' web-tools firecrawl API (v1.0.0, self-host no-auth)
+Requires=mios-webtools-firstboot.service
 StartLimitBurst=5
 StartLimitIntervalSec=900
 Wants=mios-webtools-redis.service
@@ -44,6 +45,7 @@ WantedBy=multi-user.target default.target
 [Service]
 Delegate=yes
 EnvironmentFile=/etc/mios/install.env
+NFTSet=cgroup:inet:mios_isolation:svc_webtools_firecrawl_api
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=180s

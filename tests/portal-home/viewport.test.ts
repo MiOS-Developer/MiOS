@@ -74,8 +74,12 @@ test("sign-in covers the PWA viewport without losing padding around its form, on
   assert.ok(!/#[0-9A-Fa-f]{3,8}\b/.test(page), "no colour literal: the [colors] roles arrive with the shared glass");
 });
 
-test("positive: no size or percentage literal is left in the stylesheet or the sign-in page", () => {
+test("positive: no size or percentage literal is left in the stylesheet", () => {
   assert.deepEqual(literals(readFileSync(STYLES, "utf8")), []);
+});
+
+test("positive: no size or percentage literal is left in the sign-in page", () => {
+  assert.match(login(), /<style/, "the page was found");
   assert.deepEqual(literals(login()), []);
 });
 

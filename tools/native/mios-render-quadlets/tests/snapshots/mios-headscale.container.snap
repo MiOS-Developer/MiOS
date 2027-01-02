@@ -33,7 +33,9 @@ WantedBy=multi-user.target default.target
 
 [Service]
 Delegate=yes
+EnvironmentFile=-/etc/mios/install.env
 ExecCondition=/usr/libexec/mios/mios-headscale-firstboot --enabled-check
+NFTSet=cgroup:inet:mios_isolation:svc_headscale
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=300s

@@ -447,119 +447,35 @@ class SelfImproveProposalsReadTest(unittest.TestCase):
 # ==============================================================================
 # Consolidated from test_mios_account_sync.py (task_1006)
 # ==============================================================================
-# AI-hint: stdlib unit tests for mios-account-sync and mios_access.
-# AI-related: usr/libexec/mios/mios-account-sync, usr/lib/mios/mios_access.py
+# AI-hint: stdlib unit tests for mios_access. The tests of mios-account-sync are in its Rust module.
+# AI-related: usr/lib/mios/mios_access.py, src/mios-rs/mios-runtime/src/port/mios_account_sync.rs
 import json
 import os
-import subprocess
+import sys
 import unittest
-from collections import namedtuple
-from importlib.machinery import SourceFileLoader
-import importlib.util
 from unittest.mock import patch, MagicMock
 
-struct_passwd = namedtuple("struct_passwd", ["pw_name", "pw_passwd", "pw_uid", "pw_gid", "pw_gecos", "pw_dir", "pw_shell"])
-struct_group = namedtuple("struct_group", ["gr_name", "gr_passwd", "gr_gid", "gr_mem"])
-
 root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../.."))
-loader = SourceFileLoader("mios_account_sync", os.path.join(root_dir, "usr/libexec/mios/mios-account-sync"))
-sync_mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("mios_account_sync", loader))
-loader.exec_module(sync_mod)
-access = sync_mod.mios_access
+sys.path.insert(0, os.path.join(root_dir, "usr/lib/mios"))
+import mios_access as access  # noqa: E402
 
-def _login(name, uid, shell="/bin/bash"):
-    return struct_passwd(name, "x", uid, uid, "", f"/home/{name}", shell)
-
-class TestMiosAccountSync(unittest.TestCase):
+class TestMiosAccess(unittest.TestCase):
     OWNER = {"name": "user", "uid": 1000, "os_targets": "both", "groups": "", "password_hash": "$6$db$x", "enabled": True}
     ANNA = {"name": "anna", "uid": 2001, "display": "Anna", "os_targets": "both", "groups": "video,docker", "is_admin": True,
             "password_hash": "$6$salt$anna", "meta": {"services": ["open-webui"], "tailscale": "anna@example.com"}}
 
     def setUp(self):
-        self.logins = [_login("root", 0), _login("mios", 983, "/usr/sbin/nologin"), _login("user", 1000)]
-        self.groups = {"wheel": ["user"], "video": ["user"], "docker": ["user"]}
-        self.shadow = {"user": ("$6$own$x", "")}
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        for target in (patch.object(access, "FOLDER", folder.name),
-                       patch.object(sync_mod.pwd, "getpwall", lambda: self.logins),
-                       patch.object(sync_mod.pwd, "getpwnam", lambda name: {l.pw_name: l for l in self.logins}[name]),
-                       patch.object(sync_mod.grp, "getgrall", lambda: [struct_group(g, "x", 1, m) for g, m in self.groups.items()]),
-                       patch.object(sync_mod, "shadow", lambda: self.shadow),
-                       patch.object(sync_mod, "packaged_logins", lambda: {"core"})):
-            target.start()
-            self.addCleanup(target.stop)
-
-    def _pass(self, *rows, apply=("logins",), groups=("video", "wheel"), etc_writable=True, keep=("mios-editor",)):
-        """One pass over the database rows given: (the report, the commands it ran)."""
-        with patch.object(access, "from_database", return_value=list(rows) or None), \
-                patch.object(sync_mod.os, "access", return_value=etc_writable), \
-                patch.object(access, "save"), patch.object(sync_mod, "subprocess") as programs:
-            programs.run.return_value = MagicMock(returncode=0)
-            report, _people = sync_mod.sync({"apply": list(apply), "groups": list(groups), "keep": list(keep)})
-        calls = programs.run.call_args_list
-        self.stdin = [c.kwargs["input"] for c in calls if c.kwargs["input"]]
-        return report, [c.args[0] for c in calls]
-
-    def test_it_only_reports_until_the_owner_turns_it_on(self):
-        self.logins.append(_login("bob", 2002))
-        for off in ({"apply": ()}, {"apply": ("image",)}, {"etc_writable": False}):
-            report, commands = self._pass(self.OWNER, self.ANNA, **off)
-            self.assertEqual(commands, [], off)
-            self.assertIn("would create the login anna", report)
-            self.assertIn("would block bob: PostgreSQL gives no login", report)
-
-    def test_a_new_person_gets_a_login(self):
-        _report, commands = self._pass(self.OWNER, self.ANNA)
-        self.assertEqual(commands, [["useradd", "-m", "-U", "-u", "2001", "-c", "Anna", "anna"], ["chpasswd", "-e"],
-                                    ["gpasswd", "-a", "anna", "video"], ["gpasswd", "-a", "anna", "wheel"]])
-        self.assertEqual(self.stdin, ["anna:$6$salt$anna\n"])  # an argument shows in the process list
-
-    def test_nothing_in_the_database_reaches_the_owner_or_a_system_account(self):
-        self.shadow["user"] = ("$6$own$x", "1")
-        for change in ({"os_targets": "none"}, {"name": "other"}, {"groups": "video"}, {"name": "user", "uid": 2001},
-                       {"name": "mios", "uid": 2001}, {"name": "root", "uid": 0}):
-            report, commands = self._pass(dict(self.OWNER, **change))
-            self.assertEqual(commands, [], change)
-            self.assertFalse([line for line in report if not line.startswith("not create")], change)
-        with patch.object(sync_mod.subprocess, "run") as run:
-            for name in ("user", "mios", "root"):
-                self.assertFalse(sync_mod.change_login(name, ["usermod", "-e", "1", name]))
-        run.assert_not_called()
+        target = patch.object(access, "FOLDER", folder.name)
+        target.start()
+        self.addCleanup(target.stop)
 
     def test_a_value_in_the_database_cannot_change_another_login(self):
         for value in ("$6$salt$x\nuser:$6$salt$evil", "!", "plain"):
             self.assertEqual(access.people([dict(self.ANNA, password_hash=value)])[0]["password"], "")
         self.assertEqual(access.people([dict(self.ANNA, name="-o"), dict(self.ANNA, name="a:b")]), [])
         self.assertEqual(access.people([dict(self.ANNA, meta={"tailscale": 'a@b", "*'})])[0]["tailscale"], "")
-
-    def test_who_is_not_in_the_database_has_no_access(self):
-        self.logins += [_login("bob", 2002), _login("core", 1001), _login("cephadm", 1005, "/usr/sbin/nologin")]
-        self.assertEqual(self._pass(self.OWNER)[1], [["usermod", "-e", "1", "bob"]])
-        self.shadow["bob"] = ("$6$b$b", "1")
-        self.assertEqual(self._pass(self.OWNER)[1], [])
-        back = dict(self.ANNA, name="bob", password_hash="$6$b$b", groups="", is_admin=False)
-        self.assertEqual(self._pass(self.OWNER, back)[1], [["usermod", "-e", "", "bob"]])
-
-    def test_a_person_without_a_number_is_neither_blocked_nor_skipped_silently(self):
-        for uid in (None, 0):
-            new = dict(self.ANNA, uid=uid)
-            self.logins = self.logins[:3]
-            report, commands = self._pass(self.OWNER, new)
-            self.assertEqual((report, commands), (["not create anna: PostgreSQL has no user number for this person"], []), uid)
-            self.logins.append(_login("anna", 2001))
-            self.shadow["anna"] = (self.ANNA["password_hash"], "")
-            report, commands = self._pass(self.OWNER, new, groups=())
-            self.assertEqual((report, commands), ([], []), uid)
-
-    def test_a_login_the_owner_keeps_is_never_changed_or_blocked(self):
-        self.logins.append(_login("mios-editor", 1006))
-        self.assertEqual(self._pass(self.OWNER), ([], []))
-        self.assertEqual(self._pass(self.OWNER, keep=())[1], [["usermod", "-e", "1", "mios-editor"]])
-        row = dict(self.ANNA, name="mios-editor", uid=1006)
-        report, commands = self._pass(self.OWNER, row)
-        self.assertEqual(commands, [])
-        self.assertTrue(report[0].startswith("not create mios-editor"), report)
 
     def test_one_wrong_row_does_not_stop_the_others(self):
         bad = [dict(self.ANNA, name=f"bad{n}", uid=2100 + n, meta=meta)
@@ -568,14 +484,6 @@ class TestMiosAccountSync(unittest.TestCase):
             rows = access.from_database()
         self.assertEqual([p["services"] for p in access.people(rows) if p["name"] != "anna"], [set()] * 6)
         self.assertEqual(access.people(rows)[-1]["services"], {"open-webui"})
-
-    def test_only_the_allowed_groups_follow_the_database(self):
-        self.logins.append(_login("anna", 2001))
-        self.shadow["anna"] = (self.ANNA["password_hash"], "")
-        self.groups["wheel"].append("anna")
-        self.assertEqual(self._pass(self.OWNER, self.ANNA, groups=())[1], [])
-        self.assertEqual(self._pass(self.OWNER, dict(self.ANNA, is_admin=False, groups="docker"))[1],
-                         [["gpasswd", "-d", "anna", "wheel"]])
 
     def test_the_database_has_to_know_the_owner(self):
         chat = {"name": "mios-cli-1", "uid": 1002, "os_targets": "both"}  # the memory of a chat, not a person
@@ -586,30 +494,18 @@ class TestMiosAccountSync(unittest.TestCase):
             self.assertIsNone(access.from_database())
 
     def test_a_signed_copy_stands_in_for_the_database(self):
-        self.assertIn("nothing changes", self._pass()[0][0])
-        self.logins.append(_login("bob", 2002))
+        self.assertIsNone(access.load())
         access.save([self.OWNER, self.ANNA])
         path = os.path.join(access.FOLDER, "people.json")
         with open(path, encoding="utf-8") as f:
             text = f.read()
         self.assertNotIn("$6$", text)
         self.assertEqual(os.stat(os.path.join(access.FOLDER, "key")).st_mode & 0o077, 0)
-        self.assertEqual(self._pass(apply=())[0], ["would create the login anna", "would add anna: group video",
-                                                  "would add anna: group wheel", "would block bob: PostgreSQL gives no login"])
         with open(path, "w", encoding="utf-8") as f:
             f.write(text.replace("anna", "eve"))
         self.assertIsNone(access.load())
-        self.assertIn("nothing changes", self._pass()[0][0])
         access.save([self.OWNER, self.ANNA])  # the next answer of the database repairs it
         self.assertEqual([row["name"] for row in access.load()], ["user", "anna"])
-
-    def test_the_logins_of_forge_are_compared(self):
-        import mios_credentials
-        table = "ID   Username  Email  IsActive\n1    mios      m@x    true\n2    user  u@x  true\n3    bob  b@x  true\n"
-        people = access.people([self.OWNER, dict(self.ANNA, meta={"services": ["forge"]})])
-        with patch.object(mios_credentials, "_forge_cli", return_value=MagicMock(returncode=0, stdout=table)):
-            self.assertEqual(sync_mod.forge_logins(people, {"services": {"forge": {"admin_user": "mios"}}}),
-                             ["would give anna a login on Forge", "would block bob on Forge: PostgreSQL gives no access"])
 
     def test_an_image_carries_the_people_only_when_the_owner_allows_it(self):
         access.save([self.OWNER, self.ANNA])
@@ -629,8 +525,6 @@ class TestMiosAccountSync(unittest.TestCase):
         self.assertEqual((data["accounts"]["apply"], data["accounts"]["groups"]), ([], []))
         self.assertIn("mios-editor", data["accounts"]["keep"], "the login of the cloud machines would be blocked")
         self.assertIn("mios-account-sync.service", data["security"]["preset_hold"]["units"], "an update would switch it on")
-
-def _run_extra_account_sync(): return 0
 
 
 
@@ -842,7 +736,7 @@ class TestMiosDaemonGateAndDedup(unittest.IsolatedAsyncioTestCase):
 
 
 def _run_all_folded_daemons_suites():
-    for fn in (_run_extra_account_sync, _run_extra_conductor):
+    for fn in (_run_extra_conductor,):
         if (rc := fn()) not in (None, 0):
             sys.exit(f"Folded test suite failed: exit code {rc}")
 

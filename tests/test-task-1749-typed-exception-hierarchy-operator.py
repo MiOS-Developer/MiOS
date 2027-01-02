@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: task_1749: typed MiosConfigError with byte spans; optional sections degrade open.
 """task_1749: typed MiosConfigError with byte spans; optional sections degrade open."""
 import os, sys, unittest
 from unittest import mock

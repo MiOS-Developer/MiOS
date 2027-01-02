@@ -1,5 +1,5 @@
 <!-- AI-hint: Instructional cookbook for standing up a Day-0 local RAG pipeline ON MiOS against the unified OpenAI-compatible endpoint -- embeddings via nomic-embed-text on the mios-llm-light lane (port key llm_light), vectors stored in PostgreSQL+pgvector, chat via the same MIOS_AI_ENDPOINT every agent uses. Shows how retrieval/eval reproduce exactly what a MiOS agent sees (Law 5), and how the same recipe ports to any OpenAI-compatible runtime.
-     AI-related: /usr/share/mios/cookbooks/local-rag-day0.md, /usr/share/mios/mios.toml, /usr/share/mios/llamacpp/mios-llm-light.yaml, /usr/share/containers/systemd/mios-llm-light.container, /usr/share/containers/systemd/mios-pgvector.container, mios-llm-light, mios-pgvector, mios-pg-query, mios-db, mios-env, mios-knowledge, mios-eval-report, MIOS_AI_ENDPOINT -->
+     AI-related: /usr/share/mios/cookbooks/local-rag-day0.md, /usr/share/mios/mios.toml, /usr/share/mios/llamacpp/mios-llm-light.yaml, /usr/share/containers/systemd/mios-llm-light.container, mios-llm-light, mios-pgvector, mios-pg-query, mios-db, mios-env, mios-knowledge, mios-eval-report, MIOS_AI_ENDPOINT -->
 # Cookbook: Day-0 Local RAG on MiOS (unified endpoint + pgvector)
 
 > Full path: `/usr/share/mios/cookbooks/local-rag-day0.md`

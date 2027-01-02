@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# AI-hint: Resize the (only) top-level client window on an X display through libX11 (ctypes): the FreeRDP window in a private Xvfb, which then sends an MS-RDPEDISP layout. usage: xresize.py :N WxH
 """Resize the (only) top-level client window on an X display through libX11 (ctypes): the FreeRDP
 window in a private Xvfb, which then sends an MS-RDPEDISP layout. usage: xresize.py :N WxH"""
 import ctypes, ctypes.util, sys

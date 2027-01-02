@@ -1,3 +1,4 @@
+// AI-hint: EGL and GLES 3 colour conversion of captured dmabufs: BT.709 I420 for the encoder, or BGRA for the classic bitmap path.
 //! EGL (GBM platform, surfaceless, low-priority context) + GLES 3 colour conversion of captured
 //! dmabufs: one draw packs BT.709 I420 (Y plane, then per row [U row | V row]) into an RGBA8 target
 //! of (Wp/4) x (3H/2) texels, read back through a PBO (Wp*H*3/2 bytes, about 3.4 MB at 1100x2080).

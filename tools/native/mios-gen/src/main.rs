@@ -19,8 +19,8 @@ mod display_scale;
 mod distributed_inference;
 mod dock;
 mod docs;
-mod egress_firewall;
 mod dotfiles_sync;
+mod egress_firewall;
 mod env_snapshot;
 mod flatpak_overrides;
 mod gpu_topology;
@@ -35,7 +35,10 @@ mod rpm_artifacts;
 mod tuigreet_build;
 mod usb_storage;
 use render::desktop_boot;
+mod atlas;
 mod device_forwarding;
+#[cfg(any(target_os = "linux", windows))]
+mod folded;
 mod global_bindings;
 mod gnome_login;
 mod image;
@@ -43,18 +46,19 @@ mod indexes;
 mod light_tiers;
 mod mem_admit;
 mod metal_vs_hosted;
-mod atlas;
 mod nested_devices;
 mod nested_headless;
 mod nested_session;
 mod pod_quadlets;
+mod port;
 mod pyfmt;
 mod remote_desktop;
 mod render;
+mod runtime_render;
 mod session_scale;
+mod shaderglass_scanlines;
 mod stream_hosts;
 mod sync;
-mod runtime_render;
 mod terminal;
 mod tmux_desktop;
 mod tmux_desktop_build;
@@ -1025,6 +1029,14 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
+    /// Compile the SVG scanline and mask tiles inside the CRT shader to its area formulas.
+    ShaderglassScanlines {
+        /// check, write, or print the drawings: svg (scanline), masks.
+        #[arg(default_value = "check")]
+        mode: String,
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
     /// Render mios-guacamole's GUACAMOLE_HOME template from [guacamole]: user-mapping.xml
     /// (guacd's server-side credentials from secrets.env) and the connections.json catalog.
     #[command(name = "render-guacamole")]
@@ -1739,7 +1751,11 @@ fn get_agent_user(root: &Path) -> String {
     "mios-ai".to_string()
 }
 
-fn build_egress_ruleset(mode: &str, allow: &[egress_firewall::AllowNet], user: &str) -> (String, &'static str) {
+fn build_egress_ruleset(
+    mode: &str,
+    allow: &[egress_firewall::AllowNet],
+    user: &str,
+) -> (String, &'static str) {
     let (final_rule, note, normalized_mode) = match mode {
         "enforce" => (
             "        log prefix \"mios-egress-drop \" drop",
@@ -1887,6 +1903,14 @@ fn run_egress_firewall(root: &Path, check: bool) -> Result<(), (String, i32)> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(code) = mios_resolver::folded::run(folded::PROGRAMS) {
+        return code;
+    }
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(tool) = args.first().and_then(|name| port::tool(name)) {
+        return ExitCode::from(u8::try_from(tool.1(&args[1..])).unwrap_or(1));
+    }
     let cli = Cli::parse();
     let (subcommand, target, result) = match cli.command {
         Commands::Hyprland3dSpawn {
@@ -2798,10 +2822,12 @@ fn main() -> ExitCode {
                     dry_run,
                 )
                 .map(|v| println!("{v}")),
-                DockAction::Receive { root, app, check } => {
-                    dock::receive(&root.unwrap_or_else(|| PathBuf::from("/")), app.as_deref(), check)
-                        .map(|v| println!("{v}"))
-                }
+                DockAction::Receive { root, app, check } => dock::receive(
+                    &root.unwrap_or_else(|| PathBuf::from("/")),
+                    app.as_deref(),
+                    check,
+                )
+                .map(|v| println!("{v}")),
                 DockAction::MeshProbe { root } => {
                     dock::mesh_probe(&root.unwrap_or_else(|| PathBuf::from("/")))
                         .map(|v| println!("{v}"))
@@ -3285,6 +3311,18 @@ fn main() -> ExitCode {
                 })
                 .map_err(|message| (message, 1)),
             )
+        }
+        Commands::ShaderglassScanlines { mode, root } => {
+            return match shaderglass_scanlines::run(&resolve_root(root), &mode) {
+                Ok(text) => {
+                    print!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Commands::RenderUsbStorage { root, check } => {
             let r = resolve_root(root);
@@ -5515,7 +5553,7 @@ mod skills_archive {
 
     pub use super::archive::{Failure, EXIT_CANNOT_RUN, EXIT_VIOLATIONS};
 
-    /// The canonical inventory; tests/test-m4-root-git-substrate.py reads the same path.
+    /// The canonical inventory; src/mios-rs/mios-tests/src/units_and_boot/changes_and_git.rs reads the same path.
     pub const INVENTORY: &str = "SKILLS/MANIFEST.json";
     /// Files the repository directory tracks itself; every other payload file is packed from its source.
     const README: &str = "README.md";
@@ -6181,13 +6219,14 @@ mod skills_archive {
             let raw = tar(&members).unwrap();
             assert_eq!(raw.len() % RECORD, 0);
             assert_eq!(&raw[..6], b"D/a.md");
-            assert_eq!(&raw[100..108], b"0000644\0");
+            // Mode, owner and group.
+            assert_eq!(&raw[100..124], b"0000644\x000000000\x000000000\0");
             assert_eq!(&raw[136..148], b"00000000000\0");
             let mut defects = Vec::new();
             assert_eq!(super::members("t", &raw, &mut defects), members);
             assert!(defects.is_empty(), "{defects:?}");
             assert_eq!(gzip(&raw), gzip(&raw));
-            assert_eq!(&gzip(&raw)[4..10], &[0, 0, 0, 0, 2, 3]);
+            assert_eq!(&gzip(&raw)[3..10], &[0, 0, 0, 0, 0, 2, 3]);
         }
 
         #[test]
@@ -6196,6 +6235,146 @@ mod skills_archive {
             let h = header(&long, 0).unwrap();
             assert_eq!(&h[345..465], "d".repeat(120).as_bytes());
             assert!(header(&"x".repeat(101), 0).is_err());
+        }
+
+        #[test]
+        fn the_archive_is_exactly_its_sources() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let put = |path: &str, text: &str| {
+                fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+                fs::write(root.join(path), text).unwrap();
+            };
+            let git = |args: &[&str]| {
+                let done = Command::new("git").arg("-C").arg(root).args(args).output();
+                assert!(done.unwrap().status.success(), "{args:?}");
+            };
+            let defects = || match run(root, true) {
+                Ok(_) => Vec::new(),
+                Err(Failure::Violations(found)) => found,
+                Err(Failure::CannotRun(why)) => panic!("{why}"),
+            };
+            let pack = || {
+                assert!(run(root, false).is_ok());
+                assert!(defects().is_empty());
+            };
+            let (skill, note) = (".agents/skills/demo/SKILL.md", ".agents/skills/demo/new.md");
+            let (archive, sum) = ("SKILLS/demo.tar.gz", "SKILLS/demo.tar.gz.sha256");
+            for path in [
+                skill,
+                "proc.json",
+                "LICENSE",
+                "SKILLS/README.md",
+                archive,
+                sum,
+            ] {
+                put(path, path);
+            }
+            let inventory = serde_json::json!({
+                "skills": [
+                    {"name": "demo", "format": "SKILL.md", "source": "/.agents/skills/demo", "destination": "definitions/demo"},
+                    {"name": "proc", "format": "procedure-json", "source": "/proc.json", "destination": "catalog/proc.json"}],
+                "source_files": [{"path": "LICENSE", "source": "/LICENSE", "kind": "license"}],
+                "publication": {"repository_directory": "SKILLS", "archive_path": archive, "checksum_path": sum}});
+            put(INVENTORY, &inventory.to_string());
+            git(&["init", "-q"]);
+            git(&["add", "-f", "."]);
+            pack();
+            let first = fs::read(root.join(archive)).unwrap();
+            let mut raw = Vec::new();
+            let mut gz = flate2::read::GzDecoder::new(&first[..]);
+            gz.read_to_end(&mut raw).unwrap();
+            let packed = super::members("t", &raw, &mut Vec::new());
+            assert!(packed.keys().eq([
+                "SKILLS/LICENSE",
+                "SKILLS/MANIFEST.json",
+                "SKILLS/README.md",
+                "SKILLS/SHA256SUMS",
+                "SKILLS/catalog/proc.json",
+                "SKILLS/definitions/demo/SKILL.md"
+            ]));
+            fs::remove_file(root.join(archive)).unwrap();
+            pack();
+            assert_eq!(fs::read(root.join(archive)).unwrap(), first);
+
+            let expect = |wanted: &[&str]| {
+                let found = defects();
+                assert_eq!(found.len(), wanted.len(), "{found:#?}");
+                for want in wanted {
+                    assert!(
+                        found.iter().any(|f| f.starts_with(want)),
+                        "{want}: {found:#?}"
+                    );
+                }
+            };
+            let (list, sums) = ("SKILLS/MANIFEST.json: source_files", "SKILLS/SHA256SUMS");
+            let member = |what: &str| format!("{archive}: {what}");
+            let differs = |name: &str| member(&format!("member {name} differs from its source"));
+            let (manifest, sums) = (differs(INVENTORY), differs(sums));
+
+            // Edited sources that were not packed again.
+            put(skill, "edited");
+            let demo = differs("SKILLS/definitions/demo/SKILL.md");
+            let record = format!("{list} definitions/demo/SKILL.md records");
+            expect(&[&record, &demo, &manifest, &sums]);
+            put(skill, skill);
+            put("SKILLS/README.md", "edited");
+            expect(&[&differs("SKILLS/README.md"), &sums]);
+            put("SKILLS/README.md", "SKILLS/README.md");
+            expect(&[]);
+
+            // A skill gains a file, then loses it again.
+            put(note, "new");
+            git(&["add", note]);
+            let (record, omits) = (
+                format!("{list} omits definitions/demo/new.md (source /{note})"),
+                member(&format!(
+                    "omits SKILLS/definitions/demo/new.md (source /{note})"
+                )),
+            );
+            expect(&[&record, &omits, &manifest, &sums]);
+            let stale = fs::read_to_string(root.join(sum)).unwrap();
+            pack();
+            put(sum, &stale);
+            expect(&[&format!("{sum}: records")]);
+            git(&["rm", "-qf", note]);
+            let extra = member("member SKILLS/definitions/demo/new.md is not generated from");
+            let record = format!("{list} lists definitions/demo/new.md, which no source provides");
+            expect(&[
+                &format!("{sum}: records"),
+                &record,
+                &extra,
+                &manifest,
+                &sums,
+            ]);
+            pack();
+
+            // An archive changed by hand, with a checksum that fits it.
+            let store = |tar: &[u8]| {
+                let data = gzip(tar);
+                fs::write(root.join(archive), &data).unwrap();
+                put(sum, &format!("{}  demo.tar.gz\n", hex(&data)));
+            };
+            let mut stray = packed.clone();
+            stray.insert("SKILLS/stray.md".into(), Vec::new());
+            store(&tar(&stray).unwrap());
+            expect(&[&member(
+                "member SKILLS/stray.md is not generated from the sources",
+            )]);
+            stray.remove("SKILLS/stray.md");
+            stray.remove("SKILLS/LICENSE");
+            store(&tar(&stray).unwrap());
+            expect(&[&member("omits SKILLS/LICENSE (source /LICENSE)")]);
+            raw.resize(raw.len() + RECORD, 0);
+            store(&raw);
+            expect(&[&member("same members, but not the canonical packing")]);
+            pack();
+
+            put("SKILLS/definitions/demo/SKILL.md", skill);
+            git(&["add", "-f", "SKILLS"]);
+            expect(&["SKILLS/definitions/demo/SKILL.md: tracked beside the archive"]);
+            put(INVENTORY, r#"{"publication": {}}"#);
+            expect(&["SKILLS/MANIFEST.json: publication must name"]);
         }
 
         #[test]

@@ -1,3 +1,4 @@
+<!-- AI-hint: The frozen evaluation suite: task set, recorded trials, baseline and the gate that runs them. -->
 # Frozen evaluation suite (task_927)
 
 - `suite.json`: the frozen task set (`mios-bench run` format).

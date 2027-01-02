@@ -1,4 +1,4 @@
-// AI-hint: `miosd fetch-verify git|file|record`: fail-closed verification of what a network-fetch bake pulled (task_1645). `git` checks a checkout's HEAD against the commit(s) the remote names for the pinned ref (annotated tags peel); `file` checks a download's sha256 against a recorded value; every pass appends one line to the SBOM fetch-refs.tsv (ADR-0003: resolved refs are build output, never SSOT).
+// AI-hint: `miosd fetch-verify git|file|record`: fail-closed check of what a network-fetch bake pulled, a git HEAD against the remote's ref or a file against its sha256; each pass adds a line to the SBOM fetch-refs.tsv.
 // AI-related: automation/66-bake-quickshell.sh, automation/69-bake-lookingglass-client.sh, automation/73-model-prep.sh, automation/68-bake-kvmfr.sh, usr/share/mios/mios.toml [build.fetch_verify]
 
 use std::io::{Read, Write};
@@ -115,8 +115,16 @@ fn record(sbom: &str, f: [&str; 5]) -> Result<(), String> {
 
 pub fn run(cmd: &FetchVerifyCommand) -> Result<(), String> {
     match cmd {
-        FetchVerifyCommand::Git { name, url, git_ref, dir, sbom } => {
-            let head = Command::new("git").args(["-C", dir, "rev-parse", "HEAD"]).output()
+        FetchVerifyCommand::Git {
+            name,
+            url,
+            git_ref,
+            dir,
+            sbom,
+        } => {
+            let head = Command::new("git")
+                .args(["-C", dir, "rev-parse", "HEAD"])
+                .output()
                 .map_err(|e| format!("git: {e}"))?;
             let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
             if !is_sha(&head, 40) {
@@ -125,7 +133,9 @@ pub fn run(cmd: &FetchVerifyCommand) -> Result<(), String> {
             let want = if is_sha(git_ref, 40) {
                 vec![git_ref.clone()]
             } else {
-                let o = Command::new("git").args(["ls-remote", url]).output()
+                let o = Command::new("git")
+                    .args(["ls-remote", url])
+                    .output()
                     .map_err(|e| format!("git: {e}"))?;
                 if !o.status.success() {
                     return Err(format!("{name}: ls-remote {url} failed"));
@@ -140,18 +150,32 @@ pub fn run(cmd: &FetchVerifyCommand) -> Result<(), String> {
             }
             record(sbom, [name, "git", url, git_ref, &head])
         }
-        FetchVerifyCommand::File { name, url, rev, path, expect, sbom } => {
+        FetchVerifyCommand::File {
+            name,
+            url,
+            rev,
+            path,
+            expect,
+            sbom,
+        } => {
             let got = sha256_file(Path::new(path))?;
             let want = expect.to_ascii_lowercase();
             if !want.is_empty() && (!is_sha(&want, 64) || want != got) {
                 let _ = std::fs::remove_file(path);
-                return Err(format!("{name}: sha256 {got} != recorded {want}; file removed"));
+                return Err(format!(
+                    "{name}: sha256 {got} != recorded {want}; file removed"
+                ));
             }
             record(sbom, [name, "http", url, rev, &got])
         }
-        FetchVerifyCommand::Record { name, kind, source, git_ref, digest, sbom } => {
-            record(sbom, [name, kind, source, git_ref, digest])
-        }
+        FetchVerifyCommand::Record {
+            name,
+            kind,
+            source,
+            git_ref,
+            digest,
+            sbom,
+        } => record(sbom, [name, kind, source, git_ref, digest]),
     }
 }
 
@@ -160,8 +184,48 @@ mod tests {
     use super::*;
     #[test]
     fn peels_and_rejects() {
-        let l = format!("{a}\trefs/tags/v1\n{b}\trefs/tags/v1^{{}}\n", a = "a".repeat(40), b = "b".repeat(40));
+        let l = format!(
+            "{a}\trefs/tags/v1\n{b}\trefs/tags/v1^{{}}\n",
+            a = "a".repeat(40),
+            b = "b".repeat(40)
+        );
         assert_eq!(remote_commits(&l, "v1").len(), 2);
         assert!(remote_commits(&l, "v2").is_empty());
+    }
+
+    #[test]
+    fn a_file_is_kept_and_recorded_only_with_its_checksum() {
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let dir = tempfile::tempdir().unwrap();
+        let (file, sbom) = (dir.path().join("m.gguf"), dir.path().join("new/refs.tsv"));
+        let text = |path: &Path| path.display().to_string();
+        for (name, expect, refused) in [
+            ("plain", String::new(), None),
+            ("known", ABC.to_uppercase(), None),
+            ("wrong", "0".repeat(64), Some("!= recorded 0000")),
+            ("short", ABC[..63].into(), Some("file removed")),
+            ("a\tb", String::new(), Some("tab or newline")),
+        ] {
+            std::fs::write(&file, "abc").unwrap();
+            let before = std::fs::read_to_string(&sbom).unwrap_or_default();
+            let done = run(&FetchVerifyCommand::File {
+                name: name.into(),
+                url: "u".into(),
+                rev: "r".into(),
+                path: text(&file),
+                expect,
+                sbom: text(&sbom),
+            });
+            let after = std::fs::read_to_string(&sbom).unwrap_or_default();
+            if let Some(why) = refused {
+                assert!(done.unwrap_err().contains(why), "{name}");
+                assert_eq!(after, before, "{name}");
+                assert_eq!(file.exists(), name == "a\tb", "{name}");
+            } else {
+                done.unwrap();
+                assert_eq!(after, format!("{before}{name}\thttp\tu\tr\t{ABC}\n"));
+                assert!(file.exists(), "{name}");
+            }
+        }
     }
 }

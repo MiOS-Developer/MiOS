@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# AI-hint: Builds and installs the MiOS tmux backend inside the Codespace or Cloud Shell devcontainer when it is missing or older than its patch.
 set -euo pipefail
 root=/workspaces/MiOS
 [[ -f /.dockerenv && ( ${CODESPACES:-} == true || ${MIOS_CLOUD_SHELL_DEV:-} == 1 ) ]]
@@ -6,7 +7,7 @@ cd "$root"
 backend=$(/usr/bin/mios-toml-get keybindings.tmux.desktop binary)
 [[ "$backend" == /usr/libexec/mios/mios-tmux ]]
 if [[ ! -x "$backend" || ! -s "$backend.build.json" || "$root/tools/patches/tmux-desktop.patch" -nt "$backend" ]]; then
-    mapfile -t deps < <(python3 -c 'import tomllib;print(*tomllib.load(open("usr/share/mios/mios.toml","rb"))["packages"]["tmux-desktop-build"]["pkgs"],sep="\n")')
+    mapfile -t deps < <(/usr/bin/mios-toml-get --from usr/share/mios/mios.toml --lines packages.tmux-desktop-build.pkgs)
     (( ${#deps[@]} > 0 ))
     rpm -q "${deps[@]}" >/dev/null || sudo -n dnf5 -y install "${deps[@]}"
     dest=$(mktemp -d)

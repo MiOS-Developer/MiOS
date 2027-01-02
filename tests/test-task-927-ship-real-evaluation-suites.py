@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # AI-hint: task_927 -- scored frozen-suite gate: `mios-bench eval` fails on a regression below the recorded baseline; estimators are per-task.
-import json, math, os, subprocess, sys, tempfile, unittest
+import json, math, os, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.join(ROOT, "usr/lib/mios/agent-pipe"))
-BENCH = os.path.join(ROOT, "usr/libexec/mios/mios-bench")
+MIOSD_SH = os.path.join(ROOT, "tools/lib/miosd.sh")
 from mios_pipe.scheduler import bench as mb  # noqa: E402
 
 
@@ -13,11 +13,15 @@ def trials(spec):
 
 
 class T(unittest.TestCase):
-    def run_cli(self, *a):
-        return subprocess.run([sys.executable, BENCH, *a], capture_output=True, text=True)
+    def run_cli(self, *a, **kw):
+        r = subprocess.run(["bash", MIOSD_SH, "mios-bench", *a], capture_output=True, text=True, **kw)
+        if r.returncode == 127:
+            raise unittest.SkipTest(r.stderr.strip())  # no miosd build; names the build command
+        return r
 
     def setUp(self):
         self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
         self.w = lambda name, obj: (json.dump(obj, open(os.path.join(self.d, name), "w")), os.path.join(self.d, name))[1]
         self.suite = self.w("suite.json", [{"task": "a"}, {"task": "b"}])
         self.good = self.w("good.json", trials({"a": (4, 4), "b": (4, 2)}))
@@ -77,7 +81,7 @@ class T(unittest.TestCase):
         suite = json.load(open(p["suite"]))
         self.assertGreaterEqual(len(suite), 5)
         self.assertTrue(all(s.get("prompt") and s.get("expect") for s in suite))
-        r = subprocess.run([sys.executable, BENCH, "eval"], capture_output=True, text=True, cwd=ROOT)
+        r = self.run_cli("eval", cwd=ROOT)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_shipped_regression_fails(self):

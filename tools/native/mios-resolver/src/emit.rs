@@ -250,9 +250,18 @@ mod tests {
             "[a]\nprog = \"/usr/bin/x\"\nref = \"${MIOS_A_PROG}\"\nloop = \"${MIOS_A_LOOP}\"\n",
         )
         .unwrap();
-        assert_eq!(resolve_sole_reference(&doc, "${MIOS_A_PROG}").unwrap(), "/usr/bin/x");
-        assert_eq!(resolve_sole_reference(&doc, "${MIOS_A_REF}").unwrap(), "/usr/bin/x");
-        assert_eq!(resolve_sole_reference(&doc, "/usr/bin/y").unwrap(), "/usr/bin/y");
+        assert_eq!(
+            resolve_sole_reference(&doc, "${MIOS_A_PROG}").unwrap(),
+            "/usr/bin/x"
+        );
+        assert_eq!(
+            resolve_sole_reference(&doc, "${MIOS_A_REF}").unwrap(),
+            "/usr/bin/x"
+        );
+        assert_eq!(
+            resolve_sole_reference(&doc, "/usr/bin/y").unwrap(),
+            "/usr/bin/y"
+        );
         // A composition is not a reference: returned as written, for the reader's own checks to refuse.
         assert_eq!(
             resolve_sole_reference(&doc, "${MIOS_A_PROG} -x").unwrap(),
@@ -711,7 +720,9 @@ role = "mini"
         #[test]
         fn test_bare_env_value() {
             assert!(is_bare_env_value("/a,~/b"));
-            for bad in ["a b", "a$b", "#abc", "C:\\x", "{p}/x", "~/x", "a:~/b", "a\"b"] {
+            for bad in [
+                "a b", "a$b", "#abc", "C:\\x", "{p}/x", "~/x", "a:~/b", "a\"b",
+            ] {
                 assert!(!is_bare_env_value(bad), "{bad}");
             }
         }
@@ -1014,6 +1025,33 @@ pub mod emit_shell {
         format!("'{}'", s.replace('\'', "'\"'\"'"))
     }
 
+    /// The database's listen address, by the rule userenv.sh applies: off this machine only with a password
+    /// that is not a default one, unless [pgvector].offbox_require_password is off.
+    pub fn pg_bind_addr(exports: &std::collections::BTreeMap<String, String>) -> String {
+        let get = |name: &str, default| match exports.get(name).map(String::as_str) {
+            None | Some("") => default,
+            Some(value) => value,
+        };
+        let off = |name| {
+            matches!(
+                get(name, "true"),
+                "false" | "False" | "FALSE" | "0" | "no" | "off"
+            )
+        };
+        let loopback = get("MIOS_NETWORK_LOOPBACK", "127.0.0.1");
+        let password = get("MIOS_PGVECTOR_PASS", "");
+        let refused = !off("MIOS_PGVECTOR_OFFBOX_REQUIRE_PASSWORD")
+            && (password.is_empty()
+                || get("MIOS_PGVECTOR_DEFAULT_PASSWORDS", "")
+                    .split([',', ' '])
+                    .any(|known| known == password));
+        if off("MIOS_PGVECTOR_LISTEN_LOOPBACK") && !refused {
+            get("MIOS_NETWORK_BIND_ALL", "0.0.0.0").to_string()
+        } else {
+            loopback.to_string()
+        }
+    }
+
     /// The NAME -> value map `emit_shell` exports, values raw (unquoted): the
     /// canonical exports, the MIOS_PG_BIND_ADDR derivation and every ${MIOS_*}
     /// reference resolved. `mios-gen env-snapshot` renders this same map, so
@@ -1025,27 +1063,8 @@ pub mod emit_shell {
         let mut exports = build_exports_map(merged, stack_offset);
 
         if !exports.contains_key("MIOS_PG_BIND_ADDR") {
-            let is_loopback = exports
-                .get("MIOS_PGVECTOR_LISTEN_LOOPBACK")
-                .map(|s| s == "true" || s == "1")
-                .unwrap_or(true);
-            let loopback_addr = exports
-                .get("MIOS_NETWORK_LOOPBACK")
-                .map(|s| s.as_str())
-                .unwrap_or("127.0.0.1");
-            let bind_all_addr = exports
-                .get("MIOS_NETWORK_BIND_ALL")
-                .map(|s| s.as_str())
-                .unwrap_or("0.0.0.0");
-            exports.insert(
-                "MIOS_PG_BIND_ADDR".to_string(),
-                if is_loopback {
-                    loopback_addr
-                } else {
-                    bind_all_addr
-                }
-                .to_string(),
-            );
+            let bind = pg_bind_addr(&exports);
+            exports.insert("MIOS_PG_BIND_ADDR".to_string(), bind);
         }
 
         // shlex_quote single-quotes anything containing `$`, and bash does not

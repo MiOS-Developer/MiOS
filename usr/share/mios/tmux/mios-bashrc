@@ -14,6 +14,6 @@ if [[ "${TMUXOS_HELPER:-}" == 1 ]]; then
 fi
 PS1='MiOS \u@\h:\w\$ '
 [[ -r /etc/profile.d/50-mios.sh ]] && source /etc/profile.d/50-mios.sh || { [[ -r /etc/profile.d/mios-prompt.sh ]] && source /etc/profile.d/mios-prompt.sh; }
-if [[ -x /usr/lib/mios/mcp/.venv/bin/python3 ]]; then
-    /usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --project-agent-clients
+if [[ -x /usr/libexec/mios/mios-mcp-server ]]; then
+    /usr/libexec/mios/mios-mcp-server --project-agent-clients
 fi

@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# AI-hint: RDP display control test: the client window is resized and the server must resize the remote output and re-create its surface; HDMI-A-1 must not change.
 """D1/G3 display control: FreeRDP /dynamic-resolution; the client window is resized (portrait ->
 landscape -> small) and the server must resize HEADLESS-MIOS-SCALETEST through the display service
 (mode, [desktop.scaling] scale, fixed test position), re-create the EGFX surface and send an IDR.

@@ -8,7 +8,7 @@ expression: "std::fs::read_to_string(u).unwrap()"
 # Engine: cpu (selected by [llamacpp].light_backend; declared engines: cpu, cuda, vulkan).
 
 [Unit]
-After=network-online.target mios-cdi-detect.service mios-light-backend.service mios-webtools-firstboot.service
+After=network-online.target mios-cdi-detect.service mios-light-backend.service
 ConditionPathExists=/usr/share/mios/llamacpp/models/.ready
 Description='MiOS' LLM-Light (llama.cpp multi-model + KV-paging lane, served via the upstream llama-swap proxy, FOSS)
 Requires=mios-light-backend.service
@@ -55,6 +55,8 @@ WantedBy=multi-user.target default.target
 Delegate=yes
 EnvironmentFile=/etc/mios/install.env
 ExecStartPre=/usr/bin/podman --storage-opt=additionalimagestore=/usr/lib/bootc/storage image exists ghcr.io/mios-dev/mios-micro:latest
+ExecStopPost=-/usr/bin/miosd security gpu-wipe
+NFTSet=cgroup:inet:mios_isolation:svc_llm_light
 Restart=on-failure
 RestartSec=60s
 TimeoutStartSec=1800s

@@ -1,6 +1,6 @@
 #!/bin/bash
 # MIOS_APPLY_CLASS=bake-only
-# AI-hint: Runs Syft to generate CycloneDX + SPDX SBOM manifests into ${MIOS_USR_DIR}/artifacts/sbom.
+# AI-hint: Runs Syft to generate CycloneDX + SPDX SBOM manifests into ${MIOS_SHARE_DIR}/artifacts/sbom.
 # AI-doc: usr/share/doc/mios/manual/automation.md
 # Also used to attest a completed Full layer without replaying the Core phase.
 mios_scan_image_sbom() {
@@ -23,13 +23,24 @@ source "$(dirname "$0")/lib/common.sh"   2>/dev/null || true
 
 mios_log "SBOM generation"
 
-# MIOS_USR_DIR may be unset in some build contexts -> default it (was an unbound
+# MIOS_SHARE_DIR may be unset in some build contexts -> default it (was an unbound
 ARTIFACT_DIR="${MIOS_SHARE_DIR:-/usr/share/mios}/artifacts/sbom"
 if ! mkdir -p "$ARTIFACT_DIR"; then
     mios_warn "Cannot create $ARTIFACT_DIR"
     [ "${MIOS_SBOM_ASSERT:-0}" = 1 ] && exit 1
     exit 0
 fi
+
+# [sbom] setting KEY of the one resolved settings file $toml, else DEFAULT.
+_sbom_get() { "${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" --from "$@"; }
+_sbom_cfg() {
+    [ -f "$toml" ] || { printf '%s\n' "$2"; return; }
+    local at
+    for at in sbom "sbom.${1%.*}"; do
+        [[ "$(_sbom_get "$toml" --value "$at" '{}')" == '{'* ]] || { echo "[$at] is not a table in $toml" >&2; return 1; }
+    done
+    _sbom_get "$toml" --value "sbom.$1" "$2"
+}
 
 # Publish gate (task_2155): MIOS_SBOM_ASSERT=1 is a verify-only mode, run by the
 # PUBLISH-guarded postcheck/CI step against the finished image. It fails closed
@@ -38,48 +49,38 @@ fi
 _sbom_publish_gate() {
     local toml="${MIOS_TOML:-}"
     [ -n "$toml" ] || toml="$(_resolve_mios_toml 2>/dev/null || true)"
-    python3 -I - "$toml" "$ARTIFACT_DIR" <<'PY'
-import glob, json, os, pathlib, sys
-try:
-    import tomllib
-except ImportError:
-    sys.exit("publish gate: tomllib unavailable")
-toml, art = sys.argv[1], sys.argv[2]
-cfg = {}
-if toml and os.path.isfile(toml):
-    cfg = tomllib.loads(pathlib.Path(toml).read_text()).get("sbom", {}).get("publish_gate", {})
-cdx = cfg.get("cyclonedx_glob", "mios-sbom-*.cyclonedx.json")
-spdx = cfg.get("spdx_glob", "mios-sbom-*.spdx.txt")
-tsvs = cfg.get("tsvs", ["binaries.tsv", "bound-images.tsv", "models.tsv"])
-bad = []
-def pick(g):
-    m = sorted(glob.glob(os.path.join(art, g)))
-    return m[-1] if m else None
-f = pick(cdx)
-if not f:
-    bad.append(f"missing CycloneDX SBOM ({cdx})")
-else:
-    try:
-        d = json.load(open(f))
-        if d.get("bomFormat") != "CycloneDX" or not d.get("components"):
-            bad.append(f"CycloneDX SBOM has no components: {os.path.basename(f)}")
-    except Exception as e:
-        bad.append(f"CycloneDX SBOM unreadable: {os.path.basename(f)}: {e}")
-f = pick(spdx)
-if not f:
-    bad.append(f"missing SPDX SBOM ({spdx})")
-elif "SPDXVersion" not in open(f, errors="replace").read():
-    bad.append(f"SPDX SBOM empty or malformed: {os.path.basename(f)}")
-for t in tsvs:
-    p = os.path.join(art, t)
-    if not os.path.isfile(p) or not any(l.strip() for l in open(p, errors="replace")):
-        bad.append(f"missing or empty {t}")
-for b in bad:
-    print(f"SBOM PUBLISH GATE FAIL: {b}", file=sys.stderr)
-if bad:
-    sys.exit(1)
-print(f"SBOM publish gate: ok ({art})")
-PY
+    local cdx spdx f t kind bad=0 LC_ALL=C IFS=$'\n'
+    local -a found tsvs=(binaries.tsv bound-images.tsv models.tsv)
+    fail() { echo "SBOM PUBLISH GATE FAIL: $1" >&2; bad=1; }
+    cdx="$(_sbom_cfg publish_gate.cyclonedx_glob 'mios-sbom-*.cyclonedx.json')" || return 1
+    spdx="$(_sbom_cfg publish_gate.spdx_glob 'mios-sbom-*.spdx.txt')" || return 1
+    if [ -f "$toml" ] && _sbom_get "$toml" --value sbom.publish_gate.tsvs >/dev/null 2>&1; then
+        _sbom_get "$toml" --lines sbom.publish_gate.tsvs >/dev/null || return 1
+        mapfile -t tsvs < <(_sbom_get "$toml" --lines sbom.publish_gate.tsvs)
+    fi
+    # The globs stay unquoted to match; the last name in byte order is the newest.
+    # shellcheck disable=SC2206
+    found=("$ARTIFACT_DIR"/$cdx)
+    f="${found[-1]}"
+    if [ ! -e "$f" ]; then
+        fail "missing CycloneDX SBOM ($cdx)"
+    elif ! kind="$(_sbom_get - --value bomFormat "" <"$f")"; then
+        fail "CycloneDX SBOM unreadable: ${f##*/}"
+    elif [ "$kind" != CycloneDX ] || ! _sbom_get - --value components.0 <"$f" >/dev/null 2>&1; then
+        fail "CycloneDX SBOM has no components: ${f##*/}"
+    fi
+    # shellcheck disable=SC2206
+    found=("$ARTIFACT_DIR"/$spdx)
+    f="${found[-1]}"
+    if [ ! -e "$f" ]; then
+        fail "missing SPDX SBOM ($spdx)"
+    elif ! grep -qF SPDXVersion -- "$f"; then
+        fail "SPDX SBOM empty or malformed: ${f##*/}"
+    fi
+    for t in "${tsvs[@]}"; do
+        [ -f "$ARTIFACT_DIR/$t" ] && grep -q '[^[:space:]]' -- "$ARTIFACT_DIR/$t" || fail "missing or empty $t"
+    done
+    [ "$bad" = 0 ] && echo "SBOM publish gate: ok ($ARTIFACT_DIR)"
 }
 if [ "${MIOS_SBOM_ASSERT:-0}" = 1 ]; then
     _sbom_publish_gate
@@ -91,50 +92,21 @@ fi
 # hand-pinned in the SSOT. Runs before syft so a missing syft cannot skip it.
 # MIOS_SBOM_PY_FREEZE_FILE substitutes a prepared `pip freeze` for the venv.
 _sbom_python_lock() {
-    local toml="${MIOS_TOML:-}" v="${MIOS_VERSION_OVERRIDE:-}"
+    local toml="${MIOS_TOML:-}" v="${MIOS_VERSION_OVERRIDE:-}" venv lock components pins
     [ -n "$toml" ] || toml="$(_resolve_mios_toml 2>/dev/null || true)"
     [ -n "$v" ] || v="$(cat /ctx/VERSION 2>/dev/null || echo unknown)"
-    python3 -I - "$toml" "$ARTIFACT_DIR" "$v" <<'PY'
-import hashlib, json, pathlib, subprocess, sys, os, re
-try:
-    import tomllib
-except ImportError:
-    sys.exit("tomllib unavailable")
-toml, out, ver = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3]
-cfg = {}
-if toml and os.path.isfile(toml):
-    cfg = tomllib.loads(pathlib.Path(toml).read_text()).get("sbom", {}).get("python", {})
-venv = cfg.get("venv", "/usr/lib/mios/agents/.venv")
-lock_name = cfg.get("lock_name", "constraints.lock")
-comp_name = cfg.get("components_name", "python-components.cyclonedx.json")
-fz = os.environ.get("MIOS_SBOM_PY_FREEZE_FILE")
-if fz:
-    raw = pathlib.Path(fz).read_text()
-else:
-    py = pathlib.Path(venv) / "bin" / "python3"
-    if not py.is_file():
-        print(f"no agent venv at {venv}; python lock skipped"); sys.exit(0)
-    raw = subprocess.run([str(py), "-m", "pip", "freeze", "--all", "--exclude-editable"],
-                         capture_output=True, text=True, check=True).stdout
-pins = sorted({l.strip() for l in raw.splitlines() if re.fullmatch(r"[A-Za-z0-9_.\-]+==[^\s=;]+", l.strip())},
-              key=str.lower)
-if not pins:
-    sys.exit("python lock: venv resolved zero pinned packages")
-body = "# Generated at build by automation/90-generate-sbom.sh; do not edit.\n" + "\n".join(pins) + "\n"
-digest = hashlib.sha256(body.encode()).hexdigest()
-(out / lock_name).write_text(body)
-comps = []
-for p in pins:
-    n, v = p.split("==", 1)
-    comps.append({"type": "library", "name": n, "version": v,
-                  "purl": f"pkg:pypi/{n.lower().replace('_', '-')}@{v}"})
-(out / comp_name).write_text(json.dumps({
-    "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
-    "metadata": {"component": {"type": "application", "name": "mios", "version": ver},
-                 "properties": [{"name": "mios:constraints.lock.sha256", "value": digest}]},
-    "components": comps}, indent=2) + "\n")
-print(f"python lock: {len(pins)} pins, sha256 {digest}")
-PY
+    venv="$(_sbom_cfg python.venv /usr/lib/mios/agents/.venv)" || return 1
+    lock="$(_sbom_cfg python.lock_name constraints.lock)" || return 1
+    components="$(_sbom_cfg python.components_name python-components.cyclonedx.json)" || return 1
+    if [ -n "${MIOS_SBOM_PY_FREEZE_FILE:-}" ]; then
+        pins="$(cat -- "$MIOS_SBOM_PY_FREEZE_FILE")" || return 1
+    elif [ -f "$venv/bin/python3" ]; then
+        pins="$("$venv/bin/python3" -m pip freeze --all --exclude-editable)" || return 1
+    else
+        echo "no agent venv at $venv; python lock skipped"
+        return 0
+    fi
+    "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run mios-build-step python-lock "$ARTIFACT_DIR" "$lock" "$components" "$v" <<<"$pins"
 }
 _sbom_python_lock || mios_warn "Python constraints.lock generation failed"
 [ "${MIOS_SBOM_PY_ONLY:-0}" = 1 ] && exit 0
@@ -178,12 +150,13 @@ if ! command -v syft &>/dev/null; then
     mios_log "Syft not found; checksum-verified release install"
     _here_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     _toml_get="${MIOS_TOML_GET:-$_here_root/usr/libexec/mios/mios-toml-get}"
-    _tc() { MIOS_TOML_ROOT="$_here_root" "$_toml_get" --vendor security.toolchain.syft "$1" "" 2>/dev/null; }
+    _tc=(env MIOS_TOML_ROOT="$_here_root" "$_toml_get" --vendor security.toolchain.syft)
     (
         # Run under `||` below, so set -e is inert in here: every step is chained with `|| exit`.
         # shellcheck source=automation/lib/upstream-latest.sh
         source "$(dirname "$0")/lib/upstream-latest.sh" || exit 1
-        url="$(_tc release_url)"; re="$(_tc tag_re)"; asset="$(_tc asset)"; sums="$(_tc checksums)"
+        url="$("${_tc[@]}" release_url "")"; re="$("${_tc[@]}" tag_re "")"
+        asset="$("${_tc[@]}" asset "")"; sums="$("${_tc[@]}" checksums "")"
         [[ -n "$url" && -n "$re" && -n "$asset" && -n "$sums" ]] || { mios_err "SSOT [security.toolchain.syft] incomplete"; exit 1; }
         case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) exit 1 ;; esac
         tag="$(mios_latest_git_tag_matching "${url%/releases/download*}.git" "$re")" || exit 1

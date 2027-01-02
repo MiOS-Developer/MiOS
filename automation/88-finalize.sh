@@ -11,7 +11,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # mios-gate image-equivalence reads it back from /usr/lib/mios/version and
 # /usr/lib/os-release and refuses an image whose records disagree with the
 # asserted profile (task_3465). Replaces an existing line, never duplicates it.
-# tests/test_image_equivalence_wiring.py sources this.
+# The Rust image build tests source this.
 mios_finalize_record_profile() {
     local osr="$1" profile="$2"
     [[ "$profile" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "Profile record: invalid profile name '${profile}'"
@@ -91,7 +91,7 @@ mios_finalize_record_profile "$OSR" "$_resolved_profile"
 # Flatpak exports, plus the checked-in overlay desktop entries. Never run this
 # system-wide capture on a mutable user machine: later operator apps stay loose.
 if [[ -f /usr/libexec/mios/mios-dock-app-inventory ]]; then
-    /usr/bin/python3 /usr/libexec/mios/mios-dock-app-inventory --capture-bundle --source-root "$_here"
+    /usr/libexec/mios/mios-dock-app-inventory --capture-bundle --source-root "$_here"
 fi
 
 mios_ok "Finalized"

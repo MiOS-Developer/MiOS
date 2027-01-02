@@ -56,10 +56,7 @@ impl HexColor {
     /// Validate and normalize a strict `#RRGGBB` hex color string.
     pub fn parse(raw: &str) -> Result<Self, String> {
         let bytes = raw.as_bytes();
-        if bytes.len() != 7
-            || bytes[0] != b'#'
-            || !bytes[1..].iter().all(u8::is_ascii_hexdigit)
-        {
+        if bytes.len() != 7 || bytes[0] != b'#' || !bytes[1..].iter().all(u8::is_ascii_hexdigit) {
             return Err(format!("invalid #RRGGBB hex color '{raw}'"));
         }
         Ok(Self(format!("#{}", raw[1..].to_ascii_uppercase())))
@@ -470,31 +467,31 @@ mod tests {
     const SAMPLE_TOML: &str = r##"
 [colors]
 bg = "#282262"
-fg = "#e7dfd3"
+fg = "#e1e2ef"
 accent = "#1A407F"
 cursor = "#f35c15"
 success = "#3E7765"
 warning = "#F35C15"
 error = "#dc271b"
 muted = "#948E8E"
-subtle = "#b7c9d7"
+subtle = "#c1c2cf"
 info = "#2b6cb0"
 ansi_0_black = "#101018"
-ansi_7_white = "#e7dfd3"
+ansi_7_white = "#e1e2ef"
 "##;
 
     fn sample_raw_map() -> BTreeMap<String, String> {
         let mut map = BTreeMap::new();
         for (k, v) in [
             ("bg", "#282262"),
-            ("fg", "#E7DFD3"),
+            ("fg", "#E1E2EF"),
             ("accent", "#1A407F"),
             ("cursor", "#F35C15"),
             ("success", "#3E7765"),
             ("warning", "#F35C15"),
             ("error", "#DC271B"),
             ("muted", "#948E8E"),
-            ("subtle", "#B7C9D7"),
+            ("subtle", "#C1C2CF"),
         ] {
             map.insert(k.to_string(), v.to_string());
         }
@@ -505,40 +502,91 @@ ansi_7_white = "#e7dfd3"
     fn projects_valid_colors_into_all_four_surfaces() {
         let tokens = ColorTokens::from_toml_str(SAMPLE_TOML).expect("valid [colors] should parse");
         assert_eq!(tokens.bg.as_str(), "#282262");
-        assert_eq!(tokens.fg.as_str(), "#E7DFD3");
+        assert_eq!(tokens.fg.as_str(), "#E1E2EF");
         assert_eq!(tokens.cursor.as_str(), "#F35C15");
         assert_eq!(tokens.error.as_str(), "#DC271B");
-        assert_eq!(tokens.subtle.as_str(), "#B7C9D7");
+        assert_eq!(tokens.subtle.as_str(), "#C1C2CF");
         assert_eq!(tokens.info().as_str(), "#2B6CB0");
         assert_eq!(tokens.bg.rgb(), (0x28, 0x22, 0x62));
-        assert_eq!(tokens.token("ansi_0_black").map(HexColor::as_str), Some("#101018"));
+        assert_eq!(
+            tokens.token("ansi_0_black").map(HexColor::as_str),
+            Some("#101018")
+        );
 
         let projected = ThemeSurfaceProjection::from_tokens(&tokens);
 
         // Terminal surface
-        assert_eq!(projected.terminal.get("background").map(String::as_str), Some("#282262"));
-        assert_eq!(projected.terminal.get("foreground").map(String::as_str), Some("#E7DFD3"));
-        assert_eq!(projected.terminal.get("cursor").map(String::as_str), Some("#F35C15"));
-        assert_eq!(projected.terminal.get("info").map(String::as_str), Some("#2B6CB0"));
-        assert_eq!(projected.terminal.get("ansi_0_black").map(String::as_str), Some("#101018"));
-        assert_eq!(projected.terminal.get("ansi_7_white").map(String::as_str), Some("#E7DFD3"));
+        assert_eq!(
+            projected.terminal.get("background").map(String::as_str),
+            Some("#282262")
+        );
+        assert_eq!(
+            projected.terminal.get("foreground").map(String::as_str),
+            Some("#E1E2EF")
+        );
+        assert_eq!(
+            projected.terminal.get("cursor").map(String::as_str),
+            Some("#F35C15")
+        );
+        assert_eq!(
+            projected.terminal.get("info").map(String::as_str),
+            Some("#2B6CB0")
+        );
+        assert_eq!(
+            projected.terminal.get("ansi_0_black").map(String::as_str),
+            Some("#101018")
+        );
+        assert_eq!(
+            projected.terminal.get("ansi_7_white").map(String::as_str),
+            Some("#E1E2EF")
+        );
 
         // GTK surface
-        assert_eq!(projected.gtk.get("theme_bg_color").map(String::as_str), Some("#282262"));
-        assert_eq!(projected.gtk.get("theme_fg_color").map(String::as_str), Some("#E7DFD3"));
-        assert_eq!(projected.gtk.get("accent_bg_color").map(String::as_str), Some("#1A407F"));
-        assert_eq!(projected.gtk.get("borders").map(String::as_str), Some("#B7C9D7"));
-        assert_eq!(projected.gtk.get("error_color").map(String::as_str), Some("#DC271B"));
-
-        // Tmux surface
-        assert_eq!(projected.tmux.get("status_bg").map(String::as_str), Some("#282262"));
-        assert_eq!(projected.tmux.get("status_fg").map(String::as_str), Some("#E7DFD3"));
         assert_eq!(
-            projected.tmux.get("pane_active_border_fg").map(String::as_str),
+            projected.gtk.get("theme_bg_color").map(String::as_str),
+            Some("#282262")
+        );
+        assert_eq!(
+            projected.gtk.get("theme_fg_color").map(String::as_str),
+            Some("#E1E2EF")
+        );
+        assert_eq!(
+            projected.gtk.get("accent_bg_color").map(String::as_str),
             Some("#1A407F")
         );
-        assert_eq!(projected.tmux.get("mode_bg").map(String::as_str), Some("#F35C15"));
-        assert_eq!(projected.tmux.get("mode_fg").map(String::as_str), Some("#282262"));
+        assert_eq!(
+            projected.gtk.get("borders").map(String::as_str),
+            Some("#C1C2CF")
+        );
+        assert_eq!(
+            projected.gtk.get("error_color").map(String::as_str),
+            Some("#DC271B")
+        );
+
+        // Tmux surface
+        assert_eq!(
+            projected.tmux.get("status_bg").map(String::as_str),
+            Some("#282262")
+        );
+        assert_eq!(
+            projected.tmux.get("status_fg").map(String::as_str),
+            Some("#E1E2EF")
+        );
+        assert_eq!(
+            projected
+                .tmux
+                .get("pane_active_border_fg")
+                .map(String::as_str),
+            Some("#1A407F")
+        );
+        assert_eq!(
+            projected.tmux.get("mode_bg").map(String::as_str),
+            Some("#F35C15")
+        );
+        assert_eq!(
+            projected.tmux.get("mode_fg").map(String::as_str),
+            Some("#282262")
+        );
 
         // Btop surface includes every mandatory key checked by btop_theme.rs
         for mandatory in [
@@ -553,9 +601,15 @@ ansi_7_white = "#e7dfd3"
                 .btop
                 .get(mandatory)
                 .unwrap_or_else(|| panic!("missing btop key '{mandatory}'"));
-            assert!(HexColor::parse(value).is_ok(), "invalid hex for {mandatory}: {value}");
+            assert!(
+                HexColor::parse(value).is_ok(),
+                "invalid hex for {mandatory}: {value}"
+            );
         }
-        assert_eq!(projected.btop.get("net_box").map(String::as_str), Some("#2B6CB0"));
+        assert_eq!(
+            projected.btop.get("net_box").map(String::as_str),
+            Some("#2B6CB0")
+        );
 
         // Single-surface helper matches full projection
         for surface in ThemeSurface::ALL {
@@ -571,8 +625,14 @@ ansi_7_white = "#e7dfd3"
         let tokens = ColorTokens::from_map(&sample_raw_map()).expect("valid map should parse");
         assert_eq!(tokens.info(), &tokens.accent);
         let projected = ThemeSurfaceProjection::from_tokens(&tokens);
-        assert_eq!(projected.terminal.get("info").map(String::as_str), Some("#1A407F"));
-        assert_eq!(projected.btop.get("net_box").map(String::as_str), Some("#1A407F"));
+        assert_eq!(
+            projected.terminal.get("info").map(String::as_str),
+            Some("#1A407F")
+        );
+        assert_eq!(
+            projected.btop.get("net_box").map(String::as_str),
+            Some("#1A407F")
+        );
     }
 
     #[test]
@@ -580,20 +640,20 @@ ansi_7_white = "#e7dfd3"
         let toml_a = r##"
 [colors]
 bg = "#282262"
-fg = "#E7DFD3"
+fg = "#E1E2EF"
 accent = "#1A407F"
 cursor = "#F35C15"
 success = "#3E7765"
 warning = "#F35C15"
 error = "#DC271B"
 muted = "#948E8E"
-subtle = "#B7C9D7"
+subtle = "#C1C2CF"
 ansi_1_red = "#DC271B"
 ansi_0_black = "#101018"
 "##;
         let toml_b = r##"
 [colors]
-subtle = "#b7c9d7"
+subtle = "#c1c2cf"
 ansi_0_black = "#101018"
 muted = "#948e8e"
 error = "#dc271b"
@@ -601,7 +661,7 @@ warning = "#f35c15"
 success = "#3e7765"
 cursor = "#f35c15"
 accent = "#1a407f"
-fg = "#e7dfd3"
+fg = "#e1e2ef"
 ansi_1_red = "#dc271b"
 bg = "#282262"
 "##;
@@ -699,14 +759,14 @@ bg = "#282262"
         let non_string_toml = r##"
 [colors]
 bg = 282262
-fg = "#E7DFD3"
+fg = "#E1E2EF"
 accent = "#1A407F"
 cursor = "#F35C15"
 success = "#3E7765"
 warning = "#F35C15"
 error = "#DC271B"
 muted = "#948E8E"
-subtle = "#B7C9D7"
+subtle = "#C1C2CF"
 "##;
         assert_eq!(
             ThemeSurfaceProjection::from_toml_str(non_string_toml).unwrap_err(),

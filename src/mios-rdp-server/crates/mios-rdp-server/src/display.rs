@@ -1,3 +1,4 @@
+// AI-hint: Client of the display service (mios-rdp-rfb-bridge --display-service), the one owner of the remote output policy for the native server and the xrdp fallback.
 //! Client of the display service: `mios-rdp-rfb-bridge --display-service`, run as a child with
 //! JSON lines on stdin/stdout. It owns the remote output policy the RFB path already proved
 //! (headless output, attach below the primary, [desktop.scaling] scale, refresh pacing, workspace

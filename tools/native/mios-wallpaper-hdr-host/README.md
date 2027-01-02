@@ -1,3 +1,4 @@
+<!-- AI-hint: The per-output HDR carrier of the native living wallpaper: layout, admission and limits. -->
 # Native HDR living wallpaper integration candidate
 The existing native living wallpaper scene can use this per-output HDR carrier when an actual PQ format and complete output description are admitted. The legacy QML runner stays available for SDR fallback. Qt 6.12.1 canaries on B550 and PS5 verified an actual 10-bit PQ surface and native wallpaper activation; this is not a claim of fleet rollout or calibrated physical display luminance. Rebuild against the exact deployment Qt private ABI and follow the release gates below.
 

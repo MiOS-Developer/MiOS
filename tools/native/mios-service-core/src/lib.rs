@@ -774,6 +774,7 @@ pub mod socket {
 pub mod config;
 pub mod tmux_theme;
 
+pub use config::{require_port, require_str, resolve_ai_endpoint, resolve_endpoint, ConfigError};
 pub use process::{
     configure_hidden, is_hidden_flag, workspace_lock, ProcessError, CREATE_NO_WINDOW,
 };
@@ -783,9 +784,6 @@ pub use socket::{
     check_socket_path_length, find_active_socket, find_active_socket_required, owned_path,
     socket_candidates, validate_workspace_socket, verify_socket_owner, SocketError,
     MAX_SOCKET_PATH_LEN,
-};
-pub use config::{
-    require_port, require_str, resolve_ai_endpoint, resolve_endpoint, ConfigError,
 };
 
 /// The Windows owner policy behind `owned_path`, tested as a truth table on every platform.

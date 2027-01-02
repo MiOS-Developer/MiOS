@@ -899,7 +899,9 @@ impl Descriptor {
         }
         let keys = r
             .take(2 * nkeys)?
-            .as_chunks::<2>().0.iter()
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let naxes = usize::from(r.u8()?);

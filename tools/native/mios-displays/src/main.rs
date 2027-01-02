@@ -45,7 +45,7 @@ USAGE:
 
 All commands print one JSON object on stdout; failures also exit 1.";
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match run(args) {
         Ok(v) => println!("{v}"),
@@ -834,7 +834,7 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
         }
         clear_pending()?;
     } else {
-        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let exe = mios_resolver::folded::own_path().map_err(|e| e.to_string())?;
         Command::new(exe)
             .args([
                 "revert",
@@ -1870,25 +1870,19 @@ mod save_tests {
         }
         let status = build.status().expect("build workspace mios-gen");
         assert!(status.success(), "cargo build -p mios-gen failed: {status}");
-        [
-            target_dir.join(profile).join("mios-gen"),
-            target_dir
-                .join("x86_64-unknown-linux-musl")
-                .join(profile)
-                .join("mios-gen"),
-            target_dir
-                .join("aarch64-unknown-linux-musl")
-                .join(profile)
-                .join("mios-gen"),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| {
-            panic!(
-                "workspace mios-gen binary missing under {}",
-                target_dir.display()
-            )
-        })
+        // Cargo builds into a folder of its own for a named target.
+        let targets = std::fs::read_dir(&target_dir).expect("target folder");
+        let targets = targets.flatten().map(|entry| entry.path().join(profile));
+        std::iter::once(target_dir.join(profile))
+            .chain(targets)
+            .map(|folder| folder.join("mios-gen"))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| {
+                panic!(
+                    "workspace mios-gen binary missing under {}",
+                    target_dir.display()
+                )
+            })
     }
 
     /// The real projection over a temp host tier, using the workspace mios-gen.
@@ -1966,7 +1960,7 @@ mod save_tests {
             ..Default::default()
         };
         let ten = output("XRGB2101010");
-        let rule = ask(12).validate(&[ten.clone()]).unwrap();
+        let rule = ask(12).validate(std::slice::from_ref(&ten)).unwrap();
         assert!(model::lua_rule(&rule).contains("bitdepth = 12, cm = \"hdr\""));
         // A compositor that stays at 10 or drops to 8 bits has not done what was asked, so the change reverts.
         assert!(!shows(&ten, &rule));
@@ -1975,10 +1969,19 @@ mod save_tests {
         assert!(shows(&deep, &rule));
         assert_eq!(model::active_color_mode("hdr", deep.bitdepth), "HDR");
         assert_eq!(Rule::of(&deep).bitdepth, 12);
-        assert!(shows(&deep, &ask(16).validate(&[ten.clone()]).unwrap()));
-        assert!(!shows(&deep, &ask(10).validate(&[deep.clone()]).unwrap()));
+        assert!(shows(
+            &deep,
+            &ask(16).validate(std::slice::from_ref(&ten)).unwrap()
+        ));
+        assert!(!shows(
+            &deep,
+            &ask(10).validate(std::slice::from_ref(&deep)).unwrap()
+        ));
         for refused in [0, 8, 11, 14] {
-            assert!(ask(refused).validate(&[ten.clone()]).is_err(), "{refused}");
+            assert!(
+                ask(refused).validate(std::slice::from_ref(&ten)).is_err(),
+                "{refused}"
+            );
         }
     }
 

@@ -1,3 +1,4 @@
+// AI-hint: H.264 encoders behind one trait: Cisco OpenH264 in software, loaded with dlopen, with slice threads and damage-aware encoding; no VA-API path.
 //! H.264 encoders behind one trait. Operator decision 2026-10-17: Cisco OpenH264 (software, the
 //! binary from fedora-cisco-openh264, loaded with dlopen so its patent licence applies), made fast
 //! with slice threads and damage-aware encoding. No VA-API path is implemented or auto-selected;

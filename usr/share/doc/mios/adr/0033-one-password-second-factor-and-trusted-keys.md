@@ -37,7 +37,7 @@ are preset disabled. On main:
   login, hyprlock, cockpit, mios-rdp, wayvnc, mios-remote-login) only when mode is not `"off"`; the
   image ships the substack rendered for `"off"` (the password alone), and no image stack includes it.
 - `usr/lib/mios/pam/pam_mios_approve.c` (the approval/notice PAM module, built and tested from source
-  by `tests/test-sign-in-pam.py`; not yet compiled into the image, so `"on"` is refused until it is
+  by `src/mios-rs/mios-tests/src/security_accounts/sign_in.rs`; not yet compiled into the image, so `"on"` is refused until it is
   installed), `usr/libexec/mios/mios-sign-in-helper` and its socket/service units,
   `usr/lib/mios/agent-pipe/mios_pipe/approvals.py` (requests, notices, the TOTP enrolment page
   `/portal/second-factor`, the Portal's own second step `/portal/second-step`) and

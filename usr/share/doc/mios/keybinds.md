@@ -1008,9 +1008,7 @@ after the rule is installed: replug the pad, or run
   `/dev/input` access (SSH-only logins, containers), re-checking every `scan_ms`.
 - On a bridge error it exits non-zero, and systemd restarts it under the unit's start
   limit (`StartLimitIntervalSec=60`, `StartLimitBurst=5`).
-- `recovery_argv` is retired: `check` rejects it if a tier plants it. The legacy
-  `mios-gamepad-hypr3d` daemon has no unit; run by hand, the bridge refuses to share
-  pads with it.
+- `recovery_argv` is retired: `check` rejects it if a tier plants it.
 
 The kernel releases grabs when a descriptor closes, including after the process is
 killed. See the kernel's [event protocol](https://docs.kernel.org/input/event-codes.html)
@@ -1046,26 +1044,19 @@ and [uinput interface](https://docs.kernel.org/input/uinput.html).
 Run the real executable tests with explicit candidate paths:
 
 ```sh
-MIOS_GATE=/path/to/mios-gate python3 /tests/test-keybind-collisions.py
-MIOS_CONTROLS=/path/to/mios-controls MIOS_GEN=/path/to/mios-gen python3 /tests/test-mios-controls.py
-MIOS_GEN=/path/to/mios-gen python3 /tests/test-keymap-overlay.py          # Super+Escape overlay
-MIOS_UNIT_GEN=/path/to/mios-unit-gen python3 /tests/test-tmux-menu-alias.py  # mios-menu, VT mouse
-python3 /tests/test-dock-touch-edge.py                                    # touchscreen bottom-edge swipe (needs node)
-MIOSD=/path/to/miosd python3 /tests/test-session-selector-controller.py   # Tab = new session
-MIOS_LIVE_NESTED=1 MIOS_GEN=/path/to/mios-gen python3 /tests/test-generators-g1-live.py
-MIOS_INPUTD_BIN=/path/to/mios-inputd \
-  MIOS_INPUTD_SSOT=/usr/share/mios/mios.toml \
-  MIOS_INPUTD_UINPUT_TEST=1 python3 /tests/test-mios-inputd.py
-# ownership contract (capture/release, half-capture, tags, serve); the OLD pair runs the negative controls
-MIOS_INPUTD_BIN=/path/to/mios-inputd MIOS_INPUTD_OLD_BIN=/path/to/pre-I1/mios-inputd \
-  MIOS_INPUTD_OLD_SSOT=/path/to/pre-I1/mios.toml MIOS_INPUTD_UNIT_TEST=1 python3 /tests/test-inputd-ownership.py
+(cd /tools/native && cargo build -p mios-gen && cargo test -p mios-controls)   # the binding editor
+(cd /src/mios-rs && cargo test -p mios-tests hyprland_and_3d)   # Super+Escape overlay
+(cd /src/mios-rs && cargo test -p mios-tests terminal_tmux)   # mios-menu, VT mouse; Tab = new session
+(cd /src/mios-rs && cargo test -p mios-tests dock_and_shell_qml)   # touchscreen bottom-edge swipe (needs node)
+(cd /src/mios-rs && MIOS_LIVE_NESTED=1 cargo test -p mios-tests hyprland_and_3d_live)   # keys in a nested session
+# the controller bridge: capture/release, half-capture, serve, Guide layer, quirk table, agent pad (a fake compositor)
+(cd /tools/native && cargo test -p mios-inputd)
 # live, in an owned nested session driven by a private uinput pad (xpad and DualSense layouts)
-MIOS_LIVE_NESTED=1 MIOS_INPUTD_BIN=/path/to/mios-inputd python3 /tests/test-inputd-ownership-live.py
-# Guide layer, quirk table, agent pad and nested passthrough (fixture pads and a fake compositor)
-MIOS_INPUTD_BIN=/path/to/mios-inputd MIOS_INPUTD_OLD_BIN=/path/to/pre-I4/mios-inputd \
-  MIOS_INPUTD_OLD_SSOT=/path/to/pre-I4/mios.toml MIOS_INPUTD_UINPUT_TEST=1 python3 /tests/test-inputd-platform.py
+# (MIOS_NATIVE_BIN_DIR names the folder of the built mios-inputd; also run MIOS_CASE="a stick moves" for the room,
+# and MIOS_CASE="an earlier" with MIOS_INPUTD_OLD_BIN and MIOS_INPUTD_OLD_SSOT for the control)
+(cd /src/mios-rs && MIOS_LIVE_NESTED=1 MIOS_CASE=captured cargo test -p mios-tests hyprland_and_3d_live)
 # live: the agent pad walks and turns the Hypr3D camera of an owned nested PiP session
-MIOS_LIVE_NESTED=1 MIOS_INPUTD_BIN=/path/to/mios-inputd python3 /tests/test-inputd-vpad-live.py
+(cd /src/mios-rs && MIOS_LIVE_NESTED=1 MIOS_CASE="an agent" cargo test -p mios-tests hyprland_and_3d_live)
 ```
 
 If the gate binary is missing, the collision tests fail instead of skipping.

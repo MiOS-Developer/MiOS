@@ -17,10 +17,10 @@ gaps inner 0
 gaps outer 0
 
 # Color Classes: <class> <border> <background> <text> <indicator> <child_border>
-client.focused          #F35C15 #1A407F #E7DFD3 #F35C15 #F35C15
-client.focused_inactive #948E8E #282262 #E7DFD3 #948E8E #948E8E
-client.unfocused        #948E8E #282262 #948E8E #282262 #282262
-client.urgent           #DC271B #DC271B #E7DFD3 #DC271B #DC271B
+client.focused          #D4A98F #425780 #E7DFD3 #D4A98F #D4A98F
+client.focused_inactive #A6A1A5 #363450 #E7DFD3 #A6A1A5 #A6A1A5
+client.unfocused        #A6A1A5 #363450 #A6A1A5 #363450 #363450
+client.urgent           #BA8589 #BA8589 #E7DFD3 #BA8589 #BA8589
 
 # Keybindings
 include /usr/share/mios/sway/mios-keys.conf

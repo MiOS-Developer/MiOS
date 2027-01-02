@@ -92,17 +92,21 @@ fn find_law<'a>(laws: &'a [Law], sel: &str) -> Option<&'a Law> {
         .find(|l| l.slug.eq_ignore_ascii_case(sel) || l.id.to_string() == sel)
 }
 
+fn law_map(laws: &[Law]) -> String {
+    laws.iter()
+        .map(|l| format!("{}\t{}\t{}\n", l.id, l.slug, l.checks.join(",")))
+        .collect()
+}
+
 /// `--law <id|slug>`: run every native check that enforces the Law, through
 /// the one miosd registry, so gates that ask "does the tree obey Law N?" get
 /// the same answer. `--law-map` prints the registry as `id<TAB>slug<TAB>checks`.
 fn run_law(root: &str, args: &[String]) -> i32 {
-    let toml = std::fs::read_to_string(format!("{}/usr/share/mios/mios.toml", root))
-        .unwrap_or_default();
+    let toml =
+        std::fs::read_to_string(format!("{}/usr/share/mios/mios.toml", root)).unwrap_or_default();
     let laws = parse_laws(&toml);
     if args[0] == "--law-map" {
-        for l in &laws {
-            println!("{}\t{}\t{}", l.id, l.slug, l.checks.join(","));
-        }
+        print!("{}", law_map(&laws));
         return if laws.is_empty() { 1 } else { 0 };
     }
     let Some(law) = args.get(1).and_then(|s| find_law(&laws, s)) else {
@@ -110,7 +114,10 @@ fn run_law(root: &str, args: &[String]) -> i32 {
         return 2;
     };
     if law.checks.is_empty() {
-        eprintln!("[mios-drift-runner] Law {} {} has no native check", law.id, law.slug);
+        eprintln!(
+            "[mios-drift-runner] Law {} {} has no native check",
+            law.id, law.slug
+        );
         return 3;
     }
     let miosd = env::var("MIOSD_BIN")
@@ -122,7 +129,10 @@ fn run_law(root: &str, args: &[String]) -> i32 {
             .map(|s| s.success())
             .unwrap_or(false);
         if !ok {
-            eprintln!("[mios-drift-runner] Law {} {} FAILED in {}", law.id, law.slug, c);
+            eprintln!(
+                "[mios-drift-runner] Law {} {} FAILED in {}",
+                law.id, law.slug, c
+            );
             return 1;
         }
     }
@@ -130,11 +140,14 @@ fn run_law(root: &str, args: &[String]) -> i32 {
     0
 }
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let root = env::var("MIOS_ROOT").unwrap_or_else(|_| ".".to_string());
 
-    if matches!(args.first().map(String::as_str), Some("--law" | "--law-map")) {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--law" | "--law-map")
+    ) {
         std::process::exit(run_law(&root, &args));
     }
 
@@ -231,5 +244,42 @@ mod tests {
         assert_eq!(l[0].checks, vec!["check_quadlet_privilege"]);
         assert!(l[1].checks.is_empty());
         assert!(find_law(&l, "unprivileged-quadlets").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_law_runs_every_check_behind_it_and_fails_with_one() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = env::temp_dir().join(format!("mios-laws-{}", std::process::id()));
+        let miosd = root.join("src/mios-rs/target/debug/miosd");
+        let calls = root.join("calls");
+        fs::create_dir_all(root.join("usr/share/mios")).unwrap();
+        fs::create_dir_all(miosd.parent().unwrap()).unwrap();
+        // It logs the check it is asked for and refuses check_bad.
+        let stub = "#!/bin/sh\necho \"$5\" >>\"$3/calls\"\n[ \"$1 $4 $5\" = \"drift-check --only $5\" ] && [ \"$5\" != check_bad ]\n";
+        fs::write(&miosd, stub).unwrap();
+        fs::set_permissions(&miosd, fs::Permissions::from_mode(0o755)).unwrap();
+        let toml = "[laws]\nlaws = [\n  { id = 12, slug = \"BAKE-NOT-FETCH\", enforced_by = \"98-drift-checks.sh:check_a,check_b\" },\n  { id = 3, slug = \"BOUND-IMAGES\", enforced_by = \"99-postcheck.sh:BOUND-IMAGES\" },\n  { id = 5, slug = \"BAD\", enforced_by = \"98-drift-checks.sh:check_bad,check_c\" },\n]\n";
+        fs::write(root.join("usr/share/mios/mios.toml"), toml).unwrap();
+        assert_eq!(
+            law_map(&parse_laws(toml)),
+            "12\tBAKE-NOT-FETCH\tcheck_a,check_b\n3\tBOUND-IMAGES\t\n5\tBAD\tcheck_bad,check_c\n"
+        );
+        let rows: &[(&[&str], i32, &str)] = &[
+            (&["--law", "12"], 0, "check_a\ncheck_b\n"),
+            (&["--law", "bake-not-fetch"], 0, "check_a\ncheck_b\n"),
+            (&["--law", "5"], 1, "check_bad\n"),
+            (&["--law", "3"], 3, ""),
+            (&["--law", "99"], 2, ""),
+            (&["--law"], 2, ""),
+            (&["--law-map"], 0, ""),
+        ];
+        for (args, code, asked) in rows {
+            fs::remove_file(&calls).ok();
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(run_law(root.to_str().unwrap(), &args), *code, "{args:?}");
+            assert_eq!(fs::read_to_string(&calls).unwrap_or_default(), *asked);
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -41,7 +41,7 @@ fn tracked_bytes(root: &Path) -> Result<u64, String> {
         // Mid-merge, a conflicted path is listed once per stage (base, ours,
         // theirs), so summing them counted it up to three times and this tool
         // then "regenerated" the ceiling up to fit. A merge has no single
-        // size: refuse, as usr/lib/mios/mios_comments.py does.
+        // size: refuse, as mios_resolver::comments does.
         return Err(format!(
             "the index has {} unmerged path(s) (first: {first}) -- a mid-merge index \
              has no single size; resolve the merge, then measure",
@@ -131,7 +131,7 @@ fn int_field(v: &toml::Value, section: &str, key: &str) -> Option<i64> {
     v.get(section)?.get(key)?.as_integer()
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let mut root = PathBuf::from(std::env::var("MIOS_ROOT").unwrap_or_else(|_| ".".into()));
     let mut check = false;
     let mut args = std::env::args().skip(1);

@@ -1,5 +1,5 @@
 # AI-hint: Serves the read-only inter-agent share ([paths].srv_agent_share_dir) on loopback as a throwaway non-root uid that refuses every symlink; the tailnet reaches it only through the [tailscale.serve.routes.agent_share] proxy.
-# AI-related: /usr/libexec/mios/mios-tailscale-sync, /usr/libexec/mios/test_mios_tailscale_sync.py, /usr/share/mios/mios.toml, mios-tailscale-sync.service
+# AI-related: /usr/libexec/mios/mios-tailscale-sync, /src/mios-rs/mios-tests/src/network_and_tailnet/tailnet.rs, /usr/share/mios/mios.toml, mios-tailscale-sync.service
 [Unit]
 Description='MiOS' read-only inter-agent share (loopback static server behind the tailnet /share/ route)
 Documentation=file:///usr/libexec/mios/mios-tailscale-sync

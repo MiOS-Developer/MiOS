@@ -244,7 +244,7 @@ do_start() {
     if ! systemctl --user is-active --quiet "$broker_unit"; then
         if ! systemd-run --user --collect --unit="$broker_unit" \
             --property=NoNewPrivileges=yes --property=UMask=0077 \
-            /usr/bin/python3 /usr/libexec/mios/mios-coderun-broker --session "$SESSION"; then
+            /usr/libexec/mios/mios-coderun-broker --session "$SESSION"; then
             _remove_session_unit
             return 1
         fi

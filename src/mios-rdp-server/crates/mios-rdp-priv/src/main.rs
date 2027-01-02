@@ -1,3 +1,4 @@
+// AI-hint: mios-rdp-priv: the one root component of the native RDP server (rdp-native-design.md 10/11).
 //! mios-rdp-priv: the one root component of the native RDP server (rdp-native-design.md 10/11).
 //! Socket-activated per connection (mios-rdp-priv.socket, Accept=yes, SOCK_SEQPACKET): the peer must be
 //! the operator uid ([remote.rdp].operator_uid). Requests (NUL-separated fields, one per message):

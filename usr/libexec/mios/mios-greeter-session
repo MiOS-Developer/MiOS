@@ -1,15 +1,7 @@
 #!/bin/sh
-# AI-hint: greetd greeter launcher for the MiOS glass greeter. Runs Quickshell (usr/share/mios/greeter)
-# fullscreen inside cage and FALLS BACK to the tuigreet command given after "--" whenever the glass
-# greeter cannot start (missing cage/qs/greeter/GREETD_SOCK), is not "ready" within --start-timeout,
-# stops heart-beating for --heartbeat-timeout, crashes, exits without greetd launching a session, or
-# the operator presses F10 ("Text login"). --client terminal hosts the text greeter (the fallback argv itself) in a
-# terminal inside cage instead, so tuigreet appears on the GPU named by --drm-device (dGPU boots: the dGPU's display);
-# the same fallback rules apply. Thin POSIX glue only (no bashisms, no shared state) so the
-# fallback still works when most of the system is broken. The greetd config that calls this is
-# projected by `mios-gen render-greetd` from mios.toml [desktop.greeter].
+# AI-hint: greetd launcher of the MiOS glass greeter: runs Quickshell inside cage and falls back to the tuigreet command after "--" when it cannot start, stalls, crashes or F10 is pressed; --client terminal hosts tuigreet itself.
 # AI-related: usr/share/mios/greeter/shell.qml, tools/native/mios-gen/src/greeter.rs,
-#   usr/share/mios/mios.toml [desktop.greeter], tests/greeter/test-greeter.py
+#   usr/share/mios/mios.toml [desktop.greeter], src/mios-rs/mios-tests/src/dock_and_shell_qml/greeter_and_install.rs
 #
 # Usage: mios-greeter-session [--greeter-dir DIR] [--sessions D1:D2] [--default-session ID]
 #          [--start-timeout SEC] [--heartbeat-timeout SEC] [--outputs extend|last]

@@ -1,7 +1,7 @@
 // AI-hint: mios-probe storage -- flags a USB-attached disk whose USB 3 link fell back to 480 Mb/s while its controller has a SuperSpeed bus, names its bridge, driver (uas or usb-storage) and the root/swap/journal roles it carries, and fails when a degraded link carries one of [hardware.storage_link].critical_roles.
 // AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/mios-storage-link.service, src/mios-rs/mios-probe/src/main.rs
 
-use crate::report::{Probe, Verdict};
+use super::report::{Probe, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};

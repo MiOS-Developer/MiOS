@@ -272,7 +272,10 @@ fn run() -> Result<(), String> {
     if let Operation::HidrawClaim { syspath } = &args.command {
         if let Some(why) = mios_inputd::linux::hidraw_claim(&syspath.join("device")) {
             println!("MIOS_INPUTD_HIDRAW=owned");
-            println!("MIOS_INPUTD_HIDRAW_REASON={}", why.replace(['\n', '"', '\''], " "));
+            println!(
+                "MIOS_INPUTD_HIDRAW_REASON={}",
+                why.replace(['\n', '"', '\''], " ")
+            );
         }
         return Ok(());
     }
@@ -280,16 +283,28 @@ fn run() -> Result<(), String> {
     if let Operation::EventClaim { syspath } = &args.command {
         if let Some(why) = mios_inputd::linux::event_claim(syspath) {
             println!("MIOS_INPUTD_EVENT=owned");
-            println!("MIOS_INPUTD_EVENT_REASON={}", why.replace(['\n', '"', '\''], " "));
+            println!(
+                "MIOS_INPUTD_EVENT_REASON={}",
+                why.replace(['\n', '"', '\''], " ")
+            );
         }
         return Ok(());
     }
     let (global, legacy) = GlobalConfig::load(args.root.as_deref())?;
     #[cfg(target_os = "linux")]
-    if let Operation::Osk { op, control, release } = &args.command {
+    if let Operation::Osk {
+        op,
+        control,
+        release,
+    } = &args.command
+    {
         use mios_inputd::osk;
         let osk_cfg = &global.controller.osk;
-        let ignore_keyboards: Vec<(u16, u16)> = osk_cfg.ignore_keyboards.iter().filter_map(|i| osk::usb_id(i)).collect();
+        let ignore_keyboards: Vec<(u16, u16)> = osk_cfg
+            .ignore_keyboards
+            .iter()
+            .filter_map(|i| osk::usb_id(i))
+            .collect();
         let socket = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
@@ -501,7 +516,9 @@ fn run() -> Result<(), String> {
                 .exec()
                 .to_string());
         }
-        Operation::Serve { greeter } => return mios_inputd::runtime::serve(global, legacy, args.root, greeter),
+        Operation::Serve { greeter } => {
+            return mios_inputd::runtime::serve(global, legacy, args.root, greeter)
+        }
         #[cfg(target_os = "linux")]
         Operation::BrokerServe => return mios_inputd::broker::serve(),
         #[cfg(target_os = "linux")]

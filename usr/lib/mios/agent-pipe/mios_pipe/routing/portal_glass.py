@@ -1,4 +1,4 @@
-# AI-hint: The Portal's one glass and style for every page agent-pipe draws: style_tokens(merged) resolves [theme.portal_style] (every key of the vendor table -- the installed mios.toml's, each key it lacks filled from the build's snapshot of the same SSOT table that bundle.ts writes into home.js as MIOS_VENDOR_STYLE (vendor_snapshot), so a host whose mios.toml is older than its Portal is never unstyled; style_health names the missing keys and the file, logged once and shown as an Overview notice -- an overlay value only when it has the vendor's type and its unit's range, else the vendor's), glass_css(merged) is the CSS of the home shell's shared part (usr/lib/mios/ts/portal/styles.ts glassCss, ported line for line and held identical by test_mios_portal_home.py): the [theme.shell] corner/padding/fill/outline, every style token as a --mh-* custom property, the dark and light roles from [colors], the surfaces (--mh-glass, --mh-solid, --mh-hover, --mh-line, --mh-dim, --mh-elevation), the desktop's hyprglass glass in both themes (--mh-g-filter/-tint/-spec/-edge) and the .mios-glass class. GET /portal/glass.css serves it with the [colors] projection, without a sign-in (no secret in it), ETag-revalidated, so any page (the sign-in, terminal and desktop pages, the NanoKVM AI Mode overlay) can link it.
+# AI-hint: The Portal's one glass and style for every page agent-pipe draws: resolves [theme.portal_style], filling missing keys from the build's snapshot, and renders it as CSS; style_health names what was missing.
 # AI-related: /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, boot_payload), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py, usr/share/mios/mios.toml
 # AI-functions: js_num, style_var, style_vars, vendor_snapshot, style_health, style_tokens, glass_look, glass_css_of, glass_css, roles_css, glass_head, theme_attr, portal_glass_css
 
@@ -191,8 +191,7 @@ def glass_look(look: Json, edge_pass: Any, edge_width: Any) -> str:
     light_x, light_y = math.sin(angle), math.cos(angle)
     rim_x, rim_y = _round(50 - 50 * light_x), _round(50 + 50 * light_y)
     rim_depth = js_num(_round(width * 3 * 1e3) / 1e3)
-    rim_span = "calc(100% * 2 / 3)"
-    rim_axes = f"{rim_span} {rim_depth}px" if abs(light_y) >= abs(light_x) else f"{rim_depth}px {rim_span}"
+    rim_axes = f"var(--mh-rim-spread) {rim_depth}px" if abs(light_y) >= abs(light_x) else f"{rim_depth}px var(--mh-rim-spread)"
     turn = _real(look.get("bevel_angle"), 0, 360, 0) * math.pi / 180
 
     def off(v: float) -> float:

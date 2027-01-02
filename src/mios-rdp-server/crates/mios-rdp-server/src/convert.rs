@@ -1,3 +1,4 @@
+// AI-hint: CPU colour conversion of captured XRGB8888 into the packed BT.709 I420 layout that the encoder takes; row bands run on scoped threads.
 //! CPU colour conversion of captured XRGB8888 (memory B,G,R,X) into the packed I420 layout the
 //! encoder takes: Y rows (stride), then H/2 rows of [U (stride/2) | V (stride/2)]. BT.709, full or
 //! limited range, 2x2 box-filtered chroma. Row bands run on scoped threads.

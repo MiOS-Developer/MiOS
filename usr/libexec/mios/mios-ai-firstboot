@@ -455,7 +455,7 @@ fi
 
 _db_config_ok=1
 if [ -f "/usr/libexec/mios/seed-db-config.py" ]; then
-    if ! python3 /usr/libexec/mios/seed-db-config.py; then
+    if ! /usr/libexec/mios/seed-db-config.py; then
         _db_config_ok=0
         log "DEGRADED: database config seeding (seed-db-config.py) failed or skipped"
     fi

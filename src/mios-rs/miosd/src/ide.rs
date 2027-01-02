@@ -1,5 +1,5 @@
-// AI-hint: `miosd ide` (also `mios ide`) -- the ONE IDE ([ide]): `allowed` is the mios-ide user Quadlet's ExecCondition ([ide].enabled, the operator's own account, the capability markers its [blade.requires] entry names), `prepare` its ExecStartPre run as the operator (the persistent IDE home, a one-time copy-only import of the code-server data mios-agents served, the SSOT code-server settings and keybindings merged in, the applied login, the [workspace].repos checkouts), `status` what this host serves (the remote_avail "ide" row plus the login state, JSON) and `credentials` the root-only login report (`--show` prints a generated login, never by default).
-// AI-related: usr/share/mios/mios.toml, usr/share/mios/ide/Containerfile, usr/share/containers/systemd/users/mios-ide.container, usr/lib/mios/mios_credentials.py, usr/libexec/mios/mios-credential, tools/native/mios-service-core/src/remote_avail.rs, src/mios-rs/miosd/src/main.rs
+// AI-hint: `miosd ide` (also `mios ide`), the one IDE ([ide]): `allowed` and `prepare` are its Quadlet's ExecCondition and ExecStartPre, `status` reports what this host serves, `credentials` the login, to root only.
+// AI-related: usr/share/mios/mios.toml, usr/share/mios/ide/Containerfile, usr/lib/mios/mios_credentials.py, usr/libexec/mios/mios-credential, tools/native/mios-service-core/src/remote_avail.rs, src/mios-rs/miosd/src/main.rs
 // AI-functions: Action, Ide::load, Ide::from_doc, denied, prepare, merge_settings, import_agents_data, web_dir_problem, status, run
 
 use serde_json::{json, Value as Json};
@@ -335,9 +335,19 @@ pub fn merge_settings(source: &Json, target: Option<&str>) -> Result<Option<Stri
     // The generated IDE commands must reach the editor even with terminal focus.
     // Preserve a user's explicit negative entry and all existing unrelated values.
     let capture = "terminal.integrated.commandsToSkipShell";
-    if let (Some(required), Some(existing)) = (src.get(capture).and_then(Json::as_array), obj.get_mut(capture).and_then(Json::as_array_mut)) {
-        for item in required.iter().filter_map(Json::as_str).filter(|v| !v.starts_with('-')) {
-            if !existing.iter().any(|v| v.as_str() == Some(item) || v.as_str() == Some(&format!("-{item}"))) {
+    if let (Some(required), Some(existing)) = (
+        src.get(capture).and_then(Json::as_array),
+        obj.get_mut(capture).and_then(Json::as_array_mut),
+    ) {
+        for item in required
+            .iter()
+            .filter_map(Json::as_str)
+            .filter(|v| !v.starts_with('-'))
+        {
+            if !existing
+                .iter()
+                .any(|v| v.as_str() == Some(item) || v.as_str() == Some(&format!("-{item}")))
+            {
                 existing.push(Json::String(item.to_owned()));
                 added = true;
             }
@@ -393,13 +403,28 @@ pub fn merge_keybindings(source: &str, target: Option<&str>) -> Result<Option<St
 /// actual data directory, not the operator's unrelated home or skel.
 fn seed_workspace_extension(root: &Path, data: &Path) -> Result<usize, String> {
     let source = root.join("usr/share/mios/extensions/mios-workspace");
-    if !source.is_dir() { return Ok(0); }
-    let manifest: Json = serde_json::from_str(&fs::read_to_string(source.join("package.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    if !source.is_dir() {
+        return Ok(0);
+    }
+    let manifest: Json = serde_json::from_str(
+        &fs::read_to_string(source.join("package.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     if manifest["publisher"] != "mios" || manifest["name"] != "mios-workspace" {
         return Err("unexpected MiOS workspace extension identity".into());
     }
-    let version = manifest["version"].as_str().filter(|v| !v.is_empty() && v.split('.').count() == 3 && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))).ok_or("invalid MiOS workspace extension version")?;
-    let target = data.join("extensions").join(format!("mios.mios-workspace-{version}"));
+    let version = manifest["version"]
+        .as_str()
+        .filter(|v| {
+            !v.is_empty()
+                && v.split('.').count() == 3
+                && v.split('.')
+                    .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .ok_or("invalid MiOS workspace extension version")?;
+    let target = data
+        .join("extensions")
+        .join(format!("mios.mios-workspace-{version}"));
     if fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err("workspace extension target is a symlink".into());
     }
@@ -461,7 +486,11 @@ pub fn web_dir_problem(dir: &Path, me: u32) -> Option<String> {
         Ok(meta) if meta.is_dir() && meta.uid() == me && meta.mode() & 0o7777 == 0o2750 => {
             return None
         }
-        Ok(meta) => format!("has mode {:o} and owner {}", meta.mode() & 0o7777, meta.uid()),
+        Ok(meta) => format!(
+            "has mode {:o} and owner {}",
+            meta.mode() & 0o7777,
+            meta.uid()
+        ),
         Err(e) => e.to_string(),
     };
     Some(format!(
@@ -556,17 +585,15 @@ fn seed_workspace(ide: &Ide) -> Result<bool, String> {
             .map(|repo| (repo.label.as_str(), repo.name.as_str())),
     );
     // Atomic publication without replacing a concurrently created workspace.
-    let tmp = ide
-        .workspaces
-        .join(format!(
-            ".{}.{}.{}",
-            ide.workspace_file,
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
-                .as_nanos()
-        ));
+    let tmp = ide.workspaces.join(format!(
+        ".{}.{}.{}",
+        ide.workspace_file,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos()
+    ));
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -578,8 +605,12 @@ fn seed_workspace(ide: &Ide) -> Result<bool, String> {
         match fs::hard_link(&tmp, &target) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                if existing()? { Ok(false) } else { Err("workspace disappeared concurrently".into()) }
-            },
+                if existing()? {
+                    Ok(false)
+                } else {
+                    Err("workspace disappeared concurrently".into())
+                }
+            }
             Err(e) => Err(format!("{}: {e}", target.display())),
         }
     })();
@@ -958,16 +989,21 @@ clone_timeout_s = 5
     fn keybinding_merge_keeps_operator_remaps_and_adds_missing_shortcuts() {
         let source = r#"[{"key":"ctrl+alt+t","command":"mios.terminal"},{"key":"ctrl+alt+p","command":"workbench.action.showCommands"}]"#;
         let old = r#"[{"key":"CTRL+ALT+T","command":"mine"}]"#;
-        let merged = merge_keybindings(source,Some(old)).unwrap().unwrap();
+        let merged = merge_keybindings(source, Some(old)).unwrap().unwrap();
         let rows: Json = serde_json::from_str(&merged).unwrap();
         assert_eq!(rows[0]["command"], "mine");
         assert_eq!(rows[1]["command"], "workbench.action.showCommands");
-        assert!(merge_keybindings(source,Some(&merged)).unwrap().is_none());
-        assert!(merge_keybindings(source,Some("not JSON")).is_err());
-        let caps = json!({"terminal.integrated.commandsToSkipShell":["mios.terminal","runCommands"]});
-        let old= r#"{"terminal.integrated.commandsToSkipShell":["-mios.terminal","mine"]}"#;
-        let merged:Json=serde_json::from_str(&merge_settings(&caps,Some(old)).unwrap().unwrap()).unwrap();
-        assert_eq!(merged["terminal.integrated.commandsToSkipShell"],json!(["-mios.terminal","mine","runCommands"]));
+        assert!(merge_keybindings(source, Some(&merged)).unwrap().is_none());
+        assert!(merge_keybindings(source, Some("not JSON")).is_err());
+        let caps =
+            json!({"terminal.integrated.commandsToSkipShell":["mios.terminal","runCommands"]});
+        let old = r#"{"terminal.integrated.commandsToSkipShell":["-mios.terminal","mine"]}"#;
+        let merged: Json =
+            serde_json::from_str(&merge_settings(&caps, Some(old)).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            merged["terminal.integrated.commandsToSkipShell"],
+            json!(["-mios.terminal", "mine", "runCommands"])
+        );
     }
 
     #[test]
@@ -989,8 +1025,16 @@ clone_timeout_s = 5
         .unwrap();
         let extension = root.join("usr/share/mios/extensions/mios-workspace");
         fs::create_dir_all(&extension).unwrap();
-        fs::write(extension.join("package.json"), r#"{"publisher":"mios","name":"mios-workspace","version":"1.0.1"}"#).unwrap();
-        fs::write(extension.join("extension.js"), "exports.activate = () => {}").unwrap();
+        fs::write(
+            extension.join("package.json"),
+            r#"{"publisher":"mios","name":"mios-workspace","version":"1.0.1"}"#,
+        )
+        .unwrap();
+        fs::write(
+            extension.join("extension.js"),
+            "exports.activate = () => {}",
+        )
+        .unwrap();
         let mut ide = rooted(d.path());
         ide.web_dir = d.path().join("web");
         ide.repos.clear();
@@ -1013,7 +1057,10 @@ clone_timeout_s = 5
         assert!(installed.join("extension.js").is_file());
         fs::write(installed.join("extension.js"), "existing user copy").unwrap();
         assert_eq!(seed_workspace_extension(&root, &ide.data_dir()).unwrap(), 0);
-        assert_eq!(fs::read_to_string(installed.join("extension.js")).unwrap(), "existing user copy");
+        assert_eq!(
+            fs::read_to_string(installed.join("extension.js")).unwrap(),
+            "existing user copy"
+        );
         assert!(ide.system_mount.is_dir(), "the deployed root's mountpoint");
         fs::create_dir_all(&ide.web_dir).unwrap();
         let mode = |m| fs::set_permissions(&ide.web_dir, fs::Permissions::from_mode(m)).unwrap();

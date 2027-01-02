@@ -94,7 +94,7 @@ def _pg_failed(exc: Exception) -> None:
     then let one bad call keep everybody's events out of the log for _PG_BACKOFF_S."""
     try:
         from psycopg import DataError, IntegrityError, NotSupportedError, ProgrammingError
-        refused: tuple = (DataError, IntegrityError, NotSupportedError, ProgrammingError, UnicodeError)
+        refused: tuple[type[Exception], ...] = (DataError, IntegrityError, NotSupportedError, ProgrammingError, UnicodeError)
     except ImportError:
         refused = (UnicodeError,)
     if isinstance(exc, refused):

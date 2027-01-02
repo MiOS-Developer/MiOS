@@ -1,5 +1,5 @@
 # AI-hint: For tests: what the Settings page offers a person. Runs the page's own code (usr/lib/mios/ts/portal/settings.ts) on this tree's mios.toml in node and reads the fields from the HTML it makes, so a setting the page does not show is a setting that is missing here.
-# AI-related: /usr/lib/mios/ts/portal/settings.ts, /usr/lib/mios/ts/portal/toml.ts, /tests/test-portal-settings.py, /tools/test_configurator_security.py
+# AI-related: /usr/lib/mios/ts/portal/settings.ts, /usr/lib/mios/ts/portal/toml.ts, /src/mios-rs/mios-tests/src/portal/settings_page.rs, /usr/lib/mios/agent-pipe/test_mios_portal.py
 # AI-functions: run_node, fields
 """Skips (unittest.SkipTest) where node is not installed."""
 import json

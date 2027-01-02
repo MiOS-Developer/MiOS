@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: task_926: the policy arbiter is consulted by default and fails closed.
 """task_926: the policy arbiter is consulted by default and fails closed."""
 import asyncio, os, re, sys, tomllib, unittest
 from pathlib import Path
@@ -53,7 +54,8 @@ class ArbiterDefault(unittest.TestCase):
     def test_ssot_default_points_at_local_arbiter(self):
         url = TOML["ai"]["hitl_arbiter_url"]
         port = TOML["ports"]["arbiter"]
-        self.assertEqual(url, f"http://127.0.0.1:{port}")
+        self.assertEqual(url, "http://127.0.0.1:${MIOS_PORTS_ARBITER}")
+        self.assertEqual(P._HITL_ARBITER_URL, f"http://127.0.0.1:{port}")
         self.assertEqual(TOML["ai"]["hitl_arbiter_fail"], "closed")
 
     def test_arbiter_consulted_by_default(self):

@@ -8,6 +8,8 @@ verb sets the live server derives, configures mios_firewall with them + a stub
 DB reader, and asserts the firewall gates byte-faithfully. Exit 0 = green."""
 
 import asyncio
+import os
+import tomllib
 
 import mios_secset
 import mios_firewall
@@ -85,6 +87,19 @@ t, r = mios_firewall._classify_verb_taint("mcp.s.safe", {})
 assert t is False, "MCP tool without a taint declaration does NOT taint"
 t, r = mios_firewall._classify_verb_taint("recall", {})
 assert t is False and r == "", "read-only verb introduces NO taint"
+
+# Every verb that reads a screen is in the shipped taint list; the input verbs are not.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "../../../share/mios/mios.toml"), "rb") as _fh:
+    _ssot = tomllib.load(_fh)
+mios_firewall.configure(taint_verbs=set(_ssot["security"]["taint_verbs"]),
+                        provenance_taint_enable=_ssot["security"]["provenance_taint"])
+for _verb in ("cu_screenshot", "cu_ground", "cu_atspi_query", "cu_window_list",
+              "cu_verify", "pc_screenshot", "cu_act"):
+    assert _verb in _ssot["verbs"], _verb
+    assert mios_firewall._classify_verb_taint(_verb, {})[0] is True, _verb
+assert mios_firewall._classify_verb_taint("cu_click", {})[0] is False
+mios_firewall.configure(taint_verbs=_TAINT, provenance_taint_enable=True)  # restore
 
 mios_firewall.configure(provenance_taint_enable=False)
 t, _ = mios_firewall._classify_verb_taint("web_search", {})

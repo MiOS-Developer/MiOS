@@ -5,9 +5,9 @@ configuration {
     font: "GeistMono Nerd Font Mono 12";
 }
 * {
-    background-color: #28226280;
+    background-color: #36345080;
     text-color: #E7DFD3;
-    border-color: #1A407F;
+    border-color: #425780;
     spacing: 8px;
 }
 window {
@@ -23,7 +23,7 @@ mainbox, inputbar, listview, element, element-text, element-icon {
     background-color: transparent;
 }
 element selected {
-    background-color: #1A407F;
+    background-color: #425780;
     text-color: #E7DFD3;
 }
 entry { placeholder: "Search applications"; }

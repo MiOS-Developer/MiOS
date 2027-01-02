@@ -1,3 +1,4 @@
+// AI-hint: Clipboard (MS-RDPECLIP cliprdr) <-> Wayland selection through ext-data-control-v1 (no focused surface needed).
 //! Clipboard (MS-RDPECLIP cliprdr) <-> Wayland selection through ext-data-control-v1 (no focused
 //! surface needed). Text (CF_UNICODETEXT <-> text/plain;charset=utf-8), HTML ("HTML Format" <->
 //! text/html) and images (CF_DIB / registered "PNG" <-> image/png). Lazy both ways: data moves only

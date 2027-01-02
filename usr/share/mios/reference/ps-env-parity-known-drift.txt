@@ -1,4 +1,4 @@
-# Shared keys where automation/lib/globals.ps1 (rendered by mios-gen render-globals) still differs from env-baseline.txt.
+# AI-hint: Shared keys where automation/lib/globals.ps1 (rendered by mios-gen render-globals) still differs from env-baseline.txt.
 # check_ps_env_parity tolerates exactly these and fails on any other shared-key drift; fix the renderer, then delete the line.
 # Causes: unquoted octal-looking modes lose their leading zero; ${...:-default} placeholders are emitted unexpanded.
 MIOS_CEPHFS_SUBVOLUME_MODE

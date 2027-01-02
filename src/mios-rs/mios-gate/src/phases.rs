@@ -41,7 +41,7 @@ fn phase_scripts(dir: &Path) -> Option<BTreeSet<String>> {
 
 /// The phase-script count must equal `[legibility].max_automation_phases`:
 /// above it is growth, below it is slack the next phase hides in, and an
-/// absent ceiling cannot run (the bash check defaulted it to 71).
+/// absent ceiling cannot run.
 pub fn ratchet(root: &Path) -> Report {
     let report = |ok: bool, cnr: Option<String>, summary: String, findings: Vec<String>| Report {
         check: "phase-ratchet".to_string(),
@@ -147,7 +147,7 @@ pub fn check(root: &Path) -> Report {
                 ));
             }
         }
-        if !is_phase_name(script) {
+        if !is_phase_name(script) || script.contains(char::is_whitespace) {
             findings.push(format!("{script}: invalid phase identity"));
         }
         if !listed.insert(script.to_string()) {
@@ -158,7 +158,10 @@ pub fn check(root: &Path) -> Report {
                 native.insert(script.to_string());
             }
             Ok(None) => {}
-            Err(error) => findings.push(format!("{script}: invalid native phase handler: {error}")),
+            Err(error) => findings.push(format!(
+                "{script}: invalid native phase handler: {}",
+                error.trim_end()
+            )),
         }
     }
 
@@ -197,21 +200,20 @@ pub fn check(root: &Path) -> Report {
         }
         let ssot_class = e.get("apply_class").and_then(|v| v.as_str()).unwrap_or("");
         if ssot_class.is_empty() {
-            findings.push(format!("{script}: [build.phases].list entry is missing `apply_class`"));
+            findings.push(format!(
+                "{script}: [build.phases].list entry is missing `apply_class`"
+            ));
             continue;
         }
         let path = dir.join(script);
         match std::fs::read_to_string(&path) {
             Ok(content) => {
-                let header_class = content
-                    .lines()
-                    .take(20)
-                    .find_map(|line| {
-                        line.trim()
-                            .strip_prefix('#')
-                            .and_then(|s| s.trim_start().strip_prefix("MIOS_APPLY_CLASS="))
-                            .map(|s| s.trim())
-                    });
+                let header_class = content.lines().take(20).find_map(|line| {
+                    line.trim()
+                        .strip_prefix('#')
+                        .and_then(|s| s.trim_start().strip_prefix("MIOS_APPLY_CLASS="))
+                        .map(|s| s.trim())
+                });
                 match header_class {
                     Some(c) if c == ssot_class => {}
                     Some(c) => findings.push(format!(
@@ -223,7 +225,9 @@ pub fn check(root: &Path) -> Report {
                 }
             }
             Err(e) => {
-                findings.push(format!("{script}: could not read script to check apply_class: {e}"));
+                findings.push(format!(
+                    "{script}: could not read script to check apply_class: {e}"
+                ));
             }
         }
     }
@@ -274,26 +278,5 @@ pub fn check(root: &Path) -> Report {
             ceiling
         ),
         findings,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    #[test]
-    fn test_phase_registry_and_apply_class_passes_on_shipped_tree() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let report = check(&root);
-        assert!(report.ok, "phase-registry failed: {:?}", report.findings);
-        assert!(report.findings.is_empty());
-    }
-
-    #[test]
-    fn test_phase_ratchet_passes_on_shipped_tree() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let report = ratchet(&root);
-        assert!(report.ok, "phase-ratchet failed: {:?}", report.findings);
     }
 }

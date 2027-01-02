@@ -22,7 +22,7 @@ const REACHES: [&str; 4] = ["full", "partial", "none", "n/a"];
 const SCROLLBAR_STATES: [&str; 3] = ["visible", "hidden", "always"]; // WT profiles.schema.json scrollbarState enum
 const DENSITY_KEY: &str = "window.density.layout";
 const MODERN_UI_KEY: &str = "workbench.experimental.modernUI";
-const PORTAL_EDGE: &str = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py";
+const PORTAL_EDGE: &str = "src/mios-rs/mios-agent-pipe/src/routing/portal_edge.rs";
 const USAGE: &str = "usage: mios-edge-status [--root DIR] [--bootstrap DIR] [--code-server-root DIR]\n  exit 0 nothing drifted, 1 DRIFT, 2 unclassified, 3 usage error or unreadable SSOT\n";
 
 /// Terminal insets in WT order: left, top, right, bottom.
@@ -799,9 +799,9 @@ fn m_ttyd(cx: &Cx, path: &Path, p: &mut Probe) {
     );
     match fs::read_to_string(cx.root.join(PORTAL_EDGE)) {
         Ok(src)
-            if src
-                .lines()
-                .any(|l| l.starts_with("TTYD_ANCHOR = ") && l.contains(".terminal{")) => {}
+            if src.lines().any(|l| {
+                l.starts_with("const TTYD_ANCHOR: &str = ") && l.contains(".terminal{")
+            }) => {}
         _ => p.drift(
             "ttyd_anchor",
             "missing",
@@ -969,7 +969,7 @@ pub fn run(root: &Path, bootstrap: Option<&Path>, cs_root: Option<&Path>) -> Rep
     rep
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let (mut root, mut bootstrap, mut cs_root) = (
         PathBuf::from("."),
         std::env::var_os("MIOS_BOOTSTRAP_ROOT").map(PathBuf::from),
@@ -1233,14 +1233,11 @@ mod tests {
 
     #[test]
     fn empty_string_never_overrides_any_lower_value() {
-        let mut dst: Table = toml::from_str(
-            "name = \"vendor\"\nport = 8080\nenabled = true\n[nested]\nk = 1\n",
-        )
-        .unwrap();
-        let src: Table = toml::from_str(
-            "name = \"\"\nport = \"\"\nenabled = \"\"\nnested = \"\"\n",
-        )
-        .unwrap();
+        let mut dst: Table =
+            toml::from_str("name = \"vendor\"\nport = 8080\nenabled = true\n[nested]\nk = 1\n")
+                .unwrap();
+        let src: Table =
+            toml::from_str("name = \"\"\nport = \"\"\nenabled = \"\"\nnested = \"\"\n").unwrap();
         deep_merge(&mut dst, src);
         assert_eq!(dst["name"].as_str(), Some("vendor"));
         assert_eq!(dst["port"].as_integer(), Some(8080));

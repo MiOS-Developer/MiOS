@@ -1,6 +1,12 @@
 // AI-hint: Unified systemd and deployment projection library: units, blade capabilities, kernel cmdline, Cockpit, and FreeIPA settings from SSOT.
 //! MiOS Systemd Unit Generator & Golden Master Deviance Oracle.
 
+// main.rs names this crate by its public name in both builds.
+extern crate self as mios_unit_gen;
+/// The program itself, for the binary that hosts it ([build.native.folded]).
+#[path = "main.rs"]
+pub mod cli;
+
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -9,15 +15,13 @@ use thiserror::Error;
 
 pub mod ordering;
 pub mod preset;
-pub mod service_account;
-pub mod unit_bases;
-pub mod tmux_desktop;
 pub mod privilege;
 pub mod role_units;
+pub mod service_account;
+pub mod tmux_desktop;
 pub mod tmux_os;
-pub mod windows_quadlet;
-pub mod user_preset;
 pub mod unit_base;
+pub mod unit_bases;
 use tmux_os::render_tmux_keys;
 
 #[derive(Error, Debug)]
@@ -187,15 +191,20 @@ pub fn validate_units_schema(ssot_toml: &str) -> Result<usize, UnitGenError> {
     let mut checked = 0;
     for (name, val) in units {
         // A bare string is a name alias (`forge = "mios-forge.service"`).
-        let Some(table) = val.as_table() else { continue };
+        let Some(table) = val.as_table() else {
+            continue;
+        };
         let at = |from_header: &str, key: Option<&str>, message: String| {
             let q = format!("[units.\"{name}\"");
             let u = format!("[units.{name}");
             let h0 = find_span(&lines, 0, &q).or_else(|| find_span(&lines, 0, &u));
             let h = h0.clone().and_then(|(l, _, _)| {
-                find_span(&lines, l - 1, &format!(".{from_header}]")).filter(|_| !from_header.is_empty())
+                find_span(&lines, l - 1, &format!(".{from_header}]"))
+                    .filter(|_| !from_header.is_empty())
             });
-            let (hl, hc, ht) = h.or(h0).unwrap_or((1, 1, lines.first().unwrap_or(&"").to_string()));
+            let (hl, hc, ht) = h
+                .or(h0)
+                .unwrap_or((1, 1, lines.first().unwrap_or(&"").to_string()));
             let (line, column, source_line) = key
                 .and_then(|k| {
                     let (_, _, _) = (hl, hc, &ht);
@@ -203,7 +212,11 @@ pub fn validate_units_schema(ssot_toml: &str) -> Result<usize, UnitGenError> {
                     while i < lines.len() && !(i > hl && lines[i].starts_with('[')) {
                         let t = lines[i].trim_start();
                         if t.starts_with(k) || t.starts_with(&format!("\"{k}\"")) {
-                            return Some((i + 1, lines[i].len() - t.len() + 1, lines[i].to_string()));
+                            return Some((
+                                i + 1,
+                                lines[i].len() - t.len() + 1,
+                                lines[i].to_string(),
+                            ));
                         }
                         i += 1;
                     }
@@ -220,20 +233,47 @@ pub fn validate_units_schema(ssot_toml: &str) -> Result<usize, UnitGenError> {
         };
         let def: UnitDef = val.clone().try_into().map_err(|e: toml::de::Error| {
             let msg = e.message().to_string();
-            let sec = ["Unit", "Service", "Install", "Timer", "Path", "Socket", "Mount", "Slice", "Scope"]
-                .into_iter()
-                .find(|s| table.get(*s).and_then(|v| v.as_table()).is_some_and(|t| {
-                    t.values().any(|v| !matches!(v, toml::Value::String(_) | toml::Value::Integer(_) | toml::Value::Boolean(_) | toml::Value::Array(_)))
-                }))
-                .unwrap_or("");
+            let sec = [
+                "Unit", "Service", "Install", "Timer", "Path", "Socket", "Mount", "Slice", "Scope",
+            ]
+            .into_iter()
+            .find(|s| {
+                table.get(*s).and_then(|v| v.as_table()).is_some_and(|t| {
+                    t.values().any(|v| {
+                        !matches!(
+                            v,
+                            toml::Value::String(_)
+                                | toml::Value::Integer(_)
+                                | toml::Value::Boolean(_)
+                                | toml::Value::Array(_)
+                        )
+                    })
+                })
+            })
+            .unwrap_or("");
             let key = table.get(sec).and_then(|v| v.as_table()).and_then(|t| {
                 t.iter()
-                    .find(|(_, v)| !matches!(v, toml::Value::String(_) | toml::Value::Integer(_) | toml::Value::Boolean(_) | toml::Value::Array(_)))
+                    .find(|(_, v)| {
+                        !matches!(
+                            v,
+                            toml::Value::String(_)
+                                | toml::Value::Integer(_)
+                                | toml::Value::Boolean(_)
+                                | toml::Value::Array(_)
+                        )
+                    })
                     .map(|(k, _)| k.clone())
             });
-            let top = table.iter().find(|(k, v)| v.is_table() && !k.chars().next().is_some_and(|c| c.is_uppercase())).map(|(k, _)| k.clone());
+            let top = table
+                .iter()
+                .find(|(k, v)| v.is_table() && !k.chars().next().is_some_and(|c| c.is_uppercase()))
+                .map(|(k, _)| k.clone());
             let key = key.or(top);
-            at(sec, key.as_deref(), format!("is not a unit definition: {msg}"))
+            at(
+                sec,
+                key.as_deref(),
+                format!("is not a unit definition: {msg}"),
+            )
         })?;
         // Each section belongs to exactly one unit type.
         let ty = unit_type(name);
@@ -247,15 +287,26 @@ pub fn validate_units_schema(ssot_toml: &str) -> Result<usize, UnitGenError> {
             ("Scope", def.scope.is_some(), "scope"),
         ] {
             if present && ty != owner && !ty.is_empty() {
-                return Err(at(sec, None, format!("section [{sec}] is only valid in a .{owner} unit, not .{ty}")));
+                return Err(at(
+                    sec,
+                    None,
+                    format!("section [{sec}] is only valid in a .{owner} unit, not .{ty}"),
+                ));
             }
         }
         // The upstream package supplies triggers for external preset-only rows.
         let preset_only = def.external == Some(true) && !table.values().any(toml::Value::is_table);
         if ty == "path" && !preset_only {
-            let path_sec = table.get("Path").and_then(|v| v.as_table()).ok_or_else(|| {
-                at("Path", None, "a .path unit must define a [Path] section".to_string())
-            })?;
+            let path_sec = table
+                .get("Path")
+                .and_then(|v| v.as_table())
+                .ok_or_else(|| {
+                    at(
+                        "Path",
+                        None,
+                        "a .path unit must define a [Path] section".to_string(),
+                    )
+                })?;
             const PATH_TRIGGERS: &[&str] = &[
                 "PathExists",
                 "PathExistsGlob",
@@ -268,12 +319,16 @@ pub fn validate_units_schema(ssot_toml: &str) -> Result<usize, UnitGenError> {
                 if let Some(val) = path_sec.get(trigger) {
                     let entries: Vec<&str> = match val {
                         toml::Value::String(s) => vec![s.as_str()],
-                        toml::Value::Array(arr) => arr.iter().filter_map(toml::Value::as_str).collect(),
+                        toml::Value::Array(arr) => {
+                            arr.iter().filter_map(toml::Value::as_str).collect()
+                        }
                         _ => Vec::new(),
                     };
                     for entry in entries {
                         let trimmed = entry.trim();
-                        if trimmed.is_empty() || (!trimmed.starts_with('/') && !trimmed.starts_with('%')) {
+                        if trimmed.is_empty()
+                            || (!trimmed.starts_with('/') && !trimmed.starts_with('%'))
+                        {
                             return Err(at(
                                 "Path",
                                 Some(trigger),
@@ -298,7 +353,11 @@ pub fn validate_units_schema(ssot_toml: &str) -> Result<usize, UnitGenError> {
                 for (k, v) in t {
                     if let toml::Value::Array(a) = v {
                         if a.iter().any(|i| !i.is_str()) {
-                            return Err(at(sec, Some(k), format!("[{sec}] {k} must be an array of strings")));
+                            return Err(at(
+                                sec,
+                                Some(k),
+                                format!("[{sec}] {k} must be an array of strings"),
+                            ));
                         }
                     }
                 }
@@ -638,46 +697,21 @@ pub fn load_cpu_mitigations_policy(
     root: &Path,
     toml_override: Option<&Path>,
 ) -> Result<CpuMitigationsPolicy, UnitGenError> {
-    if let Some(p) = toml_override {
-        let s = fs::read_to_string(p)?;
-        return CpuMitigationsPolicy::from_ssot_str(&s);
-    }
-    let local = root.join(SSOT);
-    if local.is_file() {
-        let s = fs::read_to_string(&local)?;
-        return CpuMitigationsPolicy::from_ssot_str(&s);
-    }
-    if let Ok(m) = std::env::var("MIOS_ROOT") {
-        let p = Path::new(&m).join(SSOT);
-        if p.is_file() {
-            let s = fs::read_to_string(&p)?;
-            return CpuMitigationsPolicy::from_ssot_str(&s);
-        }
-    }
-    let cur = Path::new(SSOT);
-    if cur.is_file() {
-        let s = fs::read_to_string(cur)?;
-        return CpuMitigationsPolicy::from_ssot_str(&s);
-    }
-    if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
-        let p = Path::new(&manifest_dir).join("../../..").join(SSOT);
-        if p.is_file() {
-            let s = fs::read_to_string(&p)?;
-            return CpuMitigationsPolicy::from_ssot_str(&s);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors() {
-            let cand = ancestor.join(SSOT);
-            if cand.is_file() {
-                let s = fs::read_to_string(&cand)?;
-                return CpuMitigationsPolicy::from_ssot_str(&s);
-            }
-        }
-    }
-    Err(UnitGenError::GoldenMaster(
-        "cannot locate usr/share/mios/mios.toml SSOT".into(),
-    ))
+    CpuMitigationsPolicy::from_ssot_str(&read_ssot(root, toml_override)?)
+}
+
+/// The settings of the tree being projected, never of another tree that happens to be near the program.
+fn read_ssot(root: &Path, toml_override: Option<&Path>) -> Result<String, UnitGenError> {
+    read_named(toml_override.unwrap_or(&root.join(SSOT)))
+}
+
+fn read_named(path: &Path) -> Result<String, UnitGenError> {
+    fs::read_to_string(path).map_err(|e| named(path, e))
+}
+
+/// The error with the path it is about, which the system's own message leaves out.
+fn named(path: &Path, error: std::io::Error) -> UnitGenError {
+    std::io::Error::new(error.kind(), format!("{}: {error}", path.display())).into()
 }
 
 pub const COCKPIT_CONF: &str = "etc/cockpit/cockpit.conf";
@@ -699,7 +733,6 @@ pub enum DeploymentKind {
     UkiCmdline,
     Cockpit,
     HaBackendPreset,
-    UserPreset,
     IpaEnroll,
     BootcInstall,
     Keybindings,
@@ -838,9 +871,15 @@ pub fn render_keybindings_for(
     let modifier = string(config, "desktop_modifier")?;
     let direct_modifier = string(config, "vscode_direct_modifier")?;
     if direct_modifier != "ctrl+alt" {
-        return Err(UnitGenError::GoldenMaster("vscode_direct_modifier must preserve the mobile-safe Ctrl+Alt pair".into()));
+        return Err(UnitGenError::GoldenMaster(
+            "vscode_direct_modifier must preserve the mobile-safe Ctrl+Alt pair".into(),
+        ));
     }
-    let desktop_editor_modifier = modifier.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join("+");
+    let desktop_editor_modifier = modifier
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join("+");
     let accelerator = string(config, "desktop_accelerator")?;
     let header =
         "# AI-hint: Generated from mios.toml [keybindings] by mios-unit-gen keybindings.\n";
@@ -938,12 +977,18 @@ pub fn render_keybindings_for(
         {
             let key = string(binding, "key")?;
             let command = string(binding, "command")?;
-            if key.len() != 1 || !key.as_bytes()[0].is_ascii_lowercase()
-                || !direct_keys.insert(key.clone()) || !command.starts_with("workbench.")
+            if key.len() != 1
+                || !key.as_bytes()[0].is_ascii_lowercase()
+                || !direct_keys.insert(key.clone())
+                || !command.starts_with("workbench.")
             {
-                return Err(UnitGenError::GoldenMaster(format!("invalid or duplicate direct IDE shortcut: {key} {command}")));
+                return Err(UnitGenError::GoldenMaster(format!(
+                    "invalid or duplicate direct IDE shortcut: {key} {command}"
+                )));
             }
-            editor.push(serde_json::json!({"key":format!("{direct_modifier}+{key}"),"command":command}));
+            editor.push(
+                serde_json::json!({"key":format!("{direct_modifier}+{key}"),"command":command}),
+            );
         }
         // Global workspace keys lead the list: VS Code evaluates keybindings
         // bottom-up, so the later `!mios.workspaceReady` Ctrl+Alt+T fallback
@@ -984,7 +1029,9 @@ pub fn render_keybindings_for(
         .as_array()
         .ok_or_else(|| UnitGenError::GoldenMaster("invalid vscode_capture_commands".into()))?
     {
-        let value = command.as_str().filter(|value| !value.is_empty() && !value.starts_with('-'))
+        let value = command
+            .as_str()
+            .filter(|value| !value.is_empty() && !value.starts_with('-'))
             .ok_or_else(|| UnitGenError::GoldenMaster("invalid IDE capture command".into()))?;
         if !passthrough.contains(&value.to_owned()) {
             passthrough.push(value.to_owned());
@@ -1134,7 +1181,9 @@ pub fn render_disk_yaml(ssot: &str) -> Result<String, UnitGenError> {
         .as_str()
         .filter(|v| !v.is_empty())
         .ok_or_else(|| {
-            UnitGenError::GoldenMaster("[bootc_install].root_label must be a non-empty string".into())
+            UnitGenError::GoldenMaster(
+                "[bootc_install].root_label must be a non-empty string".into(),
+            )
         })?;
     let verity = config_value(install, "bootc_install", "root_verity")?
         .as_bool()
@@ -1288,7 +1337,9 @@ fn blade_cap_list(doc: &toml::Value, key: &str) -> Result<Vec<String>, UnitGenEr
     for item in arr {
         let cap = item
             .as_str()
-            .ok_or_else(|| UnitGenError::GoldenMaster(format!("[blade].{key}: entries must be strings")))?
+            .ok_or_else(|| {
+                UnitGenError::GoldenMaster(format!("[blade].{key}: entries must be strings"))
+            })?
             .trim();
         blade_cap_check(key, "-", cap)?;
         out.push(cap.to_owned());
@@ -1334,7 +1385,10 @@ pub fn render_blade_dropins(ssot: &str) -> Result<BTreeMap<String, String>, Unit
     }
     // [blade.hardware_roles]: the drop-in sits on the unit itself, so a hardware-facing
     // unit is gated the day it lands. Both lines are false on a hosted node.
-    let marker = doc.get("blade").and_then(|b| b.get("bare_metal_marker")).and_then(|v| v.as_str());
+    let marker = doc
+        .get("blade")
+        .and_then(|b| b.get("bare_metal_marker"))
+        .and_then(|v| v.as_str());
     for (unit, roles) in blade_cap_table(&doc, "hardware_roles")? {
         let marker = marker
             .filter(|m| m.starts_with('/') && m.bytes().all(|c| c.is_ascii_graphic()))
@@ -1355,7 +1409,11 @@ pub fn render_blade_dropins(ssot: &str) -> Result<BTreeMap<String, String>, Unit
     // opt-in alternative, so an any_of unit places by its archetype-granted caps.
     let mut placement = requires.clone();
     for (service, caps) in &any_of {
-        let granted: Vec<String> = caps.iter().filter(|c| !opt_in.contains(*c)).cloned().collect();
+        let granted: Vec<String> = caps
+            .iter()
+            .filter(|c| !opt_in.contains(*c))
+            .cloned()
+            .collect();
         placement.insert(service.clone(), granted);
     }
     let mut selectors = String::from(
@@ -1481,7 +1539,7 @@ pub fn render_uki_cmdline_with_toml(
     let policy = load_cpu_mitigations_policy(root, toml_override)?;
     let directory = root.join("usr/lib/bootc/kargs.d");
     let mut files = Vec::new();
-    for entry in fs::read_dir(&directory)? {
+    for entry in fs::read_dir(&directory).map_err(|e| named(&directory, e))? {
         let path = entry?.path();
         if path.extension().is_some_and(|e| e == "toml") {
             files.push(path);
@@ -1491,7 +1549,7 @@ pub fn render_uki_cmdline_with_toml(
     let mut tokens = Vec::new();
     let mut last_values: BTreeMap<String, String> = BTreeMap::new();
     for file in files {
-        let doc: toml::Value = fs::read_to_string(&file)?
+        let doc: toml::Value = read_named(&file)?
             .parse()
             .map_err(|e| UnitGenError::GoldenMaster(format!("{}: {e}", file.display())))?;
         if let Some(value) = doc.get("kargs") {
@@ -1555,23 +1613,15 @@ pub fn project_deployment(
     toml_override: Option<&Path>,
 ) -> Result<usize, UnitGenError> {
     let files = match kind {
-        DeploymentKind::Keybindings => render_keybindings(&fs::read_to_string(
-            toml_override.unwrap_or(&root.join(SSOT)),
-        )?)?,
+        DeploymentKind::Keybindings => render_keybindings(&read_ssot(root, toml_override)?)?,
         DeploymentKind::RoleUnits => BTreeMap::from([(
             role_units::ROLE_UNITS_JSON.to_owned(),
-            role_units::render_role_units(&fs::read_to_string(
-                toml_override.unwrap_or(&root.join(SSOT)),
-            )?)?,
+            role_units::render_role_units(&read_ssot(root, toml_override)?)?,
         )]),
-        DeploymentKind::BladeDropins => render_blade_dropins(&fs::read_to_string(
-            toml_override.unwrap_or(&root.join(SSOT)),
-        )?)?,
+        DeploymentKind::BladeDropins => render_blade_dropins(&read_ssot(root, toml_override)?)?,
         DeploymentKind::BladeKarg => BTreeMap::from([(
             BLADE_KARG.to_owned(),
-            render_blade_karg(&fs::read_to_string(
-                toml_override.unwrap_or(&root.join(SSOT)),
-            )?)?,
+            render_blade_karg(&read_ssot(root, toml_override)?)?,
         )]),
         DeploymentKind::UkiCmdline => BTreeMap::from([(
             UKI_CMDLINE.to_owned(),
@@ -1579,36 +1629,21 @@ pub fn project_deployment(
         )]),
         DeploymentKind::Cockpit => BTreeMap::from([(
             COCKPIT_CONF.to_owned(),
-            render_cockpit(&fs::read_to_string(
-                toml_override.unwrap_or(&root.join(SSOT)),
-            )?)?,
+            render_cockpit(&read_ssot(root, toml_override)?)?,
         )]),
         DeploymentKind::HaBackendPreset => BTreeMap::from([(
             HA_BACKEND_PRESET.to_owned(),
             render_ha_backend_preset(
-                &fs::read_to_string(toml_override.unwrap_or(&root.join(SSOT)))?,
-                &fs::read_to_string(root.join(HA_BACKEND_PRESET))?,
+                &read_ssot(root, toml_override)?,
+                &read_named(&root.join(HA_BACKEND_PRESET))?,
             )?,
         )]),
-        DeploymentKind::UserPreset => {
-            let ssot = fs::read_to_string(toml_override.unwrap_or(&root.join(SSOT)))?;
-            let bad = user_preset::user_scope_violations(&ssot, Some(root))?;
-            if !bad.is_empty() {
-                return Err(UnitGenError::GoldenMaster(bad.join("\n")));
-            }
-            BTreeMap::from([(
-                user_preset::USER_PRESET.to_owned(),
-                user_preset::render_user_preset(&ssot)?,
-            )])
-        }
         DeploymentKind::IpaEnroll => BTreeMap::from([(
             IPA_ENROLL_ENV.to_owned(),
-            render_ipa_enroll(&fs::read_to_string(
-                toml_override.unwrap_or(&root.join(SSOT)),
-            )?)?,
+            render_ipa_enroll(&read_ssot(root, toml_override)?)?,
         )]),
         DeploymentKind::BootcInstall => {
-            let ssot = fs::read_to_string(toml_override.unwrap_or(&root.join(SSOT)))?;
+            let ssot = read_ssot(root, toml_override)?;
             BTreeMap::from([
                 (BOOTC_INSTALL_CONF.to_owned(), render_bootc_install(&ssot)?),
                 (REPART_ROOT_CONF.to_owned(), render_repart_root(&ssot)?),
@@ -2059,7 +2094,10 @@ fn render_units_mode(
     let exports = Exports::new();
     let mut rendered = BTreeMap::new();
 
-    let roster = root.security.as_ref().and_then(|s| s.privileged_units.as_ref());
+    let roster = root
+        .security
+        .as_ref()
+        .and_then(|s| s.privileged_units.as_ref());
     let unconfined_units: Vec<String> = root
         .security
         .as_ref()
@@ -2382,7 +2420,7 @@ pub fn projection_ceiling(ssot_toml: &str, key: &str) -> Result<Option<usize>, U
 /// the paths whose content changed. A registered (drifting) unit is left alone:
 /// its declaration is the stale side, and the file on disk is what boots.
 pub fn write_projection(root: &Path, user: bool) -> Result<Vec<String>, UnitGenError> {
-    let ssot = fs::read_to_string(root.join("usr/share/mios/mios.toml"))?;
+    let ssot = read_ssot(root, None)?;
     let rendered = if user {
         project_user_units(&ssot)?
     } else {
@@ -2478,7 +2516,7 @@ struct ImportSection {
 /// with no blank line above it, `Key = value` spacing, a duplicated section,
 /// an unresolved port placeholder) is an error naming the first difference.
 pub fn import_unit(
-    ssot_toml: &str,
+    ssot: &toml::Value,
     table: &str,
     name: &str,
     body: &str,
@@ -2642,7 +2680,6 @@ pub fn import_unit(
             have.lines().nth(line).unwrap_or("")
         )));
     }
-    let ssot: toml::Value = toml::from_str(ssot_toml)?;
     let tbl = doc.as_table_mut().expect("checked above");
     // Whatever the tracked projection resolves (the account names); port and
     // network placeholders stay for the bake renderer, so they are no rewrite.
@@ -2675,7 +2712,7 @@ pub fn project_user(root: &Path) -> Result<Projection, UnitGenError> {
     project_scope(root, true)
 }
 fn project_scope(root: &Path, user: bool) -> Result<Projection, UnitGenError> {
-    let ssot = fs::read_to_string(root.join("usr/share/mios/mios.toml"))?;
+    let ssot = read_ssot(root, None)?;
     let rendered = if user {
         project_user_units(&ssot)?
     } else {
@@ -2767,7 +2804,10 @@ mod blade_fanout_tests {
     #[test]
     fn only_the_declared_fan_out_of_a_template_counts_as_declared() {
         const USER: &str = "usr/lib/systemd/user";
-        let template = ("usr/share/mios/dropins/blade-service-plane.conf", "[Unit]\n");
+        let template = (
+            "usr/share/mios/dropins/blade-service-plane.conf",
+            "[Unit]\n",
+        );
         let ide = "mios-ide.service.d/50-blade-service-plane.conf";
         let undeclared = |tag: &str, scope_user: bool, path: String, body: &str| {
             let root = tree(
@@ -2783,11 +2823,23 @@ mod blade_fanout_tests {
         let path = format!("usr/lib/systemd/system/{system}");
         assert!(undeclared("sys", false, path, "[Unit]\n").is_empty());
         // Negative controls: edited, wrong scope, not required, and an ordinary undeclared unit.
-        assert_eq!(undeclared("edit", true, format!("{USER}/{ide}"), "[Unit]\nX=1\n"), [ide]);
-        assert_eq!(undeclared("scope", true, format!("{USER}/{system}"), "[Unit]\n"), [system]);
+        assert_eq!(
+            undeclared("edit", true, format!("{USER}/{ide}"), "[Unit]\nX=1\n"),
+            [ide]
+        );
+        assert_eq!(
+            undeclared("scope", true, format!("{USER}/{system}"), "[Unit]\n"),
+            [system]
+        );
         let other = "mios-other.service.d/50-blade-service-plane.conf";
-        assert_eq!(undeclared("req", true, format!("{USER}/{other}"), "[Unit]\n"), [other]);
-        assert_eq!(undeclared("unit", true, format!("{USER}/x.service"), "[Unit]\n"), ["x.service"]);
+        assert_eq!(
+            undeclared("req", true, format!("{USER}/{other}"), "[Unit]\n"),
+            [other]
+        );
+        assert_eq!(
+            undeclared("unit", true, format!("{USER}/x.service"), "[Unit]\n"),
+            ["x.service"]
+        );
     }
 }
 
@@ -2821,7 +2873,10 @@ mod tests {
         let actions = doc["keybindings"]["actions"].as_array().unwrap().len();
         let workspace = doc["keybindings"]["vscode_workspace"].as_array().unwrap();
         assert!(actions > 0);
-        let direct = doc["keybindings"]["vscode_direct_commands"].as_array().unwrap().len();
+        let direct = doc["keybindings"]["vscode_direct_commands"]
+            .as_array()
+            .unwrap()
+            .len();
         let rows = editor.as_array().unwrap();
         assert_eq!(rows.len(), workspace.len() + actions * 3 + direct);
         for (row, binding) in rows.iter().zip(workspace) {
@@ -2829,17 +2884,53 @@ mod tests {
             assert_eq!(row["key"], binding["key"].as_str().unwrap().to_lowercase());
             assert!(row.get("when").is_none());
         }
-        assert_eq!(rows.iter().filter(|row| row["when"] == "!terminalFocus").count(), actions);
-        for key in ["ctrl+alt+t", "ctrl+alt+a", "ctrl+alt+g", "ctrl+alt+m", "ctrl+alt+p", "ctrl+alt+o", "ctrl+alt+shift+t"] {
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row["when"] == "!terminalFocus")
+                .count(),
+            actions
+        );
+        for key in [
+            "ctrl+alt+t",
+            "ctrl+alt+a",
+            "ctrl+alt+g",
+            "ctrl+alt+m",
+            "ctrl+alt+p",
+            "ctrl+alt+o",
+            "ctrl+alt+shift+t",
+        ] {
             assert!(rows.iter().any(|row| row["key"] == key), "{key}");
         }
-        let fallback = rows.iter().position(|row| row["key"] == "ctrl+alt+t" && row["when"] == "!mios.workspaceReady").unwrap();
-        let global = rows.iter().position(|row| row["key"] == "ctrl+alt+t" && row.get("when").is_none()).unwrap();
-        assert!(global < fallback, "the not-ready fallback must follow the global workspace key");
-        let settings: serde_json::Value = serde_json::from_str(&profiles["usr/share/mios/keybindings/vscode-settings.json"]).unwrap();
-        assert!(settings["terminal.integrated.commandsToSkipShell"].as_array().unwrap().iter().any(|row| row == "mios.terminal"));
-        assert!(settings["terminal.integrated.commandsToSkipShell"].as_array().unwrap().iter().any(|row| row == "runCommands"));
-        let duplicate = ssot.replacen("{ key = \"p\", command = \"workbench.action.showCommands\" }", "{ key = \"a\", command = \"workbench.action.showCommands\" }", 1);
+        let fallback = rows
+            .iter()
+            .position(|row| row["key"] == "ctrl+alt+t" && row["when"] == "!mios.workspaceReady")
+            .unwrap();
+        let global = rows
+            .iter()
+            .position(|row| row["key"] == "ctrl+alt+t" && row.get("when").is_none())
+            .unwrap();
+        assert!(
+            global < fallback,
+            "the not-ready fallback must follow the global workspace key"
+        );
+        let settings: serde_json::Value =
+            serde_json::from_str(&profiles["usr/share/mios/keybindings/vscode-settings.json"])
+                .unwrap();
+        assert!(settings["terminal.integrated.commandsToSkipShell"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row == "mios.terminal"));
+        assert!(settings["terminal.integrated.commandsToSkipShell"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row == "runCommands"));
+        let duplicate = ssot.replacen(
+            "{ key = \"p\", command = \"workbench.action.showCommands\" }",
+            "{ key = \"a\", command = \"workbench.action.showCommands\" }",
+            1,
+        );
         assert!(super::render_keybindings(&duplicate).is_err());
     }
 
@@ -3170,7 +3261,13 @@ Environment = ["H=${MIOS_PORT_IGPU:-11436}", "E=$${MIOS_PORTS_AGENT_PIPE}"]
     #[test]
     fn test_import_round_trips_layout() {
         let unit = "# AI-hint: x\n\n[Unit]\nDescription=x\nAfter=a.service\nAfter=b.service\n# why c\nAfter=c.service\n\n\n# above service\n[Service]\nExecStart=/bin/x \\\n  --flag 'q'\nEnvironment=\n# tail\n\n[Install]\nWantedBy=multi-user.target\n";
-        let (decl, changes) = import_unit("", "units", "x.service", unit).unwrap();
+        let (decl, changes) = import_unit(
+            &toml::Value::Table(toml::Table::new()),
+            "units",
+            "x.service",
+            unit,
+        )
+        .unwrap();
         assert!(!changes);
         assert!(
             decl.contains("After = ['a.service', 'b.service']"),
@@ -3192,14 +3289,20 @@ Environment = ["H=${MIOS_PORT_IGPU:-11436}", "E=$${MIOS_PORTS_AGENT_PIPE}"]
             "A=1\n",
         ] {
             assert!(
-                import_unit("", "units", "bad.service", bad).is_err(),
+                import_unit(
+                    &toml::Value::Table(toml::Table::new()),
+                    "units",
+                    "bad.service",
+                    bad
+                )
+                .is_err(),
                 "{bad:?}"
             );
         }
         // A port placeholder is the tracked form (the bake renderer resolves it),
         // so importing it is no rewrite ...
         let (_, changes) = import_unit(
-            "[ports]\nhermes = 8720\n",
+            &"[ports]\nhermes = 8720\n".parse().unwrap(),
             "units",
             "p.service",
             "[Service]\nEnvironment=PORT=${MIOS_PORTS_HERMES:-8720}\n",
@@ -3211,7 +3314,7 @@ Environment = ["H=${MIOS_PORT_IGPU:-11436}", "E=$${MIOS_PORTS_AGENT_PIPE}"]
         );
         // ... while an account placeholder the projection resolves is one.
         let (_, changes) = import_unit(
-            "[identity]\nusername = \"operator\"\n",
+            &"[identity]\nusername = \"operator\"\n".parse().unwrap(),
             "units",
             "p.service",
             "[Service]\nUser=${MIOS_IDENTITY_USERNAME}\n",
@@ -3358,7 +3461,9 @@ WantedBy = "multi-user.target"
         let e = validate_units_schema(&bad_type).unwrap_err().to_string();
         assert!(e.contains("--> mios.toml:4:1") && e.contains("Type"), "{e}");
         let wrong_section = GOOD.replace("a.service", "a.timer");
-        let e = validate_units_schema(&wrong_section).unwrap_err().to_string();
+        let e = validate_units_schema(&wrong_section)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("only valid in a .service unit"), "{e}");
         assert!(render_units(&wrong_section).is_err());
     }

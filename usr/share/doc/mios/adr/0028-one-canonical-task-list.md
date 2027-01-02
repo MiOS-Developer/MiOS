@@ -140,7 +140,7 @@ How the rewrite decides a token, and what it keeps:
   corpus carries a landing by the comment's hash, which the rewrite changes: `mios-manual rehash` moves each
   rewritten comment's ledger rows and `mios-src` doc markers to its new hash, so `distill` does not land the
   same prose twice.
-- **The frozen-list gates.** `tools/check-tasks.py` reads the rewritten frozen lists: TASKS.md rows and
+- **The frozen-list gates.** The `mios-gate` task checks read the rewritten frozen lists: TASKS.md rows and
   sections by `task_<number>`; AGY-TASKS.md headings by `task_<number>` (a range banner is one task now).
   `[tasks].schema_from` names the first task the schema is demanded of and `schema_also` the ones created
   after it but filed before it, so the demanded set is exactly the one the AGY number floor described.
@@ -180,7 +180,7 @@ Done when:
    evidence on every completed record, canonical serialization (LF only), no retired or second store, the
    frozen history rebuilds, the migrated count and identity digest hold, no archived edge is a block, overrides
    validate, and `TASKS.md` equals its render.
-2. `tests/drift-gate-negatives.sh test_task_store` plants a duplicate id, a hand-edited `TASKS.md` task line,
+2. `check_task_store`'s fault in `src/mios-rs/mios-tests/src/repo_checks/faults/` plants a duplicate id, a hand-edited `TASKS.md` task line,
    a dropped record, a retired `.devloop/tasks.jsonl`, an edited frozen slice, an archived edge back in
    `depends_on`, a count-keeping swap of task_3369, task_3399 without its alias, a rewritten provenance key and a
    CRLF line; each fails naming the plant, and a copy of the task files with no sibling checkout beside it passes.

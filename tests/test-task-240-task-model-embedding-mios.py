@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: task_240: [field.model_store] declares the offline model store from SSOT keys, resolved checksums.
 """task_240: [field.model_store] declares the offline model store from SSOT keys, resolved checksums."""
 import pathlib, tomllib, unittest
 

@@ -77,7 +77,7 @@ than trusting the shape.
 
 #### <a name="62_environment_vs_artifact"></a>62.Environment vs Artifact: What a Test May Skip On
 
-`tests/test-sandbox-seccomp.sh` runs in two tiers because only one of them can
+`src/mios-rs/mios-tests/src/security_accounts/sandboxes.rs` runs in two tiers because only one of them can
 run everywhere. The generator and refusal tiers are **artifact** checks -- they
 prove the filter builds, names this host's audit arch, has exactly one compare
 per denied syscall, refuses an unsupported architecture, and that the wrapper
@@ -117,7 +117,7 @@ the `mios-sandbox-exec` prefix. The real flag set, from
 
 `--unshare-all` unshares user, ipc, pid, net, uts and cgroup namespaces;
 `--share-net` re-adds the network only for tiers with `network = true`.
-`tests/test-task-253-sandbox-one-argv.py` fails if a second hand-written flag
+`src/mios-rs/mios-tests/src/security_accounts/sandboxes.rs` fails if a second hand-written flag
 list reappears or this block drifts from `--print-argv`.
 
 #### <a name="62_landlock_cred_handoff"></a>62.Landlock, Seccomp, and Credential Handoff Boundaries for Tool Children
@@ -137,7 +137,7 @@ Tool and subagent children inherit three layered boundaries before user code run
    container or kernel omits Landlock, path validation and the read-only mount
    namespace remain mandatory rather than degrading to unrestricted writes.
 2. **Syscall Surface (cBPF Seccomp Floor).**
-   The baseline denylist in `mios_pipe.access.seccomp.BASELINE_DENY` blocks
+   The baseline denylist built into `mios-seccomp-filter` blocks
    privilege, namespace, module, and kernel-keyring syscalls (`ptrace`,
    `mount`, `umount2`, `pivot_root`, `chroot`, `init_module`, `finit_module`,
    `delete_module`, `kexec_load`, `kexec_file_load`, `bpf`, `perf_event_open`,

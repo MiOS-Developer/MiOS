@@ -1,4 +1,4 @@
-// AI-hint: Controller navigation grammar (steps I2, I3): [keybindings.global.controller.nav] profiles with inherits, [tap, hold] values, the repeat table, flick thresholds, the key:/pointer:/tmux: projections and their validation, explicit console action adapters sharing desktop ownership gestures, the verified foreground-app layer ([nav.apps.<name>], camera profiles) and the Linux console byte translation of a key: stroke.
+// AI-hint: Controller navigation grammar: the [keybindings.global.controller.nav] profiles with tap, hold, repeat and flick, their key:, pointer: and tmux: projections, the foreground-app layer and the console's byte translation.
 // AI-related: usr/share/mios/mios.toml [keybindings.global.controller.nav], tools/native/mios-inputd/src/router.rs, docs/design/mios-global-bindings-final.md (section 3)
 // AI-functions: NavConfig::from_value, NavConfig::profile_name, NavConfig::app_profile, NavConfig::text, MapGestures::new, pad_label, parse_key_chord, stroke, keysym, vt_bytes, validate_tmux
 use serde::Serialize;
@@ -87,7 +87,10 @@ const BUTTON_NAMES: [(&str, u16); 17] = [
 ];
 /// The evdev code of a positional button name (BTN_SOUTH .. BTN_DPAD_RIGHT).
 pub fn button_code(name: &str) -> Option<u16> {
-    BUTTON_NAMES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
+    BUTTON_NAMES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, c)| *c)
 }
 pub const BTN_DPAD_UP: u16 = 0x220;
 pub const BTN_DPAD_DOWN: u16 = 0x221;
@@ -346,13 +349,17 @@ fn parse_app(name: &str, body: &toml::Value) -> Result<NavApp, String> {
     let t = body
         .as_table()
         .ok_or_else(|| format!("{what} must be a table"))?;
-    if let Some(k) = t
-        .keys()
-        .find(|k| {
-            !["exe", "user_exe", "camera", "contexts", "repeat", "start_action"]
-                .contains(&k.as_str())
-        })
-    {
+    if let Some(k) = t.keys().find(|k| {
+        ![
+            "exe",
+            "user_exe",
+            "camera",
+            "contexts",
+            "repeat",
+            "start_action",
+        ]
+        .contains(&k.as_str())
+    }) {
         return Err(format!(
             "{what}.{k}: unknown key (exe, user_exe, camera, contexts, repeat, start_action)"
         ));
@@ -1960,12 +1967,12 @@ mod tests {
             "mon_console_plain",
         ] {
             let bindings = &current.controller.nav.profiles[profile];
-            assert_eq!(
-                bindings[&Input::Button(0x13b)],
-                Value::Press("key:p".into())
-            );
+            // The app's own start_action pauses it, so the profile's row does nothing.
+            assert_eq!(bindings[&Input::Button(0x13b)], Value::Press("none".into()));
             assert_eq!(bindings[&Input::Button(0x13a)].actions()[0], "key:o");
         }
+        let pause = current.controller.nav.apps["mon"].start_action.as_deref();
+        assert_eq!(pause, Some("key:p"));
         let (legacy, _) = crate::config::tests::try_fixture_mon_with(|v| {
             v["keybindings"]["global"]["controller"]["nav"]["start_options"] = false.into();
             v["keybindings"]["global"]["controller"]["nav"]["mon_tmux"]

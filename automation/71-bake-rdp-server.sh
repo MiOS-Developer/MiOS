@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # MIOS_APPLY_CLASS=bake-only
-# AI-hint: Builds the MiOS native RDP server (src/mios-rdp-server: mios-rdp-server + mios-rdp-priv) against IronRDP's default-branch HEAD, resolved now and never pinned (the resolved commit, the generated Cargo.lock hash and the enabled features are build output in /usr/libexec/mios/rdp-native/build.json and the SBOM), and installs it to /usr/libexec/mios/rdp-native/. Documented static-policy exceptions (rdp-native-design.md 12): both binaries are x86_64-unknown-linux-gnu, dynamically linked (E1 mios-rdp-server: libEGL/libgbm/libxkbcommon + dlopen of the Cisco libopenh264; E2 mios-rdp-priv: libpam). If the build fails nothing is installed (image) or the last good binary stays (RDP_DESTDIR host/dev builds), and [remote.rdp].server = "native" then serves nothing (fail closed).
+# AI-hint: Builds the MiOS native RDP server (src/mios-rdp-server) against IronRDP's newest commit, records what it resolved, and installs it to /usr/libexec/mios/rdp-native/.
 # AI-related: /usr/libexec/mios/mios-rdp, /usr/lib/systemd/user/mios-rdp-native.service, /usr/lib/systemd/system/mios-rdp-priv.socket, /usr/share/mios/mios.toml, src/mios-rdp-server/
 # AI-doc: usr/share/doc/mios/manual/automation.md
 set -euo pipefail
@@ -130,7 +130,7 @@ rustc --edition=2024 --target="$PREP_TARGET" --test "$BUILD_DIR/src/prepare.rs" 
 "$BUILD_DIR/mios-rdp-source-prepare" "$BUILD_DIR/ironrdp" > "$BUILD_DIR/source-preparation.json"
 
 (cd "$BUILD_DIR/src" && cargo build --release --target "$TARGET" -p mios-rdp-server -p mios-rdp-priv)
-(cd "$BUILD_DIR/src" && cargo test --release --target "$TARGET" -p mios-rdp-server -p mios-rdp-priv)
+(cd "$BUILD_DIR/src" && MIOS_TOML_ROOT="$ROOT_DIR" cargo test --release --target "$TARGET" -p mios-rdp-server -p mios-rdp-priv)
 BIN="$BUILD_DIR/src/target/$TARGET/release"
 LOCK_HASH="$(sha256sum "$BUILD_DIR/src/Cargo.lock" | awk '{print $1}')"
 SELF="$("$BIN/mios-rdp-server" --self-test 2>/dev/null | python3 -I -c 'import json,sys

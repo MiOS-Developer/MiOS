@@ -1,5 +1,5 @@
-// AI-hint: Asserts mios.toml [profiles] (ADR-0025) is closed: every profile resolves without a cycle, names only registered phases and real [packages] sections, contains the one floor = true profile, every profile's targets is a list of image kinds, and every package the floor declares (its sections' pkgs plus their requires_sections closure) is one every other profile's image installs -- so the core image ([image].core_ref) is a subset of the full one.
-// AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-build/src/lib.rs, automation/lib/packages.sh, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh
+// AI-hint: Asserts mios.toml [profiles] (ADR-0025) is closed: profiles resolve without a cycle, name real phases and package sections, and the floor's packages are in every other profile, so the core image is a subset of the full one.
+// AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-build/src/lib.rs, automation/lib/packages.sh, automation/98-drift-checks.sh, src/mios-rs/mios-tests/src/repo_checks/faults/mod.rs
 // AI-functions: check, Sections::closure, declared_packages, installed_packages
 
 use crate::Report;
@@ -52,16 +52,15 @@ impl Sections<'_> {
             != Some(false)
     }
 
-    fn strings(&self, name: &str, key: &str) -> Vec<String> {
-        self.section(name)
-            .and_then(|s| s.get(key))
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default()
+    /// A section's list; an absent key is empty, anything but a list of strings an error.
+    fn strings(&self, name: &str, key: &str) -> Result<Vec<String>, String> {
+        let Some(value) = self.section(name).and_then(|s| s.get(key)) else {
+            return Ok(Vec::new());
+        };
+        value
+            .as_array()
+            .and_then(|a| a.iter().map(|x| x.as_str().map(str::to_string)).collect())
+            .ok_or_else(|| format!("[packages.{name}].{key} is not a list of strings"))
     }
 
     /// The packages `name` installs, each with the section that declares it, over
@@ -82,10 +81,10 @@ impl Sections<'_> {
                 "package section {name:?} is absent from [packages]"
             ));
         }
-        for pkg in self.strings(name, "pkgs") {
+        for pkg in self.strings(name, "pkgs")? {
             out.entry(pkg).or_insert_with(|| name.to_string());
         }
-        for dep in self.strings(name, "requires_sections") {
+        for dep in self.strings(name, "requires_sections")? {
             if !self.enabled(&dep) {
                 return Err(format!(
                     "package section {name:?} requires disabled section {dep:?} (enable = false): no image can install it"

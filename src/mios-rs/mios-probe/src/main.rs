@@ -8,7 +8,7 @@ mod ras;
 mod storage;
 
 mod probes {
-    use crate::report::{Probe, Report, Verdict, PREFLIGHT};
+    use super::report::{Probe, Report, Verdict, PREFLIGHT};
     use std::path::Path;
 
     /// The resolved six-tier SSOT under `root` (vendor < vendor.d < host <
@@ -71,7 +71,7 @@ mod probes {
             Ok(v) => v,
             Err(e) => return cannot_run_as(STORAGE, e),
         };
-        let policy = match crate::storage::Policy::from_ssot(&cfg) {
+        let policy = match super::storage::Policy::from_ssot(&cfg) {
             Ok(p) => p,
             Err(e) => return cannot_run_as(STORAGE, e),
         };
@@ -87,8 +87,8 @@ mod probes {
             }];
             return report(STORAGE, title, probes, None);
         }
-        let disks = crate::storage::scan(sys, proc_);
-        report(STORAGE, title, crate::storage::judge(&policy, &disks), None)
+        let disks = super::storage::scan(sys, proc_);
+        report(STORAGE, title, super::storage::judge(&policy, &disks), None)
     }
 
     /// Hardware error counts for this boot.
@@ -97,15 +97,15 @@ mod probes {
             Ok(v) => v,
             Err(e) => return cannot_run_as(RAS, e),
         };
-        let warn_at = match crate::ras::warn_threshold(&cfg) {
+        let warn_at = match super::ras::warn_threshold(&cfg) {
             Ok(n) => n,
             Err(e) => return cannot_run_as(RAS, e),
         };
-        let counts = crate::ras::gather(sys, kernel_log);
+        let counts = super::ras::gather(sys, kernel_log);
         report(
             RAS,
             format!("'MiOS' v{} -- Hardware Errors", version(root)),
-            crate::ras::judge(&counts, warn_at),
+            super::ras::judge(&counts, warn_at),
             None,
         )
     }
@@ -418,11 +418,11 @@ mod report {
 
         pub fn code(&self) -> u8 {
             if self.could_not_run.is_some() {
-                crate::EXIT_CANNOT_RUN
+                super::EXIT_CANNOT_RUN
             } else if self.failures() > 0 {
-                crate::EXIT_VIOLATIONS
+                super::EXIT_VIOLATIONS
             } else {
-                crate::EXIT_CLEAN
+                super::EXIT_CLEAN
             }
         }
 
@@ -521,7 +521,7 @@ fn kernel_log() -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut set = String::from("build");
     let mut root = std::env::var("MIOS_ROOT")

@@ -13,7 +13,7 @@
     --mios-radius-pill: 9999px;
     --mios-border-thin: 1px solid color-mix(in srgb, #E7DFD3 14%, transparent);
     --mios-border-subtle: 1px solid color-mix(in srgb, #E7DFD3 calc(14% / 2), transparent);
-    --mios-glass-bg: color-mix(in srgb, #282262 88%, transparent);
+    --mios-glass-bg: color-mix(in srgb, #363450 88%, transparent);
     --mios-glass-blur: blur(20px);
 }
 

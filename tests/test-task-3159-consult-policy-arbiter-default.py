@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Task 3159: the shipped default consults the local policy arbiter; an unreachable arbiter refuses (fail closed).
 """Task 3159: the shipped default consults the local policy arbiter; an
 unreachable arbiter refuses (fail closed)."""
 import asyncio, contextvars, http.server, json, os, sys, threading, tomllib, types, unittest
@@ -13,7 +14,7 @@ class ShippedDefault(unittest.TestCase):
     def test_url_nonempty_and_matches_port(self):
         url = D["ai"]["hitl_arbiter_url"]
         self.assertTrue(url.strip(), "hitl_arbiter_url must not ship empty")
-        self.assertEqual(url, f"http://127.0.0.1:{D['ports']['arbiter']}")
+        self.assertEqual(url, "http://127.0.0.1:${MIOS_PORTS_ARBITER}")
 
     def test_fail_mode_closed(self):
         self.assertEqual(D["ai"]["hitl_arbiter_fail"], "closed")
@@ -34,7 +35,7 @@ def _load_policy(url):
         "_perm_rank": lambda p: {"read": 0, "write": 1, "interactive": 2}.get(p, 0),
         "_HITL_THRESHOLD": "interactive",
         "_db_fire": None, "_db_post": None, "_db_create": None,
-        "Optional": __import__("typing").Optional, "time": __import__("time"),
+        "Any": __import__("typing").Any, "Dict": __import__("typing").Dict, "Optional": __import__("typing").Optional, "time": __import__("time"),
         "log": types.SimpleNamespace(info=lambda *a: 0, warning=lambda *a: 0, error=lambda *a: 0, debug=lambda *a: 0),
     }
     import httpx

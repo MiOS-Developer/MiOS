@@ -1,3 +1,5 @@
+<!-- AI-hint: How the MiOS Hyprland build and HyprGlass draw Glass around layers, popups and subsurfaces, on ARM64 and x86-64. -->
+
 # Surface Glass on ARM64 and x86-64
 
 The MiOS Hyprland 0.57.2 release tagged `mios4` and its matching HyprGlass build
@@ -28,9 +30,7 @@ belong to the same deployment and rollback.
    here starts at HyprGlass 1.3.0 (`11c0dd6a3f8ce7ecfb22471a67931244b24ce367`).
 
 ```sh
-python3 tests/test-hyprglass-surface-decorations.py
-python3 tests/test-hyprglass-edge-pass.py
-python3 tests/test-hypr3d-glass-snapshot-scope.py
+(cd src/mios-rs && cargo test -p mios-tests hyprland_and_3d)   # glass.rs and live/shaderglass.rs
 mios-gen build-hyprland --root "$PWD" --srpm "$SRPM" --out "$OUT" --check
 ```
 

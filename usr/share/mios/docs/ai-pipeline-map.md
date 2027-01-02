@@ -129,7 +129,7 @@ flowchart TD
     S --> R["REFINE_INTENT — refine model, think:false<br/>→ intent, refined_text, target_agent,<br/>hint_tools, hint_skills, tasks?, reply?"]
 
     R --> Cbypass{"trivial input?<br/>(< 24 chars)"}
-    Cbypass -- yes --> RT["layer-1 router<br/>classify_intent"]
+    Cbypass -- yes --> RT["layer-1 router<br/>Router.route"]
     Cbypass -- no --> C1{"intent == chat?"}
 
     C1 -- yes --> CHAT["CHAT FAST-PATH<br/>refine.reply / _quick_chat_reply<br/>NO backend, NO Hermes"] --> OUT

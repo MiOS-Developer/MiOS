@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: The `mios blade` verb -- the day-2 face of the blade archetype (WS-BLADE). Writes the HOST tier (/etc/mios/role.conf) and re-runs role-apply, which detects the change and activates the new role target; `reapply` re-resolves in place (role-apply --no-start), the way a WSL guest newly handed a GPU reaches [blade].wsl_gpu_fallback. Every argument is validated against the SSOT before it is written: an unknown archetype or an ungrantable capability is refused with the legal set, because both used to be accepted verbatim and produced a blade that silently started nothing.
+# AI-hint: The `mios blade` verb: writes the host's role to /etc/mios/role.conf and re-runs role-apply; `reapply` resolves again in place. Archetypes and capabilities the SSOT does not know are refused with the legal set.
 # AI-related: usr/lib/mios/blade.sh, usr/libexec/mios/role-apply, /etc/mios/role.conf, /etc/mios/blade.d/, usr/share/mios/mios.toml, usr/share/doc/mios/adr/0016-blade-node-topology.md
 # AI-functions: log, die, show_help, _load_ssot, _require_archetype, _require_capability, _role_apply, _set_conf_key
 set -euo pipefail

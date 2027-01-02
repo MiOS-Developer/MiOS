@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: Task 1758: no blocking subprocess call inside async def; ceph probes non-blocking.
 """Task 1758: no blocking subprocess call inside async def; ceph probes non-blocking."""
 import asyncio
 import importlib.util
@@ -10,12 +11,12 @@ import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LINT = os.path.join(ROOT, "tools", "check-no-blocking-in-async.py")
+LINT = os.path.join(ROOT, "tools", "drift-checks.py")
 SERVER = os.path.join(ROOT, "usr/lib/mios/agent-pipe/server.py")
 
 
 def _lint(*files):
-    return subprocess.run([sys.executable, LINT, *files], capture_output=True, text=True,
+    return subprocess.run([sys.executable, LINT, "no-blocking-in-async", *files], capture_output=True, text=True,
                           env={**os.environ, "MIOS_DRIFT_ROOT": ROOT})
 
 
@@ -51,7 +52,7 @@ class Probes(unittest.TestCase):
 
     def test_timeout_from_env(self):
         src = self._server_src()
-        self.assertIn("MIOS_CEPH_PROBE_TIMEOUT", src)
+        self.assertIn("MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S", src)
         self.assertNotIn("timeout=5)", src)
 
     def test_probe_runs_nonblocking_and_times_out(self):
@@ -69,7 +70,7 @@ class Probes(unittest.TestCase):
             os.chmod(fake, 0o755)
             old = os.environ.copy()
             os.environ["PATH"] = d + os.pathsep + old["PATH"]
-            os.environ["MIOS_CEPH_PROBE_TIMEOUT"] = "0.5"
+            os.environ["MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S"] = "0.5"
             try:
                 async def run():
                     ticks = 0
@@ -100,11 +101,11 @@ class Probes(unittest.TestCase):
         ns = {"os": os, "env_str": _env_str}
         exec(compile(ast.Module([fn], []), SERVER, "exec"), ns)
         for v, exp in (("abc", 5.0), ("-1", 5.0), ("2.5", 2.5)):
-            os.environ["MIOS_CEPH_PROBE_TIMEOUT"] = v
+            os.environ["MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S"] = v
             try:
                 self.assertEqual(ns["_ceph_probe_timeout"](), exp)
             finally:
-                del os.environ["MIOS_CEPH_PROBE_TIMEOUT"]
+                del os.environ["MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S"]
 
 
 if __name__ == "__main__":

@@ -61,7 +61,6 @@ from mios_evict import (evict_where as _evict_where,  # noqa: E402  -- WS-A3 par
                         plan_sweep as _evict_plan_sweep)
 from mios_hitl import (parse_scope as _hitl_parse_scope,  # noqa: E402
                        requires_approval as _hitl_requires,
-                       gate_outcome as _hitl_gate_outcome,
                        block_result as _hitl_block_result)
 from mios_aci import normalize_output as _aci_normalize   # noqa: E402  -- WS-5 ACI
 from mios_kvfork import (validate_fork as _kvfork_validate,  # noqa: E402  -- WS-8 KV-cache fork
@@ -170,7 +169,6 @@ import mios_selfimprove   # noqa: E402,F401  -- #64 analyzer; now consumed via m
 import mios_toolconflict   # noqa: E402  -- WS-A7 per-verb dispatch conflict/parallel-limit gate
 import mios_trace   # noqa: E402  -- WS-A8 per-request trace/span observability
 import mios_pdp as _pdp   # noqa: E402  -- WS-A9 policy decision point (capability gate)
-import mios_embed_backfill as _embf   # noqa: E402  -- WS-A2 embedding-version backfill planner
 import mios_memory   # noqa: E402  -- WS-A15 pluggable MemoryProvider seam
 import mios_tokenize   # noqa: E402  -- WS-A5 tokenizer seam (token accounting)
 import mios_ctxpack    # noqa: E402  -- WS-A5 priority token-budget context packer
@@ -289,7 +287,7 @@ from mios_pipe.access.authn import (
 # MIOS_WEB_RESEARCH_* env vars stay as runtime overrides; the trailing literal is
 _WEB_TOML = _toml_section("web_research")
 _AGENT_PIPE_TOML = _toml_section("agent_pipe") or {}
-_AGENTS_ORCH_TOML = (_toml_section("agents") or {}).get("orchestration") or {}
+_AGENTS_ORCH_TOML = _toml_section("orchestration") or {}
 # MIOS_KNOWLEDGE_* env vars stay as runtime overrides; the trailing literal is
 _KN_TOML = _toml_section("knowledge")
 WEB_CONCURRENCY = int(env_str("MIOS_WEB_CONCURRENCY", "3"))
@@ -1044,9 +1042,9 @@ app = FastAPI(
 )
 
 def _ceph_probe_timeout() -> float:
-    """[storage.cephfs].probe_timeout_s via MIOS_CEPH_PROBE_TIMEOUT; literal 5 fallback."""
+    """[storage.cephfs].probe_timeout_s via MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S; literal 5 fallback."""
     try:
-        v = float(env_str("MIOS_CEPH_PROBE_TIMEOUT", "5"))
+        v = float(env_str("MIOS_STORAGE_CEPHFS_PROBE_TIMEOUT_S", "5"))
         return v if v > 0 else 5.0
     except ValueError:
         return 5.0
@@ -1771,7 +1769,7 @@ from mios_routing import (  # noqa: E402
 
 _ROUTING_DOMAINS, _ROUTING_ENABLE = _load_routing_domains()
 
-from mios_classify import classify_intent, _route_domain  # noqa: E402
+from mios_classify import _route_domain  # noqa: E402
 sys.modules["mios_classify"].configure(
     verb_catalog=_VERB_CATALOG,
     routing_domains=_ROUTING_DOMAINS,
@@ -2709,7 +2707,6 @@ async def _needs_compute(user_text: str) -> bool:
 
 from mios_planner import (   # noqa: E402
     decompose_intent,
-    _topological_order,
     _dag_levels,
 )
 
@@ -3457,7 +3454,6 @@ from mios_mcp import (  # noqa: E402
     _MCP_ENV_RE,
     _mcp_load_registry,
     _mcp_render_headers,
-    _mcp_http_rpc,
     _McpStdioClient,
     _mcp_probe_stdio,
     _mcp_probe_server,
@@ -4613,8 +4609,6 @@ sys.modules["mios_chat"].configure(
     NATIVE_LOOP_MATH_HINT=NATIVE_LOOP_MATH_HINT,
     PLANNER_ENABLED=PLANNER_ENABLED,
     POLISH_ENABLED=POLISH_ENABLED,
-    SLOW_LANES=SLOW_LANES,
-    SLOW_LANE_BLOCK_CHARS=SLOW_LANE_BLOCK_CHARS,
     SWARM_DECOMPOSE_DEFAULT=SWARM_DECOMPOSE_DEFAULT,
     SWARM_DECOMPOSE_MIN_WORDS=SWARM_DECOMPOSE_MIN_WORDS,
     SWARM_MAX_WIDTH=SWARM_MAX_WIDTH,
@@ -4638,7 +4632,6 @@ sys.modules["mios_chat"].configure(
     _TOOL_BACKEND_MODEL=_TOOL_BACKEND_MODEL,
     _VERB_CATALOG=_VERB_CATALOG,
     _VIA_HEADER=_VIA_HEADER,
-    _agent_contract=_agent_contract,
     _agent_lane=_agent_lane,
     _agent_offload_engine=_agent_offload_engine,
     _build_agent_hint=_build_agent_hint,
@@ -4706,7 +4699,6 @@ sys.modules["mios_chat"].configure(
     _vram_checkpoint=_vram_checkpoint,
     _worker_tools_surface_async=_worker_tools_surface_async,
     _write_skill_md_fire=_write_skill_md_fire,
-    classify_intent=classify_intent,
     _DEBUG_ENABLE=_DEBUG_ENABLE,
 )
 from mios_chat import (   # noqa: E402
@@ -4718,9 +4710,6 @@ from mios_chat import (   # noqa: E402
 )
 from mios_chat import (   # noqa: E402
     _quick_chat_reply, _is_memory_question, _ask_for_location,
-)
-from mios_chat import (   # noqa: E402
-    _pretty_name, _trim_sys_prefix,
 )
 from mios_chat import (   # noqa: E402
     _hints_write_action, _needs_external_knowledge, _shadow_queue_tasks,

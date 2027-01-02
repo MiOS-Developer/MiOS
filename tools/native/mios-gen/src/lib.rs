@@ -500,8 +500,9 @@ pub mod names_registry {
         let doc = root.join(crate::naming_doc::DOC);
         if doc.exists() {
             let text = fs::read_to_string(&doc)?;
-            let spliced = crate::naming_doc::splice(&text, &names_content)
-                .ok_or_else(|| format!("{} has no generated block markers", crate::naming_doc::DOC))?;
+            let spliced = crate::naming_doc::splice(&text, &names_content).ok_or_else(|| {
+                format!("{} has no generated block markers", crate::naming_doc::DOC)
+            })?;
             if spliced != text {
                 write_atomic(&doc, spliced.as_bytes())?;
             }
@@ -563,6 +564,27 @@ pub mod names_registry {
                 fs::write(&references, &original_references).unwrap();
                 check(root.path()).unwrap();
             }
+        }
+
+        #[test]
+        fn the_naming_document_is_written_and_checked_with_the_registry() {
+            let root = fixture();
+            let doc = root.path().join(crate::naming_doc::DOC);
+            fs::create_dir_all(doc.parent().unwrap()).unwrap();
+            fs::write(&doc, "no markers\n").unwrap();
+            type Done = Result<(), Box<dyn std::error::Error>>;
+            let refused = |done: Done, why: &str| done.unwrap_err().to_string().contains(why);
+            assert!(refused(run(root.path()), "no generated block markers"));
+            let empty = "<!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->\n<!-- END GENERATED: names-registry -->";
+            fs::write(&doc, format!("intro\n{empty}\ntail\n")).unwrap();
+            assert!(refused(check(root.path()), crate::naming_doc::DOC));
+            run(root.path()).unwrap();
+            check(root.path()).unwrap();
+            let text = fs::read_to_string(&doc).unwrap();
+            assert!(text.contains("| `ports` | `MIOS_PORTS_` |"));
+            assert!(text.starts_with("intro\n") && text.ends_with("\ntail\n"));
+            fs::write(&doc, text.replace("MIOS_PORTS_", "MIOS_PORT_")).unwrap();
+            assert!(refused(check(root.path()), crate::naming_doc::DOC));
         }
 
         #[test]

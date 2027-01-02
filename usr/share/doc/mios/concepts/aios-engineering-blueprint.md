@@ -78,7 +78,7 @@ no-context-injection rule. The real gap is making it multi-tenant (RLS app-wirin
 | Dynamic vs deterministic-DAG routing | `mios_router.py`/`mios_dispatcher.py`/`mios_kernel.py` (Stage 1) + inline DAG planner in server.py | DAG/swarm live **inline**; kernel split `built-gated` (Stage 2 — WS-A11/#15) |
 | Deterministic DAG (cf. MS Conductor, zero-token routing) | server.py DAG executor (`swarm_saturate` ready-queue, `deepen_enabled`); deterministic `[routing]` lead/trail-phrase SSOT | DAG wired-live |
 | OS scheduling (FIFO / RR / preemptive priority) | `mios_sched.py` FIFO+priority (live); `mios_preempt.py` RR time-slice + snapshot/restore (built) | FIFO+priority wired-live; **RR preemption not wired to the engine — WS-A12/#16** |
-| Batch coalescing by (endpoint, model) | `mios_batch.py` window logic (pure) | **built-gated — server-side hold/flush not wired (native engines already continuous-batch) — #19** |
+| Batch coalescing by (endpoint, model) | `mios_pipe/scheduler/batch.py` window logic (pure) | **built-gated — server-side hold/flush not wired (native engines already continuous-batch) — #19** |
 | Orchestrator-worker hop-budget guard | `mios_hopbudget.py` — via-chain loop detection + `effort_width` swarm sizing | wired-live |
 | Sleep-time compute / self-improvement | `mios_selfimprove.py` analyze (observe/surface half) | **built-gated — observe-only; loop-closure + background daemon (interval_min=0) pending — WS-11/#32** |
 | Recurring tasks | `mios-cron-director` daemon (5-field cron, LLM-gated rules) | wired-live |
@@ -107,7 +107,7 @@ OWASP Top-10 for Agentic Applications (2026) coverage, code-grounded:
 | ASI06 | Insecure A2A comms | `mios_a2a_principal.py` signed principal + text-digest binding; mTLS PKI tooling | wired-live; inbound enforce wiring incomplete |
 | ASI07 | Cascading/recursive calls | `mios_hopbudget.py` hop budget + loop detection | wired-live (audit captured; no real-time anomaly alert) |
 | ASI08 | Memory poisoning | single-user taint + pgvector audit | partial — **multi-tenant RLS — WS-5/#27** |
-| ASI09 | HITL abuse / approval bypass | `mios_hitl.py` block gate + `mios_arbiter.py` out-of-process arbiter (WS-9) | wired-live |
+| ASI09 | HITL abuse / approval bypass | `mios_hitl.py` block gate + `mios-policy-arbiter` out-of-process arbiter (WS-9) | wired-live |
 | ASI10 | Rogue agents / unauthorized delegation | `mios_reputation.py` peer reputation + `mios_crl.py` CRL + A2A sig | wired-live; `principal_mode='enforce'` wiring incomplete — **WS-A10/#25** |
 
 Cross-cutting: zero-trust principal verification (`mios_principal.py` + `mios_crl.py`,

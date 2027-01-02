@@ -27,9 +27,9 @@
 // AI-related: usr/share/mios/quickshell/Theme.qml, usr/share/mios/quickshell/MeltPopup.qml,
 // usr/share/mios/quickshell/Emerge.qml, usr/share/mios/quickshell/Mobile.qml, usr/share/mios/quickshell/Glass.qml,
 // usr/share/mios/quickshell/ControlsTab.qml, usr/share/mios/quickshell/ControlDot.qml,
-// usr/share/mios/quickshell/Sysmon.qml, usr/share/mios/quickshell/SysmonItems.qml, usr/share/mios/quickshell/SysmonDetails.qml,
+// usr/share/mios/quickshell/Sysmon.qml, usr/share/mios/quickshell/SysmonDetails.qml,
 // usr/share/mios/mios.toml [desktop.topbar] [desktop.topbar.sysmon] [desktop.mobile] [desktop.hyprland.hyprbars],
-// tests/test-island-sysmon.py
+// src/mios-rs/mios-tests/src/dock_and_shell_qml/islands.rs
 import QtQuick
 import QtQuick.Controls
 import Quickshell as QS
@@ -1263,7 +1263,7 @@ QS.PanelWindow {
                                 anchors.bottomMargin: Glass.hairline
                                 width: Glass.inset
                                 height: 2 * Glass.hairline
-                                radius: height / 2
+                                radius: Glass.capsule(width, height) // design-exempt: a thin mark, not a surface
                                 color: pill.theme.subtle
                             }
                             Hit { onClicked: pill.popup = pill.popup === "batteries" ? "" : "batteries" }
@@ -1851,7 +1851,7 @@ QS.PanelWindow {
         open: pill.popup === "settings"
         duration: pill.popupMs
         panelWidth: Math.min(Glass.bar * 20, pill.outputWidth - 2 * Glass.gap)
-        panelHeight: Math.min(editor.rowSize * 10 + 2 * Glass.panelPad + 4 * Glass.gap,
+        panelHeight: Math.min(editor.rowSize * editor.shownRows + 2 * (Glass.panelPad + 2 * Glass.gap),
             Math.max(Glass.bar, (pill.screen ? pill.screen.height : 0) - pill.islandTop - pill.islandHeight - 2 * Glass.gap))
         WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         onOpenChanged: {
@@ -1938,6 +1938,7 @@ QS.PanelWindow {
             })
             readonly property string selection: selectedRow < 0 || !bands[selectedRow] ? "" : selectedIndex < 0
                 ? captions[selectedRow] : label(bands[selectedRow][selectedIndex])
+            readonly property int shownRows: 10
             readonly property int rowSize: Math.max(Glass.bar, pill.mobile ? Glass.touchTarget : Glass.bar + Glass.inset)
             readonly property int pad: Glass.gap
             function label(key) {
@@ -2279,9 +2280,10 @@ QS.PanelWindow {
                 anchors.bottom: parent.bottom
                 width: parent.width
                 height: editor.rowSize
-                spacing: pill.mobile ? Math.max(0, Math.min(Glass.inset, (width - 6 * Glass.touchTarget) / 5)) : Glass.inset
-                readonly property real freeWidth: width - 5 * spacing
-                readonly property real arrowWidth: pill.mobile ? Math.min(Glass.touchTarget, freeWidth / 6) : freeWidth / 8
+                readonly property int tools: 6
+                spacing: pill.mobile ? Math.max(0, Math.min(Glass.inset, (width - tools * Glass.touchTarget) / (tools - 1))) : Glass.inset
+                readonly property real freeWidth: width - (tools - 1) * spacing
+                readonly property real arrowWidth: pill.mobile ? Math.min(Glass.touchTarget, freeWidth / tools) : freeWidth / 8
                 readonly property real actionWidth: (freeWidth - 4 * arrowWidth) / 2
                 SettingsAction {
                     caption: qsTr("Reset")
@@ -2450,11 +2452,11 @@ QS.PanelWindow {
                                 Rectangle {
                                     width: parent.width
                                     height: Math.max(Glass.hairline, Glass.inset / 2)
-                                    radius: height / 2
+                                    radius: Glass.capsule(width, height) // design-exempt: a level meter, not a surface
                                     color: pill.theme.outlineColor
                                     Rectangle {
                                         height: parent.height
-                                        radius: parent.radius
+                                        radius: parent.radius // design-exempt: the filled part of the meter
                                         width: parent.width * Math.max(0, deviceCard.modelData.level)
                                         color: deviceCard.modelData.ink
                                     }

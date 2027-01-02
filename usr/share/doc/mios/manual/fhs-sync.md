@@ -1,5 +1,5 @@
 <!-- AI-hint: Runtime FHS Root Overlay and host-guest topology synchronization engine manual: 18 required FHS directories, Windows host namespace exclusions, inotify/ReadDirectoryChangesW event loops, and mios-fhs-sync.service. -->
-<!-- AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/mios-fhs-sync.service, src/mios-rs/miosd/src/fhs_sync.rs, tests/test-fhs-sync-e2e.py, /run/mios/fhs-sync.json -->
+<!-- AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/mios-fhs-sync.service, src/mios-rs/miosd/src/fhs_sync.rs, src/mios-rs/mios-tests/src/database_and_storage/upkeep.rs, /run/mios/fhs-sync.json -->
 
 # FHS Root Overlay & Topology Synchronization (`mios-fhs-sync`)
 

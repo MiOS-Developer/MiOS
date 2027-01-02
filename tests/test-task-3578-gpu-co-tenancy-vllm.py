@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# AI-hint: task 3578: vLLM sleep/wake from admission, native KV offload, per-lane device key, no stale 256k claim.
 """task 3578: vLLM sleep/wake from admission, native KV offload, per-lane device key, no stale 256k claim."""
 import asyncio, http.server, pathlib, sys, threading, tomllib, unittest
 

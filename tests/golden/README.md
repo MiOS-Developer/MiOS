@@ -92,7 +92,7 @@ $ mios-gen ai-manifest --check
 
 ### ai-metadata
 
-Port of `usr/libexec/mios/mios-ai-metadata.py` (the `ai.metadata` sync stage); the committed catalog is the Python leg's output, so the positive control is byte parity with it. `tests/test-ai-metadata-native-parity.py` diffs both legs over the tree and planted edge cases.
+The `ai.metadata` sync stage. Its reading rules are tested in `tools/native/mios-gen/src/ai_metadata.rs`.
 
 ```console
 $ mios-gen ai-metadata --root [CWD]/nonexistent --check-fresh
@@ -160,7 +160,7 @@ $ mios-gen egress-firewall --check
 
 ### env-snapshot
 
-Port of the bash body of `usr/libexec/mios/mios-env-snapshot` (the `env.baseline` sync stage; the script is now a shim onto this verb). The baseline reads the vendor tiers only: the bash body also read `<root>/etc/mios`, which on a deployed host is the live admin tier (unit test `only_the_vendor_tiers_are_read`). `tests/test-env-snapshot-native-parity.py` replays the retired bash body, frozen in the test, against this verb over the real SSOT and seeded layered vendor fixtures (byte parity), plants an admin tier to show the one deliberate difference, and proves a mutated legacy leg goes red. The second case is a planted defect: a file that is not the snapshot.
+Port of the bash body of `usr/libexec/mios/mios-env-snapshot` (the `env.baseline` sync stage; the script is now a shim onto this verb). The baseline reads the vendor tiers only: the bash body also read `<root>/etc/mios`, which on a deployed host is the live admin tier (unit test `only_the_vendor_tiers_are_read`). `src/mios-rs/mios-tests/src/ssot_and_config/resolver.rs` compares this verb with a shell that sources `tools/lib/userenv.sh`, over the real SSOT and random layers. The second case is a planted defect: a file that is not the snapshot.
 
 ```console
 $ mios-gen env-snapshot --root [CWD]/nonexistent
@@ -316,7 +316,7 @@ $ mios-gen standardize-docs --check
 
 ### sync-dotfiles
 
-The `dotfiles.projection` stage, native since its port proved byte parity and retired `tools/sync-dotfiles.py` (ADR-0021). `tests/test-sync-dotfiles-native.py` holds it to the golden that Python leg recorded (`tests/golden/sync-dotfiles/scenarios.json`: exit code, output and the tree it leaves over the hermetic scenarios), checks the real tree and a copy of its projection inputs, and `tools/test_sync-dotfiles.py` runs the hermetic fixture suite against it. The positive control is the drift gate's own scope (`check_dotfiles_projection`: the client-portable surfaces; the byte copies are untracked) and names a nonexistent bootstrap sibling, so it never reads one that happens to sit next to the checkout.
+The `dotfiles.projection` stage. `src/mios-rs/mios-tests/src/ssot_and_config/sync.rs` runs it on fixtures, and a row in `src/mios-rs/mios-tests/src/theme_and_apps/session.rs` breaks and repairs a copy of this tree's own sources. The positive control is the drift gate's own scope (`check_dotfiles_projection`: the client-portable surfaces; the byte copies are untracked) and names a nonexistent bootstrap sibling, so it never reads one that happens to sit next to the checkout.
 
 ```console
 $ mios-gen sync-dotfiles --root [CWD]/nonexistent --check

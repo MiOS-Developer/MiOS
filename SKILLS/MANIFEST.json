@@ -624,15 +624,15 @@
     {
       "path": "definitions/pipeline/SKILL.md",
       "source": "/.agents/skills/pipeline/SKILL.md",
-      "sha256": "3eab050db315cb63c81f7ced112a8d182f82301d75ab7ce52ec6bf4bcd95b397",
-      "bytes": 2179,
+      "sha256": "ecec9a2ffb8840c11d4849d7947cdc2c8be69b1c107aef6d76c8dbbffe9a4c94",
+      "bytes": 2200,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/desktop-control/SKILL.md",
       "source": "/usr/share/mios/hermes/skills/desktop-control/SKILL.md",
-      "sha256": "9c61921a0e69d0cfe417b31505ed952528bfc95222c0cd325fe0a6e636b3c4db",
-      "bytes": 6672,
+      "sha256": "9d786ab559cc2733e1751dad156dbe47e6907f0fffbb92f1ce9cffd0a783b1fa",
+      "bytes": 6546,
       "kind": "instruction-skill"
     },
     {
@@ -792,8 +792,8 @@
     {
       "path": "context/AGENTS.md",
       "source": "/AGENTS.md",
-      "sha256": "ae7aedea93be4a264f64b8ed1edba2effd871726e17a8f95528e71ddfd4c6045",
-      "bytes": 26594,
+      "sha256": "1796c46265562f50fb96c4dde63fcdcb6aef83e7ab012ca35e9d20a9f95f4fa2",
+      "bytes": 26600,
       "kind": "context"
     },
     {
@@ -806,15 +806,15 @@
     {
       "path": "context/usr/share/doc/mios/mcp-tmux.md",
       "source": "/usr/share/doc/mios/mcp-tmux.md",
-      "sha256": "f69b7e274eac9799d2a1815ad7f687c15582c892380fb9359b5721a457ff3935",
-      "bytes": 31505,
+      "sha256": "5e605771ac1a82afdca9e2a84157d5248a0a8a98841a0a48d1b3aae11ad4f25a",
+      "bytes": 31561,
       "kind": "context"
     },
     {
       "path": "context/.agents/rules/AGENTS.md",
       "source": "/.agents/rules/AGENTS.md",
-      "sha256": "68776ab54cedbe687f31db758493d898b784f634c79a5e418d6c44823e568cc3",
-      "bytes": 6829,
+      "sha256": "30109bccf92d6a8f4db49f9384ea689fe5831eea3b071028a427a290365ea4d9",
+      "bytes": 6873,
       "kind": "context"
     },
     {

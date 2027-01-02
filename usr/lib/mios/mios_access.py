@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mios_toml  # noqa: E402
 
 OWNER_UID = 1000  # the owner's login on every machine; smaller numbers are system accounts
-DECLARED = "mios.toml"  # meta.source of a row mios-people made (mios_people.SOURCE)
+DECLARED = "mios.toml"  # meta.source of a row mios-people made
 FOLDER = "/var/lib/mios/access"
 IMAGE_LIST = "/usr/share/mios/access/people.json"
 PG_QUERY = os.environ.get("MIOS_PG_QUERY_BIN", "/usr/libexec/mios/mios-pg-query")

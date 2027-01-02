@@ -1,12 +1,4 @@
-// AI-hint: mios-shot -- the MiOS native Linux screenshot tool (Hyprland first, any wlroots-protocol compositor, the
-// Screenshot portal elsewhere). Modes: region (frozen frame + the glass selector in mios-shell, slurp fallback),
-// window (active or by stableId; frozen crop or ext foreign-toplevel capture), output (focused or named), all. Every
-// option comes from the layered SSOT [desktop.screenshot] (paths, naming, png/jpg/webp, quality, delay, cursor,
-// sound/flash, notification actions, editor hand-off) with CLI overrides. A separate binary on purpose: Hyprland
-// grants screencopy per executable path, so capture never rides on the multi-call miosd.
-// Section index: mod img (pixels, compositing, encoding, naming, atomic save) | mod wl (Wayland capture, freeze,
-// clipboard) | CLI | settings | Hyprland IPC | capture flow | selector (shell socket / slurp) | output side effects
-// (save, clipboard, notification, editor, flash, sound) | portal | probe | residents (__clip, __notify-wait).
+// AI-hint: mios-shot: the MiOS screenshot tool ([desktop.screenshot]) for a region, window, output or all, on Hyprland, other wlroots compositors or the portal. Its own binary, because Hyprland grants screencopy per path.
 // AI-related: usr/share/mios/mios.toml
 // [desktop.screenshot], usr/share/mios/quickshell/Shot.qml, usr/share/mios/quickshell/Config.qml,
 // usr/libexec/mios/mios-screenshot, tools/native/mios-gen/src/render.rs (screenshot bindings projection)
@@ -3001,7 +2993,7 @@ fn unframe_offers(mut d: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
 /// Hand `offers` to a detached clipboard resident (this binary, `__clip`), which owns the selection until
 /// another client replaces it. Falls back to wl-copy (image types only).
 fn copy_to_clipboard(offers: &[(&str, &[u8])]) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = mios_resolver::folded::own_path().map_err(|e| e.to_string())?;
     let data = frame_offers(offers);
     let (r, w) = rustix::pipe::pipe().map_err(|e| format!("pipe: {e}"))?;
     let mut c = Command::new(&exe);
@@ -3216,7 +3208,7 @@ fn notify(
     ) {
         Ok(id) => {
             if !keys.is_empty() {
-                let exe = std::env::current_exe()
+                let exe = mios_resolver::folded::own_path()
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|_| "mios-shot".into());
                 let mut argv = vec![
@@ -3773,7 +3765,7 @@ fn run_action(cfg: &Settings, key: &str, file: Option<&Path>, data: &[u8], ext: 
 
 // ---- main --------------------------------------------------------------------------------------------
 
-fn main() {
+pub fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
         Some("__clip") => std::process::exit(resident_clip()),

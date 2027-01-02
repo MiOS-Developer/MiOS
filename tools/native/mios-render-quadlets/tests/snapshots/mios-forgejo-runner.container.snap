@@ -7,7 +7,7 @@ expression: "std::fs::read_to_string(u).unwrap()"
 # /usr/share/containers/systemd/mios-forgejo-runner.container
 
 [Unit]
-After=network-online.target mios-forge.service mios-forgejo-runner-firstboot.service mios-webtools-firstboot.service
+After=network-online.target mios-forge.service mios-forgejo-runner-firstboot.service
 ConditionPathExists=/srv/mios/forge-runner/.runner
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
@@ -41,6 +41,7 @@ WantedBy=multi-user.target default.target
 
 [Service]
 Delegate=yes
+EnvironmentFile=-/etc/mios/install.env
 Restart=on-failure
 RestartSec=15s
 TimeoutStartSec=300s

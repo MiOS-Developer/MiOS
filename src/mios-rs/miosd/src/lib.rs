@@ -7,7 +7,6 @@
 #![warn(clippy::unwrap_used, clippy::panic, clippy::todo)]
 
 pub mod cli;
-pub mod credential_reconcile;
 pub mod daemon;
 pub mod dotfiles;
 pub mod drift;
@@ -476,11 +475,12 @@ pub mod secret {
             .spawn();
 
         if let Ok(mut c) = child {
-            if let Some(mut stdin) = c.stdin.take() {
-                stdin.write_all(value.as_bytes())?;
-            }
-            let status = c.wait()?;
-            if status.success() {
+            // It can exit without reading the value, when there is no keyring to store it in.
+            let sent = c
+                .stdin
+                .take()
+                .is_some_and(|mut to| to.write_all(value.as_bytes()).is_ok());
+            if c.wait()?.success() && sent {
                 return Ok(());
             }
         }

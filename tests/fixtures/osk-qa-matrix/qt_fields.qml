@@ -1,3 +1,4 @@
+// AI-hint: Fixture: Qt Quick window with text fields for the on-screen keyboard tests.
 import QtQuick
 import QtQuick.Controls
 

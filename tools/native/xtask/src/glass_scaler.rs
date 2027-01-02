@@ -1,11 +1,11 @@
-// AI-hint: Trains, checks and exports the 2x learned upscaler of the glass backdrop (tasks 3926-3931): a 304-weight kernel
-//          predictor that rebuilds half-resolution glass from a quarter-resolution sample. Every training picture is
-//          generated here, so no third-party image or weight is involved. Only IEEE + - * / and sqrt are used: the same
-//          seed gives the same bits on every machine, and --check proves the committed weights came from this code.
+// AI-hint: Trains, checks and exports the 2x learned upscaler of the glass backdrop (tasks 3926-3931): a 304-weight kernel predictor that rebuilds half-resolution glass from a quarter-resolution sample.
 // AI-related: usr/share/mios/hyprland/glass-scaler/weights.txt, usr/share/mios/hyprland/glass-scaler/manifest.json,
 // AI-related: usr/share/mios/hyprland/patches/hyprglass-backdrop-reconstruction.patch, usr/share/doc/mios/framerate.md
 #![forbid(unsafe_code)]
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! Every training picture is generated here, so no third-party image or weight is involved. Only IEEE + - * / and sqrt are
+//! used: the same seed gives the same bits on every machine, and --check proves the committed files came from this code.
+//!
 //! The network predicts sixteen weights that sum to one, so its output is a weighted mean of nearby backdrop pixels:
 //! any brightness scale, wide-gamut colour and premultiplied alpha pass through it unchanged.
 
@@ -592,14 +592,18 @@ pub fn train(scenes: usize, seed: u32) -> Vec<f64> {
     w
 }
 
+const HEAD: &str = "# AI-hint: Weights of the glass scaler (the backdrop of the glass panels), one per line; written by `xtask glass-scaler` (tools/native/xtask/src/glass_scaler.rs).\n";
+
 /// One weight per line, six decimals: what is hashed, committed and compiled into the shader.
 pub fn write(w: &[f64]) -> String {
-    w.iter().map(|v| format!("{v:.6}\n")).collect()
+    let lines: String = w.iter().map(|v| format!("{v:.6}\n")).collect();
+    HEAD.to_owned() + &lines
 }
 
 pub fn read(text: &str) -> Result<Vec<f64>, String> {
     let w = text
         .lines()
+        .filter(|l| !l.starts_with('#'))
         .map(|l| l.parse::<f64>().map_err(|e| format!("{l:?}: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
     if w.len() != P || w.iter().any(|v| !v.is_finite() || v.abs() > 100.0) {

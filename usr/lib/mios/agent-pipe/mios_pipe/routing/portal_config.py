@@ -8,7 +8,6 @@ import asyncio
 import logging
 import os
 from mios_pipe.kernel.config import env_str
-import sys
 
 from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import JSONResponse, Response
@@ -43,7 +42,7 @@ def run_db_reseed_bg():
 
         seeder_path = env_str("MIOS_SEED_DB_CONFIG", "/usr/libexec/mios/seed-db-config.py")
 
-        subprocess.run([sys.executable, seeder_path], env=env, check=True)
+        subprocess.run([seeder_path], env=env, check=True)
     except Exception:
         log.error("Failed to run background db-config re-seed")
     finally:

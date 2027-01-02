@@ -156,7 +156,7 @@ fn read_consumer_sources(root: &Path) -> std::io::Result<String> {
     Ok(code)
 }
 
-fn main() {
+pub fn main() {
     let root_str = std::env::var("MIOS_DRIFT_ROOT").unwrap_or_else(|_| {
         std::env::current_dir()
             .unwrap()

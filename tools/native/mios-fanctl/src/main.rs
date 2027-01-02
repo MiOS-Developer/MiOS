@@ -40,7 +40,7 @@ COMMANDS:
 CONFIG: /usr/share/mios/fan-control/mios-fanctl.toml, overridden by
         /etc/mios/fan-control/mios-fanctl.toml and $MIOS_FANCTL_CONFIG.";
 
-fn main() {
+pub fn main() {
     let code = match run() {
         Ok(()) => 0,
         Err(e) => {

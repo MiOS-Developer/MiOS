@@ -1,8 +1,6 @@
 // AI-hint: A controller's physical touchpad and motion node are broker-owned; real touch contacts are mirrored to a
 //          virtual touchpad, with Guide-held extra fingers for the desktop's 3- and 4-finger gestures.
-// AI-related: tools/native/mios-inputd/src/runtime.rs, tools/native/mios-inputd/src/linux.rs (TouchpadNode,
-//             VirtualDevice::touchpad), usr/share/mios/mios.toml [keybindings.global.controller.touchpad],
-//             usr/lib/udev/rules.d/70-mios-input.rules
+// AI-related: tools/native/mios-inputd/src/runtime.rs, tools/native/mios-inputd/src/linux.rs, usr/share/mios/mios.toml [keybindings.global.controller.touchpad], usr/lib/udev/rules.d/70-mios-input.rules
 //! The broker reads the physical touchpad while it owns the desktop seat and mirrors real contacts to a virtual
 //! touchpad (`mios-vctl-touchpad-<eventN>`), so libinput and other desktop consumers see one source. Guide-held new
 //! contacts may add `extra_fingers` for 3/4-finger gestures. Releasing the seat lifts projected contacts and releases
@@ -258,9 +256,13 @@ impl Mirror {
             want[*out] = self.src[*src];
         }
         // The extra fingers follow the real finger in the lowest slot, on the side with room, `spacing` apart.
-        let anchor = self
-            .guide_anchor
-            .and_then(|src| self.real.get(&src).and_then(|out| want.get(*out)).copied().flatten());
+        let anchor = self.guide_anchor.and_then(|src| {
+            self.real
+                .get(&src)
+                .and_then(|out| want.get(*out))
+                .copied()
+                .flatten()
+        });
         if let Some(a) = anchor {
             let had_extra = (real_slots..SLOTS).any(|o| self.out[o].is_some());
             if !had_extra {

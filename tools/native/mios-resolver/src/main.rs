@@ -100,7 +100,7 @@ fn rollback(
     Ok(())
 }
 
-fn main() -> Result<()> {
+pub fn main() -> Result<()> {
     let args = Args::parse();
     let root = args.root.as_deref();
 

@@ -66,45 +66,20 @@ fi
 LEGACY_ARCHIVE="$REPO_MP/mios-latest.tar"
 OCI_ARCHIVE="${MIOS_OCI_ARCHIVE:-}"
 
-# One [field.data_partition] key from the SSOT the stick carries, then this checkout's,
-# then the host's. Prints nothing when none has it; the caller never defaults it.
-ssot_field_data() {
-    command -v python3 >/dev/null 2>&1 || return 0
-    python3 - "$1" "$REPO_MP/mios.toml" \
-        "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/usr/share/mios/mios.toml" \
-        /usr/share/mios/mios.toml <<'PY' 2>/dev/null || true
-import sys, tomllib
-for path in sys.argv[2:]:
-    try:
-        with open(path, 'rb') as stream:
-            value = tomllib.load(stream)['field']['data_partition'][sys.argv[1]]
-    except Exception:
-        continue
-    if isinstance(value, str) and value.strip():
-        print(value.strip())
-        break
-PY
+# One [field.TABLE] key from the SSOT the stick carries, then this checkout's, then the
+# host's. Prints nothing when none has it; the caller never defaults it.
+ssot_field() {
+    local here path value
+    here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    for path in "$REPO_MP/mios.toml" "$here/usr/share/mios/mios.toml" /usr/share/mios/mios.toml; do
+        [[ -r "$path" ]] || continue
+        value="$(bash "$here/tools/lib/native.sh" mios-toml-get --from "$path" --value "field.$1.$2" "")" || continue
+        read -r value <<<"$value"
+        [[ -z "$value" ]] || { printf '%s\n' "$value"; return 0; }
+    done
 }
-
-# One [field.sysrescue] key from the SSOT the stick carries, then this checkout's,
-# then the host's. Prints nothing when none has it.
-ssot_field_sysrescue() {
-    command -v python3 >/dev/null 2>&1 || return 0
-    python3 - "$1" "$REPO_MP/mios.toml" \
-        "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/usr/share/mios/mios.toml" \
-        /usr/share/mios/mios.toml <<'PY' 2>/dev/null || true
-import sys, tomllib
-for path in sys.argv[2:]:
-    try:
-        with open(path, 'rb') as stream:
-            value = tomllib.load(stream)['field']['sysrescue'][sys.argv[1]]
-    except Exception:
-        continue
-    if isinstance(value, str) and value.strip():
-        print(value.strip())
-        break
-PY
-}
+ssot_field_data() { ssot_field data_partition "$1"; }
+ssot_field_sysrescue() { ssot_field sysrescue "$1"; }
 
 # The stager writes the archive into MiOS-Data at [field.data_partition].image_archive.
 # MIOS_DATA_MP names an already-mounted MiOS-Data; otherwise its label is mounted, else
@@ -232,36 +207,8 @@ disk_identity() {
     inventory="$(lsblk -bJ --tree -o PATH,TYPE,RM,RO,SIZE,SERIAL,WWN,MAJ:MIN,MOUNTPOINTS,LABEL,PARTLABEL)" || return 1
     archive_dev="$(findmnt -nro MAJ:MIN --target "$OCI_ARCHIVE")" || return 1
     repo_dev="$(findmnt -nro MAJ:MIN --target "${BASH_SOURCE[0]}")" || return 1
-    python3 -I - "$dev" "$sequence" "$plan" "$inventory" "$archive_dev" "$repo_dev" <<'PY'
-import json, sys
-dev, seq, plan, inventory, archive, repo = sys.argv[1:]
-p = json.loads(plan)
-t = p["target"]
-rows = json.loads(inventory)["blockdevices"]
-def require(ok):
-    if not ok:
-        sys.exit("Unsafe, ambiguous or unavailable installer target")
-require(archive and repo and seq.isdigit() and int(seq) > 0)
-matches = [r for r in rows if r["path"] == dev and r["type"] == "disk"]
-require(len(matches) == 1)
-disk = matches[0]
-require(p["status"] == "success" and p["dry_run"] is True and p["executed"] is False)
-require(t["device_path"] == dev and t["status"] == "eligible" and
-        t["is_current_boot"] is False and t["is_removable"] is False)
-require(disk["rm"] is False and disk["size"] == t["size_bytes"] > 0)
-require(isinstance(t["serial"], str) and t["serial"].strip() and t["serial"].isprintable())
-identities = [key for key in ("serial", "wwn") if (disk[key] or "").strip()]
-require(identities)
-for key in identities:
-    require(sum(r["type"] == "disk" and r[key] == disk[key] for r in rows) == 1)
-for part in [disk, *disk.get("children", [])]:
-    require(part["maj:min"] not in (archive, repo))
-    require(part is disk or (part["type"] == "part" and not part.get("children")))
-    require(part["ro"] is False and isinstance(part["mountpoints"], list) and not any(part["mountpoints"]))
-    for key in ("label", "partlabel"):
-        require((part[key] or "").casefold() not in {"mios-repo", "mios-data", "mios-field", "ventoy", "vtoyefi"})
-print(json.dumps([dev, seq, disk["maj:min"], t["model"], t["serial"], disk["serial"], disk["wwn"], disk["size"]]))
-PY
+    bash "$(dirname "${BASH_SOURCE[0]}")/lib/miosd.sh" mios-build-step install-target \
+        "$dev" "$sequence" "$plan" "$inventory" "$archive_dev" "$repo_dev"
 }
 
 approved="$(disk_identity)" || exit 1
@@ -270,6 +217,8 @@ IFS= read -rp "Type 'YES' to proceed: " CONFIRM
 [[ "$CONFIRM" == YES ]] || { echo "Installation cancelled" >&2; exit 1; }
 current="$(disk_identity)" || exit 1
 [[ "$current" == "$approved" ]] || { echo "Target changed after confirmation" >&2; exit 1; }
-args[2]="$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])[0])' "$approved")"
+# The first text of the approved list is the device.
+IFS='"' read -r _ approved_dev _ <<<"$approved"
+args[2]="$approved_dev"
 "$installer" "${args[@]}" --yes
 echo "[install.sh] Offline installation complete"

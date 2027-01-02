@@ -114,8 +114,7 @@ export function glassLook(look: GlassTheme, edgePass: number, edgeWidth: number)
   const lightX = Math.sin(lightAngle), lightY = Math.cos(lightAngle);
   const rimX = Math.round(50 - 50 * lightX), rimY = Math.round(50 + 50 * lightY);
   const rimDepth = Math.round(width * 3 * 1e3) / 1e3;
-  const rimSpan = "calc(100% * 2 / 3)";
-  const rimAxes = Math.abs(lightY) >= Math.abs(lightX) ? `${rimSpan} ${rimDepth}px` : `${rimDepth}px ${rimSpan}`;
+  const rimAxes = Math.abs(lightY) >= Math.abs(lightX) ? `var(--mh-rim-spread) ${rimDepth}px` : `${rimDepth}px var(--mh-rim-spread)`;
   const turn = (real(look.bevel_angle, 0, 360, 0) * Math.PI) / 180;
   const off = (v: number) => Math.round(v * (size / 4) * 1e3) / 1e3 + 0;
   const dx = off(-Math.sin(turn)), dy = off(Math.cos(turn)), soft = Math.round((size / 2) * 1e3) / 1e3;

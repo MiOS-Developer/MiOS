@@ -29,8 +29,8 @@ SPEC.loader.exec_module(S)
 
 REAL_COMMIT = "1937e32514cde02d15b4e9b8bfe5d6c658a2e358"
 OTHER_COMMIT = "3a5a2f7589361d1e26775ac58e23ed45b7e90593"
-BUILDER_ID = "https://github.com/MiOS-Developer/MiOS/.github/workflows/build.yml@refs/heads/main"
-SOURCE_URI = "https://github.com/MiOS-Developer/MiOS"
+BUILDER_ID = "https://github.com/mios-developer/MiOS/.github/workflows/build.yml@refs/heads/main"
+SOURCE_URI = "https://github.com/mios-developer/MiOS"
 
 
 class RealCosignProvenanceTests(unittest.TestCase):

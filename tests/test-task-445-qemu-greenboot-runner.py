@@ -3,6 +3,7 @@
 import importlib.util
 import os
 import subprocess
+import shutil
 import tempfile
 import unittest
 
@@ -31,6 +32,7 @@ class FakeProc:
 class T(unittest.TestCase):
     def setUp(self):
         d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
         self.img = os.path.join(d, "a.qcow2")
         self.krn = os.path.join(d, "vmlinuz")
         for p in (self.img, self.krn):
@@ -63,6 +65,7 @@ class T(unittest.TestCase):
 
     def test_unsafe_image_path(self):
         d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
         p = os.path.join(d, "a;b.qcow2")
         open(p, "w").close()
         with self.assertRaises(qgr.RunnerError):

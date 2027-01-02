@@ -1,3 +1,4 @@
+// AI-hint: TLS acceptor of the RDP server: rustls with AEAD suites only, TLS 1.2/1.3, on the certificate that xrdp presents too.
 //! TLS acceptor (rustls, AEAD suites only, TLS 1.2/1.3 per [remote.rdp].tls_protocols) for the
 //! existing certificate under [remote.rdp].cert_dir: the same one xrdp presents, so the clients'
 //! trust decisions carry over. No key log, no client certificates.

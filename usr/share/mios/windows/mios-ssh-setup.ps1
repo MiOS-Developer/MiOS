@@ -1,4 +1,4 @@
-# AI-hint: Install and configure the Windows SSH service from resolved MiOS SSOT settings. Default mode: the OpenSSH release floats -- [ssh.windows].release_api names upstream's latest release, the asset is proven by the sha256 GitHub publishes for it plus the Microsoft Authenticode check, and the resolved tag/sha256 are written to <install>\mios-openssh-provenance.json (never the SSOT). -InboxOpenSsh (MiOS-Xbox, F4): configure the inbox OpenSSH.Server capability the image baked offline -- no download, no network; the service ImagePath points at the SSOT sshd_config.
+# AI-hint: Installs and configures the Windows SSH service from the SSOT: the newest OpenSSH release, proven by sha256 and Authenticode, or with -InboxOpenSsh the capability the image already holds, without network.
 # AI-related: usr/share/mios/mios.toml [ssh.windows], [ports].ssh, [windows.xbox.ssh], usr/libexec/mios/win/xbox/answer.py
 # AI-functions: Install-MiOSWindowsSsh
 #Requires -Version 5.1

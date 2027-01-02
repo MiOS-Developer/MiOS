@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# AI-hint: X11 CLIPBOARD helper for a private Xvfb (GTK4, GDK_BACKEND=x11, no D-Bus): xclip.py set-text TEXT SECS | set-png FILE SECS | get-text | get-png OUT | get-html | targets
 """X11 CLIPBOARD helper for a private Xvfb (GTK4, GDK_BACKEND=x11, no D-Bus):
 xclip.py set-text TEXT SECS | set-png FILE SECS | get-text | get-png OUT | get-html | targets"""
 import os, sys

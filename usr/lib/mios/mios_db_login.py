@@ -1,5 +1,5 @@
 # AI-hint: How a program on this machine signs in to PostgreSQL (mios-pgvector). Every MiOS program that connects takes its settings from here.
-# AI-related: /usr/libexec/mios/db/mios-db-signin.py, /usr/libexec/mios/db/mios-login-db.py, usr/share/mios/mios.toml, /usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py, /usr/libexec/mios/mios-pg-query, tests/test-database-signin.py
+# AI-related: /usr/libexec/mios/db/mios-db-signin.py, /usr/libexec/mios/db/mios-login-db.py, usr/share/mios/mios.toml, /usr/lib/mios/agent-pipe/mios_pipe/memory/pg.py, /usr/libexec/mios/mios-pg-query, src/mios-rs/mios-tests/src/database_and_storage/login.rs
 # AI-functions: login, url, shared
 """A program that has its own login connects through a socket, and the kernel tells PostgreSQL its Linux account. There is
 no password. mios-db-signin.py writes the list of those programs; all others still connect as before [pgvector.signin]."""

@@ -1,3 +1,5 @@
+<!-- AI-hint: What the native Hyprland glass greeter stage renders for review, and what it leaves alone; the live login still uses Cage. -->
+<!-- AI-related: tools/native/mios-gen/src/render.rs, usr/share/mios/mios.toml -->
 # Native Hyprland glass greeter — staged source contract
 
 The production graphical login still uses Cage, the shared MiOS keyboard and

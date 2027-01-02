@@ -1,4 +1,4 @@
-// AI-hint: mios-controls validation: renders the draft's compositor Lua through mios-gen (stdout only, the draft as a private user tier), runs the gate's keybind-collision analysis over the merged draft, adds controller system-layer checks, loads the merged draft through mios-inputd's own config validator (room table, Guide layer, ownership contract), renders tmux-os keys for a tmux change (private 0700 dir, removed after), and reports only findings the draft introduces.
+// AI-hint: mios-controls validation: renders the draft through mios-gen, runs the gate's keybind-collision analysis and mios-inputd's config validator over the merged draft, and reports only findings the draft introduces.
 // AI-related: src/mios-rs/mios-gate/src/keybinds.rs, tools/native/mios-gen/src/global_bindings.rs, tools/native/mios-inputd/src/config.rs (GlobalConfig::from_value), tools/native/mios-gen/src/terminal.rs (render-tmux-theme --runtime), tools/native/mios-controls/src/model.rs
 // AI-functions: Validator::run, render_lua, render_tmux, inputd_findings, controller_findings, controller_role_findings, quirk_findings, Outcome::new_findings
 use crate::model::{at, str_list, Layers};
