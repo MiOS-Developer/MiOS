@@ -33,6 +33,7 @@ psx = "/usr/lib64/libretro/pcsx_rearmed_libretro.so"
 ngc = "/usr/lib64/libretro/dolphin_libretro.so"
 n64 = "/usr/lib64/libretro/mupen64plus_libretro.so"
 nds = "/usr/lib64/libretro/desmume_libretro.so"
+3ds = "/usr/lib64/libretro/azahar_libretro.so"
 [gaming.catalogue.mounts.smb]
 mount_point = "@/share"
 roms = "roms"
@@ -43,6 +44,8 @@ windows_root = 'V:\roms\psx'
 database = "Nintendo - GameCube.lpl"
 [gaming.catalogue.playlists.n64]
 database = "Nintendo - Nintendo 64.lpl"
+[gaming.catalogue.playlists.3ds]
+database = "Nintendo - Nintendo 3DS.lpl"
 "#;
 /// What only the machine that holds the library has in its settings.
 const ROMM: &str = r#"
@@ -64,7 +67,7 @@ program /usr/bin/pgrep '[ ! -e @/hook ] || . @/hook; [ -e @/busy ]'
 program /usr/bin/retroarch 'printf "%s\n" "$PWD" "$@"'
 program /usr/bin/quickshell 'echo "$MIOS_PLAY_MODE" > @/home/asked; . @/picked'
 program /usr/bin/python3 ''
-for name in pcsx_rearmed dolphin mupen64plus desmume; do echo $name > /usr/lib64/libretro/${name}_libretro.so; done
+for name in pcsx_rearmed dolphin mupen64plus desmume azahar; do echo $name > /usr/lib64/libretro/${name}_libretro.so; done
 touch /usr/bin/miosd
 mount --bind MIOSD /usr/bin/miosd
 ln -s ../../bin/miosd /usr/libexec/mios/mios-game-catalogue
@@ -458,6 +461,28 @@ pub(super) const CASES: &[Case] = &[
             machine.with("Example-Distro", "../other", |m| {
                 m.refuses(WINDOWS, "invalid local WSL projection")
             })?;
+            // One distribution for all platforms; the drive of a platform goes before it.
+            let catalogue = "[gaming.catalogue]\n";
+            let shared = format!("{catalogue}wsl_distribution = \"Example-Distro\"\n");
+            machine.set("wsl_distribution = \"Example-Distro\"\n", "");
+            machine.refuses(WINDOWS, "missing setting: windows_root")?;
+            machine.with(catalogue, &shared, |m| {
+                assert_eq!(m.plays("psx", &["--target", "windows"])?[0], wanted);
+                Ok(())
+            })?;
+            let odd = shared.replace("Example-Distro", "../other");
+            machine.with(catalogue, &odd, |m| {
+                m.refuses(WINDOWS, "invalid local WSL projection")
+            })?;
+            machine.set(
+                "PlayStation.lpl\"\n",
+                "PlayStation.lpl\"\nwindows_root = 'V:\\roms\\psx'\n",
+            );
+            machine.with(catalogue, &shared, |m| {
+                let drive = r"V:\roms\psx\cue\A & B\Original (Disc 1).cue";
+                assert_eq!(m.plays("psx", &["--target", "windows"])?[0], drive);
+                Ok(())
+            })?;
             machine.root("umount /mnt")?;
             machine.refuses(WINDOWS, "Vault mount is unavailable")
         },
@@ -624,6 +649,93 @@ pub(super) const CASES: &[Case] = &[
                 &["--launch-id", "psx:GABCDE"],
                 "must be stored under ngc/ciso",
             )
+        },
+    ),
+    (
+        "a 3DS cartridge is known by its headers, and is not encrypted",
+        || {
+            let mut machine = Machine::new()?;
+            let launch = ["--launch-id", "3ds:TSTE"];
+            let mut good = vec![0; 0x5000];
+            for (at, bytes) in [
+                (0x100, &b"NCSD\x28\0\0\0TEST-001"[..]),
+                (0x120, b"\x20\0\0\0\x08\0\0\0"),
+                (0x4100, b"NCCH\x08\0\0\0TEST-001"),
+                (0x4150, b"CTR-P-TSTE"),
+                (0x418f, b"\x04"),
+            ] {
+                good = broken(&good, at, bytes);
+            }
+            for ending in ["3ds", "cci"] {
+                let path = format!("3ds/{ending}/Example/Example.{ending}");
+                machine.only("3ds", "TSTE", &path, &good)?;
+                machine.says(&launch)?;
+                let wanted = [machine.at(&format!("share/roms/{path}"))];
+                assert_eq!(machine.plays("3ds", &[])?, wanted);
+                machine.only("3ds", "TSTJ", &path, &good)?;
+                machine.refuses(
+                    &["--launch-id", "3ds:TSTJ"],
+                    "3DS application identity mismatch",
+                )?;
+                machine.only("nds", "TSTE", &path, &good)?;
+                machine.refuses(&["--launch-id", "nds:TSTE"], "expected platform/format")?;
+                // A second name of the file.
+                let file = machine.tree.at(&format!("vault/roms/{path}"));
+                fs::hard_link(&file, file.with_file_name("Extra"))?;
+                machine.only("3ds", "TSTE", &path, &good)?;
+                machine.refuses(&launch, "unverified 3DS cartridge")?;
+            }
+            let path = "3ds/3ds/Game/Game.3ds";
+            let (media, place, identity) = (
+                "invalid 3DS media header",
+                "invalid 3DS application bounds",
+                "3DS application identity mismatch",
+            );
+            for (at, why) in [
+                (0x100, media),
+                (0x104, media),
+                (0x108, identity),
+                (0x120, place),
+                (0x124, place),
+                (0x18e, media),
+                (0x4100, identity),
+                (0x4104, identity),
+                (0x4108, identity),
+                (0x4150, identity),
+                (0x418e, identity),
+                (0x418f, "encrypted 3DS content is unavailable"),
+            ] {
+                let other = broken(&good, at, &[good[at] ^ 4]);
+                machine.only("3ds", "TSTE", path, &other)?;
+                machine
+                    .refuses(&launch, why)
+                    .map_err(|e| format!("{at:#x}: {e}"))?;
+            }
+            for (at, new, why) in [
+                (0x120, 0x1f, place),
+                (0x120, 0x21, place),
+                (0x124, 0, place),
+                (0x124, 7, identity),
+            ] {
+                machine.only("3ds", "TSTE", path, &broken(&good, at, &[new]))?;
+                machine.refuses(&launch, why)?;
+            }
+            machine.only("3ds", "TSTE", path, &good[..good.len() - 1])?;
+            machine.refuses(&launch, media)?;
+            for (ending, why) in [
+                ("cci", "must use its matching format directory"),
+                ("iso", "must use its matching format directory"),
+                ("7z", "implicit extraction refused"),
+            ] {
+                machine.only(
+                    "3ds",
+                    "TSTE",
+                    &path.replace("e.3ds", &format!("e.{ending}")),
+                    &good,
+                )?;
+                machine.refuses(&launch, why)?;
+            }
+            Ok(())
         },
     ),
     (

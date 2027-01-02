@@ -415,6 +415,53 @@ fn check_ciso(path: &Path, serial: &str) -> Outcome<()> {
     Ok(())
 }
 
+/// A whole cartridge image of a 3DS game that is not encrypted and carries this product code.
+fn check_3ds(path: &Path, about: &Metadata, serial: &str) -> Outcome<()> {
+    must!(
+        FOUR.is_match(serial) && about.nlink() == 1,
+        "unverified 3DS cartridge"
+    );
+    let mut file = File::open(path)?;
+    let mut header = |at| -> io::Result<Vec<u8>> {
+        file.seek(SeekFrom::Start(at))?;
+        start(&mut file, 0x100)
+    };
+    // Places and lengths are counted in 512 bytes.
+    let blocks = |header: &[u8], at: usize| {
+        let word = header[at..].first_chunk().copied().unwrap_or_default();
+        u64::from(u32::from_le_bytes(word)) * 512
+    };
+    let size = about.size();
+    let outer = header(0x100)?;
+    must!(
+        outer.len() == 0x100
+            && outer.starts_with(b"NCSD")
+            && outer[0x8e] == 0
+            && blocks(&outer, 4) == size,
+        "invalid 3DS media header"
+    );
+    let (at, length) = (blocks(&outer, 0x20), blocks(&outer, 0x24));
+    must!(
+        at >= 0x4000 && length >= 512 && at + length <= size,
+        "invalid 3DS application bounds"
+    );
+    let inner = header(at + 0x100)?;
+    let mut product = format!("CTR-P-{serial}").into_bytes();
+    product.resize(16, 0);
+    must!(
+        inner.len() == 0x100
+            && inner.starts_with(b"NCCH")
+            && inner[0x8e] == 0
+            && blocks(&inner, 4) == length
+            && inner[8..16] != [0; 8]
+            && inner[8..16] == outer[8..16]
+            && inner[0x50..0x60] == product,
+        "3DS application identity mismatch"
+    );
+    must!(inner[0x8f] & 4 != 0, "encrypted 3DS content is unavailable");
+    Ok(())
+}
+
 /// The file of this record and its tracks, if it is a disc or cartridge that can be played as it lies there.
 pub fn medium(
     root: &Path,
@@ -443,6 +490,13 @@ pub fn medium(
     match (platform, &*ending) {
         (_, "7z" | "zip" | "rar") => {
             return Err("archive is catalogue-only, implicit extraction refused".into())
+        }
+        ("3ds", _) | (_, "3ds" | "cci") => {
+            must!(
+                platform == "3ds" && matches!(&*ending, "3ds" | "cci") && format == ending,
+                "3DS cartridge must use its matching format directory"
+            );
+            check_3ds(&path, &about, serial)?;
         }
         ("nds", _) | (_, "nds") => {
             let head = head(512)?;

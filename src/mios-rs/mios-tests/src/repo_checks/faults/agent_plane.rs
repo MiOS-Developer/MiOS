@@ -9,6 +9,8 @@ const LOCAL: &str = r#""base_url":"http://localhost:"#;
 const CATALOG: &str = "usr/share/mios/ai/v1/tools.generated.json";
 const SURFACE: &str = "usr/share/mios/ai/v1/surface.generated.json";
 const SERVER: &str = "src/mios-rs/mios-agent-pipe/src/server/run.rs";
+const ROUTER: &str = "src/mios-rs/mios-agent-pipe/src/routing/router.rs";
+const CORPUS: &str = "usr/lib/mios/agent-pipe/tests/router_corpus.json";
 const BOUNDARIES: &str = "usr/share/mios/pipe-boundaries.manifest.json";
 const UNTESTED: &str = "usr/lib/mios/agent-pipe/mios_pipe/identity/untested.py";
 const UNNAMED: &str = "mios_pipe/identity/untested.py is named by no unit test";
@@ -201,22 +203,42 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         check: "check_router_parity",
-        base: Files(&["usr/lib/mios/agent-pipe/tests/router_corpus.json"]),
-        setup: &[
-            Write("usr/lib/mios/agent-pipe/test_mios_router_parity.py", ""),
-            Write(
-                "usr/lib/mios/agent-pipe/mios_pipe/routing/router.py",
-                "def f(intent):\n    if intent == \"dispatch\": return True\n",
+        base: Files(&[
+            CORPUS,
+            ROUTER,
+            "src/mios-rs/mios-agent-pipe/src/routing/reflect.rs",
+        ]),
+        setup: &[],
+        rows: &[
+            (
+                "a row that the router contradicts",
+                &[Swap(
+                    CORPUS,
+                    "\"intent\":\"dag\",\"nodes\":[]},\"expected_mode\":\"dag\"",
+                    "\"intent\":\"dag\",\"nodes\":[]},\"expected_mode\":\"chat\"",
+                )],
+                &["expects chat, and the router says dag"],
             ),
+            (
+                "an intent of the router that the corpus lacks",
+                &[Swap(ROUTER, "\"dag\" =>", "\"swarm\" | \"dag\" =>")],
+                &["unmapped intent: swarm in src/mios-rs/mios-agent-pipe/src/routing/router.rs"],
+            ),
+            (
+                "a branch on an intent the corpus lacks",
+                &[Write(
+                    "src/mios-rs/mios-agent-pipe/src/routing/branch.rs",
+                    "fn f() -> bool {\n    plan[\"intent\"] == \"unmapped\"\n}\n",
+                )],
+                &["unmapped intent: unmapped in src/mios-rs/mios-agent-pipe/src/routing/branch.rs"],
+            ),
+            (
+                "no corpus",
+                &[Gone(CORPUS)],
+                &["router_corpus.json is missing, so no row says where a plan goes"],
+            ),
+            ("no router", &[Gone(ROUTER)], &["no router under src/mios-rs/mios-agent-pipe/src"]),
         ],
-        rows: &[(
-            "a branch on an intent the corpus lacks",
-            &[Write(
-                "usr/lib/mios/agent-pipe/mios_pipe/routing/branch.py",
-                "def f(intent):\n    if intent == \"unmapped\": return True\n",
-            )],
-            &["unmapped intent: unmapped in usr/lib/mios/agent-pipe/mios_pipe/routing/branch.py"],
-        )],
     },
     Fault {
         check: "check_module_test_coverage",

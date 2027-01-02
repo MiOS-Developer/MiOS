@@ -535,13 +535,19 @@ pub fn publish(
         check_source(&path)?;
         let payload = fs::read(&path)?;
         let extra = Json::parse_unique(std::str::from_utf8(&payload)?)?;
-        let only_nds = |one: &Json| one.get("platform") == Some(&text("nds"));
         must!(
-            matches!(&extra, Json::List(rows) if rows.iter().all(only_nds))
-                && sources.insert(path, payload).is_none(),
+            sources.insert(path, payload).is_none(),
+            "duplicate supplemental catalogue"
+        );
+        // One handheld platform in each.
+        let rows = items(Some(&extra));
+        let platform = rows.first().and_then(|first| first.get("platform"));
+        must!(
+            matches!(platform.and_then(Json::as_str), Some("nds" | "3ds"))
+                && rows.iter().all(|one| one.get("platform") == platform),
             "unsupported supplemental catalogue"
         );
-        all.extend(items(Some(&extra)).iter().cloned());
+        all.extend(rows.iter().cloned());
     }
     let records = Json::List(all);
 

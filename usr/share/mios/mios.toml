@@ -1110,7 +1110,7 @@ Wants = "podman.socket"
 [units."mios-podman-ps.service".Service]
 comment = "# The root-only `podman ps` snapshot for non-root readers (manual/system.md), then\n# the Portal status spec.json as ExecStopPost=- (the static `miosd portal-spec` verb), run whatever podman\n# returned. 2 x [portal.status].probe_timeout_s < TimeoutStopSec."
 Type = "oneshot"
-ExecStart = "/bin/sh -c '/usr/bin/podman ps -a --format json > /var/lib/mios/podman-ps.json.tmp 2>/dev/null && mv -f /var/lib/mios/podman-ps.json.tmp /var/lib/mios/podman-ps.json && chmod 0644 /var/lib/mios/podman-ps.json'"
+ExecStart = "/bin/sh -c 't=$$(mktemp /var/lib/mios/.podman-ps.XXXXXX) || exit 1; if /usr/bin/podman ps -a --format json >\"$$t\" 2>/dev/null && chmod 0644 \"$$t\" && mv -f \"$$t\" /var/lib/mios/podman-ps.json; then exit 0; fi; rm -f \"$$t\"; exit 1'"
 ExecStopPost = "-/usr/bin/miosd portal-spec"
 TimeoutStopSec = "60s"
 
@@ -4235,6 +4235,11 @@ fields = [
   { key = "theme.font.size", label = "Font size" },
   { key = "appearance.cursor_theme", label = "Mouse pointer" },
   { key = "appearance.cursor_size", label = "Size of the mouse pointer" },
+  { key = "desktop.hyprland.dynamic-cursors.enabled", label = "Animate the pointer" },
+  { key = "desktop.hyprland.dynamic-cursors.config.tilt.full", label = "Maximum pointer tilt (degrees)", min = 1, max = 90 },
+  { key = "desktop.hyprland.dynamic-cursors.config.tilt.window", label = "Pointer motion smoothing (ms)", min = 1, max = 500 },
+  { key = "desktop.hyprland.dynamic-cursors.config.tilt.limit", label = "Speed for maximum tilt (px/s)", min = 1, max = 50000 },
+  { key = "terminal.caret.blinking", label = "Terminal caret blinking", options = ["On", "Off", "Always", "Never"] },
   { key = "desktop.topbar.clock_24h", label = "24-hour clock" },
   { key = "desktop.topbar.show_seconds", label = "Show seconds" },
   { key = "desktop.topbar.week_starts_on", label = "The week starts on", text = "0 is Sunday, 1 is Monday." },
@@ -16183,6 +16188,79 @@ quiesce_system_units = [
     "mios-otelcol.service",
 ]
 
+# Native game catalogue. The launcher validates each disc against a read-only
+# mount and the configured core. An absent core or mount cannot launch a game.
+# The RomM host declares its own private media view in its host configuration.
+# A native port requires a matching local installation and verified game data.
+[gaming.catalogue]
+native_choice_catalogue_source = "read_only_view"
+copy_per_device = false
+allow_external_acquisition = false
+control_socket_public = false
+launcher_bin = "/usr/bin/retroarch"
+storage_backends = ["smb"]
+wsl_distribution = "podman-MiOS-DEV"
+
+[gaming.catalogue.private_core_sha256]
+n64 = "f8cd37ebb40a614bb0a787dd9ab6e402ebe6966b44b45c936b71bbabbbdc7f41"
+
+[gaming.catalogue.trusted_cores]
+nds = "/usr/lib64/libretro/desmume2015_libretro.so"
+3ds = "/usr/lib64/libretro/azahar_libretro.so"
+n64 = "/usr/lib64/libretro/mupen64plus_next_libretro.so"
+ngc = "/usr/lib64/libretro/dolphin_libretro.so"
+ps2 = "/usr/lib64/libretro/pcsx2_libretro.so"
+psx = "/usr/lib64/libretro/pcsx_rearmed_libretro.so"
+
+[gaming.catalogue.mounts.smb]
+mount_point = "/srv/mios-games/roms"
+root_is_library = true
+
+[gaming.catalogue.playlists.nds]
+database = "Nintendo - Nintendo DS.lpl"
+
+[gaming.catalogue.playlists.3ds]
+database = "Nintendo - Nintendo 3DS.lpl"
+
+[gaming.catalogue.playlists.ngc]
+database = "Nintendo - GameCube.lpl"
+
+[gaming.catalogue.playlists.ps2]
+database = "Sony - PlayStation 2.lpl"
+
+[gaming.catalogue.playlists.psx]
+database = "Sony - PlayStation.lpl"
+
+[gaming.catalogue.playlists.n64]
+database = "Nintendo - Nintendo 64.lpl"
+
+[gaming.catalogue.native_ports."n64:CZLE"]
+label = "Ship of Harkinian"
+project = "ship-of-harkinian"
+release = "9.3.3"
+appimage = "soh.appimage"
+package = "SoH-Dewey-Delta.appimage"
+appimage_sha256 = "31f2acdb490b4655c7de48238bd968ed5c45ec8bb998fce15355b606d37b1eb2"
+rom_sha256 = "49acd3885f13b0730119b78fb970911cc8aba614fe383368015c21565983368d"
+config = "shipofharkinian.json"
+data = "oot.o2r"
+fullscreen = true
+disc = 1
+
+[gaming.catalogue.native_ports."n64:NZSE"]
+label = "2 Ship 2 Harkinian"
+project = "2ship2harkinian"
+release = "5.0.1"
+appimage = "2ship.appimage"
+package = "2Ship-Battler-Bravo-Linux.zip"
+appimage_sha256 = "2b1e34c84e4ec011e7c50e131786ff83454f1a9cf12f041e5efcec01c4cc2964"
+package_sha256 = "6cdd4fe06f3f9b095e99c86fef70b9265cc921fb6faa7ba1e18e94e90ed0b345"
+rom_sha256 = "efb1365b3ae362604514c0f9a1a2d11f5dc8688ba5be660a37debf5e3be43f2b"
+config = "2ship2harkinian.json"
+data = "mm.o2r"
+fullscreen = true
+disc = 1
+
 [desktop.shell_watchdog]
 enabled = true
 interval_s = 20
@@ -16496,6 +16574,31 @@ overrides = [
   { name = "mios-fx-modal", match = { modal = true }, open = "none-open", close = "none-close" },
   { name = "mios-fx-portals", match = { class = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$" }, open = "none-open", close = "none-close" },
 ]
+
+# Pointer motion is visual only. Hypr3D owns relative movement and client surfaces.
+# Leave scale, theme and hardware cursor selection to the compositor.
+[desktop.hyprland.dynamic-cursors]
+enabled = true
+source_repository = "https://github.com/VirtCode/hypr-dynamic-cursors.git"
+path = "/usr/lib64/mios/dynamic-cursors.so"
+patches = [
+  "usr/share/mios/hyprland/patches/dynamic-cursors-mios-hypr3d.patch",
+  "usr/share/mios/hyprland/patches/dynamic-cursors-mios-sdk.patch",
+]
+[desktop.hyprland.dynamic-cursors.compatibility]
+hyprland_version = "0.57.2"
+revision = "244cf683175f43c4144c8131972b810deaa7b977"
+reason = "Upstream hyprpm mapping for 0.57.2. Recheck the cursorChanged signal, warp guard and hook ownership with Hypr3D before upgrading."
+
+[desktop.hyprland.dynamic-cursors.config]
+mode = "tilt"
+ignore_warps = true
+[desktop.hyprland.dynamic-cursors.config.shake]
+enabled = false
+[desktop.hyprland.dynamic-cursors.config.tilt]
+full = 18       # maximum degrees in either direction
+window = 80     # velocity averaging window (ms)
+limit = 5000    # horizontal speed at full tilt (px/s)
 
 # Wobbly windows (Compiz-style): mios-wobbly, MiOS-original plugin source in the tree. While a
 # floating window moves, Hyprland renders it into a work buffer and the plugin redraws it through a
@@ -20456,6 +20559,10 @@ scrollback_rows     = 9000
 frame_width         = 80      # = cols, edge-to-edge (unified)
 frame_height        = 19      # = rows - 1, reserves 1 row for prompt
 right_margin        = 0       # 0 = edge-to-edge. Was 1 (slack against WT first-paint
+
+# Alacritty accepts application cursor controls with On or Off. Never keeps a steady caret.
+[terminal.caret]
+blinking = "On"
 
 [terminal.startup]
 auto_attach = true
@@ -27077,12 +27184,12 @@ template = "usr/share/mios/theme/templates/mios-design.html.tmpl"
 target   = "usr/share/doc/mios/reference/mios-design.html"
 literals = "js"
 
-# Cockpit selects branding/<os-release ID>; logo.png/favicon.ico/apple-touch-icon.png link to usr/share/mios/branding/icon.png.
 # The Ventoy start menu of the field drive: its colours are [colors].warning and [colors].accent.
 [dotfiles.registry.ventoy-menu]
 template = "usr/share/mios/theme/templates/ventoy.json.tmpl"
 target   = "usr/share/mios/ventoy/ventoy.json"
 
+# Cockpit selects branding/<os-release ID>; logo.png/favicon.ico/apple-touch-icon.png link to usr/share/mios/branding/icon.png.
 [dotfiles.registry.cockpit-branding]
 template = "usr/share/mios/theme/templates/cockpit-branding.css.tmpl"
 target   = "usr/share/cockpit/branding/mios/branding.css"
@@ -31942,9 +32049,10 @@ calls = [{ tool = "mios-gen", args = ["render-hyprland", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "desktop.projection"
 calls = [{ tool = "mios-gen", args = ["render-desktop", "--root", "{root}"] }]
+# Before dotfiles.projection, which copies these keys into the editor settings.
 [[generation.sync.steps]]
-id = "manpages.projection"
-calls = [{ tool = "mios-gen", args = ["render-manpages", "--root", "{root}", "--validate"] }]
+id = "keybindings.projection"
+calls = [{ tool = "mios-unit-gen", args = ["keybindings", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "dotfiles.projection"
 calls = [
@@ -31964,13 +32072,14 @@ calls = [
   { tool = "miosd", args = ["run", "mios-theme-render", "--gtk", "--config-root", "{root}/etc/skel/.config"] },
   { tool = "mios-install", args = ["run", "wt_profile_inject.py", "--write-fixture", "{root}"] },
   { tool = "mios-install", args = ["run", "render_spec.py", "--write-oem-logo"] },
-  { script = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py", args = ["--write-fixture", "{root}"] },
+  { tool = "mios-agent-relay", args = ["run", "mios-portal-edge", "--write-fixture", "{root}"] },
 ]
 # The product tree src/mios-portal is part of dotfiles.projection ([dotfiles.registry.portal-*]).
 [[generation.sync.steps]]
 id = "portal.projection"
 calls = [
   { tool = "mios-gen", args = ["render-ios-portal-themes.py", "--out", "tools/mios-portal-ios"] },
+  { tool = "mios-gen", args = ["render-android-portal-themes.py", "--out", "tools/mios-portal-app/app/src/main/res"] },
 ]
 [[generation.sync.steps]]
 id = "wsl.reference"
@@ -32002,22 +32111,11 @@ calls = [{ tool = "miosd", args = ["render-nut", "--toml", "{root}/usr/share/mio
 id = "quadlets.projection"
 calls = [{ tool = "mios-gen", args = ["pod-quadlets", "--root", "{root}"] }]
 [[generation.sync.steps]]
-id = "names.registry"
-calls = [{ tool = "mios-gen", args = ["names-registry", "--root", "{root}"] }]
-[[generation.sync.steps]]
 id = "topology.matrix"
 calls = [{ tool = "mios-gen", args = ["metal-vs-hosted", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "atlas.projection"
 calls = [{ tool = "mios-gen", args = ["atlas", "--root", "{root}"] }]
-[[generation.sync.steps]]
-id = "indexes.projection"
-calls = [
-  { tool = "mios-gen", args = ["gate-index", "--root", "{root}"] },
-  { tool = "mios-gen", args = ["pipeline-index", "--root", "{root}"] },
-  { tool = "mios-gen", args = ["adr-index", "--root", "{root}"] },
-  { tool = "mios-gen", args = ["roadmap-index", "--root", "{root}"] },
-]
 [[generation.sync.steps]]
 id = "boundaries.manifest"
 calls = [{ tool = "mios-gen", args = ["pipe-boundaries", "--root", "{root}"] }]
@@ -32033,7 +32131,6 @@ calls = [
   { tool = "mios-unit-gen", args = ["uki-cmdline", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["cockpit", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["bootc-install", "--root", "{root}"] },
-  { tool = "mios-unit-gen", args = ["keybindings", "--root", "{root}"] },
 ]
 [[generation.sync.steps]]
 id = "security.policy"
@@ -32051,9 +32148,28 @@ calls = [{ tool = "mios-toolchain-pin" }]
 [[generation.sync.steps]]
 id = "ai.config"
 calls = [{ tool = "mios-ai-config", args = ["--root", "{root}"] }]
+# These two read the files that the steps above write.
+[[generation.sync.steps]]
+id = "indexes.projection"
+calls = [
+  { tool = "mios-gen", args = ["gate-index", "--root", "{root}"] },
+  { tool = "mios-gen", args = ["pipeline-index", "--root", "{root}"] },
+  { tool = "mios-gen", args = ["adr-index", "--root", "{root}"] },
+  { tool = "mios-gen", args = ["roadmap-index", "--root", "{root}"] },
+]
+[[generation.sync.steps]]
+id = "names.registry"
+calls = [{ tool = "mios-gen", args = ["names-registry", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "env.baseline"
 calls = [{ tool = "mios-gen", args = ["env-snapshot", "--root", "{root}", "--out", "{root}/usr/share/mios/reference/env-baseline.txt"] }]
+# The tables the manual derives from the settings and the units; the man pages copy pages that hold them.
+[[generation.sync.steps]]
+id = "manual.sections"
+calls = [{ tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "render"] }]
+[[generation.sync.steps]]
+id = "manpages.projection"
+calls = [{ tool = "mios-gen", args = ["render-manpages", "--root", "{root}", "--validate"] }]
 # Agent roles (.agents/agents/*.md + usr/share/mios/ai/mios-workspace-agent.md) to every CLI's native agent files.
 [[generation.sync.steps]]
 id = "agents.projection"
@@ -32070,15 +32186,14 @@ calls = [{ tool = "miosd", args = ["run", "mios-ai-manifest-gen", "--root", "{ro
 id = "ai.surface"
 calls = [{ tool = "mios-gen", args = ["server-routes", "--root", "{root}"] }]
 [[generation.sync.steps]]
-id = "ai.metadata"
-calls = [{ tool = "mios-gen", args = ["ai-metadata", "--root", "{root}"] }]
-[[generation.sync.steps]]
 id = "corpus.ledger"
 calls = [
-  { tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "render"] },
   { tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "ledger", "--write"] },
   { tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "coverage", "--write-floor"] },
 ]
+[[generation.sync.steps]]
+id = "ai.metadata"
+calls = [{ tool = "mios-gen", args = ["ai-metadata", "--root", "{root}"] }]
 # The published SKILLS archive, packed from the skill trees SKILLS/MANIFEST.json names (source_files);
 # last, after every step that may rewrite a packed source.
 [[generation.sync.steps]]

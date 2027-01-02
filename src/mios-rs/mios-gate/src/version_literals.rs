@@ -128,6 +128,23 @@ fn is_test_file(root: &Path, rel: &str) -> bool {
         .any(|parent| declares(format!("{dir}{parent}")))
 }
 
+/// The lines of a Rust file that are neither a comment nor of a test.
+pub(crate) fn rust_code(root: &Path, rel: &str, body: &str) -> Result<String, String> {
+    if is_test_file(root, rel) {
+        return Ok(String::new());
+    }
+    let tests = cfg_test_lines(
+        rel,
+        body,
+        &Regex::new(RUST_TEXT).map_err(|e| e.to_string())?,
+    );
+    let lines = body
+        .lines()
+        .enumerate()
+        .filter(|(at, line)| !tests.contains(&(at + 1)) && !line.trim_start().starts_with("//"));
+    Ok(lines.map(|(_, line)| line.to_owned() + "\n").collect())
+}
+
 /// 1-based line numbers of the dependency tables of a Cargo.toml: those versions are of other projects.
 fn dependency_lines(rel: &str, lines: &[&str]) -> HashSet<usize> {
     let mut inside = false;

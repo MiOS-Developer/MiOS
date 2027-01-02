@@ -601,7 +601,7 @@ fn playlist(
     must!(DATABASE.is_match(database), "invalid playlist database");
     let here = library.view.join(platform);
     let there = if windows {
-        windows_folder(own, &library.view, platform)?
+        windows_folder(own, &policy.own, &library.view, platform)?
     } else {
         spoken(&here)?.to_owned()
     };
@@ -656,8 +656,11 @@ fn playlist(
     ]))
 }
 /// Where Windows finds the games of this platform. Never on a server by name: it would sign in there.
-fn windows_folder(own: &Json, library: &Path, platform: &str) -> Outcome<String> {
-    if let Some(distribution) = own.get("wsl_distribution") {
+fn windows_folder(own: &Json, all: &Json, library: &Path, platform: &str) -> Outcome<String> {
+    const KEY: &str = "wsl_distribution";
+    // The drive of a platform goes before the distribution that holds for all of them.
+    let shared = all.get(KEY).filter(|_| own.get("windows_root").is_none());
+    if let Some(distribution) = own.get(KEY).or(shared) {
         let name = distribution.as_str().unwrap_or_default();
         let path = spoken(library)?.trim_start_matches('/');
         must!(

@@ -20,6 +20,10 @@ pub(super) fn machine() -> Outcome<Machine> {
         "n64/z64/Cart/.native/ship/linux-x86_64/ship.zip",
         b"package",
     )?;
+    machine.file(
+        "n64/z64/Cart/.native/ship/linux-x86_64/ship.appimage",
+        PROGRAM.as_bytes(),
+    )?;
     machine.only("n64", "CZLE", ROM, &rom)?;
     machine.tree.put("app", PROGRAM);
     machine.root(&format!(
@@ -237,6 +241,21 @@ pub const CASES: &[Case] = &[
             machine.root(&format!("chmod +x {APP}"))?;
             has_only("native")?;
             machine.root("chmod +x /usr/bin/retroarch")?;
+            // An AppImage in the library is the file that gets installed: one digest is enough.
+            let both = || -> Check {
+                assert_eq!(machine.modes()?["modes"], json!(["native", "retroarch"]));
+                Ok(())
+            };
+            both()?;
+            let digest = |of: &str| format!("\npackage_sha256 = \"{}\"", sha(of));
+            let (zip, appimage) = ("package = \"ship.zip\"", "package = \"ship.appimage\"");
+            let as_zip = format!("{zip}{}", digest("package"));
+            for own in [String::new(), digest(PROGRAM)] {
+                machine.vendor(&as_zip, &format!("{appimage}{own}"), both)?;
+            }
+            for other in [format!("{appimage}{}", digest("package")), zip.into()] {
+                machine.vendor(&as_zip, &other, || has_only("retroarch"))?;
+            }
             for (from, to) in [
                 (&*sha(PROGRAM), "0".repeat(64)),
                 (&*sha("package"), "0".repeat(64)),
@@ -269,6 +288,30 @@ pub const CASES: &[Case] = &[
                 fs::set_permissions(&core, fs::Permissions::from_mode(0o666))?;
                 has_only("native")
             })?;
+            // One digest for all games of a platform, which an older one of the game must not contradict.
+            fs::set_permissions(
+                machine.at("home/.config/retroarch/cores/mupen64plus_libretro.so"),
+                fs::Permissions::from_mode(0o644),
+            )?;
+            let own = digest.replace("fullscreen = true", "");
+            let wrong = format!("\nprivate_core_sha256 = \"{}\"", "b".repeat(64));
+            let pin = own.replace("private_core_sha256", "n64");
+            for (title, pins, runs) in [
+                ("", &*pin, true),
+                (&own, &pin, true),
+                (&wrong, &pin, false),
+                ("", &pin.replace("n64", "psx"), false),
+                (&own, &pin.replace("n64", "psx"), true),
+            ] {
+                let all = format!(
+                    "fullscreen = true{title}\n[gaming.catalogue.private_core_sha256]{pins}\n\
+                     [gaming.catalogue.native_ports.\"n64:NONE\"]"
+                );
+                machine.vendor("fullscreen = true", &all, || match runs {
+                    true => both(),
+                    false => has_only("native"),
+                })?;
+            }
             // Another disc, edition or file is no game of this port.
             machine.vendor("disc = 1", "disc = 2", || {
                 refused(check(), "no unique selection for disc")

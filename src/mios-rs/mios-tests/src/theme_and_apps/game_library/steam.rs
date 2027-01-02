@@ -891,6 +891,47 @@ core_sha256 = "{}"
             ] {
                 machine.with(from, to, |m| m.refuses(&plan, why))?;
             }
+            // More lists beside the main one, each of one handheld.
+            let extra = |platform: &str| {
+                json!({"verified": true, "platform": platform, "serial": "TSTE", "title": "Third",
+                       "disc": 1, "rel_path": format!("{platform}/{platform}/Third/Third.{platform}")})
+            };
+            let (ds, ds3) = (extra("nds"), extra("3ds"));
+            let lists = [
+                (json!([ds]), None),
+                (json!([ds3]), None),
+                (json!([ds3, ds]), Some("unsupported supplemental catalogue")),
+                (
+                    json!([ds, null]),
+                    Some("unsupported supplemental catalogue"),
+                ),
+                (
+                    json!([extra("ps2")]),
+                    Some("unsupported supplemental catalogue"),
+                ),
+                (json!(["3ds"]), Some("unsupported supplemental catalogue")),
+                (json!([]), Some("unsupported supplemental catalogue")),
+                (json!({}), Some("unsupported supplemental catalogue")),
+                (json!(null), Some("unsupported supplemental catalogue")),
+            ];
+            let lists = lists.map(|(list, why)| (list.to_string(), why));
+            let twice = r#"[{"platform":"nds","platform":"3ds"}]"#.to_owned();
+            let on = "linux]\nenabled = true";
+            let with_list = format!("{on}\nsupplemental_catalogues = [\"assets/mios/extra.json\"]");
+            for (list, why) in lists.into_iter().chain([(twice, Some("duplicate"))]) {
+                machine.file("assets/mios/extra.json", list.as_bytes())?;
+                machine.remount()?;
+                machine
+                    .with(on, &with_list, |m| match why {
+                        Some(why) => m.refuses(&plan, why),
+                        None => m.says(&plan).map(drop),
+                    })
+                    .map_err(|e| format!("{list}: {e}"))?;
+            }
+            let again = with_list.replace("extra.json", "catalogue.json");
+            machine.with(on, &again, |m| {
+                m.refuses(&plan, "duplicate supplemental catalogue")
+            })?;
             machine.with("psx]\nenabled = true", "psx]\nenabled = false", |m| {
                 assert_eq!(
                     m.says(&plan)?,

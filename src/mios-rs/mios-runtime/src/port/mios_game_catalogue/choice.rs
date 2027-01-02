@@ -98,7 +98,7 @@ fn emulated(policy: &Policy, port: &Json, entry: &Entry, medium: &Path) -> Outco
     } else {
         // A release the settings name by its digest, where the system has no such core.
         let own = private_core(spoken(Path::new(core.file_name().unwrap_or_default()))?)?;
-        pinned(&own, word(port, "private_core_sha256")?)?;
+        pinned(&own, core_digest(policy, port, &entry.platform)?)?;
         own
     };
     let argv = [
@@ -112,6 +112,37 @@ fn emulated(policy: &Policy, port: &Json, entry: &Entry, medium: &Path) -> Outco
         argv: argv.map(str::to_owned).to_vec(),
         work: None,
     })
+}
+
+/// An AppImage in the library is the very file that gets installed, so one digest is enough for both.
+fn package_digest(port: &Json) -> Outcome<&str> {
+    if !word(port, "package")?.ends_with(".appimage") {
+        return word(port, "package_sha256");
+    }
+    let digest = word(port, "appimage_sha256")?;
+    must!(
+        port.get("package_sha256")
+            .is_none_or(|own| own.as_str() == Some(digest)),
+        "conflicting AppImage release pins"
+    );
+    Ok(digest)
+}
+/// The digest of an account's core: one for the platform, or the older one of the game.
+fn core_digest<'a>(policy: &'a Policy, port: &'a Json, platform: &str) -> Outcome<&'a str> {
+    const KEY: &str = "private_core_sha256";
+    let pins = policy.own.get(KEY);
+    must!(
+        pins.is_none_or(|pins| matches!(pins, Json::Dict(_))),
+        "invalid private core pins"
+    );
+    let Some(digest) = pins.and_then(|pins| pins.get(platform)) else {
+        return word(port, KEY);
+    };
+    must!(
+        port.get(KEY).is_none_or(|own| own == digest),
+        "conflicting private core pins"
+    );
+    Ok(digest.as_str().ok_or("invalid private core pins")?)
 }
 
 /// The library may carry the package of a port, but only the copy installed by root can run.
@@ -133,7 +164,7 @@ fn installed_port(port: &Json, medium: &Path, library: &Library) -> Outcome<Way>
         package.metadata()?.dev() == library.view.metadata()?.dev() && is_read_only(&package)?,
         "native package must share the read-only library"
     );
-    pinned(&package, word(port, "package_sha256")?)?;
+    pinned(&package, package_digest(port)?)?;
     let program = Path::new("/opt/mios/games")
         .join(project)
         .join(release)

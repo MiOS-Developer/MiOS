@@ -2,7 +2,7 @@
 // AI-related: src/mios-rs/mios-tests/src/support.rs, automation/33-generate-quadlets.sh
 use crate::support::*;
 use regex::Regex;
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt, path::Path};
 use toml::{Table, Value};
 
 const SYSTEM: &str = "usr/lib/systemd/system";
@@ -321,6 +321,42 @@ const CASES: &[Case] = &[
             .refused("compiled mios-unit-gen not found")
             .map(drop)
     }),
+    (
+        "the container snapshot is written through a file of its own",
+        || {
+            // A folder left at the old fixed name of the unfinished file made every run fail for days.
+            let unit = "mios-podman-ps.service";
+            let start = given(unit, "Service", "ExecStart")[0];
+            let wanted = setting(&["units", unit, "Service", "ExecStart"]).as_str();
+            assert_eq!(wanted, Some(start));
+            let script = start.strip_prefix("/bin/sh -c '").unwrap();
+            let script = script.strip_suffix('\'').unwrap().replace("$$", "$");
+            for (code, wanted) in [(0, Some("[{\"Id\":\"x\"}]\n")), (1, None)] {
+                let dir = tempfile::tempdir()?;
+                let state = dir.path().join("state");
+                let snapshot = state.join("podman-ps.json");
+                fs::create_dir_all(state.join("podman-ps.json.tmp"))?;
+                let podman = format!("#!/bin/sh\necho '[{{\"Id\":\"x\"}}]'\nexit {code}\n");
+                let podman = stand_in(dir.path(), "podman", &podman);
+                let script = script
+                    .replace("/usr/bin/podman", &podman.to_string_lossy())
+                    .replace("/var/lib/mios", &state.to_string_lossy());
+                assert_eq!(run("/bin/sh").args(["-c", &script]).done()?.code, code);
+                assert_eq!(fs::read_to_string(&snapshot).ok().as_deref(), wanted);
+                if wanted.is_some() {
+                    let mode = fs::metadata(&snapshot)?.permissions().mode();
+                    assert_eq!(mode & 0o777, 0o644);
+                    fs::remove_file(&snapshot)?;
+                }
+                assert_eq!(
+                    fs::read_dir(&state)?.count(),
+                    1,
+                    "an unfinished file stayed"
+                );
+            }
+            Ok(())
+        },
+    ),
 ];
 #[test]
 fn cases() {

@@ -463,11 +463,13 @@ mod tests {
     fn rendered_projections_pass_fresh_and_fail_planted_drift() {
         const GEN: &str = "tools/native/target/release/mios-gen";
         let mut misses = Misses::default();
-        // A host install or an override would answer for the missing generator.
-        let shadowed = Path::new("/usr/bin/mios-gen").exists()
-            || Path::new("/usr/libexec/mios/mios-gen").exists()
-            || std::env::var_os("MIOS_GEN_BIN").is_some()
-            || std::env::var_os("MIOS_NATIVE_BIN_DIR").is_some();
+        for name in ["MIOS_GEN_BIN", "MIOS_NATIVE_BIN_DIR"] {
+            std::env::remove_var(name);
+        }
+        // A host install would answer for the missing generator.
+        let shadowed = ["/usr/bin/mios-gen", "/usr/libexec/mios/mios-gen"]
+            .iter()
+            .any(|path| Path::new(path).exists());
         for (check, verb, pass, fail) in [
             (
                 &PodQuadletsCheck as &dyn Check,

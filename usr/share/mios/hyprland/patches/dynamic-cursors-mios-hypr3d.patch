@@ -1,0 +1,84 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -59,9 +59,20 @@
+         return (*(origSetHWCursorBuffer)g_pSetHWCursorBufferHook->m_original)(thisptr, state, buffer);
+ }
+ 
++// MiOS: keep motion and surface ownership with Hypr3D.
++static thread_local bool inWarp = false;
++using OrigWarp = void (*)(void*, const Vector2D&);
++static CFunctionHook* warpHook = nullptr;
++static void onWarp(void* self, const Vector2D& position) {
++    struct Restore { bool old; ~Restore() { inWarp = old; } } restore{inWarp};
++    inWarp = true;
++    reinterpret_cast<OrigWarp>(warpHook->m_original)(self, position);
++}
+ typedef void (*origOnCursorMoved)(void*);
+ inline CFunctionHook* g_pOnCursorMovedHook = nullptr;
+ void                  hkOnCursorMoved(void* thisptr) {
++    if (!inWarp && g_pConfigHandler->isEnabled())
++        g_pDynamicCursors->setMove();
+     if (g_pConfigHandler->isEnabled())
+         return g_pDynamicCursors->onCursorMoved((Pointer::CPointerManager*)thisptr);
+     else
+@@ -76,22 +87,6 @@
+     (*(origSetCursorFromName)g_pSetCursorFromNameHook->m_original)(thisptr, name);
+ }
+ 
+-typedef void (*origSetCursorSurface)(void*, SP<Desktop::View::CWLSurface>, const Vector2D&);
+-inline CFunctionHook* g_pSetCursorSurfaceHook = nullptr;
+-void                  hkSetCursorSurface(void* thisptr, SP<Desktop::View::CWLSurface> surf, const Vector2D& hotspot) {
+-    if (g_pConfigHandler->isEnabled())
+-        g_pDynamicCursors->unsetShape();
+-    (*(origSetCursorSurface)g_pSetCursorSurfaceHook->m_original)(thisptr, surf, hotspot);
+-}
+-
+-typedef void (*origMove)(void*, const Vector2D&);
+-inline CFunctionHook* g_pMoveHook = nullptr;
+-void                  hkMove(void* thisptr, const Vector2D& deltaLogical) {
+-    if (g_pConfigHandler->isEnabled())
+-        g_pDynamicCursors->setMove();
+-    (*(origMove)g_pMoveHook->m_original)(thisptr, deltaLogical);
+-}
+-
+ typedef void (*origUpdateTheme)(void*);
+ inline CFunctionHook* g_pUpdateThemeHook = nullptr;
+ void                  hkUpdateTheme(void* thisptr) {
+@@ -210,22 +205,16 @@
+             "_ZN7Pointer15CPointerManager13onCursorMovedEv",
+             (void*) &hkOnCursorMoved
+         );
+-        g_pMoveHook = hook(
+-            pmf_address(&Pointer::CPointerManager::move),
+-            "_ZN7Pointer15CPointerManager4moveERKN9Hyprutils4Math8Vector2DE",
+-            (void*) &hkMove
++        warpHook = hook(
++            pmf_address(&Pointer::CPointerManager::warpTo),
++            "_ZN7Pointer15CPointerManager6warpToERKN9Hyprutils4Math8Vector2DE",
++            (void*) &onWarp
+         );
+-
+         g_pSetCursorFromNameHook = hook(
+             pmf_address(&Pointer::Cursor::CCursorManager::setCursorFromName),
+             "_ZN7Pointer6Cursor14CCursorManager17setCursorFromNameERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+             (void*) &hkSetCursorFromName
+         );
+-        g_pSetCursorSurfaceHook = hook(
+-            pmf_address(&Pointer::Cursor::CCursorManager::setCursorSurface),
+-            "_ZN7Pointer6Cursor14CCursorManager16setCursorSurfaceEN9Hyprutils6Memory14CSharedPointerIN7Desktop4View10CWLSurfaceEEERKNS2_4Math8Vector2DE",
+-            (void*) &hkSetCursorSurface
+-        );
+         g_pUpdateThemeHook = hook(
+             pmf_address(&Pointer::Cursor::CCursorManager::updateTheme),
+             "_ZN7Pointer6Cursor14CCursorManager11updateThemeEv",
+@@ -242,6 +231,10 @@
+         throw std::runtime_error("hooks failed for unknown reason");
+     }
+ 
++    static const auto cursorChanged = Pointer::mgr()->m_events.cursorChanged.listen([]() {
++        if (g_pConfigHandler->isEnabled() && Pointer::mgr()->currentCursorImage().surface)
++            g_pDynamicCursors->unsetShape();
++    });
+     return {"dynamic-cursors", "a plugin to make your hyprland cursor more realistic, also adds shake to find", "Virt", "0.1"};
+ }
+ 
