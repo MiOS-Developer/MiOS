@@ -6,7 +6,7 @@
   "weights": {
     "file": "weights.txt",
     "count": 352,
-    "sha256": "bc0cdd1d0a53ffe46c799a227fc435000d051677b36b0ee58570a0826bb9b0c1",
+    "sha256": "4ae898bac1c2cfce7046f3a8e377aa1c6409292c6a65c65f001ed48ba577b31c",
     "format": "one decimal number per line, six decimals; order in tools/native/xtask/src/resampler.rs"
   },
   "shader": {
