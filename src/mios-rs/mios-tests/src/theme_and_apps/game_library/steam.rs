@@ -43,6 +43,7 @@ impl Account {
         own.extend(b"\x01icon\0personal-art.png\0\0tags\0\x010\0Original tag\0\x08\x08");
         let mut first = b"\0shortcuts\0\x000\0\x02appid\0\x01\0\0\x80".to_vec();
         first.extend(launch.bytes());
+        first.extend(b"\x01no\xffte\0any \xff bytes\0");
         first.extend(b"\x08\x001\0");
         let raw = [&first[..], &own, b"\x08\x08"].concat();
         let binding = &sha("12345")[..16];

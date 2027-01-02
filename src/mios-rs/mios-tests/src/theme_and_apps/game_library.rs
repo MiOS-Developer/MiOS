@@ -490,6 +490,7 @@ pub(super) const CASES: &[Case] = &[
     ("media that is not what its record says is refused", || {
         let mut machine = Machine::new()?;
         let sheet = machine.tree.at(&format!("vault/roms/{DISC}"));
+        symlink("Original (Disc 2).bin", sheet.with_file_name("link.bin"))?;
         for (text, why) in [
             (
                 "FILE \"../outside.bin\" BINARY\n",
@@ -505,6 +506,11 @@ pub(super) const CASES: &[Case] = &[
                 "unsupported CUE file reference",
             ),
             ("TRACK 01\n", "missing CUE tracks"),
+            (
+                "\u{feff}\u{feff}FILE \"Original (Disc 2).bin\" BINARY\n",
+                "missing CUE tracks",
+            ),
+            ("FILE \"link.bin\" BINARY\n", "invalid CUE track"),
         ] {
             fs::write(&sheet, text)?;
             machine.remount()?;
