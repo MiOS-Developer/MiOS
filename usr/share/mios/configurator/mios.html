@@ -7015,8 +7015,9 @@ hide_hyprbars = true
 remote = "same"
 [desktop.hyprland.compositor]
 patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch", "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch", "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch", "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch", "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch", "usr/share/mios/hyprland/patches/hyprland-shaderglass.patch", "usr/share/mios/hyprland/patches/hyprland-deep-color.patch", "usr/share/mios/hyprland/patches/hyprland-auto-hdr-disconnect.patch", "usr/share/mios/hyprland/patches/hyprland-mios-resample.patch", "usr/share/mios/hyprland/patches/hyprland-xwayland-text-size.patch"]
-library_patches = { aquamarine = ["usr/share/mios/hyprland/patches/aquamarine-mios-density.patch"] }
 release_tag = "mios18"
+[desktop.hyprland.compositor.library_patches]
+aquamarine = ["usr/share/mios/hyprland/patches/aquamarine-mios-density.patch"]
 [desktop.hyprland.resample]
 mode = "learned"
 canvases = [
@@ -7378,6 +7379,7 @@ fragment = "50-displays.toml"
 save_tier = "host"
 fallback_user_tier = true
 confirm_seconds = 15
+between_refresh_hz = [48, 72, 90, 100]
 scales = [0.333, 0.435, 0.5, 0.588, 0.667, 0.769, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.5, 4]
 transforms = ["Normal", "90", "180", "270", "Flipped", "Flipped 90", "Flipped 180", "Flipped 270"]
 window_width_px = 760

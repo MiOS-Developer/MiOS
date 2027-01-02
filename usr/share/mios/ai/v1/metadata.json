@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 6107,
-  "total_metadata_entries": 4554,
-  "total_hints": 4548,
-  "total_functions_indexed": 3671,
-  "total_related_links": 10185,
+  "total_files_scanned": 6112,
+  "total_metadata_entries": 4556,
+  "total_hints": 4550,
+  "total_functions_indexed": 3673,
+  "total_related_links": 10192,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -3559,6 +3559,20 @@
         "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "automation/91-strip-build-toolchain.sh",
         "Containerfile"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "docs/research/mios-gaming-rollout.md",
+      "hint": "Qualification and deployment gates for the private game library, native emulation, and Android apps.",
+      "related": [
+        "/usr/share/mios/mios.toml",
+        "/usr/libexec/mios/mios-game-catalogue",
+        "/usr/libexec/mios/ps5/retroarch_vault.py",
+        "tools/native/mios-gen/src/k3s.rs"
       ],
       "functions": [],
       "doc": null,
@@ -10904,6 +10918,22 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "tests/test-gaming-catalogue-launcher.py",
+      "hint": "Validate scoped Vault selection and portable native RetroArch playlists.",
+      "related": [
+        "/usr/libexec/mios/mios-game-catalogue",
+        "/usr/libexec/mios/mios-tailscale-sync",
+        "docs/research/mios-gaming-rollout.md"
+      ],
+      "functions": [
+        "TestRomMHostLayer",
+        "TestGamingCatalogueLauncher"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "tests/test-gateway-wallpaper-rust-e2e.py",
@@ -41807,7 +41837,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-game-catalogue",
-      "hint": "Game-centric one-entry-per-title catalogue & native launcher with verified ROM serials, SSOT trusted cores, and SMB/NFS->CephFS storage abstraction (task_3862).",
+      "hint": "Game-centric one-entry-per-title catalogue & native launcher with verified ROM serials, SSOT trusted cores, and SMB/NFS->CephFS storage abstraction (task_01MB3SWFEKJKDX2V3B9V4N0JC1).",
       "related": [
         "usr/share/mios/mios.toml",
         "tests/test-gaming-catalogue-launcher.py"

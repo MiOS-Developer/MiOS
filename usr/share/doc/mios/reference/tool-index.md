@@ -139,7 +139,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-flatpak-run` | Runs a Flatpak app with the shared SSOT runtime environment and with safe standard streams. Scopes generated configuration exports to stay well within bwrap's 9000-argument limit, and guards standard... |
 | `usr/libexec/mios/mios-forgejo-runner-firstboot.sh` | bash Run `forgejo-runner register` once so /srv/mios/forge-runner/.runner AI-related: /usr/libexec/mios/mios-forgejo-runner-fir... |
 | `usr/libexec/mios/mios-freeipa-enroll.sh` | bash Bash oneshot run by mios-freeipa-enroll.service that joins the host to a FreeIPA domain via ipa-client-install; gated on /etc/mios/i... |
-| `usr/libexec/mios/mios-game-catalogue` | Game-centric one-entry-per-title catalogue & native launcher with verified ROM serials, SSOT trusted cores, and SMB/NFS->CephFS storage abstraction (task_3862). |
+| `usr/libexec/mios/mios-game-catalogue` | Game-centric one-entry-per-title catalogue & native launcher with verified ROM serials, SSOT trusted cores, and SMB/NFS->CephFS storage abstraction (task_01MB3SWFEKJKDX2V3B9V4N0JC1). |
 | `usr/libexec/mios/mios-gamemode` | GameMode [custom] start/end hook; delegates to root helper via systemd units allowed by 50-mios-gamemode.rules. |
 | `usr/libexec/mios/mios-gamemode-helper` | Root helper for GameMode gameplay sessions: probes peer offload endpoints (only writes 2xx endpoints to 98-gamemode-offload.toml), quiesces non-protected heavy system units idempotently, tunes... |
 | `usr/libexec/mios/mios-gamemode-watch` | User-session daemon watching for Steam app scopes (app-steam-app*.scope), gamescope, and Hyprland steam_app_* windows; registers games with GameMode D-Bus and refreshes game OOM protection via... |
