@@ -24317,7 +24317,7 @@ RestartSec = "10s"
 TimeoutStartSec = "300s"
 
 [containers.mios-adguard.Unit]
-After = "network-online.target mios-adguard-firstboot.service mios-webtools-firstboot.service"
+After = "network-online.target mios-adguard-firstboot.service"
 ConditionPathExists = "/etc/mios/adguard/AdGuardHome.yaml"
 Description = "'MiOS' AdGuard Home (DNS ad/tracker/malware sinkhole + resolver)"
 Requires = "mios-adguard-firstboot.service"
@@ -24519,7 +24519,7 @@ TimeoutStartSec = "1800s"
 [containers.mios-cpu-node.Unit]
 StartLimitIntervalSec = "900"
 StartLimitBurst = "5"
-After = "network-online.target mios-webtools-firstboot.service"
+After = "network-online.target"
 # The verified model set, not one file: the GGUF this host serves is picked at start.
 ConditionPathExists = "${MIOS_LLAMACPP_MODELS_DIR}/.ready"
 Description = "'MiOS' CPU inference node (always-on / gaming-immune last-resort lane)"
@@ -24676,7 +24676,7 @@ RestartSec = "15s"
 TimeoutStartSec = "300s"
 
 [containers.mios-forgejo-runner.Unit]
-After = "network-online.target mios-forge.service mios-forgejo-runner-firstboot.service mios-webtools-firstboot.service"
+After = "network-online.target mios-forge.service mios-forgejo-runner-firstboot.service"
 ConditionPathExists = "/srv/mios/forge-runner/.runner"
 ConditionVirtualization = [
   "|!container",
@@ -24757,7 +24757,7 @@ RestartSec = "10"
 [containers.mios-guacd.Unit]
 StartLimitIntervalSec = "900"
 StartLimitBurst = "5"
-After = "network-online.target mios-webtools-firstboot.service"
+After = "network-online.target"
 ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' Apache Guacamole Daemon"
 Wants = "network-online.target"
@@ -24853,7 +24853,7 @@ RestartSec = "15"
 TimeoutStartSec = "600s"
 
 [containers.mios-llm-heavy.Unit]
-After = "network-online.target mios-cdi-detect.service mios-webtools-firstboot.service"
+After = "network-online.target mios-cdi-detect.service"
 # mios-cdi-detect writes the CDI spec the CUDA admission reads from /run/cdi.
 Wants = "network-online.target mios-cdi-detect.service"
 
@@ -25110,7 +25110,7 @@ RestartSec = "60s"
 TimeoutStartSec = "1800s"
 
 [containers.mios-llm-light.Unit]
-After = "network-online.target mios-cdi-detect.service mios-light-backend.service mios-webtools-firstboot.service"
+After = "network-online.target mios-cdi-detect.service mios-light-backend.service"
 Requires = "mios-light-backend.service"
 StartLimitIntervalSec = "900"
 StartLimitBurst = "5"
@@ -25174,7 +25174,7 @@ RestartSec = "10s"
 TimeoutStartSec = "180s"
 
 [containers."mios-llm-worker@".Unit]
-After = "network-online.target mios-cdi-detect.service mios-webtools-firstboot.service"
+After = "network-online.target mios-cdi-detect.service"
 ConditionPathExists = [
   "/run/mios/swarm/%i.env",
   "${MIOS_LLAMACPP_MODELS_DIR:-/usr/share/mios/llamacpp/models}/.ready"
@@ -25336,7 +25336,7 @@ TimeoutStartSec = "300s"
 # not found" flap on a GPU-less/non-NVIDIA host. Mirrors mios-llm-light.
 # After mios-wsl-init.service: on WSL it writes the drive drop-in and reloads
 # before this starts; the unit is skipped elsewhere, so ordering is a no-op there.
-After = "network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-webtools-firstboot.service mios-wsl-init.service mios-shared-data@open-webui.service"
+After = "network-online.target mios-agent-pipe.service mios-cdi-detect.service mios-wsl-init.service mios-shared-data@open-webui.service"
 Requires = "mios-shared-data@open-webui.service"
 ConditionPathExists = "/etc/mios/hermes/api.env"
 Description = "'MiOS' Open WebUI"
@@ -25503,7 +25503,7 @@ Restart = "on-failure"
 RestartSec = "10"
 
 [containers.mios-pxe-hub.Unit]
-After = "network-online.target mios-webtools-firstboot.service"
+After = "network-online.target"
 ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' PXE Boot Hub"
 Wants = "network-online.target"
@@ -25550,7 +25550,7 @@ TimeoutStartSec = "300s"
 [containers.mios-searxng.Unit]
 StartLimitIntervalSec = "900"
 StartLimitBurst = "5"
-After = "network-online.target mios-webtools-firstboot.service"
+After = "network-online.target"
 ConditionPathIsDirectory = "/etc/mios/searxng"
 Description = "'MiOS' SearXNG metasearch (privacy-respecting search proxy)"
 Wants = "network-online.target"
@@ -25745,7 +25745,7 @@ RestartSec = "10s"
 TimeoutStartSec = "300s"
 
 [containers.mios-otelcol.Unit]
-After = "network-online.target mios-webtools-firstboot.service"
+After = "network-online.target"
 Description = "'MiOS' OpenTelemetry Collector and Jaeger Trace Viewer"
 Wants = "network-online.target"
 
