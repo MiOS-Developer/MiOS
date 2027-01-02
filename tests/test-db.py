@@ -81,6 +81,75 @@ class TestBackupPgVector(unittest.TestCase):
             self.assertFalse(os.path.exists(old_file))
             self.assertTrue(os.path.exists(recent_file))
 
+    def _fake_tools(self, tmpdir, dump_script):
+        """pg_dump and zstd stand-ins: zstd copies stdin to its -o file, as a real one writes a frame even for no input."""
+        bindir = os.path.join(tmpdir, "bin")
+        os.makedirs(bindir)
+        for name, body in (("pg_dump", dump_script),
+                           ("zstd", 'while [ "$1" != -o ]; do shift; done; cat > "$2"\n')):
+            path = os.path.join(bindir, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n" + body)
+            os.chmod(path, 0o755)
+        return patch.dict(os.environ, {"PATH": bindir + os.pathsep + os.environ.get("PATH", "")})
+
+    def test_failed_dump_publishes_no_snapshot(self):
+        # Jan 2 2027 on b550: pg_dump found no free connection and a 13-byte snapshot was kept as the night's backup.
+        with tempfile.TemporaryDirectory(prefix="mios-backup-fail-") as tmpdir:
+            out = os.path.join(tmpdir, "out")
+            os.makedirs(out)
+            with self._fake_tools(tmpdir, 'echo "FATAL: sorry, too many clients already" >&2; exit 1\n'):
+                with self.assertRaisesRegex(RuntimeError, "too many clients"):
+                    backup_pgvector.execute_backup(db_name="mios", output_dir=out, attempts=1)
+            self.assertEqual(os.listdir(out), [], "a failed dump left a file among the snapshots")
+
+    def test_full_connection_slots_are_retried(self):
+        with tempfile.TemporaryDirectory(prefix="mios-backup-retry-") as tmpdir:
+            out = os.path.join(tmpdir, "out")
+            os.makedirs(out)
+            flag = os.path.join(tmpdir, "tried")
+            script = (f'if [ ! -e {flag} ]; then : > {flag}; echo "FATAL:  remaining connection slots are reserved '
+                      'for roles with the SUPERUSER attribute" >&2; exit 1; fi; echo "SELECT 1;"\n')
+            with self._fake_tools(tmpdir, script), patch.object(backup_pgvector.time, "sleep") as slept:
+                path = backup_pgvector.execute_backup(db_name="mios", output_dir=out, attempts=3, retry_wait_s=7)
+            self.assertEqual([c.args for c in slept.call_args_list if c.args == (7,)], [(7,)])
+            self.assertEqual(os.listdir(out), [os.path.basename(path)])
+
+    def test_other_failures_are_not_retried(self):
+        with tempfile.TemporaryDirectory(prefix="mios-backup-noretry-") as tmpdir:
+            out = os.path.join(tmpdir, "out")
+            os.makedirs(out)
+            with self._fake_tools(tmpdir, 'echo "FATAL:  password authentication failed" >&2; exit 1\n'), \
+                    patch.object(backup_pgvector.time, "sleep") as slept:
+                with self.assertRaisesRegex(RuntimeError, "password authentication failed"):
+                    backup_pgvector.execute_backup(db_name="mios", output_dir=out, attempts=3, retry_wait_s=7)
+            self.assertNotIn((7,), [c.args for c in slept.call_args_list])
+            self.assertEqual(os.listdir(out), [])
+
+    def test_connection_holders_from_process_titles(self):
+        ps = "\n".join([
+            "/usr/lib/postgresql/17/bin/postgres -p 8600",
+            "postgres: checkpointer",
+            "postgres: autovacuum launcher",
+            "postgres: mios mios 10.88.0.1(51234) idle",
+            "postgres: mios mios 10.88.0.1(51240) idle in transaction",
+            "postgres: mios_agent_pipe mios [local] idle",
+            "bash -c postgres: not a backend",
+        ])
+        self.assertEqual(backup_pgvector.connection_holders(ps),
+                         "mios@mios from 10.88.0.1 x2, mios_agent_pipe@mios from [local] x1")
+
+    def test_good_dump_is_published_whole(self):
+        with tempfile.TemporaryDirectory(prefix="mios-backup-ok-") as tmpdir:
+            out = os.path.join(tmpdir, "out")
+            os.makedirs(out)
+            with self._fake_tools(tmpdir, 'echo "CREATE TABLE t();"\n'):
+                path = backup_pgvector.execute_backup(db_name="mios", output_dir=out)
+            self.assertEqual(os.listdir(out), [os.path.basename(path)])
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "CREATE TABLE t();\n")
+
+
 
 # ======================================================================
 # from tests/test-db-doctor.py

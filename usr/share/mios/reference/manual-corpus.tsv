@@ -13209,6 +13209,7 @@ tests/test-db.py			1	14	976b2d2f5636	STAY	local-scoped		0				0
 tests/test-db.py			3	2	9b4875f1f173	STAY	midsize-why		0				0
 tests/test-db.py			3	2	9d62f153308a	STAY	midsize-why		0				0
 tests/test-db.py			1	9	a0ba5dfcab61	STAY	local-scoped		0				0
+tests/test-db.py			1	21	a3eb6b69e3d1	STAY	local-scoped		0				0
 tests/test-db.py			1	10	a63260523f60	STAY	local-scoped		0				0
 tests/test-db.py			1	10	a71b78c8dddf	STAY	local-scoped		0				0
 tests/test-db.py			1	14	ab6af79ab7a5	STAY	local-scoped		0				0
@@ -13229,6 +13230,7 @@ tests/test-db.py			1	6	e9d9e3a44c56	STAY	local-scoped		0				0
 tests/test-db.py			2	30	eeded717827e	STAY	midsize-why		0				0
 tests/test-db.py			1	12	f1182d6a05fb	STAY	local-scoped		0				0
 tests/test-db.py			1	4	f7e561bf8e5d	STAY	local-scoped		0				0
+tests/test-db.py			1	22	fa8683517934	STAY	local-scoped		0				0
 tests/test-default-apps.py			1	8	15a4b5ffe81b	STAY	local-scoped		0				0
 tests/test-default-apps.py			1	14	2de544dbfc29	STAY	local-scoped		0				0
 tests/test-default-apps.py			1	11	d13310586329	STAY	local-scoped		0				0
@@ -43510,8 +43512,12 @@ usr/libexec/mios/cpu-isolate			1	0	95525acc79d3	DROP	banner		0				0
 usr/libexec/mios/cpu-isolate			1	1	d47e8f3c672e	DROP	commented-out-code		0				0
 usr/libexec/mios/db/mios-backup-pgvector.py			3	18	509dac5a37cc	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/db.md	mios-src:509dac5a37cc	18	0
 usr/libexec/mios/db/mios-backup-pgvector.py			1	11	7c4f1bb3e447	STAY	local-scoped		0				0
+usr/libexec/mios/db/mios-backup-pgvector.py			1	10	86166f983d45	STAY	local-scoped		0				0
 usr/libexec/mios/db/mios-backup-pgvector.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
+usr/libexec/mios/db/mios-backup-pgvector.py			2	32	a928bbe44bcc	STAY	midsize-why		0				0
+usr/libexec/mios/db/mios-backup-pgvector.py			1	13	b9fc5d9003ee	STAY	inline-scoped		0				0
 usr/libexec/mios/db/mios-backup-pgvector.py			3	19	ee7b6397a81b	STAY	midsize-why		0				0
+usr/libexec/mios/db/mios-backup-pgvector.py			3	35	f0a9a5d93cfc	STAY	midsize-why		0				0
 usr/libexec/mios/db/mios-db-doctor.py			1	11	00c84144d408	STAY	local-scoped		0				0
 usr/libexec/mios/db/mios-db-doctor.py			1	7	04e126562973	STAY	local-scoped		0				0
 usr/libexec/mios/db/mios-db-doctor.py			1	8	14ce9f55e802	STAY	local-scoped		0				0
