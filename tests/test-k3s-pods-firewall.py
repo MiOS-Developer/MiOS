@@ -38,12 +38,19 @@ class PodsFirewall(unittest.TestCase):
         self.assertEqual(ports, {("10250", "tcp"), ("53", "udp"), ("53", "tcp")})
         self.assertEqual(self.zone.findall("service"), [])
 
-    def test_policy_lets_pods_out_through_the_default_zone_only(self):
+    # Fedora's zones for uplink NICs. Nothing applies [network].firewalld_default_zone
+    # ("drop"), so a policy egressing there leaves a fresh install's pods offline.
+    UPLINK_ZONES = {"public", "FedoraWorkstation", "FedoraServer", "home", "work", "internal", "external"}
+    # The tailnet and container bridges sit here; pods must not reach them through this policy.
+    NEVER_EGRESS = {"ANY", "HOST", "trusted", "libvirt", "drop", "block", "mios-pods", "nm-shared"}
+
+    def test_policy_lets_pods_out_through_uplink_zones_only(self):
         self.assertEqual(self.policy.get("target"), "ACCEPT")
         ingress = [z.get("name") for z in self.policy.findall("ingress-zone")]
-        egress = [z.get("name") for z in self.policy.findall("egress-zone")]
+        egress = {z.get("name") for z in self.policy.findall("egress-zone")}
         self.assertEqual(ingress, ["mios-pods"])
-        self.assertEqual(egress, [self.d["network"]["firewalld_default_zone"]])
+        self.assertEqual(egress, self.UPLINK_ZONES)
+        self.assertFalse(egress & self.NEVER_EGRESS, egress & self.NEVER_EGRESS)
 
     def test_policy_opens_nothing_inbound(self):
         for tag in ("port", "service", "rule", "forward-port", "source-port", "protocol"):
