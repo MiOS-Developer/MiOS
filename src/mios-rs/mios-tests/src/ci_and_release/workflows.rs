@@ -843,7 +843,9 @@ const TOOLS: &[Case] = &[
             for step in [["init", "-q"], ["add", "-A"]] {
                 run("git").args(step).dir(dir.path()).ok()?;
             }
-            let check = suites().args(["--check"]).env("MIOS_DRIFT_ROOT", dir.path());
+            let check = suites()
+                .args(["--check"])
+                .env("MIOS_DRIFT_ROOT", dir.path());
             // The tree has no CI workflows, so the check must get as far as refusing that.
             let all = check.refused(".github/workflows/mios-ci.yml is missing")?;
             match listed {
