@@ -518,7 +518,7 @@ fn colors(palette: &Palette, glass: &Glass) -> Vec<(&'static str, u32)> {
             if is_dark(primary_bg) {
                 text("ansi_15_bright_white").or_else(|| text("fg"))
             } else {
-                text("bg")
+                text("ink").or_else(|| text("bg"))
             }
             .unwrap_or(fg),
         ),
@@ -1084,7 +1084,7 @@ outline_opacity_pct = 10
             accent FFF35C15 FFF35C15
             panel FF1A407F FF1A407F
             primaryBg FF3A6965 FF598877
-            primaryFg FFE7DFD3 FF282262
+            primaryFg FFE7DFD3 FF202124
             ok FF3A6864 FF3E7765
             warn FF9E4435 FFF07E46
             error FFB4262B FFE28377

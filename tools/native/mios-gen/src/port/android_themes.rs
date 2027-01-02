@@ -485,7 +485,7 @@ fn theme_colors(p: &Palette, g: &Glass) -> Vec<(&'static str, String)> {
     let primary_fg = if is_dark(primary_bg) {
         text("ansi_15_bright_white").or_else(|| text("fg"))
     } else {
-        text("bg")
+        text("ink").or_else(|| text("bg"))
     };
     let primary_fg = hex(primary_fg.unwrap_or(fg));
 
