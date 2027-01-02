@@ -1,3 +1,5 @@
+# AI-hint: The numbers of the network that upscales the glass backdrop. Written by xtask glass-scaler; do not edit.
+# AI-related: tools/native/xtask/src/glass_scaler.rs, usr/share/mios/hyprland/glass-scaler/manifest.json
 -0.019342
 0.030778
 -0.139861

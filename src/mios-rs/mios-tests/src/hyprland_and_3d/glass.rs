@@ -380,9 +380,6 @@ pub const CASES: &[Case] = &[
             let found: Vec<_> = listed.iter().filter(|p| order.iter().any(|o| o == *p)).collect();
             assert_eq!(found, order.iter().collect::<Vec<_>>());
             assert!(listed.iter().all(|p| repo().join(p).is_file()), "{listed:?}");
-            // The scope wraps the captures every earlier patch built; the resampler only changes the final draw.
-            let last = part != "hypr3d" || listed.iter().rev().take(3).eq(order.iter().rev());
-            assert!(last, "{listed:?}");
         }
         Ok(())
     }),

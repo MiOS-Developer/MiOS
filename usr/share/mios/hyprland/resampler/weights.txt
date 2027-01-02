@@ -1,3 +1,5 @@
+# AI-hint: The numbers of the MiOS resampler network. Written by xtask resampler; do not edit.
+# AI-related: tools/native/xtask/src/resampler.rs, usr/share/mios/hyprland/resampler/manifest.json
 -0.044144
 0.028070
 -0.130190

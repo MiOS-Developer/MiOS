@@ -96,14 +96,15 @@ pub const CASES: &[Case] = &[
         // Each of these is made on top of the one before it.
         for run in [
             "stills edge-quality frame-rate retina-spawn transform crt hud-cursor",
-            "pip-theatre glass-snapshot-scope",
+            // The scope wraps the captures every earlier patch built; the filter only changes the final draw.
+            "pip-theatre glass-snapshot-scope resample",
         ] {
             let run: Vec<&str> = run.split(' ').collect();
             for pair in run.windows(2) {
                 assert_eq!(at(pair[0]) + 1, at(pair[1]), "{pair:?}");
             }
         }
-        assert_eq!(at("glass-snapshot-scope"), patches.len() - 1);
+        assert_eq!(at("resample"), patches.len() - 1);
         // The held upstream revision is reviewed for the compositor the image builds.
         let hold = |key: &str| hypr3d(&["compatibility", key]).as_str().unwrap();
         let built = setting(&["desktop", "hyprland", "hyprglass", "hyprland_version"]);

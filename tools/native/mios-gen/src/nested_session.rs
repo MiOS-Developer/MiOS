@@ -2643,7 +2643,11 @@ io.write('0 ',nested_density({{width=1280,height=800}}),' 0 ',math.floor(nested_
             assert!(off * 200 <= r[1].max(200), "within half a percent: {r:?}");
             assert_eq!(r[2], r[3], "unzoomed, one host pixel stays one: {r:?}");
         }
-        assert_eq!(*last, vec![0, 1, 0, 198], "no physical size: 1; 1.5 zoomed by 1.1");
+        assert_eq!(
+            *last,
+            vec![0, 1, 0, 198],
+            "no physical size: 1; 1.5 zoomed by 1.1"
+        );
     }
     #[test]
     fn nested_resize_interval_is_validated() {

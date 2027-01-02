@@ -1,9 +1,9 @@
-// AI-hint: Per-view render policy (tasks 3876-3885), pure: the context key every rendering decision is stored under, the
-//          transport-independent policy identity, the destination framebuffer size, the one resolution of scene scale and
-//          multisampling shared by `mios-gen hyprland-3d-toggle` and `miosd framerate`, effect scopes, the capability
-//          record, the versioned request/reply and the staged apply. No I/O.
+// AI-hint: Per-view render policy (tasks 3876-3885), without I/O: scene scale and multisampling, effect scopes, and the versioned request and reply, shared by mios-gen hyprland-3d-toggle and miosd framerate.
 // AI-related: tools/native/mios-resolver/src/framerate.rs, src/mios-rs/miosd/src/framerate.rs,
 // AI-related: tools/native/mios-gen/src/render.rs, usr/share/mios/mios.toml, usr/share/doc/mios/framerate.md
+//! It holds the context key every rendering decision is stored under, the policy identity that no transport changes,
+//! the destination framebuffer size, the capability record and the staged apply.
+//!
 //! Every downgrade carries a reason. Nothing here claims an applied value: `RenderViews::commit` records one only after
 //! the caller confirmed it, and a rejected update leaves the last confirmed value in place.
 

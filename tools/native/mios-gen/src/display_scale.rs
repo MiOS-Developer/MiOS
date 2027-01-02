@@ -842,7 +842,10 @@ mod tests {
         assert_eq!(at(Some(1.37)).scale_120, 164);
         // The automatic scale still has a whole logical size.
         let a = at(None);
-        assert!(mios_resolver::scale::whole(2560, 1440, a.scale_120), "{a:?}");
+        assert!(
+            mios_resolver::scale::whole(2560, 1440, a.scale_120),
+            "{a:?}"
+        );
     }
 
     #[test]
