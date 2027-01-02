@@ -1125,7 +1125,7 @@ Wants = "podman.socket"
 [units."mios-podman-ps.service".Service]
 comment = "# The root-only `podman ps` snapshot for non-root readers (manual/system.md), then\n# the Portal status spec.json as ExecStopPost=- (the static `miosd portal-spec` verb), run whatever podman\n# returned. 2 x [portal.status].probe_timeout_s < TimeoutStopSec."
 Type = "oneshot"
-ExecStart = "/bin/sh -c '/usr/bin/podman ps -a --format json > /var/lib/mios/podman-ps.json.tmp 2>/dev/null && mv -f /var/lib/mios/podman-ps.json.tmp /var/lib/mios/podman-ps.json && chmod 0644 /var/lib/mios/podman-ps.json'"
+ExecStart = "/bin/sh -c 't=$$(mktemp /var/lib/mios/.podman-ps.XXXXXX) || exit 1; if /usr/bin/podman ps -a --format json >\"$$t\" 2>/dev/null && chmod 0644 \"$$t\" && mv -f \"$$t\" /var/lib/mios/podman-ps.json; then exit 0; fi; rm -f \"$$t\"; exit 1'"
 ExecStopPost = "-/usr/bin/miosd portal-spec"
 TimeoutStopSec = "60s"
 
