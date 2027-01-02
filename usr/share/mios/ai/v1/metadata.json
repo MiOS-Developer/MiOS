@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 6112,
-  "total_metadata_entries": 4556,
-  "total_hints": 4550,
+  "total_files_scanned": 6123,
+  "total_metadata_entries": 4558,
+  "total_hints": 4552,
   "total_functions_indexed": 3673,
-  "total_related_links": 10192,
+  "total_related_links": 10195,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -13800,6 +13800,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-podman-ps-snapshot-tmp.py",
+      "hint": "Guards mios-podman-ps.service's snapshot writer: a unique mktemp file, so a stray",
+      "related": [
+        "usr/lib/systemd/system/mios-podman-ps.service",
+        "usr/share/mios/mios.toml [units.\"mios-podman-ps.service\"]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-portal-glass-ssot-parity.py",
       "hint": "Black-box cross-platform SSOT & desktop-matched Glass parity acceptance suite across Web/PWA, Linux Portal, and Android Portal (io.mios.portal).",
       "related": [
@@ -20906,6 +20918,18 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/romm_provenance.rs",
+      "hint": "Verify the exact reviewed RomM release's Sigstore evidence offline.",
+      "related": [
+        "tools/native/mios-gen/src/k3s.rs",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/src/rpm_artifacts.rs",
       "hint": "Sign, retain and seal exact custom RPMs for verified mutable fleet transactions.",
       "related": [
@@ -26190,9 +26214,8 @@
     },
     {
       "path": "usr/lib/firewalld/policies/mios-pods-out.xml",
-      "hint": "Lets k3s pods (zone mios-pods) start connections out through the host's default zone ([network].firewalld_default_zone). Opens nothing inbound; flannel already masquerades pod traffic. Without it, cluster DNS cannot forward outside names and pods get \"no route to host\".",
+      "hint": "Lets k3s pods (zone mios-pods) start connections out through the zones Fedora puts uplink NICs in (public, FedoraWorkstation, FedoraServer, home, work, internal, external). Not trusted, libvirt or drop/block: the tailnet and container bridges usually sit in trusted, so pods get the internet and the home network, as on b550, but not the tailnet. Nothing applies [network].firewalld_default_zone, so the policy cannot follow it. Opens nothing inbound; flannel already masquerades pod traffic.",
       "related": [
-        "usr/share/mios/mios.toml",
         "usr/lib/firewalld/zones/mios-pods.xml",
         "tests/test-k3s-pods-firewall.py"
       ],

@@ -132,6 +132,10 @@ def rights():
         uses |= {(verb.split()[0], t) for verb, t in re.findall(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(\w+)", text)}
         missing = sorted(u for u in uses if u[1] in tables and u not in has(role))
         check(f"{role} may do what its program does", not missing, missing)
+    # A durable trigger adds its event with the rights of the program that changes the row.
+    durable = set(re.findall(r"CREATE TRIGGER \w+\s[^;]*?\bON (\w+)\s+FOR EACH ROW EXECUTE FUNCTION mios_notify_table_change\([^;)]*'durable'\)", schema))
+    silent = sorted(role for role in roles if {(v, t) for v in ("INSERT", "UPDATE", "DELETE") for t in durable} & has(role) and ("INSERT", "event") not in has(role))
+    check("whoever changes a table with a durable trigger may add its event", durable and not silent, silent or "no such trigger found")
     units = {service: ROOT / "usr/lib/systemd/system" / service for role in roles.values() for service in role.get("services", [])}
     hidden = [service for service, unit in units.items() if unit.exists() and re.search(
         r"^(PrivateUsers=(yes|true)|DynamicUser=(yes|true)|RestrictAddressFamilies=(?!.*AF_UNIX).+)$", unit.read_text(), re.M)]

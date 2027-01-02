@@ -5553,7 +5553,7 @@ may = ["SELECT, INSERT, UPDATE, DELETE ON agent_inbox, agent_memory, alias, app_
 account = "mios-ai"
 services = ["mios-agent-pipe.service"]
 in = ["mios_memory"]
-may = ["SELECT ON account", "SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session", "UPDATE (emb, emb_model, emb_version) ON verb", "INSERT ON config_event"]
+may = ["SELECT ON account", "SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session", "UPDATE (emb, emb_model, emb_version) ON verb", "INSERT ON config_event", "SELECT, INSERT ON document_mutation_receipt"]
 [pgvector.signin.roles.mios_daemon]
 account = "mios-ai"
 services = ["mios-daemon.service"]
@@ -5565,7 +5565,7 @@ may = ["SELECT ON skill_invocation, tool_call, event", "SELECT, INSERT, UPDATE, 
 [pgvector.signin.roles.mios_embed_backfill]
 account = "mios-ai"
 services = ["mios-embed-backfill.service"]
-may = ["SELECT, UPDATE ON agent_memory, directory_entry, event, knowledge, log_digest, mios_rag, session, skill, tool_call"]
+may = ["SELECT, UPDATE ON agent_memory, directory_entry, event, knowledge, log_digest, mios_rag, session, skill, tool_call", "INSERT ON event"]
 [pgvector.signin.roles.mios_agents]
 account = "mios-ai"
 in = ["mios_memory"]
@@ -11321,7 +11321,7 @@ tenant_id = "mios"
 metadata_pool = "cephfs_metadata"
 data_pool_hot = "cephfs_data_hot"
 data_pool_bulk = "cephfs_data_bulk"
-osd_device = "/dev/sdb"
+osd_device = ""
 osd_volume = "mios-osd/osd0"
 osd_size_gib = 100
 copies = 1
@@ -12521,7 +12521,7 @@ allow_orphans = []
 [legibility]
 max_tracked_files = 4506
 max_bootstrap_files = 224
-max_tracked_mb = 394
+max_tracked_mb = 398
 tracked_mb_headroom = 1
 ratchet_headroom_files = 5
 ratchet_headroom_lines_pct = 1
