@@ -88,7 +88,7 @@ impl Machine {
         let path = std::env::var("PATH").unwrap();
         let mut env = vec![("PATH".into(), format!("{}:{path}", at("bin")))];
         env.push(("STUB".into(), at("")));
-        for name in "TOML_GET=bin/toml-get MEMINFO=meminfo CEPH_ETC=etc CEPH_VAR=var UNIT_DIR=units SHARED_STAGING=staging SHARED_NEWEST=newest".split(' ') {
+        for name in "TOML_GET=bin/toml-get MEMINFO=meminfo CEPH_ETC=etc CEPH_VAR=var UNIT_DIR=units SHARED_STAGING=staging SHARED_NEWEST=newest CEPH_PAM_GATE=pam/cephfs-skip-users".split(' ') {
             let (name, file) = name.split_once('=').unwrap();
             env.push((format!("MIOS_{name}"), at(file)));
         }
@@ -814,6 +814,10 @@ pub(super) const CASES: &[Case] = &[
         let mut m = Machine::new(&[]);
         m.bash(&[BOOTSTRAP]).ok()?;
         assert!(!m.at("var/.bootstrapped").exists(), "it is off as shipped");
+        assert!(
+            !m.at("pam").exists(),
+            "the login check is on without CephFS"
+        );
         m.set(&[
             ("storage.cephfs.enable", true.into()),
             ("storage.cephfs.osd_device", "".into()),
@@ -842,6 +846,35 @@ pub(super) const CASES: &[Case] = &[
             let said = m.call(BOOTSTRAP, &["add_osd"]).refused(why)?;
             lacks(&said, &["lvremove"])?;
         }
+        Ok(())
+    }),
+    ("CephFS checks a login only where it is on", || {
+        let m = Machine::new(&[]);
+        m.decides("login_check_on", Ok(""))?;
+        // An operator's list of accounts to skip is kept.
+        m.write("pam/cephfs-skip-users", "svc-backup\n");
+        m.decides("login_check_on", Ok(""))?;
+        assert_eq!(m.read("pam/cephfs-skip-users"), "svc-backup\n");
+        has(
+            text(BOOTSTRAP),
+            &["MIOS_CEPH_PAM_GATE:-/etc/mios/pam/cephfs-skip-users}"],
+        )?;
+
+        let login: Vec<_> = text("usr/lib/pam.d/system-auth").lines().collect();
+        let checks = |line: &&str| line.contains("mios-cephfs-provision") && !line.starts_with('#');
+        assert_eq!(login.iter().filter(|line| checks(line)).count(), 1);
+        let at = login.iter().position(|line| checks(&line)).unwrap();
+        let words = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+        // pam_exec expands nothing, so the shell reads the user from PAM_USER.
+        let check = r#"session optional pam_exec.so type=open_session /bin/sh -c [exec /usr/libexec/mios/mios-cephfs-provision validate "$PAM_USER"]"#;
+        assert_eq!(words(login[at]), check);
+        let own = text("usr/lib/pam.d/mios-cephfs-auth");
+        assert_eq!(own.lines().find(checks).map(words).as_deref(), Some(check));
+        // The gate jumps on success only: a jump on failure would make every logout fail.
+        assert_eq!(
+            words(login[at - 1]),
+            "session [success=1 default=ignore] pam_listfile.so item=user sense=allow file=/etc/mios/pam/cephfs-skip-users onerr=succeed quiet"
+        );
         Ok(())
     }),
     ("a whole CephFS setup", || {
@@ -878,6 +911,7 @@ esac"#,
         let done = m.bash(&[BOOTSTRAP]).done()?;
         assert_eq!(done.code, 0, "{}", done.err);
         assert!(m.at("var/.bootstrapped").exists());
+        assert!(m.at("pam/cephfs-skip-users").is_file(), "no login check");
         let calls = m.calls();
         let boot = calls
             .lines()

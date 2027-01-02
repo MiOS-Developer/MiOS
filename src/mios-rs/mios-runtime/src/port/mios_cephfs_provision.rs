@@ -564,14 +564,5 @@ mod tests {
             let called = fs::read_to_string(tmp.path().join("calls")).unwrap();
             assert_eq!(called.replace(dir, "DIR").trim_end(), calls, "{case}");
         }
-
-        let pam = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../usr/lib/pam.d/mios-cephfs-auth"
-        );
-        let pam = fs::read_to_string(pam).unwrap();
-        for part in ["pam_exec.so", NAME, "validate %u %g"] {
-            assert!(pam.contains(part), "PAM file has {part}: {pam}");
-        }
     }
 }
