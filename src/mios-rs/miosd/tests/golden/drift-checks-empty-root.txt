@@ -25,7 +25,7 @@
 [98-drift-checks]   Hummingbird distroless off ([conv.image].distroless_enable=false) and Containerfile.hummingbird absent -- nothing examined
 [98-drift-checks] bootstrap repository sync: shared files in MiOS-bootstrap match main repository SSOT
 [98-drift-checks]   [templates-parity] SOFT skip: mios-bootstrap checkout not found (set MIOS_BOOTSTRAP_ROOT)
-[98-drift-checks] Law 15: dotfiles registry, templates and fixtures identical in the sibling mios-bootstrap
+[98-drift-checks] Law 15: dotfiles registry, templates and fixtures have one owner across the two repos
 [98-drift-checks] every imperative edge-to-edge generator regenerates the surface the image installs byte-identical
 [98-drift-checks] every [theme.edge.reach] artifact measures at its declared reach (mios-edge-status)
 [miosd:drift] Running native drift checks at root: <ROOT>
@@ -475,7 +475,7 @@ Error: generate-bib-configs: ERROR: <ROOT>/usr/share/mios/mios.toml not found
 [98-drift-checks] VIOLATION: check_win11_vm_template_xml: win11 VM template or SSOT absent -- a tracked deliverable is missing, so this check cannot run
 [98-drift-checks] VIOLATION: check_ipa_enroll_projection: usr/libexec/mios/mios-dotfiles-render absent -- a tracked deliverable is missing, so this check cannot run
 [98-drift-checks] VIOLATION: check_bootc_install_projection: bootc-install: IO error: No such file or directory (os error 2)
-[98-drift-checks] VIOLATION: check_uki_cmdline_projection: uki-cmdline: IO error: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_uki_cmdline_projection: uki-cmdline: Golden master verification error: cannot locate usr/share/mios/mios.toml SSOT
 [98-drift-checks] VIOLATION: check_composefs_projection: composefs prepare-root.conf absent -- a tracked deliverable is missing, so this check cannot run
 [98-drift-checks] VIOLATION: check_cockpit_projection: cockpit: <SCRIPT>: <ROOT>/tools/lib/miosd.sh: No such file or directory
 [98-drift-checks] VIOLATION: check_cockpit_projection: ha-backend-preset: IO error: No such file or directory (os error 2)
