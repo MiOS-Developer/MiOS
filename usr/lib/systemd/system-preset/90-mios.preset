@@ -77,7 +77,7 @@ enable bootloader-update.service
 # crontab + atq/atd). Hermes-Agent has its own in-process cronjob
 # tool, but anything operators or agents schedule OUTSIDE the
 # gateway -- shell scripts, system jobs, one-shot 'at' runs --
-# expects these. Operator directive 2026-05-15.
+# expects these. Operator directive.
 enable crond.service
 enable atd.service
 enable mios-role.service
@@ -136,11 +136,11 @@ enable mios-agent-pipe.service
 enable mios-opencode-gateway.service
 enable mios-model-router.service
 # Headless ChromeDev with CDP on :9222 -- backs Hermes's browser tool
-# (operator directive 2026-05-15). Service ConditionPathExists-gates
+# (operator directive). Service ConditionPathExists-gates
 # on the ChromeDev flatpak being present, so it no-ops cleanly on
 # hosts that haven't installed it.
 enable mios-hermes-browser.service
-# P1 (operator 2026-06-19): SECOND non-thin Hermes WORKER on :8643 -- a real
+# P1 (operator): SECOND non-thin Hermes WORKER on :8643 -- a real
 # agent that runs its OWN native browser/CDP/terminal/skills tool loop with its
 # OWN inference on the heavy lane (:11441 mios-heavy). Fully isolated from the
 # thin :8642 Discord gateway (separate HERMES_HOME, NO Discord token). This is
@@ -153,12 +153,12 @@ enable mios-hermes-browser-worker.service
 # System-wide flatpak override policy: every installed flatpak
 # inherits read+write access to the operator's XDG user dirs
 # (~/Documents, ~/Pictures, ~/Videos, ~/Downloads, ...). Operator
-# directive 2026-05-15: agent-installable flatpaks should Just Work
+# directive: agent-installable flatpaks should Just Work
 # against /var/home/mios/* by default. One-shot, idempotent.
 enable mios-flatpak-init.service
 # LLM-gated scheduler: reads /etc/mios/cron-rules.toml, asks the
 # micro-LLM "should this fire now given current state?" for any
-# rule with a gate. Operator directive 2026-05-15.
+# rule with a gate. Operator directive.
 enable mios-cron-director.service
 # sys_env environment cache: keep the shared snapshot (installed apps /
 # services / HW) warm on the timer's 15-min cadence so sys_env reads are

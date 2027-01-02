@@ -116,7 +116,7 @@ async def inbound_auth_mw(request, call_next):
 
 
 # Local uids the agent-pipe unix socket admits: root, the service uid and the operator.
-ALLOWED_LOCAL_UIDS = frozenset((0, 815, 1000))
+ALLOWED_LOCAL_UIDS = frozenset((0, 850, 1000))
 
 
 async def peercred_auth_mw(request, call_next):

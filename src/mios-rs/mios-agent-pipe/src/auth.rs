@@ -102,7 +102,7 @@ pub const SIGN_IN_PATHS: [&str; 20] = [
 /// Passwords that no image has any more and everybody knows.
 const RETIRED_PASSWORDS: [&str; 1] = ["mios"];
 /// Who may use the unix socket: root, the service and the operator.
-const ALLOWED_LOCAL_UIDS: [u32; 3] = [0, 815, 1000];
+const ALLOWED_LOCAL_UIDS: [u32; 3] = [0, 850, 1000];
 
 /// What the server knows about a request that no header can say: Python's ASGI scope and its `mios_*` keys.
 /// The accept loop puts one in every request's extensions; the gates fill in the rest. Read it with `scope`.

@@ -194,7 +194,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-md` | A CLI shim that launches a local browser-based markdown editor and live previewer, converting local files or inline strings into a URL-encoded state for the standalone viewer at... |
 | `usr/libexec/mios/mios-mesh-lanes` | Finds the owner's other MiOS machines on the tailnet and writes the AI lanes they serve into the host tier as [nodes.*]. |
 | `usr/libexec/mios/mios-metal-vfio-gen` | Projects mios.toml [metal] into vfio-pci env; with --driverctl DIR resolves [metal.gpu] class selectors against the PCI bus and writes DIR/<pci-address> = vfio-pci (/etc/driverctl.d). Exits non-zero... |
-| `usr/libexec/mios/mios-micro-llm` | Thin client for the resident qwen3:1.7b model on the mios-llm-light /v1 lane, providing low-latency (<500ms) classification for mios-log-watcher, mios-cron-director, and other system agents. |
+| `usr/libexec/mios/mios-micro-llm` | Thin client for the resident micro model ([ai].micro_model) on the mios-llm-light /v1 lane, providing low-latency (<500ms) classification for mios-log-watcher, mios-cron-director, and other system... |
 | `usr/libexec/mios/mios-model-router` | Serves one OpenAI-compatible /v1 on loopback and relays each request to the first healthy inference lane, failing over in preference order. |
 | `usr/libexec/mios/mios-models` | `mios models`: lists the declared first-boot GGUFs against the disk, re-runs their provisioner, edits the user overlay's list and pre-seeds the store from a local mirror. |
 | `usr/libexec/mios/mios-models-firstboot` | First-boot model provisioner: downloads the configured GGUFs this host can serve, installs only bytes whose sha256 is proven, and records them; failures exit 0 and leave the run eligible for retry. |

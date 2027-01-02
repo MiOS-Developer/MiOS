@@ -819,10 +819,12 @@ async fn the_gates_let_in_only_whom_they_should() {
     for (scope, rows) in [
         (Scope::default(), tcp),
         (
-            unix(Some((5, 815, 815))),
-            r#"200 GET /v1/x => "peercred:uid=815""#.into(),
+            unix(Some((5, 850, 850))),
+            r#"200 GET /v1/x => "peercred:uid=850""#.into(),
         ),
         (unix(Some((5, 1007, 1007))), stranger("1007")),
+        // An account that the image no longer has.
+        (unix(Some((5, 815, 815))), stranger("815")),
         (unix(None), stranger("unknown")),
     ] {
         check(&router, &[("authorization", "")], &scope, &rows).await;

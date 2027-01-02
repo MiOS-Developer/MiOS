@@ -165,7 +165,7 @@ async fn only_root_asks_and_only_the_persons_own_desktop_answers() {
         let path = format!("/portal/{path}");
         for (case, scope) in [
             ("the owner", through(false, 1000)),
-            ("the service", through(false, 815)),
+            ("the service", through(false, 850)),
             ("root over TCP", tcp.clone()),
             ("root through the tailnet", through(true, 0)),
             ("unknown", None),
@@ -188,7 +188,7 @@ async fn only_root_asks_and_only_the_persons_own_desktop_answers() {
             200,
         ),
         ("root", &through(false, 0), all, 403),
-        ("a service", &through(false, 815), all, 403),
+        ("a service", &through(false, 850), all, 403),
         ("the tailnet", &through(true, PERSON_UID), all, 403),
         ("unknown", &None, all, 403),
         ("another name", &person, ("host", "evil.example"), 403),

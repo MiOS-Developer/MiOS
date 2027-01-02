@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # MIOS_APPLY_CLASS=universal
 # AI-hint: Bakes model weights for both local /v1 lanes: the GGUFs of MIOS_LLAMACPP_BAKE_MODELS, and one HF snapshot for a vLLM or SGLang heavy engine.
-# AI-related: /usr/share/mios/llamacpp/models, /usr/share/mios/vllm/model, mios-llm-light, mios-llm-heavy
+# AI-related: /usr/share/mios/vllm/model, mios-llm-light, mios-llm-heavy
 # AI-doc: usr/share/doc/mios/manual/automation.md
 set -euo pipefail
 # shellcheck source=usr/lib/mios/log.sh

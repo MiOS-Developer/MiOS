@@ -32125,6 +32125,7 @@ calls = [{ tool = "mios-gen", args = ["cargo-manifests", "--root", "{root}"] }]
 id = "deployment.projection"
 calls = [
   { tool = "mios-unit-gen", args = ["--write", "--root", "{root}"] },
+  { tool = "mios-unit-gen", args = ["--emit-preset", "--write", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["blade-dropins", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["blade-karg", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["uki-cmdline", "--root", "{root}"] },
@@ -39074,6 +39075,13 @@ external = true
 enable = true
 external = true
 
+[units."netavark-firewalld-reload.service"]
+enable = true
+external = true
+preset_comment = '''
+# netavark re-adds its container rules after a firewalld reload; without it a reload drops them.
+'''
+
 [units."nut-server.service"]
 enable = true
 external = true
@@ -40425,6 +40433,7 @@ order = [
   "nvidia-cdi-refresh.service",
   "nvidia-persistenced.service",
   "firewalld.service",
+  "netavark-firewalld-reload.service",
   "nut-server.service",
   "nut-monitor.service",
   "chronyd.service",
