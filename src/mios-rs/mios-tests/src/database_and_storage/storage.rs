@@ -863,7 +863,7 @@ pub(super) const CASES: &[Case] = &[
         let login: Vec<_> = text("usr/lib/pam.d/system-auth").lines().collect();
         let checks = |line: &&str| line.contains("mios-cephfs-provision") && !line.starts_with('#');
         assert_eq!(login.iter().filter(|line| checks(line)).count(), 1);
-        let at = login.iter().position(|line| checks(line)).unwrap();
+        let at = login.iter().position(checks).unwrap();
         let words = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
         // pam_exec expands nothing, so the shell reads the user from PAM_USER.
         let check = r#"session optional pam_exec.so type=open_session /bin/sh -c [exec /usr/libexec/mios/mios-cephfs-provision validate "$PAM_USER"]"#;

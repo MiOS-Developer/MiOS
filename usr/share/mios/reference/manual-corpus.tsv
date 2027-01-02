@@ -46516,6 +46516,7 @@ tools/native/mios-unit-gen/tests/projection.rs			2	24	872233df01be	STAY	local-sc
 tools/native/mios-unit-gen/tests/projection.rs			2	22	8791f9f7d36e	STAY	local-scoped		0				0
 tools/native/mios-unit-gen/tests/projection.rs			2	21	87f19c0ebc5f	STAY	local-scoped		0				0
 tools/native/mios-unit-gen/tests/projection.rs			1	1	8d81f97dd9bf	STAY	inline-scoped		0				0
+tools/native/mios-unit-gen/tests/projection.rs			2	29	932a46787a15	STAY	midsize-why		0				0
 tools/native/mios-unit-gen/tests/projection.rs			1	6	935945ff89a3	STAY	local-scoped		0				0
 tools/native/mios-unit-gen/tests/projection.rs			1	9	944af4ed83c1	STAY	local-scoped		0				0
 tools/native/mios-unit-gen/tests/projection.rs			1	9	9a4b006ed6d2	STAY	local-scoped		0				0
