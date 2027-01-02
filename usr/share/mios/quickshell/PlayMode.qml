@@ -9,7 +9,7 @@ FloatingWindow {
     id: playMode
     title: "MiOS  ·  Play game"
     implicitWidth: 660
-    implicitHeight: 300
+    implicitHeight: row.implicitHeight + 2 * content.anchors.margins
     minimumSize: Qt.size(implicitWidth, implicitHeight)
     maximumSize: minimumSize
     color: theme.bg
@@ -35,7 +35,7 @@ FloatingWindow {
     FocusScope {
         id: content
         anchors.fill: parent
-        anchors.margins: 26
+        anchors.margins: 2 * Glass.gap
         focus: true
         Keys.onPressed: event => {
             const step = {
@@ -47,19 +47,21 @@ FloatingWindow {
         }
 
         RowLayout {
+            id: row
             anchors.fill: parent
-            spacing: 26
+            spacing: 2 * Glass.gap
 
             Image {
                 visible: playMode.game.cover ? true : false
                 source: visible ? "file://" + encodeURI(playMode.game.cover).replace(/[?#]/g, encodeURIComponent) : ""
                 fillMode: Image.PreserveAspectFit
                 Layout.preferredWidth: 190
+                Layout.preferredHeight: 0
                 Layout.fillHeight: true
             }
 
             ColumnLayout {
-                spacing: 10
+                spacing: Glass.gap
                 Layout.fillWidth: true
 
                 Label { text: playMode.game.title || ""; font.pixelSize: theme.titleFontSize; font.bold: true; maximumLineCount: 2; elide: Text.ElideRight }
@@ -77,9 +79,9 @@ FloatingWindow {
                         opacity: there ? 1 : 0.4
                         color: playMode.chosen === modelData.mode ? theme.accent : theme.outlineColor
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 48
+                        Layout.preferredHeight: Glass.bar + 2 * Glass.inset
 
-                        Label { anchors.fill: parent; anchors.margins: Glass.panelPad; text: parent.modelData.text; verticalAlignment: Text.AlignVCenter; wrapMode: Text.NoWrap; elide: Text.ElideRight }
+                        Label { anchors.fill: parent; anchors.leftMargin: Glass.panelPad; anchors.rightMargin: Glass.panelPad; text: parent.modelData.text; verticalAlignment: Text.AlignVCenter; wrapMode: Text.NoWrap; elide: Text.ElideRight }
                         TapHandler { enabled: parent.there; onTapped: playMode.answer(parent.modelData.mode) }
                     }
                 }
