@@ -11,6 +11,9 @@ family = 'GeistMono Nerd Font Mono'
 [font]
 size = 12.0
 
+[cursor.style]
+blinking = "On"
+
 [colors]
 transparent_background_colors = true
 

@@ -340,6 +340,15 @@ if hl.plugin.mios_lamp then
  end
 end
 end)
+mios_section("dynamic-cursors", function()
+ local path = "/usr/lib64/mios/dynamic-cursors.so"
+ local file = io and io.open and io.open(path, "rb")
+ if not file then return end
+ file:close()
+ hl.plugin.load(path)
+ if not hl.plugin.dynamic_cursors then mios_plugin_missing("dynamic-cursors") return end
+ hl.config({plugin = {dynamic_cursors = {["mode"] = "tilt", ["ignore_warps"] = true, ["shake"] = {["enabled"] = false}, ["tilt"] = {["full"] = 18, ["window"] = 80, ["limit"] = 5000}, ["enabled"] = true}}})
+end)
 
 mios_section("global-input", function()
  local policies={}
