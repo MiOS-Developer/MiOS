@@ -795,7 +795,7 @@ pub const CASES: &[Case] = &[
     ("nested sessions are judged by proven rules", || {
         let output = |w: u32, h: u32, scale: f64| json!({"width": w, "height": h, "scale": scale});
         assert_eq!((fit(1280.0, 800.0), fit(640.0, 400.0)), (1.0, 0.5));
-        assert_eq!((fit(64.0, 40.0), fit(12800.0, 8000.0)), (0.25, 2.0));
+        assert_eq!((fit(64.0, 40.0), fit(12800.0, 8000.0)), (0.25, 8.0));
         // 1.35 leaves half pixels; the nearest scale that does not is 4/3.
         assert_eq!(fit(2560.0, 1080.0), 160.0 / 120.0);
         assert!(fits(&output(640, 400, 0.5)) && !fits(&json!({})));

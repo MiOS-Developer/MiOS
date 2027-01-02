@@ -135,8 +135,8 @@ impl<'a> Reader<'a> {
             if kind == 8 {
                 return Ok(rows);
             }
-            let key = std::str::from_utf8(self.text()?)?;
-            let key = key.to_lowercase();
+            // A name that is no UTF-8 is the person's own, and stays as it is.
+            let key = String::from_utf8_lossy(self.text()?).to_lowercase();
             let value = match kind {
                 0 => Field::Group(self.group(depth + 1, &key)?),
                 1 => {

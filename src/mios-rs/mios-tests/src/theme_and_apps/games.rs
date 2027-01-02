@@ -367,6 +367,11 @@ pub(super) const CASES: &[Case] = &[
             {"notes": [{"ＣＭＤ": 1}]} | metadata-driven field 'ＣＭＤ' refused
             {"pat\u1e96": 1} | metadata-driven field 'patẖ' refused
             {"core": "/a.so"} | metadata-driven field 'core' refused
+            {"nested": {"argv": "x"}} | metadata-driven field 'argv' refused
+            {"extra": {"native_ports": "x"}} | metadata-driven field 'native_ports' refused
+            {"extra": {"appimage": "x"}} | metadata-driven field 'appimage' refused
+            {"extra": {"package_path": "x"}} | metadata-driven field 'package_path' refused
+            {"extra": {"native_PATH": "x"}} | metadata-driven field 'native_PATH' refused
             {"Mount_Point": "/a"} | metadata-driven field 'Mount_Point' refused"#,
         ) {
             let records = json!([record(serde_json::from_str(set)?)]);

@@ -301,7 +301,7 @@ fn romm_roots(settings: &Json) -> Outcome<(PathBuf, PathBuf)> {
             };
             must!(library.is_empty(), "unexpected library bind mount");
             must!(
-                from == export || Path::new(from) == full,
+                from == export || Some(from) == full.to_str(),
                 "different private export bind source"
             );
             library = vec![vec![export, LIBRARY, "ro,rbind"]];
@@ -548,7 +548,8 @@ fn tracks(path: &Path, size: u64) -> Outcome<Vec<PathBuf>> {
     let text = fs::read_to_string(path)?;
     let breaks =
         |c: char| matches!(c, '\n'..='\r' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}');
-    let lines = text.trim_start_matches('\u{feff}').split(breaks);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let lines = text.split(breaks);
     let mut tracks = Vec::new();
     for line in lines.filter(|line| TRACK.is_match(line)) {
         let found = BINARY.captures(line);
