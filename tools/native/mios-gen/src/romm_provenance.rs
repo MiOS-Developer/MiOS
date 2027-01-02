@@ -4,7 +4,8 @@
 // This is an immutable release trust lock. Caller TOML, stdin, the environment and
 // cached verification reports cannot supply keys, evidence paths or verdicts.
 // Attestations bind the release index to Linux amd64. This is an audit,
-// never a check of a running service, its database, or the active writer.
+// never a check of a running service or the active writer. bind_runtime compares a
+// caller's record of the running database with the signed image: a claim, never a verification.
 // Upstream sources and verification instructions are in evidence/README.md. It grants
 // no authority to deploy, fetch images, mount a Vault or access credentials.
 use serde_json::{json, Value};
@@ -293,6 +294,44 @@ fn verify_database(intent: &str) -> Result<Value, String> {
       "runtime_identity_verified":false, "live_deploy_allowed":false
     }))
 }
+/// Compare a verified database report with a record of the container that runs
+/// it (`podman inspect` of the running database container: `ImageDigest`,
+/// `Image`, `Config.User`). The record is caller data, so a match is only a claim:
+/// it sets `runtime_record_matches`, never `runtime_identity_verified`, which needs
+/// evidence mios-gen gathers itself. A mismatch refuses; `live_deploy_allowed`
+/// stays false either way.
+fn bind_runtime(report: &Value, observed: &Value) -> Result<Value, String> {
+    check(
+        report["publisher_signature_verified"] == json!(true)
+            && report["linux_amd64"] == json!(format!("{PG_IMAGE}@sha256:{PG_CHILD_SHA}"))
+            && report["config_descriptor"] == json!(format!("sha256:{PG_CONFIG_SHA}")),
+        "database report is not the verified PostgreSQL publisher evidence",
+    )?;
+    let field = |key: &str| observed.get(key).and_then(Value::as_str).unwrap_or("");
+    let manifest = field("image_digest");
+    check(
+        manifest == format!("sha256:{PG_CHILD_SHA}")
+            || manifest == format!("sha256:{PG_INDEX_SHA}"),
+        "running database manifest is not the signed PostgreSQL index or child",
+    )?;
+    let image_id = field("image_id");
+    check(
+        image_id.strip_prefix("sha256:").unwrap_or(image_id) == PG_CONFIG_SHA,
+        "running database image configuration is not the signed child's",
+    )?;
+    let pinned_user = decode(PG_CONFIG)?["config"]["User"].clone();
+    check(
+        !field("user").is_empty() && json!(field("user")) == pinned_user,
+        "running database user is not the signed image's user",
+    )?;
+    let mut bound = report.clone();
+    bound["runtime_record_matches"] = json!(true);
+    bound["runtime_image_id"] = json!(format!("sha256:{PG_CONFIG_SHA}"));
+    bound["runtime_identity_verified"] = json!(false);
+    bound["live_deploy_allowed"] = json!(false);
+    Ok(bound)
+}
+
 fn offline_statement(spec: &Evidence) -> Result<Value, String> {
     check(
         !spec.index.is_empty() && !spec.bundle.is_empty(),
@@ -419,7 +458,16 @@ pub(super) fn verify_release(tbl: &toml::Table) -> Result<Value, String> {
         }
     }
     if let Some(pin) = database {
-        report["database"] = verify_database(pin.as_str().ok_or("invalid RomM database pin")?)?;
+        let mut db = verify_database(pin.as_str().ok_or("invalid RomM database pin")?)?;
+        // Optional caller record of the running database container: a mismatch
+        // refuses, a match is reported as a claim and never as verification.
+        if let Some(observed) = tbl.get("database_runtime") {
+            let observed = serde_json::to_value(observed).map_err(|e| e.to_string())?;
+            db = bind_runtime(&db, &observed)?;
+        }
+        report["database"] = db;
+    } else if tbl.contains_key("database_runtime") {
+        return Err("RomM database runtime evidence without a database pin".into());
     }
     Ok(report)
 }
@@ -555,6 +603,78 @@ mod tests {
         assert!(pg_manifests(&index, &child, &decode(PG_CONFIG).unwrap()).is_err());
         assert!(pg_statement(&json!([{"publisher_signature_verified":true}])).is_err());
     }
+    fn signed_db_report() -> Value {
+        json!({
+            "publisher_signature_verified": true,
+            "linux_amd64": format!("{PG_IMAGE}@sha256:{PG_CHILD_SHA}"),
+            "config_descriptor": format!("sha256:{PG_CONFIG_SHA}"),
+            "runtime_identity_verified": false,
+            "live_deploy_allowed": false
+        })
+    }
+
+    #[test]
+    fn runtime_binds_only_the_signed_running_child() {
+        let ok = json!({"image_digest": format!("sha256:{PG_CHILD_SHA}"),
+                        "image_id": PG_CONFIG_SHA, "user": "26"});
+        let bound = bind_runtime(&signed_db_report(), &ok).unwrap();
+        assert_eq!(bound["runtime_record_matches"], true);
+        // Typed-in evidence is a claim: it must never verify the running identity.
+        assert_eq!(bound["runtime_identity_verified"], false);
+        assert_eq!(bound["live_deploy_allowed"], false);
+        // Pulled by tag, podman records the signed index digest: still the same image.
+        let by_index = json!({"image_digest": format!("sha256:{PG_INDEX_SHA}"),
+                              "image_id": format!("sha256:{PG_CONFIG_SHA}"), "user": "26"});
+        assert!(bind_runtime(&signed_db_report(), &by_index).is_ok());
+    }
+
+    #[test]
+    fn runtime_refuses_the_unsigned_live_pgvector_and_partial_evidence() {
+        // The live pgvector child 4bdc16048580..., config 6bc26b783199..., UID 999.
+        let pgvector = json!({"image_digest": "sha256:4bdc16048580", "image_id": "6bc26b783199", "user": "999"});
+        let good = |k: &str, v: &str| {
+            let mut o = json!({"image_digest": format!("sha256:{PG_CHILD_SHA}"),
+                               "image_id": PG_CONFIG_SHA, "user": "26"});
+            o[k] = json!(v);
+            o
+        };
+        for observed in [
+            pgvector,
+            json!({}),
+            json!({"image_digest": format!("sha256:{PG_CHILD_SHA}")}),
+            good("image_id", "6bc26b783199"),
+            good("user", "999"),
+            good("user", ""),
+            good("image_digest", "sha256:4bdc16048580"),
+        ] {
+            let err = bind_runtime(&signed_db_report(), &observed).unwrap_err();
+            assert!(err.starts_with("RomM provenance rejected"), "{err}");
+        }
+        // A report that was never signature-verified cannot be bound at all.
+        let mut unsigned = signed_db_report();
+        unsigned["publisher_signature_verified"] = json!(false);
+        assert!(bind_runtime(&unsigned, &good("user", "26")).is_err());
+    }
+
+    #[test]
+    fn runtime_evidence_needs_a_database_pin() {
+        let mut cfg = toml::Table::new();
+        cfg.insert(
+            "image".into(),
+            toml::Value::String(format!("{IMAGE}@sha256:{INDEX}")),
+        );
+        cfg.insert(
+            "license".into(),
+            toml::Value::String("AGPL-3.0-only".into()),
+        );
+        cfg.insert(
+            "database_runtime".into(),
+            toml::Value::Table(toml::Table::new()),
+        );
+        // Without the offline verifier this stops earlier; either way it must refuse.
+        assert!(verify_release(&cfg).is_err());
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     #[ignore = "requires the approved offline verifier and the pinned Sigstore trust root"]
