@@ -16,7 +16,7 @@ fn in_order(whole: &str, wanted: &[&str]) -> Check {
     }
     Ok(())
 }
-/// Reads a patch as git does, and wants every file header to name one file.
+/// Reads a patch as git does, and wants every git header to name one file.
 fn well_formed(patch: &str) -> Check {
     let file = tempfile::NamedTempFile::new()?;
     write(file.path(), patch);
@@ -29,7 +29,10 @@ fn well_formed(patch: &str) -> Check {
             if names != format!("{name} b/{name}") {
                 return Err(format!("one file, two names: {line}").into());
             }
-        } else if ["--- a/", "+++ b/"].iter().any(|s| line.starts_with(s)) && &line[6..] != name {
+        } else if !name.is_empty()
+            && ["--- a/", "+++ b/"].iter().any(|s| line.starts_with(s))
+            && &line[6..] != name
+        {
             return Err(format!("not the file in the header: {line}").into());
         }
     }
@@ -42,8 +45,10 @@ fn normalized(patch: &str) -> Check {
 }
 
 pub const CASES: &[Case] = &[
-    ("every room patch is a well formed git patch", || {
-        for patch in patches() {
+    ("every shipped patch is a well formed git patch", || {
+        let shipped = files(r"^usr/.*\.patch$");
+        assert!(patches().iter().all(|patch| shipped.contains(patch)));
+        for patch in shipped {
             well_formed(text(patch)).map_err(|e| format!("{patch}: {e}"))?;
         }
         normalized(text(&path("glass")))?;
