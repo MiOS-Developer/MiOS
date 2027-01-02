@@ -7,7 +7,7 @@ expression: "std::fs::read_to_string(u).unwrap()"
 # /usr/share/containers/systemd/mios-guacd.container
 
 [Unit]
-After=network-online.target mios-webtools-firstboot.service
+After=network-online.target
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
 Description='MiOS' Apache Guacamole Daemon

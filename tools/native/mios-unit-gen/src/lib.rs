@@ -697,46 +697,21 @@ pub fn load_cpu_mitigations_policy(
     root: &Path,
     toml_override: Option<&Path>,
 ) -> Result<CpuMitigationsPolicy, UnitGenError> {
-    if let Some(p) = toml_override {
-        let s = fs::read_to_string(p)?;
-        return CpuMitigationsPolicy::from_ssot_str(&s);
-    }
-    let local = root.join(SSOT);
-    if local.is_file() {
-        let s = fs::read_to_string(&local)?;
-        return CpuMitigationsPolicy::from_ssot_str(&s);
-    }
-    if let Ok(m) = std::env::var("MIOS_ROOT") {
-        let p = Path::new(&m).join(SSOT);
-        if p.is_file() {
-            let s = fs::read_to_string(&p)?;
-            return CpuMitigationsPolicy::from_ssot_str(&s);
-        }
-    }
-    let cur = Path::new(SSOT);
-    if cur.is_file() {
-        let s = fs::read_to_string(cur)?;
-        return CpuMitigationsPolicy::from_ssot_str(&s);
-    }
-    if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
-        let p = Path::new(&manifest_dir).join("../../..").join(SSOT);
-        if p.is_file() {
-            let s = fs::read_to_string(&p)?;
-            return CpuMitigationsPolicy::from_ssot_str(&s);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors() {
-            let cand = ancestor.join(SSOT);
-            if cand.is_file() {
-                let s = fs::read_to_string(&cand)?;
-                return CpuMitigationsPolicy::from_ssot_str(&s);
-            }
-        }
-    }
-    Err(UnitGenError::GoldenMaster(
-        "cannot locate usr/share/mios/mios.toml SSOT".into(),
-    ))
+    CpuMitigationsPolicy::from_ssot_str(&read_ssot(root, toml_override)?)
+}
+
+/// The settings of the tree being projected, never of another tree that happens to be near the program.
+fn read_ssot(root: &Path, toml_override: Option<&Path>) -> Result<String, UnitGenError> {
+    read_named(toml_override.unwrap_or(&root.join(SSOT)))
+}
+
+fn read_named(path: &Path) -> Result<String, UnitGenError> {
+    fs::read_to_string(path).map_err(|e| named(path, e))
+}
+
+/// The error with the path it is about, which the system's own message leaves out.
+fn named(path: &Path, error: std::io::Error) -> UnitGenError {
+    std::io::Error::new(error.kind(), format!("{}: {error}", path.display())).into()
 }
 
 pub const COCKPIT_CONF: &str = "etc/cockpit/cockpit.conf";
@@ -1564,7 +1539,7 @@ pub fn render_uki_cmdline_with_toml(
     let policy = load_cpu_mitigations_policy(root, toml_override)?;
     let directory = root.join("usr/lib/bootc/kargs.d");
     let mut files = Vec::new();
-    for entry in fs::read_dir(&directory)? {
+    for entry in fs::read_dir(&directory).map_err(|e| named(&directory, e))? {
         let path = entry?.path();
         if path.extension().is_some_and(|e| e == "toml") {
             files.push(path);
@@ -1574,7 +1549,7 @@ pub fn render_uki_cmdline_with_toml(
     let mut tokens = Vec::new();
     let mut last_values: BTreeMap<String, String> = BTreeMap::new();
     for file in files {
-        let doc: toml::Value = fs::read_to_string(&file)?
+        let doc: toml::Value = read_named(&file)?
             .parse()
             .map_err(|e| UnitGenError::GoldenMaster(format!("{}: {e}", file.display())))?;
         if let Some(value) = doc.get("kargs") {
@@ -1638,23 +1613,15 @@ pub fn project_deployment(
     toml_override: Option<&Path>,
 ) -> Result<usize, UnitGenError> {
     let files = match kind {
-        DeploymentKind::Keybindings => render_keybindings(&fs::read_to_string(
-            toml_override.unwrap_or(&root.join(SSOT)),
-        )?)?,
+        DeploymentKind::Keybindings => render_keybindings(&read_ssot(root, toml_override)?)?,
         DeploymentKind::RoleUnits => BTreeMap::from([(
             role_units::ROLE_UNITS_JSON.to_owned(),
-            role_units::render_role_units(&fs::read_to_string(
-                toml_override.unwrap_or(&root.join(SSOT)),
-            )?)?,
+            role_units::render_role_units(&read_ssot(root, toml_override)?)?,
         )]),
-        DeploymentKind::BladeDropins => render_blade_dropins(&fs::read_to_string(
-            toml_override.unwrap_or(&root.join(SSOT)),
-        )?)?,
+        DeploymentKind::BladeDropins => render_blade_dropins(&read_ssot(root, toml_override)?)?,
         DeploymentKind::BladeKarg => BTreeMap::from([(
             BLADE_KARG.to_owned(),
-            render_blade_karg(&fs::read_to_string(
-                toml_override.unwrap_or(&root.join(SSOT)),
-            )?)?,
+            render_blade_karg(&read_ssot(root, toml_override)?)?,
         )]),
         DeploymentKind::UkiCmdline => BTreeMap::from([(
             UKI_CMDLINE.to_owned(),
@@ -1662,25 +1629,21 @@ pub fn project_deployment(
         )]),
         DeploymentKind::Cockpit => BTreeMap::from([(
             COCKPIT_CONF.to_owned(),
-            render_cockpit(&fs::read_to_string(
-                toml_override.unwrap_or(&root.join(SSOT)),
-            )?)?,
+            render_cockpit(&read_ssot(root, toml_override)?)?,
         )]),
         DeploymentKind::HaBackendPreset => BTreeMap::from([(
             HA_BACKEND_PRESET.to_owned(),
             render_ha_backend_preset(
-                &fs::read_to_string(toml_override.unwrap_or(&root.join(SSOT)))?,
-                &fs::read_to_string(root.join(HA_BACKEND_PRESET))?,
+                &read_ssot(root, toml_override)?,
+                &read_named(&root.join(HA_BACKEND_PRESET))?,
             )?,
         )]),
         DeploymentKind::IpaEnroll => BTreeMap::from([(
             IPA_ENROLL_ENV.to_owned(),
-            render_ipa_enroll(&fs::read_to_string(
-                toml_override.unwrap_or(&root.join(SSOT)),
-            )?)?,
+            render_ipa_enroll(&read_ssot(root, toml_override)?)?,
         )]),
         DeploymentKind::BootcInstall => {
-            let ssot = fs::read_to_string(toml_override.unwrap_or(&root.join(SSOT)))?;
+            let ssot = read_ssot(root, toml_override)?;
             BTreeMap::from([
                 (BOOTC_INSTALL_CONF.to_owned(), render_bootc_install(&ssot)?),
                 (REPART_ROOT_CONF.to_owned(), render_repart_root(&ssot)?),
@@ -2457,7 +2420,7 @@ pub fn projection_ceiling(ssot_toml: &str, key: &str) -> Result<Option<usize>, U
 /// the paths whose content changed. A registered (drifting) unit is left alone:
 /// its declaration is the stale side, and the file on disk is what boots.
 pub fn write_projection(root: &Path, user: bool) -> Result<Vec<String>, UnitGenError> {
-    let ssot = fs::read_to_string(root.join("usr/share/mios/mios.toml"))?;
+    let ssot = read_ssot(root, None)?;
     let rendered = if user {
         project_user_units(&ssot)?
     } else {
@@ -2749,7 +2712,7 @@ pub fn project_user(root: &Path) -> Result<Projection, UnitGenError> {
     project_scope(root, true)
 }
 fn project_scope(root: &Path, user: bool) -> Result<Projection, UnitGenError> {
-    let ssot = fs::read_to_string(root.join("usr/share/mios/mios.toml"))?;
+    let ssot = read_ssot(root, None)?;
     let rendered = if user {
         project_user_units(&ssot)?
     } else {

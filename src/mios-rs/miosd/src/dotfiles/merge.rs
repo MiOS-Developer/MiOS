@@ -740,12 +740,7 @@ mod tests {
         let vendor: toml::Value = read("usr/share/mios/mios.toml")
             .parse()
             .expect("vendor SSOT parses");
-        // The committed fixtures were generated before the palette and operator
-        // name moved on in the vendor SSOT; pin the values they were built from.
-        let mut pinned = vendor.clone();
-        pinned["identity"]["fullname"] = "MiOS Operator".into();
-        pinned["colors"]["bg"] = "#282262".into();
-        let config: MiosConfig = pinned.try_into().expect("vendor SSOT loads");
+        let config: MiosConfig = vendor.clone().try_into().expect("vendor SSOT loads");
         let registry = Registry::from_config(&config).expect("registry loads");
 
         for name in ["gitconfig-live", "ssh-config", "windows-registry"] {
@@ -786,6 +781,10 @@ mod tests {
             "HKCU path: comment dropped, keys sorted"
         );
 
+        // An owner who changed the name and left the editor alone.
+        let mut changed = vendor.clone();
+        changed["identity"]["fullname"] = "MiOS Operator".into();
+        let config: MiosConfig = changed.try_into().expect("changed SSOT loads");
         let merged = merged_tree(&config);
         let mut ctx = Ctx {
             merged: &merged,
@@ -811,7 +810,6 @@ mod tests {
         );
         assert!(kept.contains("[user]"), "seed-only adds sections: {kept}");
 
-        // The pinned config changes identity.fullname from the vendor value and leaves the editor alone.
         ctx.vendor = Some(&vendor);
         let base = "[user]\n\tname = Bob\n[core]\n\teditor = emacs\n";
         let template = "[user]\n\tname = @MIOS:identity_fullname@\n[core]\n\teditor = @MIOS:gitconfig_core_editor@\n";

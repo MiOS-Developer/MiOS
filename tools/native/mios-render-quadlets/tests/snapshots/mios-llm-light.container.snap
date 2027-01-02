@@ -8,7 +8,7 @@ expression: "std::fs::read_to_string(u).unwrap()"
 # Engine: cpu (selected by [llamacpp].light_backend; declared engines: cpu, cuda, vulkan).
 
 [Unit]
-After=network-online.target mios-cdi-detect.service mios-light-backend.service mios-webtools-firstboot.service
+After=network-online.target mios-cdi-detect.service mios-light-backend.service
 ConditionPathExists=/usr/share/mios/llamacpp/models/.ready
 Description='MiOS' LLM-Light (llama.cpp multi-model + KV-paging lane, served via the upstream llama-swap proxy, FOSS)
 Requires=mios-light-backend.service

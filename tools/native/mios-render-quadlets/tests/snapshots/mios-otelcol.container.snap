@@ -7,7 +7,7 @@ expression: "std::fs::read_to_string(u).unwrap()"
 # /usr/share/containers/systemd/mios-otelcol.container
 
 [Unit]
-After=network-online.target mios-webtools-firstboot.service
+After=network-online.target
 Description='MiOS' OpenTelemetry Collector and Jaeger Trace Viewer
 Wants=network-online.target
 

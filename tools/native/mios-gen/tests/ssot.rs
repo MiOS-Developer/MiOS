@@ -1378,10 +1378,12 @@ mod sync {
             names,
             [
                 "MIOS_DRIFT_ROOT",
+                "MIOS_GEN",
                 "MIOS_HOST_TOML",
                 "MIOS_HOST_TOML_D",
                 "MIOS_NATIVE_BIN_DIR",
                 "MIOS_ROOT",
+                "MIOS_THEME_ROOT",
                 "MIOS_TOML",
                 "MIOS_TOML_ROOT",
                 "MIOS_USER_TOML",

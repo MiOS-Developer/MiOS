@@ -1620,7 +1620,9 @@ const PORTAL_CASES: &[Case] = &[
         let (done, ran) = smoke_backend(&relay, &taken, SMOKE, "0")?;
         assert!(!ran && done.code != 0);
         lacks(&done.out, &["Portal smoke backend ready"])?;
-        has(&done.err, &["did not start", "Address in use"])?;
+        // musl says "Address in use", glibc "Address already in use".
+        let said = done.err.replace("already in use", "in use");
+        has(&said, &["did not start", "Address in use"])?;
         TcpStream::connect(owner.local_addr()?)?;
         for elsewhere in [
             "http://example.invalid:43210/",

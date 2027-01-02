@@ -241,7 +241,9 @@ impl Tree {
         let shown = root.to_string_lossy();
         done.out = (done.out + &done.err).replace(&*shown, "<root>");
         done.err.clear();
-        if done.out.contains("is not built") {
+        // A row that hides the programs itself wants to read just that.
+        let hidden = (self.env.iter()).any(|(name, _)| *name == "MIOS_NATIVE_BIN_DIR");
+        if !hidden && done.out.contains("is not built") {
             skip(format!("{check} needs a program: {}", done.out))?;
         }
         Ok(done)
