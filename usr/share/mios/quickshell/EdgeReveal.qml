@@ -36,11 +36,19 @@ QS.Scope {
         if (!m) return false
         const ws = m.activeWorkspace ? m.activeWorkspace.id : null
         const mo = m.lastIpcObject || {}
-        const sp = mo.specialWorkspace ? mo.specialWorkspace.id : 0
+        const sp = mo.specialWorkspace || {}
+        const matchesVisible = w => {
+            const active = m.activeWorkspace || {}
+            if (w.id != null && ws != null && w.id === ws) return true
+            if (w.address && active.address && w.address === active.address) return true
+            if (w.name && active.name && w.name === active.name) return true
+            if (sp.id != null && sp.id !== 0 && w.id === sp.id) return true
+            return !!((sp.address && w.address === sp.address) || (sp.name && w.name === sp.name))
+        }
         return Hyprland.toplevels.values.some(tl => {
             const o = tl.lastIpcObject
             return !!o && !!o.workspace && o.fullscreen >= 2 && o.monitor === m.id && !o.hidden
-                && (o.workspace.id === ws || (sp !== 0 && o.workspace.id === sp))
+                && matchesVisible(o.workspace)
         })
     }
     function refresh() { Hyprland.refreshToplevels(); Hyprland.refreshMonitors() }
