@@ -3,6 +3,7 @@
 [Unit]
 Description=MiOS AI Workspace relay delivery and head journal
 ConditionGroup=mios-ai
+ConditionUser=!@system
 
 [Service]
 Type=simple

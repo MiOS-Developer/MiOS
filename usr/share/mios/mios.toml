@@ -32391,6 +32391,7 @@ Type = "exec"
 ExecStart = "/usr/libexec/mios/mios-mcp-server --agent-cli --observe-stream --publish"
 Restart = "on-failure"
 RestartSec = 10
+UMask = "0077"
 Nice = 10
 [user_units."mios-status-agents.service".Install]
 WantedBy = "default.target"
@@ -38218,6 +38219,7 @@ WantedBy = "default.target"
 comment = "# AI-hint: Deliver scoped relay notifications to verified MiOS AI Workspace chats.\n# AI-related: usr/libexec/mios/mios-workspace-dispatch, usr/share/mios/mios.toml"
 Description = "MiOS AI Workspace relay delivery and head journal"
 ConditionGroup = "mios-ai"
+ConditionUser = "!@system"
 
 [user_units."mios-workspace-dispatch.service".Service]
 Type = "simple"

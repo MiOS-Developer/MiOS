@@ -1268,6 +1268,20 @@ fn invalid_service_settings_never_replace_the_existing_output() {
     }
 }
 
+/// Lingering service accounts belong to mios-ai too, but have no workspace chats to deliver to.
+/// The observer creates the relay directory first, and delivery refuses one others can read.
+#[test]
+fn workspace_delivery_skips_service_accounts_and_its_relay_directory_starts_private() {
+    let rendered = mios_unit_gen::render_user_units(&SSOT).unwrap();
+    let has = |unit: &str, line: &str| rendered[unit].lines().any(|l| l == line);
+    let delivery = "mios-workspace-dispatch.service";
+    assert!(has(delivery, "ConditionGroup=mios-ai"));
+    assert!(has(delivery, "ConditionUser=!@system"));
+    for unit in [delivery, "mios-status-agents.service"] {
+        assert!(has(unit, "UMask=0077"), "{unit}");
+    }
+}
+
 #[test]
 fn installer_settings_reject_unknown_filesystems_and_empty_roots() {
     use mios_unit_gen::{render_bootc_install, render_repart_root};
