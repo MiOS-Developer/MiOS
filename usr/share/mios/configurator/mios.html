@@ -5504,7 +5504,7 @@ may = ["SELECT ON skill_invocation, tool_call, event", "SELECT, INSERT, UPDATE, 
 [pgvector.signin.roles.mios_embed_backfill]
 account = "mios-ai"
 services = ["mios-embed-backfill.service"]
-may = ["SELECT, UPDATE ON agent_memory, directory_entry, event, knowledge, log_digest, mios_rag, session, skill, tool_call"]
+may = ["SELECT, UPDATE ON agent_memory, directory_entry, event, knowledge, log_digest, mios_rag, session, skill, tool_call", "INSERT ON event"]
 [pgvector.signin.roles.mios_agents]
 account = "mios-ai"
 in = ["mios_memory"]
@@ -11296,7 +11296,7 @@ tenant_id = "mios"
 metadata_pool = "cephfs_metadata"
 data_pool_hot = "cephfs_data_hot"
 data_pool_bulk = "cephfs_data_bulk"
-osd_device = "/dev/sdb"
+osd_device = ""
 osd_volume = "mios-osd/osd0"
 osd_size_gib = 100
 copies = 1
