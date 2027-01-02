@@ -87,13 +87,6 @@
 .agents/skills/dev-loop/reference/triage.py			1	5	b68031d61602	DROP	banner		0				0
 .agents/skills/dev-loop/reference/triage.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 .agents/skills/mios-workspace/agents/openai.yaml			2	25	e87e00c3b7bd	STAY	ai-header		0				0
-.artifacts/rust-port-test/2/mcp-beside.py			4	42	0eb829555140	STAY	midsize-why		0				0
-.artifacts/rust-port-test/2/mcp-beside.py			1	12	20eed76ff904	STAY	local-scoped		0				0
-.artifacts/rust-port-test/2/mcp-beside.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
-.artifacts/rust-port-test/beside.py			9	131	bb90a7a6aa01	MIGRATE	narrative-rationale		0				0
-.artifacts/rust-port-test/beside.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
-.artifacts/rust-port-test/run-safe.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
-.artifacts/rust-port-test/run-safe.py			1	15	eeb6e232ba03	STAY	local-scoped		0				0
 .codex/agents/mios-workspace.toml			1	604	43e197580ff6	MIGRATE	fat-inline-narrative	note	0				0
 .codex/agents/mios-workspace.toml			1	6	67957affaec6	STAY	local-scoped		0				0
 .devcontainer/boot-mios-systems.sh			2	25	11be00e4fb33	STAY	local-scoped		0				0
