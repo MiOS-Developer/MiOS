@@ -264,14 +264,14 @@ pub struct Decision {
 impl ViewGovernor {
     fn observe(
         &mut self,
-        cx: &Context,
-        now_ms: u64,
-        late: bool,
+        a: &Adaptive,
+        // the time, and whether the last look came late
+        (now_ms, late): (u64, bool),
         budget: Option<&Budget>,
         e: Option<&Evidence>,
+        load: Option<&Reading>,
         top: usize,
     ) -> (Gate, Pressure) {
-        let a = cx.policy;
         self.step = self.step.min(top);
         let mut gate = gate(self.serial, e, a.observation_ms);
         if let (Gate::Fresh | Gate::Restarted, Some(e)) = (gate, e) {
@@ -290,7 +290,7 @@ impl ViewGovernor {
             self.over = 0;
             self.healthy_since = None;
         }
-        let pressure = classify(a, b, e, cx.load);
+        let pressure = classify(a, b, e, load);
         let held = self
             .changed
             .is_none_or(|t| now_ms.saturating_sub(t) >= a.allocation_hold_ms);
@@ -519,11 +519,11 @@ impl Governor {
             let view = self.views.entry(name.to_owned()).or_default();
             let before = view.step;
             let (gate, pressure) = view.observe(
-                cx,
-                now_ms,
-                late,
+                cx.policy,
+                (now_ms, late),
                 budget.as_ref(),
                 evidence.as_ref(),
+                cx.load,
                 steps.len() - 1,
             );
             if view.step != before {
