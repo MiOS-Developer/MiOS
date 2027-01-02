@@ -5,7 +5,7 @@
 use crate::{
     port::{
         mios_game_catalogue::{
-            climbs, has_shell_signs, is_canonical, is_platform, is_serial, is_url, resolved, strip,
+            climbs, is_canonical, is_platform, is_serial, is_url, resolved, strip,
             whole,
         },
         mios_rdp_data::quoted,
@@ -385,7 +385,7 @@ fn rom_path(path: Option<&Json>) -> Res<&str> {
             && *path == strip(path)
             && !path.contains('\0')
             && !is_url(path)
-            && !has_shell_signs(path)
+            && !path.contains([';', '&', '|', '`', '$', '<', '>', '\\'])
     });
     let Some(path) = path else {
         return fail(format!("invalid ROM relative path: {shown}"));
