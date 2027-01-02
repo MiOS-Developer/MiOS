@@ -77,6 +77,8 @@ mod tests {
 
     #[test]
     fn names_check_is_read_only_and_needs_its_generator() {
+        // Its programs would answer for those of this test.
+        std::env::remove_var("MIOS_NATIVE_BIN_DIR");
         // Without --check it writes, as the real generator does.
         let generator = "#!/bin/sh\n\
              if [ \"$*\" != --check ]; then echo rewritten > \"$MIOS_ROOT/artifact\"; exit 0; fi\n\

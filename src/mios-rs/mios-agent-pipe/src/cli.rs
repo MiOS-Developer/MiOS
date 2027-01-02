@@ -9,7 +9,7 @@ use crate::{
     memory::embed_backfill,
     observability::audit,
     opencode_gateway,
-    routing::{portal_assets, portal_edge, toolcatalogue},
+    routing::{portal_assets, portal_edge, router, toolcatalogue},
     scheduler::stress,
     server,
     transport::grammar_check,
@@ -43,6 +43,7 @@ const TOOLS: &[Tool] = &[
     ("mios-chain-verify", audit::main),
     ("mios-audio-stream", audio_stream::main),
     ("mios-stresstest", stress::main),
+    ("mios-router-parity", router::parity_main),
     ("mios-tool-catalogue", |args| {
         toolcatalogue::main(&tool().0, args)
     }),

@@ -1,8 +1,8 @@
 // AI-hint: Decides from a refined plan which kind of handler runs the turn: chat, one verb, several tasks, a DAG or the agent loop.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/router.py, src/mios-rs/mios-agent-pipe/src/routing/dispatcher.rs
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::{
     app::App,
@@ -56,6 +56,12 @@ impl RouteDecision {
 
 /// `_KERNEL.router.route`: anything but an object routes as an empty plan. Reads the conversational bypass mode.
 pub fn route(app: &Arc<App>, refined: Option<&Value>) -> RouteDecision {
+    let bypass = app.part::<Config>().prefilter_conversational_bypass_mode != "off";
+    decide(bypass, refined)
+}
+
+/// `bypass`: a chat is answered without the agent.
+fn decide(bypass: bool, refined: Option<&Value>) -> RouteDecision {
     let get = |key: &str| refined.and_then(|plan| plan.get(key));
     let on = |key: &str| get(key).is_some_and(py::truthy);
     let intent = get("intent").map_or_else(String::new, py::str_or_empty);
@@ -70,7 +76,7 @@ pub fn route(app: &Arc<App>, refined: Option<&Value>) -> RouteDecision {
         reason: reason.to_owned(),
     };
     match intent.as_str() {
-        "chat" if app.part::<Config>().prefilter_conversational_bypass_mode == "off" => to(
+        "chat" if !bypass => to(
             Mode::Agent,
             deep,
             "conversational bypass disabled by prefilter_conversational_bypass_mode",
@@ -101,9 +107,80 @@ pub fn route(app: &Arc<App>, refined: Option<&Value>) -> RouteDecision {
     }
 }
 
+const CORPUS: &str = "usr/lib/mios/agent-pipe/tests/router_corpus.json";
+const PARITY_USAGE: &str = "usage: mios-router-parity [--root ROOT]";
+
+/// `mios-router-parity`: whether every plan of the tree's corpus goes where its row says.
+pub fn parity_main(args: &[String]) -> i32 {
+    let root = match args {
+        [] => "/",
+        [flag, root] if flag == "--root" => root,
+        _ => {
+            eprintln!("{PARITY_USAGE}");
+            return 2;
+        }
+    };
+    let rows = std::fs::read(Path::new(root).join(CORPUS)).map_err(|why| why.to_string());
+    match rows.and_then(|rows| misrouted(&rows)) {
+        Ok(wrong) if wrong.is_empty() => {
+            println!("every plan of {CORPUS} is routed as its row says");
+            return 0;
+        }
+        Ok(wrong) => wrong.iter().for_each(|line| println!("{CORPUS}: {line}")),
+        Err(why) => println!("{CORPUS}: {why}"),
+    }
+    1
+}
+
+/// The rows whose plan goes elsewhere.
+fn misrouted(rows: &[u8]) -> Result<Vec<String>, String> {
+    let rows: Vec<Map<String, Value>> =
+        serde_json::from_slice(rows).map_err(|why| why.to_string())?;
+    if rows.is_empty() {
+        return Err("no rows".into());
+    }
+    let wrong = rows.iter().enumerate().filter_map(|(at, row)| {
+        let (want, got) = (
+            row.get("expected_mode"),
+            decide(true, row.get("input")).mode,
+        );
+        let want = want.and_then(Value::as_str).unwrap_or("nothing");
+        let what = row.get("description").and_then(Value::as_str);
+        (want != got.as_str()).then(|| {
+            let what = what.unwrap_or("no description");
+            format!(
+                "row {at} ({what}) expects {want}, and the router says {}",
+                got.as_str()
+            )
+        })
+    });
+    Ok(wrong.collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_corpus_row_the_router_contradicts_is_named() {
+        let shipped =
+            include_bytes!("../../../../../usr/lib/mios/agent-pipe/tests/router_corpus.json");
+        assert_eq!(misrouted(shipped), Ok(vec![]));
+        let rows =
+            br#"[{"input": {"intent": "chat"}, "expected_mode": "agent", "description": "talk"},
+            {"input": {"intent": "dag"}}, {"input": "text", "expected_mode": "agent"}]"#;
+        let wrong = [
+            "row 0 (talk) expects agent, and the router says chat",
+            "row 1 (no description) expects nothing, and the router says dag",
+        ];
+        assert_eq!(misrouted(rows), Ok(wrong.map(String::from).to_vec()));
+        for unread in ["[]", "{}", "[1]", "nothing"] {
+            assert!(misrouted(unread.as_bytes()).is_err(), "{unread}");
+        }
+        let args = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        assert_eq!(parity_main(&args(&["--root"])), 2);
+        assert_eq!(parity_main(&args(&["--root", "/nonexistent"])), 1);
+    }
 
     #[test]
     fn plans_route_as_the_python_routed_them() {

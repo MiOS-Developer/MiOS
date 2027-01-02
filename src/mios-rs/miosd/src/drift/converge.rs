@@ -1,12 +1,8 @@
 // AI-hint: Convergence and cross-subsystem consistency checks for miosd drift runner.
-// AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/pod_quadlets.rs, usr/lib/mios/agent-pipe/test_mios_router_parity.py, usr/lib/mios/agent-pipe/tests/router_corpus.json
+// AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/pod_quadlets.rs, src/mios-rs/mios-agent-pipe/src/routing/router.rs, src/mios-rs/mios-gate/src/port/data_safety.rs
 
 use super::audit::{self, Audit};
 use super::{Check, DriftCtx, Verdict};
-use regex::Regex;
-use std::collections::BTreeSet;
-use std::fs;
-use std::process::Command;
 
 pub struct ConvergeSSOTCheck;
 impl Check for ConvergeSSOTCheck {
@@ -40,10 +36,15 @@ impl Check for RouterParityCheck {
         "check_router_parity"
     }
     fn describe(&self) -> &'static str {
-        "Assert model router configuration matches SSOT"
+        "Assert agent-pipe routes every plan of its corpus as the row says, and names no intent without a row"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        audit::verdict(router(ctx))
+        // The router the server runs; then the intents its source names.
+        let parity = ["run", "mios-router-parity"];
+        match audit::native(ctx, "mios-agent-relay", &parity) {
+            Verdict::Pass(_) => audit::native(ctx, "mios-gate", &["router-intent-coverage"]),
+            failed => failed,
+        }
     }
 }
 
@@ -243,160 +244,12 @@ fn sqlite_vec_installed(
     Ok(examined)
 }
 
-const PARITY_TEST: &str = "usr/lib/mios/agent-pipe/test_mios_router_parity.py";
-const CORPUS: &str = "usr/lib/mios/agent-pipe/tests/router_corpus.json";
-const SERVER: &str = "usr/lib/mios/agent-pipe/server.py";
-const ROUTING_PACKAGE: &str = "usr/lib/mios/agent-pipe/mios_pipe";
-
-fn router(ctx: &DriftCtx) -> Audit {
-    let missing: Vec<String> = [PARITY_TEST, CORPUS]
-        .iter()
-        .filter(|p| !ctx.root.join(p).is_file())
-        .map(|p| format!("{p}:1: router parity input is missing; restore it"))
-        .collect();
-    if !missing.is_empty() {
-        return Err(missing.join("\n"));
-    }
-    let (rows, intents) = corpus_intents(ctx)?;
-    let mut errors = Vec::new();
-    if let Err(e) = parity(ctx) {
-        errors.push(e);
-    }
-    let scanned = intent_coverage(ctx, &intents, &mut errors)?;
-    audit::finish(
-        rows + scanned,
-        errors,
-        "router Stage-2 parity (corpus rows and routing sources)",
-    )
-}
-
-fn corpus_intents(ctx: &DriftCtx) -> Result<(usize, BTreeSet<String>), String> {
-    let rows: Vec<serde_json::Value> = serde_json::from_str(&audit::read(&ctx.root, CORPUS)?)
-        .map_err(|e| {
-            format!(
-                "{CORPUS}:{}: not a JSON array of corpus rows: {e}",
-                e.line()
-            )
-        })?;
-    if rows.is_empty() {
-        return Err(format!(
-            "{CORPUS}:1: corpus has no rows, so router parity is untested; add rows"
-        ));
-    }
-    let mut intents = BTreeSet::new();
-    for (index, row) in rows.iter().enumerate() {
-        if !row.is_object() {
-            return Err(format!("{CORPUS}:1: row {index} is not an object"));
-        }
-        match row.get("input").and_then(|input| input.get("intent")) {
-            Some(serde_json::Value::String(intent)) if !intent.is_empty() => {
-                intents.insert(intent.trim().to_lowercase());
-            }
-            None | Some(serde_json::Value::Null | serde_json::Value::String(_)) => {}
-            Some(other) => {
-                return Err(format!(
-                    "{CORPUS}:1: row {index} input.intent {other} is not a string"
-                ))
-            }
-        }
-    }
-    Ok((rows.len(), intents))
-}
-
-/// Running the agent-pipe's own parity test is legitimate: the subject IS Python behaviour.
-/// Hermetic: the SSOT interpreter with -E -s -B (no PYTHON* env, no user site, no bytecode
-/// written into the tree), a cleared environment, and a scratch cwd/HOME/TMPDIR. The
-/// script's own directory stays on sys.path because that is how it imports mios_pipe.
-fn parity(ctx: &DriftCtx) -> Result<(), String> {
-    let config = audit::ssot(ctx)?;
-    let python = audit::at(&config, "drift.lint.python")?.as_str().filter(|s| !s.is_empty())
-        .ok_or("SSOT drift.lint.python is empty; name the interpreter that runs the router parity test")?.to_owned();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let scratch = std::env::temp_dir().join(format!(
-        "miosd-router-parity-{}-{stamp}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
-    let mut command = Command::new(&python);
-    command
-        .args(["-E", "-s", "-B"])
-        .arg(ctx.root.join(PARITY_TEST))
-        .current_dir(&scratch)
-        .env_clear()
-        .env("HOME", &scratch)
-        .env("TMPDIR", &scratch);
-    for name in ["PATH", "SYSTEMROOT"] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
-    }
-    let output = command.output();
-    let _ = fs::remove_dir_all(&scratch);
-    let output = output.map_err(|e| format!("{PARITY_TEST}:1: cannot run SSOT drift.lint.python {python:?}: {e}; install it or correct [drift.lint].python"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let log = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let detail: Vec<&str> = log
-        .lines()
-        .filter(|line| !line.starts_with("[PASS]") && !line.trim().is_empty())
-        .collect();
-    Err(format!("{PARITY_TEST}:1: router parity test {} on {CORPUS}; the Stage-2 router and the server.py intent cascade disagree -- fix the router or the corpus row:\n    {}", output.status, detail.join("\n    ")))
-}
-
-/// Every `intent == "x"` branch in server.py or mios_pipe/**/*.py must have a corpus
-/// row, or parity never exercises it.
-fn intent_coverage(
-    ctx: &DriftCtx,
-    intents: &BTreeSet<String>,
-    errors: &mut Vec<String>,
-) -> Result<usize, String> {
-    let branch = Regex::new(
-        r#"(?:intent\s*==|get\s*\(\s*["']intent["']\s*\)\s*==)\s*["']([a-zA-Z0-9_]+)["']"#,
-    )
-    .map_err(|e| e.to_string())?;
-    let mut sources = vec![SERVER.to_owned()];
-    sources.extend(
-        audit::files(&ctx.root, ROUTING_PACKAGE)?
-            .into_iter()
-            .filter(|p| p.ends_with(".py")),
-    );
-    let mut scanned = 0;
-    for path in sources {
-        if path.rsplit('/').next().unwrap_or("").contains("test_") {
-            continue;
-        }
-        scanned += 1;
-        // An unreadable source fails instead of being skipped.
-        let text = audit::read(&ctx.root, &path)?;
-        for capture in branch.captures_iter(&text) {
-            let (Some(whole), Some(intent)) = (capture.get(0), capture.get(1)) else {
-                continue;
-            };
-            let intent = intent.as_str().to_lowercase();
-            if !intents.contains(&intent) {
-                let line = text[..whole.start()].matches('\n').count() + 1;
-                errors.push(format!("{path}:{line}: intent == {intent:?} branch is not represented in {CORPUS}; add a corpus row whose input.intent is {intent:?}"));
-            }
-        }
-    }
-    Ok(scanned)
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::super::laws::table::{run, Edit::*};
     use super::*;
 
     const REQUIREMENTS: &str = "usr/lib/mios/agent-pipe/requirements.txt";
-    const ROUTER: &str = "usr/lib/mios/agent-pipe/mios_pipe/routing/router.py";
     const LANE: &str = "[containers.mios-llm-heavy.engine]\nselect = \"ai.heavy_engine\"\n[containers.mios-llm-heavy.engine.vllm.Container]\nImage = \"v\"\n[containers.mios-llm-heavy.engine.sglang.Container]\nImage = \"s\"\n";
 
     #[test]
@@ -416,12 +269,10 @@ mod tests {
         ];
 
         let router = [
-            Put(SSOT, "[drift.lint]\npython = \"python3\"\n"),
-            Put(PARITY_TEST, "import json, os, sys\nrows = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tests', 'router_corpus.json')))\nbad = [r for r in rows if r.get('expected_mode') != r.get('input', {}).get('intent')]\nfor r in bad:\n    print('[FAIL] ' + r['description'])\nprint('[PASS] ran')\nsys.exit(1 if bad else 0)\n"),
-            Put(CORPUS, "[{\"description\":\"chat row\",\"input\":{\"intent\":\"chat\"},\"expected_mode\":\"chat\"},{\"description\":\"empty\",\"input\":{}}]"),
-            Put(SERVER, "def route(plan):\n    if plan.get(\"intent\") == \"chat\":\n        return 1\n"),
-            Put(ROUTER, "def r(intent):\n    return intent == 'CHAT'\n"),
-            Put("usr/lib/mios/agent-pipe/mios_pipe/routing/test_router.py", "assert intent == 'ghost'\n"),
+            Put("run", "echo \"$@\"\n"),
+            Put("router-intent-coverage", "echo \"$@\"\n"),
+            Link("tools/mios-agent-relay", "/bin/sh"),
+            Link("tools/mios-gate", "/bin/sh"),
         ];
 
         run(&[
@@ -452,18 +303,11 @@ mod tests {
                 ("no generator", &[Gone("tools/mios-gen")], Err(&["required native mios-gen unavailable"])),
             ]),
             (&RouterParityCheck, &router, &[
-                ("parity and full coverage", &[], Ok("4 subject")),
-                ("router disagrees with the corpus", &[Sub(CORPUS, "\"expected_mode\":\"chat\"", "\"expected_mode\":\"agent\"")], Err(&["router parity test exit status: 1 on", "[FAIL] chat row"])),
-                ("unmapped branch in the server", &[Put(SERVER, "def route(plan):\n    if plan.get(\"intent\") == \"chat\":\n        return 1\n    elif intent == 'dag':\n        return 2\n")], Err(&["server.py:4: intent == \"dag\" branch is not represented in"])),
-                ("unmapped branch in the routing package", &[Put("usr/lib/mios/agent-pipe/mios_pipe/routing/new.py", "def b(intent):\n    if intent == \"bogus\": return True\n")], Err(&["mios_pipe/routing/new.py:2: intent == \"bogus\" branch is not represented"])),
-                ("corpus with no rows", &[Put(CORPUS, "[]")], Err(&["router_corpus.json:1: corpus has no rows"])),
-                ("corpus that is no array", &[Put(CORPUS, "{}")], Err(&["router_corpus.json:1: not a JSON array of corpus rows"])),
-                ("row that is no object", &[Put(CORPUS, "[1]")], Err(&["row 0 is not an object"])),
-                ("intent that is no string", &[Put(CORPUS, "[{\"input\":{\"intent\":1}}]")], Err(&["row 0 input.intent 1 is not a string"])),
-                ("no corpus and no test", &[Gone(CORPUS), Gone(PARITY_TEST)], Err(&["test_mios_router_parity.py:1: router parity input is missing", "router_corpus.json:1: router parity input is missing"])),
-                ("no server", &[Gone(SERVER)], Err(&["server.py: No such file"])),
-                ("no interpreter named", &[Put(SSOT, "[drift.lint]\npython = \"\"\n")], Err(&["SSOT drift.lint.python is empty"])),
-                ("interpreter not installed", &[Sub(SSOT, "python3", "mios-no-such-python")], Err(&["cannot run SSOT drift.lint.python \"mios-no-such-python\""])),
+                ("the router and its corpus agree", &[], Ok("native mios-gate [\"router-intent-coverage\"] exit 0: --root ")),
+                ("a row the router contradicts", &[Put("run", "echo \"$1: row 0\"\nexit 1\n")], Err(&["exit status: 1: mios-router-parity: row 0"])),
+                ("an intent without a row", &[Put("router-intent-coverage", "echo unmapped intent: x\nexit 1\n")], Err(&["exit status: 1: unmapped intent: x"])),
+                ("no server program", &[Gone("tools/mios-agent-relay")], Err(&["required native mios-agent-relay unavailable"])),
+                ("no gate", &[Gone("tools/mios-gate")], Err(&["required native mios-gate unavailable"])),
             ]),
         ]);
     }
