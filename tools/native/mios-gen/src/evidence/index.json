@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.oci.image.index.v1+json",
+  "manifests": [
+    {
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "sha256:c24812bfffcf0bb44448cd4501b4b8de6e6a45f896faf44e39bc989de701ba67",
+      "size": 2016,
+      "platform": {
+        "architecture": "amd64",
+        "os": "linux"
+      }
+    },
+    {
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "sha256:1301056e5e4f6b6a28c03fa850ccc88edfadd2c48072f1f6ed2c0f37e8540688",
+      "size": 1113,
+      "annotations": {
+        "vnd.docker.reference.digest": "sha256:c24812bfffcf0bb44448cd4501b4b8de6e6a45f896faf44e39bc989de701ba67",
+        "vnd.docker.reference.type": "attestation-manifest"
+      },
+      "platform": {
+        "architecture": "unknown",
+        "os": "unknown"
+      }
+    },
+    {
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "sha256:280492f91a2bad03fe63cbc5d0d639d13d6e498de975fd099ef18985672e643c",
+      "size": 2016,
+      "platform": {
+        "architecture": "arm64",
+        "os": "linux"
+      }
+    },
+    {
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "sha256:7c200cbaa4529a23115e86f34cf57945b0be19ac10526562db61aa67b08394df",
+      "size": 1113,
+      "annotations": {
+        "vnd.docker.reference.digest": "sha256:280492f91a2bad03fe63cbc5d0d639d13d6e498de975fd099ef18985672e643c",
+        "vnd.docker.reference.type": "attestation-manifest"
+      },
+      "platform": {
+        "architecture": "unknown",
+        "os": "unknown"
+      }
+    }
+  ],
+  "annotations": {
+    "org.opencontainers.image.created": "2026-12-08T09:37:29.193Z",
+    "org.opencontainers.image.description": "RomM (ROM Manager) allows you to scan, enrich, and browse your game collection with a clean and responsive interface. With support for multiple platforms, various naming schemes and custom tags, RomM is a must-have for anyone who plays on emulators.",
+    "org.opencontainers.image.licenses": "AGPL-3.0-only",
+    "org.opencontainers.image.revision": "5c58486bfbf647878f23812c6e1919d7b63fe6ed",
+    "org.opencontainers.image.source": "https://github.com/rommapp/romm",
+    "org.opencontainers.image.title": "rommapp/romm",
+    "org.opencontainers.image.url": "https://github.com/rommapp/romm",
+    "org.opencontainers.image.version": "5.5.2"
+  }
+}
