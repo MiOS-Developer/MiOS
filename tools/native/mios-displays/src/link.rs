@@ -351,7 +351,9 @@ impl Sink {
             };
             if step > 0 {
                 let found = p
-                    .chunks_exact(20)
+                    .as_chunks::<20>()
+                    .0
+                    .iter()
                     .filter_map(|d| display_id_timing(d, step));
                 self.timings.extend(found);
             }

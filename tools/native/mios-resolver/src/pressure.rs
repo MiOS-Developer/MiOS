@@ -190,7 +190,7 @@ impl Sampler {
 
     /// Take a sample `elapsed` after the previous one. The first sample measures nothing.
     pub fn sample(&mut self, elapsed: Duration) -> Reading {
-        if self.count % RESCAN_EVERY == 0 {
+        if self.count.is_multiple_of(RESCAN_EVERY) {
             self.known = self.walk();
         }
         self.count = self.count.wrapping_add(1);

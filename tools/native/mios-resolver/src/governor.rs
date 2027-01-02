@@ -264,14 +264,14 @@ pub struct Decision {
 impl ViewGovernor {
     fn observe(
         &mut self,
-        a: &Adaptive,
+        cx: &Context,
         now_ms: u64,
         late: bool,
         budget: Option<&Budget>,
         e: Option<&Evidence>,
-        load: Option<&Reading>,
         top: usize,
     ) -> (Gate, Pressure) {
+        let (a, load) = (cx.policy, cx.load);
         self.step = self.step.min(top);
         let mut gate = gate(self.serial, e, a.observation_ms);
         if let (Gate::Fresh | Gate::Restarted, Some(e)) = (gate, e) {
@@ -519,12 +519,11 @@ impl Governor {
             let view = self.views.entry(name.to_owned()).or_default();
             let before = view.step;
             let (gate, pressure) = view.observe(
-                cx.policy,
+                cx,
                 now_ms,
                 late,
                 budget.as_ref(),
                 evidence.as_ref(),
-                cx.load,
                 steps.len() - 1,
             );
             if view.step != before {
