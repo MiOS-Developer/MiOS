@@ -1033,7 +1033,7 @@ def _unparsed_layers(paths) -> list:
 
 def operator_toggles_view(cfg: dict) -> dict:
     """{dotted: bool}: the [security.operator_tier] toggles as ROOT acts on them, from the
-    file mios_credentials.publish_operator_toggles writes at <[paths].run_operator_toggles>;
+    file `mios-credential apply` writes at <[paths].run_operator_toggles>;
     {} while none is readable. This uid never reads the operator tier itself."""
     import json
     path = str((cfg.get("paths") or {}).get("run_operator_toggles") or "")

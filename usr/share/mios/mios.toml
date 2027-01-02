@@ -6977,7 +6977,6 @@ oversize = [
 # added here -- split it. An entry that falls to the ceiling or below, or whose file is gone,
 # fails the gate until it is deleted from this table.
 [debt.module_ceiling_grandfathered]
-"usr/lib/mios/mios_credentials.py" = 2360
 "usr/lib/mios/mios_toml.py" = 1696
 "usr/libexec/mios/mios-ipkvm-manager" = 923
 "usr/libexec/mios/mios-shadow-test" = 1055
