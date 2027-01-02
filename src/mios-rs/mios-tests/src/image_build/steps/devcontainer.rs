@@ -270,15 +270,21 @@ pub const CASES: &[Case] = &[
     ("the Debian setup refuses a changed download", || {
         let install = &format!("{DEBIAN}/install.sh");
         let rustup = part(install, "echo \"$(awk", "sha256sum -c --quiet");
-        let editor = part(install, "echo \"53029", "sha256sum -c --quiet");
+        let editor = part(
+            install,
+            "echo \"$(setting build.pins.code_server",
+            "sha256sum -c --quiet",
+        );
         let sum = "$(echo rust | sha256sum | cut -c1-64)";
         let dir = tempfile::tempdir()?;
         let attempt = |listed: &str, check: &str| {
-            let files = format!("p=$PWD; mkdir -p downloads; echo rust | tee downloads/rustup-init >downloads/code-server.tar.gz; echo \"{listed}\" >downloads/rustup-init.sha256");
+            let files = format!("p=$PWD ide=1; setting() {{ echo \"{listed}\"; }}; mkdir -p downloads; echo rust | tee downloads/rustup-init >downloads/code-server-1.tar.gz; echo \"{listed}\" >downloads/rustup-init.sha256");
             shell(dir.path(), &files, check).done()
         };
         assert_eq!(attempt(&format!("{sum} *./rustup-init"), rustup)?.code, 0);
-        for (listed, check) in [(&*"0".repeat(64), rustup), ("", rustup), (sum, editor)] {
+        assert_eq!(attempt(sum, editor)?.code, 0);
+        let other = &*"0".repeat(64);
+        for (listed, check) in [(other, rustup), ("", rustup), (other, editor), ("", editor)] {
             assert_eq!(attempt(listed, check)?.code, 1, "{listed} {check}");
         }
         let script = run("sha256sum")
