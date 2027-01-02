@@ -54828,6 +54828,7 @@ usr/libexec/mios/ceph-bootstrap.sh			1	5	2de756ec3e7f	STAY	inline-scoped		0				0
 usr/libexec/mios/ceph-bootstrap.sh			1	16	2f0d38a64451	STAY	local-scoped		0				0
 usr/libexec/mios/ceph-bootstrap.sh			1	4	34b3414806f1	STAY	inline-scoped		0				0
 usr/libexec/mios/ceph-bootstrap.sh			1	14	37400ec9f237	STAY	local-scoped		0				0
+usr/libexec/mios/ceph-bootstrap.sh			1	19	397335e86f97	STAY	local-scoped		0				0
 usr/libexec/mios/ceph-bootstrap.sh			1	19	3dc48d2541ec	STAY	local-scoped		0				0
 usr/libexec/mios/ceph-bootstrap.sh			1	1	55dac6ad2c78	DROP	banner		0				0
 usr/libexec/mios/ceph-bootstrap.sh			2	28	59fe591b02a9	STAY	midsize-why		0				0
@@ -54837,6 +54838,7 @@ usr/libexec/mios/ceph-bootstrap.sh			1	2	7be6722d3702	DROP	banner		0				0
 usr/libexec/mios/ceph-bootstrap.sh			2	34	88f5792ccb99	STAY	midsize-why		0				0
 usr/libexec/mios/ceph-bootstrap.sh			1	9	8c6e3190c3e4	STAY	inline-scoped		0				0
 usr/libexec/mios/ceph-bootstrap.sh			1	15	92b8f4bb65eb	STAY	local-scoped		0				0
+usr/libexec/mios/ceph-bootstrap.sh			1	18	969ab54e1414	STAY	local-scoped		0				0
 usr/libexec/mios/ceph-bootstrap.sh			1	14	a51a05555db6	STAY	inline-scoped		0				0
 usr/libexec/mios/ceph-bootstrap.sh			2	27	aa99d0fbc44f	STAY	midsize-why		0				0
 usr/libexec/mios/ceph-bootstrap.sh			1	13	ae102a5f00be	STAY	inline-scoped		0				0
