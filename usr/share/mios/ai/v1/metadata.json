@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5753,
+  "total_files_scanned": 5754,
   "total_metadata_entries": 4511,
   "total_hints": 4506,
   "total_functions_indexed": 2148,
-  "total_related_links": 10003,
+  "total_related_links": 10002,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -30469,9 +30469,8 @@
     },
     {
       "path": "usr/lib/firewalld/policies/mios-pods-out.xml",
-      "hint": "Lets k3s pods (zone mios-pods) start connections out through the host's default zone ([network].firewalld_default_zone). Opens nothing inbound; flannel already masquerades pod traffic. Without it, cluster DNS cannot forward outside names and pods get \"no route to host\".",
+      "hint": "Lets k3s pods (zone mios-pods) start connections out through the zones Fedora puts uplink NICs in. Opens nothing inbound; flannel already masquerades pod traffic.",
       "related": [
-        "usr/share/mios/mios.toml",
         "usr/lib/firewalld/zones/mios-pods.xml",
         "src/mios-rs/mios-tests/src/network_and_tailnet/firewall.rs"
       ],
