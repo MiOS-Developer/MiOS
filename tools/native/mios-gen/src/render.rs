@@ -3701,6 +3701,64 @@ pub mod render_hyprland {
         ))
     }
 
+    /// The image only ships this plugin on supported CPUs. Older images and other
+    /// architectures keep their native cursor. Never ask the session to fetch a plugin.
+    fn dynamic_cursors_lua(h: &Value) -> Result<String, String> {
+        let Some(p) = h.get("dynamic-cursors") else {
+            return Ok(String::new());
+        };
+        let enabled = at(p, "enabled")?
+            .as_bool()
+            .ok_or("desktop.hyprland.dynamic-cursors.enabled must be boolean")?;
+        if !enabled
+            || !at(h, "config.animations.enabled")?
+                .as_bool()
+                .ok_or("desktop.hyprland.config.animations.enabled must be boolean")?
+        {
+            // A reload may still have the previous plugin mapped. Quiesce it without
+            // installing hooks in a session that started with animations disabled.
+            return Ok(r#"mios_section("dynamic-cursors", function()
+ if hl.plugin.dynamic_cursors then
+  hl.config({plugin = {dynamic_cursors = {enabled = false}}})
+ end
+end)
+"#
+            .into());
+        }
+        let path = at(p, "path")?
+            .as_str()
+            .filter(|path| {
+                Path::new(path).parent() == Some(Path::new("/usr/lib64/mios"))
+                    && path.ends_with("/dynamic-cursors.so")
+            })
+            .ok_or("dynamic-cursors.path must name the installed MiOS plugin")?;
+        let mut config = at(p, "config")?
+            .as_table()
+            .ok_or("dynamic-cursors.config must be a table")?
+            .clone();
+        for (key, max) in [("full", 90), ("window", 500), ("limit", 50_000)] {
+            at(p, &format!("config.tilt.{key}"))?
+                .as_integer()
+                .filter(|n| (1..=max).contains(n))
+                .ok_or_else(|| format!("dynamic-cursors.config.tilt.{key} must be 1..{max}"))?;
+        }
+        config.insert("enabled".into(), Value::Boolean(true));
+        let config = lua(&Value::Table(config))?;
+        let path = lua_string(path);
+        Ok(format!(
+            r#"mios_section("dynamic-cursors", function()
+ local path = {path}
+ local file = io and io.open and io.open(path, "rb")
+ if not file then return end
+ file:close()
+ hl.plugin.load(path)
+ if not hl.plugin.dynamic_cursors then mios_plugin_missing("dynamic-cursors") return end
+ hl.config({{plugin = {{dynamic_cursors = {config}}}}})
+end)
+"#
+        ))
+    }
+
     /// [desktop.hyprland.resample]: how the compositor filters a window drawn at another size than its picture, and the
     /// windows asked to draw at another resolution. A compositor without hyprland-mios-resample.patch refuses the
     /// setting, and then gets none of the rules. Absent = nothing.
@@ -6071,6 +6129,7 @@ end
         }
         // Magic lamp ([desktop.hyprland.lamp], inside the mios-wobbly plugin); additive, see lamp_profile below.
         out += &lamp_profile(data)?;
+        out += &dynamic_cursors_lua(h)?;
         // Mobile layout profile ([desktop.mobile]); additive, see mobile_profile below.
         let global_input = crate::global_bindings::finish(data, &out)?;
         out += &global_input;
@@ -9257,6 +9316,66 @@ report("again")
             fs::read_to_string(path).unwrap().parse().unwrap()
         }
         const NASTY: &str = "a\u{1}2\u{7f}\u{1b}[0m\t\"q\\\r\n\u{0}9 é ✓";
+
+        #[test]
+        fn dynamic_cursors_two_pass_load_and_motion_opt_out() {
+            let data = real_ssot();
+            let h = &data["desktop"]["hyprland"];
+            let chunk = dynamic_cursors_lua(h).unwrap();
+            let projected = project(&data).unwrap();
+            assert_eq!(projected.matches(&chunk).count(), 1);
+            assert!(projected.find(&chunk).unwrap() > projected.find("mios-wobbly.so").unwrap());
+            let mut reduced = h.clone();
+            reduced["config"]["animations"]["enabled"] = Value::Boolean(false);
+            let off = dynamic_cursors_lua(&reduced).unwrap();
+            let mut disabled = h.clone();
+            disabled["dynamic-cursors"]["enabled"] = Value::Boolean(false);
+            assert_eq!(dynamic_cursors_lua(&disabled).unwrap(), off);
+            assert!(!off.contains("plugin.load"));
+            let setup = r#"
+local loads, missing, configured, installed = 0, 0, 0, false
+local function mios_section(name, f) assert(name == "dynamic-cursors") f() end
+local function mios_plugin_missing(name) assert(name == "dynamic-cursors") missing = missing + 1 end
+local io = {open = function(path, mode)
+ assert(path == "/usr/lib64/mios/dynamic-cursors.so" and mode == "rb")
+ if installed then return {close = function() end} end
+end}
+local hl = {plugin = {}, config = function(c)
+ configured = configured + 1
+ local p = c.plugin.dynamic_cursors
+ if configured == 1 then
+  assert(p.enabled and p.mode == "tilt" and p.ignore_warps and not p.shake.enabled)
+  assert(p.tilt.full == 18 and p.tilt.limit == 5000 and p.tilt.window == 80)
+ else assert(p.enabled == false) end
+end}
+hl.plugin.load = function(path) assert(path == "/usr/lib64/mios/dynamic-cursors.so") loads = loads + 1 end
+"#;
+            let script = setup.to_owned()
+                + &off
+                + &chunk
+                + "assert(loads == 0 and configured == 0)\ninstalled = true\n"
+                + &chunk
+                + "assert(loads == 1 and missing == 1 and configured == 0)\nhl.plugin.dynamic_cursors = {}\n"
+                + &chunk
+                + &off
+                + "assert(loads == 2 and missing == 1 and configured == 2)\n";
+            let (ok, out) = run_lua(&script, &[]);
+            assert!(ok, "{out}");
+        }
+
+        #[test]
+        fn dynamic_cursors_rejects_untrusted_paths_and_invalid_motion() {
+            let mut h = real_ssot()["desktop"]["hyprland"].clone();
+            for (key, n) in [("full", 91), ("window", 0), ("limit", -1)] {
+                let mut bad = h.clone();
+                bad["dynamic-cursors"]["config"]["tilt"][key] = Value::Integer(n);
+                assert!(dynamic_cursors_lua(&bad).unwrap_err().contains(key));
+            }
+            h["dynamic-cursors"]["path"] = Value::String("/tmp/dynamic-cursors.so".into());
+            assert!(dynamic_cursors_lua(&h).unwrap_err().contains("path"));
+            h.as_table_mut().unwrap().remove("dynamic-cursors");
+            assert_eq!(dynamic_cursors_lua(&h).unwrap(), "");
+        }
 
         #[test]
         fn desktop_profile_explicit_root_is_isolated_and_invalid_tables_return_errors() {

@@ -197,6 +197,10 @@ if (( _hl_rc == 0 )); then
     fi
     /usr/libexec/mios/mios-gen build-hyprland-plugin --root / --name mios-pacing --srpm "${_hl_sources[0]}"
     /usr/libexec/mios/mios-gen build-hyprland-plugin --root / --name mios-appmenu --srpm "${_hl_sources[0]}"
+    # Upstream's cursor hooks support x86_64 only. Other architectures use the native cursor.
+    if [[ $(uname -m) == x86_64 ]]; then
+        /usr/libexec/mios/mios-gen build-hyprland-plugin --root / --name dynamic-cursors --srpm "${_hl_sources[0]}"
+    fi
 fi
 rm -rf -- "$_hl_rpms"
 
