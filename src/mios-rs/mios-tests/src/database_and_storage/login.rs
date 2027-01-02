@@ -356,6 +356,28 @@ fn rights() -> Check {
         assert!(missing.is_empty(), "{role} may not {missing:?}");
     }
 
+    // A durable trigger adds its event with the rights of the program that changes the row.
+    let durable = regex::Regex::new(
+        r"CREATE TRIGGER \w+\s[^;]*?\bON (\w+)\s+FOR EACH ROW EXECUTE FUNCTION mios_notify_table_change\([^;)]*'durable'\)",
+    )?;
+    let durable: Vec<_> = durable
+        .captures_iter(schema)
+        .map(|c| c[1].to_owned())
+        .collect();
+    assert!(!durable.is_empty(), "no durable trigger found");
+    for role in roles().keys() {
+        let given = granted(role);
+        let mut fires = durable
+            .iter()
+            .flat_map(|table| ["INSERT", "UPDATE", "DELETE"].map(|verb| format!("{verb} {table}")));
+        if fires.any(|right| given.contains(&right)) {
+            assert!(
+                given.contains("INSERT event"),
+                "{role} may not add its event"
+            );
+        }
+    }
+
     let changes = |right: &String| {
         let (verb, table) = right.split_once(' ').unwrap();
         verb != "SELECT"
